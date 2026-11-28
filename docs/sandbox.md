@@ -128,7 +128,7 @@ of every run, inline in the execution result:
    container traffic (see the server's listen address in
    `~/.sandbox.toml`). Use `SANDBOX_USE_SERVER_PROXY=true` when the
    SDK should talk through the server proxy. A compose override for
-   `SANDBOX_DOMAIN` / `MCP_SERVER_URL` works the same way as other
+   `SANDBOX_DOMAIN` / `HOTEL_MCP_SERVER_URL` works the same way as other
    host-reachable services.
 7. Restart the worker (and beat, for the reap task).
 

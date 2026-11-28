@@ -464,7 +464,7 @@ Xem đầy đủ trong `.env.example`. Các biến quan trọng:
 | `MINIO_ENDPOINT` / `MINIO_BUCKET` / `MINIO_REPORTS_BUCKET` | localhost:9000 / `agentic-runtime` / `reports` | Artifacts, reports |
 | `MLFLOW_TRACKING_URI` | `http://localhost:5000` | MLflow server 3.x (compose service `mlflow`, profile `observability`) |
 | `MLFLOW_EXPERIMENT` / `MLFLOW_TRACING_ENABLED` | `agentic-runtime` / `true` | Experiment cho trace + eval; `false` = tắt tracing MLflow |
-| `MCP_SERVER_URL` / `MCP_TRANSPORT` | *(trống)* | URL MCP server generic, không hardcode. Trống = không load MCP tools. |
+| `LARK_MCP_SERVER_URL` / `HOTEL_MCP_SERVER_URL` (+ `..._TRANSPORT`) | *(trống)* | URL MCP server theo tên, không hardcode. Trống = server đó không load MCP tools. |
 | `CHECKPOINT_ENABLED` | `false` | Bật checkpoint Postgres cho LangGraph (cần `pip install -e ".[postgres-checkpoint]"`). |
 | `EXECUTION_TIMEOUT_SECONDS` | `3600` | Timeout task Celery |
 
@@ -717,7 +717,7 @@ còn lại, và giới hạn thiệt hại.
   nguồn (`postgres:fault_history`, `qdrant:technical_documents`, ...).
 - **Lớp 4 — Least privilege** (`runtime/tools/registry.py`,
   `runtime/tools/mcp_adapter.py`): tool MCP phải map capability trong
-  `MCP_TOOL_CAPABILITIES` (JSON) mới được đăng ký — không map là bị từ
+  `<NAME>_MCP_TOOL_CAPABILITIES` (JSON) của server đó mới được đăng ký — không map là bị từ
   chối mặc định; mọi tool (built-in + MCP) đều qua `registry.check()`.
   Registry gắn nhãn `read_only` (6 tool fault + 6 tool admin đọc là
   `True`; 5 tool admin ghi là `False`, chỉ hiện với mission khai
@@ -1032,12 +1032,12 @@ map 20 node (đặt phòng → xác nhận trong chat → tạo booking; giao vi
 - **Tool là hợp đồng MCP:** 17 tên tool trong `allowed_tools` (PMS,
   task, tài liệu, thanh toán) là những gì MCP server phải expose; khi connect, map
   từng tool sang capability `hotel_reception` trong
-  `MCP_TOOL_CAPABILITIES`. Adapter hiện chỉ load một server
-  (`MCP_SERVER_URL`).
+  `HOTEL_MCP_TOOL_CAPABILITIES`. Adapter load từng server đã cấu hình
+  (`HOTEL_MCP_SERVER_URL`, `LARK_MCP_SERVER_URL`).
 - **Chưa có:** MCP server thật, chạy live với LLM
   thật, eval cases. Mock server: `scripts/mock_hotel_mcp_server.py`
   (chạy `python -m scripts.mock_hotel_mcp_server`, rồi set
-  `MCP_SERVER_URL` + `MCP_TOOL_CAPABILITIES` trong `.env` — xem
+  `HOTEL_MCP_SERVER_URL` + `HOTEL_MCP_TOOL_CAPABILITIES` trong `.env` — xem
   `docs/hotel-reception.md`).
   Chi tiết: `docs/hotel-reception.md`.
 

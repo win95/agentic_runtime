@@ -141,16 +141,23 @@ class Settings(BaseSettings):
     mlflow_experiment: str = "agentic-runtime"
     mlflow_tracing_enabled: bool = True
 
-    # MCP — generic server URL, configured by env only. Empty = no MCP tools.
-    mcp_server_url: str = ""
-    mcp_transport: str = "streamable_http"
+    # MCP — one server per name, configured by env only. Each server
+    # has its own URL/transport/capability map; empty URL = that
+    # server is off. Lark server (official @larksuiteoapi/lark-mcp,
+    # mcp-tools service) and hotel server (mock/real PMS).
+    lark_mcp_server_url: str = ""
+    lark_mcp_transport: str = "streamable_http"
+    hotel_mcp_server_url: str = ""
+    hotel_mcp_transport: str = "streamable_http"
     # Layer 4: which capability each MCP tool belongs to, as a JSON
-    # object {"tool_name": "capability"}. An MCP tool with no mapping
-    # here is DENIED (never handed to an agent) — MCP tool descriptions
-    # are untrusted prompt content, so unknown tools are not trusted.
-    # MCP tools are treated as writes (read_only=False) because their
-    # side effects are unknown to this codebase.
-    mcp_tool_capabilities: str = ""
+    # object {"tool_name": "capability"}, one map per server. An MCP
+    # tool with no mapping in its server's map is DENIED (never handed
+    # to an agent) — MCP tool descriptions are untrusted prompt
+    # content, so unknown tools are not trusted. MCP tools are
+    # treated as writes (read_only=False) because their side effects
+    # are unknown to this codebase.
+    lark_mcp_tool_capabilities: str = ""
+    hotel_mcp_tool_capabilities: str = ""
 
     # --- Slack notifications (Incoming Webhook, #agent-activity) ---
     # Webhook URL for the workspace's Incoming Webhook app. Empty =

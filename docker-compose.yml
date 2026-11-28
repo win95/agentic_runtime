@@ -235,7 +235,7 @@ services:
       MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS: ${MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS:-86400}
       MLFLOW_TRACKING_URI: http://mlflow:5000
       # See the api service: the mock MCP server lives on the host.
-      MCP_SERVER_URL: ${MCP_SERVER_URL_IN_CONTAINER:-http://host.docker.internal:${MOCK_HOTEL_MCP_PORT:-8082}/mcp}
+      HOTEL_MCP_SERVER_URL: ${HOTEL_MCP_SERVER_URL_IN_CONTAINER:-http://host.docker.internal:${MOCK_HOTEL_MCP_PORT:-8082}/mcp}
       NO_PROXY: 127.0.0.1,localhost,host.docker.internal
       no_proxy: 127.0.0.1,localhost,host.docker.internal
     extra_hosts:
@@ -257,14 +257,15 @@ services:
 
   # Dedicated worker for agent_lark_me only — consumes queue `lark`
   # (see docs/worker-per-agent.md). Same image/env as the shared worker,
-  # except: no MCP_SERVER_URL (only hotel needs MCP; the MCP gate in
+  # except: no HOTEL_MCP_SERVER_URL (only hotel needs MCP; the MCP gate in
   # mission_graph.py also skips the load for lark missions), plus the
   # agent's own Lark credentials; it loads only its own mission's
   # harness via load_mission_harness, so its log is not flooded by
   # other missions' harness errors.
-  # NOTE: every service here also reads .env via env_file, so if the
-  # real .env sets MCP_SERVER_URL / MCP_TOOL_CAPABILITIES, worker-lark
-  # still sees them — harmless, the code gate blocks the MCP load.
+  # NOTE: every service here also reads .env via env_file, so the real
+  # .env must NOT set LARK_MCP_SERVER_URL / LARK_MCP_TOOL_CAPABILITIES
+  # before the P1 switch — the code gate would let lark missions load
+  # them (P0 is parallel-only by design).
   worker-lark:
     build: .
     command: celery -A app.worker.celery_app worker -Q lark --loglevel=info
@@ -313,6 +314,51 @@ services:
         condition: service_healthy
       minio:
         condition: service_healthy
+
+  # MCP tools server (P0, parallel-only) — the OFFICIAL Lark MCP
+  # server (@larksuiteoapi/lark-mcp@0.5.1, MIT, Beta). NOT custom code:
+  # the image only installs the pinned official package at build time
+  # (services/mcp_tools/Dockerfile); the command below is the official
+  # CLI. The agent does NOT use it yet: no LARK_MCP_SERVER_URL on worker /
+  # worker-lark, so the server only serves direct MCP clients until the
+  # P1 switch. Host port 3003 (api already publishes host 8000).
+  # NOTE: -t lists only the 5 APIs the server serves in tenant-token
+  # mode — task.v2.task.list (global task list) is user-token-only
+  # upstream and is silently dropped in this mode, so lark_list_tasks
+  # has no MCP equivalent yet; it stays in-process.
+  mcp-tools:
+    build:
+      context: .
+      dockerfile: services/mcp_tools/Dockerfile
+    # Shell form: $LARK_APP_ID / $LARK_APP_SECRET expand from the
+    # environment block below (which fail-fasts when unset).
+    command: >
+      lark-mcp mcp -a "$LARK_APP_ID" -s "$LARK_APP_SECRET"
+      -d https://open.larksuite.com -m streamable --host 0.0.0.0 -p 3000
+      --token-mode tenant_access_token -c snake
+      -t task.v2.tasklist.list,task.v2.tasklist.tasks,task.v2.task.get,im.v1.chat.get,im.v1.message.list
+    environment:
+      # Same values as worker-lark's LARK_APP_ID / LARK_APP_SECRET —
+      # the server authenticates as the app (tenant token).
+      # Rotate in both places.
+      LARK_APP_ID: ${LARK_APP_ID:?LARK_APP_ID must be set in .env}
+      LARK_APP_SECRET: ${LARK_APP_SECRET:?LARK_APP_SECRET must be set in .env}
+    env_file:
+      - path: .env
+        required: false  # optional: create from .env.example to inject secrets
+    ports:
+      - "3003:3000"
+    restart: unless-stopped
+    healthcheck:
+      # No HTTP health endpoint on the MCP port: a plain GET /mcp
+      # answers 405 "Method not allowed" immediately (verified live
+      # against 0.5.1) — that proves the server is up and bound, and
+      # creates no session.
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/mcp').then(r=>process.exit(r.status===405?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
 
   # Celery beat — fires run_due_schedules every 60s (see beat_schedule in
   # app/worker/celery_app.py). Same image/env as the worker; beat only

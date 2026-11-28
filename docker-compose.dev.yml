@@ -111,6 +111,51 @@ services:
       timeout: 5s
       retries: 10
 
+  # MCP tools server (P0, parallel-only) — the OFFICIAL Lark MCP
+  # server (@larksuiteoapi/lark-mcp@0.5.1, MIT, Beta). NOT custom code:
+  # the image only installs the pinned official package at build time
+  # (services/mcp_tools/Dockerfile); the command below is the official
+  # CLI. The agent does NOT use it yet: no LARK_MCP_SERVER_URL on any worker,
+  # so the server only serves direct MCP clients until the P1 switch.
+  # Host port 3003 (the host-run platform already uses 8000).
+  # NOTE: -t lists only the 5 APIs the server serves in tenant-token
+  # mode — task.v2.task.list (global task list) is user-token-only
+  # upstream and is silently dropped in this mode, so lark_list_tasks
+  # has no MCP equivalent yet; it stays in-process.
+  mcp-tools:
+    build:
+      context: .
+      dockerfile: services/mcp_tools/Dockerfile
+    # Shell form: $LARK_APP_ID / $LARK_APP_SECRET expand from the
+    # environment block below (which fail-fasts when unset).
+    command: >
+      lark-mcp mcp -a "$LARK_APP_ID" -s "$LARK_APP_SECRET"
+      -d https://open.larksuite.com -m streamable --host 0.0.0.0 -p 3000
+      --token-mode tenant_access_token -c snake
+      -t task.v2.tasklist.list,task.v2.tasklist.tasks,task.v2.task.get,im.v1.chat.get,im.v1.message.list
+    environment:
+      # Same values as worker-lark's LARK_APP_ID / LARK_APP_SECRET —
+      # the server authenticates as the app (tenant token).
+      # Rotate in both places.
+      LARK_APP_ID: ${LARK_APP_ID:?LARK_APP_ID must be set in .env}
+      LARK_APP_SECRET: ${LARK_APP_SECRET:?LARK_APP_SECRET must be set in .env}
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      - "3003:3000"
+    restart: unless-stopped
+    healthcheck:
+      # No HTTP health endpoint on the MCP port: a plain GET /mcp
+      # answers 405 "Method not allowed" immediately (verified live
+      # against 0.5.1) — that proves the server is up and bound, and
+      # creates no session.
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/mcp').then(r=>process.exit(r.status===405?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
   # Creates the mlflow artifact bucket on the HOST MinIO once, before
   # mlflow starts (same pattern as the main compose's minio-setup, but
   # against http://host.docker.internal:9000 and only the one bucket

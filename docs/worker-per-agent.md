@@ -26,7 +26,7 @@ resume lẫn schedule (beat → `create_execution` → `dispatch_execution`)
 đều đi qua đó.
 
 `worker-lark` (`docker-compose.yml`): cùng build `.` và env như worker
-chung, **trừ** `MCP_SERVER_URL`, **cộng** `LARK_APP_ID` /
+chung, **trừ** `HOTEL_MCP_SERVER_URL`, **cộng** `LARK_APP_ID` /
 `LARK_APP_SECRET` (fail-fast `${...:?}` — worker chạy Lark tools +
 failure notifier nên bắt buộc phải có). Harness thì không lọc bằng env
 nữa: worker chỉ load harness của mission nó phục vụ, qua
@@ -34,11 +34,11 @@ nữa: worker chỉ load harness của mission nó phục vụ, qua
 `runtime/harness/registry.py`), nên lỗi harness của mission khác không
 còn flood log của nó.
 
-Lưu ý về `env_file`: mọi service đều đọc `.env` qua `env_file`, nên nếu
-`.env` thật có set `MCP_SERVER_URL` / `MCP_TOOL_CAPABILITIES` thì
-worker-lark vẫn nhìn thấy chúng — vô hại, vì gate MCP trong
-`mission_graph.py` chặn không gọi `load_mcp_tools()` với mission không
-dùng MCP. Đừng cố chặn ở tầng env_file.
+Lưu ý về `env_file`: mọi service đều đọc `.env` qua `env_file`, nên
+`.env` thật phải KHÔNG set `LARK_MCP_SERVER_URL` /
+`LARK_MCP_TOOL_CAPABILITIES` trước P1 — gate MCP sẽ cho mission lark
+load chúng. Còn `HOTEL_MCP_*` thì vô hại với worker-lark, vì gate chặn
+(mission lark không match capability hotel). Đừng cố chặn ở tầng env_file.
 
 Vẫn dùng chung: harness (schema + loader code), Postgres / Redis /
 Qdrant / Neo4j / MinIO, API, beat. Worker-lark vẫn cần đủ env store chung

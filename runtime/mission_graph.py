@@ -425,7 +425,7 @@ def deep_agent_node(state: MissionState) -> dict:
         # Missions that never use MCP skip the round-trip entirely, so
         # a dead MCP server logs nothing on their runs.
         if mission_uses_mcp_tools(mission.get("capabilities")):
-            load_mcp_tools()
+            load_mcp_tools(mission.get("capabilities"))
         tools = registry.get_langchain_tools(context)
         # Middleware: one handler instance per run, carrying this run's
         # execution context — it logs token usage + tool calls to the DB
