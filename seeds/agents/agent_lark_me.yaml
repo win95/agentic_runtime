@@ -62,3 +62,4 @@ allowed_tools:
   - lark_list_tasklists
   - lark_list_tasklist_tasks
   - lark_get_task
+  - lark_calendar_freebusy

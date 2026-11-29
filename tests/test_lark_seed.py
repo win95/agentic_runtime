@@ -26,6 +26,7 @@ def test_lark_yaml_files_parse():
         "lark_list_tasklists",
         "lark_list_tasklist_tasks",
         "lark_get_task",
+        "lark_calendar_freebusy",
     ]
     assert agent["model"] == settings.llm_model  # ${LLM_MODEL} default
 
@@ -36,7 +37,13 @@ def test_lark_yaml_files_parse():
     assert mission["agent_id"] == "agent_lark_me"
     assert mission["execution_config"]["sandbox"] is False
     assert mission["execution_config"]["skills"] == ["agent-lark", "session-memory"]
-    assert set(mission["capabilities"]) == {"lark_messaging", "lark_tasks"}
+    assert set(mission["capabilities"]) == {
+        "lark_messaging",
+        "lark_tasks",
+        "lark_calendar",
+    }
+    tools = mission["execution_config"]["harness"]["tool_budget"]["tools"]
+    assert "lark_calendar_freebusy" in tools
     assert mission["input_schema"]["anyOf"] == [
         {"required": ["message", "chat_id"]},
         {"required": ["mode"]},

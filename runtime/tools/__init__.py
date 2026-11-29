@@ -6,6 +6,7 @@ Importing this package registers the built-in tools in the Tool Registry.
 from runtime.tools import (  # noqa: F401
     admin_tools,
     guest_channel_tools,
+    lark_calendar_tools,
     lark_tools,
     tavily_tools,
 )
@@ -17,4 +18,5 @@ __all__ = [
     "guest_channel_tools",
     "tavily_tools",
     "lark_tools",
+    "lark_calendar_tools",
 ]
