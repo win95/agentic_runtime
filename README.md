@@ -1108,9 +1108,6 @@ chỉ mới verify preflight fail-fast trong VM.
 
 - Chi tiết: `docs/hybrid-retrieval.md` (thiết kế as-built Phases
   0–5, toàn bộ locked decisions, checklist live-verification) và
-  các doc theo phase `docs/hybrid-retrieval-phase0.md`,
-  `docs/hybrid-retrieval-phase1.md`,
-  `docs/hybrid-retrieval-phase2.md`,
-  `docs/hybrid-retrieval-phase3.md`,
-  `docs/hybrid-retrieval-phase4.md`,
-  `docs/hybrid-retrieval-phase5.md`.
+  bản tóm tắt `docs/features/hybrid-retrieval.md`. Các doc theo
+  phase (phase0–5) đã gộp vào đó và xóa khỏi repo ngày 2026-11-29;
+  bản gốc xem bằng `git show 48093a4:docs/hybrid-retrieval-phase<N>.md`.

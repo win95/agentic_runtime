@@ -99,7 +99,8 @@ top-6 contained it (``provenance_variants``).
 No LTR training lives here (or anywhere in this repo): the
 harness logs the feature rows (see ``runtime/retrieval_harness.
 ltr_feature_rows``); training is PENDING DATA — see
-docs/hybrid-retrieval-phase3.md §4.
+docs/hybrid-retrieval.md §6 (per-phase detail:
+``git show 48093a4:docs/hybrid-retrieval-phase3.md`` §4).
 """
 
 from __future__ import annotations

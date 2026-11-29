@@ -37,7 +37,7 @@ enters G2). ``graph_score`` is the path-term combination
 (G1/G2/G4/G5); ``graph_scores`` is the locked full formula
 ``0.45 * minmax_log(PPR) + 0.30 * z(path_term) + 0.25 * coverage``
 with the hub penalty inside the path term
-(see docs/hybrid-retrieval-phase2.md).
+(see docs/hybrid-retrieval.md §3).
 
 Timeout: expansion takes ``timeout_seconds``; a store call that
 raises (including ``TimeoutError``) degrades to an empty expansion
@@ -978,7 +978,7 @@ def _minmax_log(values: list[float]) -> list[float]:
     the tail and the min-max puts the query's best PPR at 1.0.
     A z-score here would be wrong: usually exactly one candidate
     has nonzero PPR, and a z-score would hand it z = +2.0 however
-    small its mass (see docs/hybrid-retrieval-phase2.md).
+    small its mass (see docs/hybrid-retrieval.md §3).
     Report §4.7 sanctions this choice explicitly: "PPR via log
     then min-max".
     """
