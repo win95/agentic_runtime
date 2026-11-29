@@ -43,7 +43,7 @@ def _catalog_from_skill_maps() -> dict[str, dict]:
     except Exception:
         return {}
     merged: dict[str, dict] = {}
-    for skill in load_skills() or []:
+    for skill in load_skills(validate_tools=False) or []:
         skill_map = getattr(skill, "map", None)
         if skill_map is None:
             continue
