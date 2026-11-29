@@ -14,6 +14,7 @@ through /auth/register.
 from __future__ import annotations
 
 import secrets
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy.exc import IntegrityError
@@ -23,7 +24,7 @@ from services.user_service import schemas
 from services.user_service.auth import hash_password
 from services.user_service.db import get_db
 from services.user_service.dependencies import require_admin, require_service_key
-from services.user_service.models import User, UserIdentity
+from services.user_service.models import TasklistMembership, User, UserIdentity
 
 router = APIRouter(tags=["admin"])
 
@@ -264,3 +265,74 @@ def link_identity_to_user(
         return user
     db.refresh(user)
     return user
+
+
+@router.post(
+    "/admin/lark/tasklist-memberships",
+    response_model=schemas.TasklistMembershipSyncRead,
+    dependencies=[Depends(require_service_key)],
+)
+def sync_tasklist_memberships(
+    payload: schemas.TasklistMembershipSync,
+    db: Session = Depends(get_db),
+):
+    """Replace the synced member set of one Lark tasklist (option A).
+
+    Called by agent_lark_me's sync loop (``mode == sync_membership``)
+    once per tasklist, with the member open_ids the run harvested
+    from that tasklist's tasks. Replace-set, idempotent: a second
+    sync with the same list adds and removes nothing (``kept`` counts
+    the members still listed, whose ``last_seen_at`` is refreshed).
+    Members are Lark open_ids only — the endpoint stores no link to
+    a platform user (option B, not built). The sync is per-tasklist:
+    it never touches another tasklist's rows.
+    """
+    tasklist_guid = payload.tasklist_guid.strip()
+    if not tasklist_guid:
+        raise HTTPException(
+            status_code=422, detail="tasklist_guid must not be empty"
+        )
+    wanted: list[str] = []
+    seen: set[str] = set()
+    for member_id in payload.member_open_ids:
+        member_id = str(member_id).strip()
+        if not member_id or member_id in seen:
+            continue
+        seen.add(member_id)
+        wanted.append(member_id)
+    wanted_set = set(wanted)
+    # Naive UTC, like the model's _utcnow default (models.py).
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    existing_rows = (
+        db.query(TasklistMembership)
+        .filter(TasklistMembership.tasklist_guid == tasklist_guid)
+        .all()
+    )
+    existing_ids = {row.member_open_id for row in existing_rows}
+    to_add = wanted_set - existing_ids
+    to_remove = existing_ids - wanted_set
+    kept = existing_ids & wanted_set
+    if to_remove:
+        db.query(TasklistMembership).filter(
+            TasklistMembership.tasklist_guid == tasklist_guid,
+            TasklistMembership.member_open_id.in_(sorted(to_remove)),
+        ).delete(synchronize_session=False)
+    for member_id in sorted(to_add):
+        db.add(
+            TasklistMembership(
+                tasklist_guid=tasklist_guid,
+                member_open_id=member_id,
+                last_seen_at=now,
+            )
+        )
+    for row in existing_rows:
+        if row.member_open_id in kept:
+            row.last_seen_at = now
+    db.commit()
+    return schemas.TasklistMembershipSyncRead(
+        tasklist_guid=tasklist_guid,
+        added=len(to_add),
+        removed=len(to_remove),
+        kept=len(kept),
+        member_count=len(wanted_set),
+    )

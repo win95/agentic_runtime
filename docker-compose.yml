@@ -301,6 +301,12 @@ services:
       # (mcp-tools service in this compose file) — worker-lark points
       # at it; the map lives in .env (LARK_MCP_TOOL_CAPABILITIES).
       LARK_MCP_SERVER_URL: http://mcp-tools:3000/mcp
+      # The membership sync tool (lark_sync_tasklist_members, option A)
+      # POSTs to the user service from inside the worker — same URL
+      # the api service uses; localhost here would be the worker
+      # container itself. The key comes from .env
+      # (USER_SERVICE_API_KEY) via env_file below, like the api.
+      USER_SERVICE_URL: http://user-service:8001
       NO_PROXY: 127.0.0.1,localhost,host.docker.internal
       no_proxy: 127.0.0.1,localhost,host.docker.internal
     extra_hosts:

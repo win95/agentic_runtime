@@ -34,15 +34,17 @@ input_schema:
       type: string
     root_id:
       type: string
-    # Scheduled form (harness loop input): mode is the constant that
-    # marks a run as a task reminder. The other mode fields are
-    # optional — the skill reads them from the input each run and
+    # Scheduled form (harness loop input): mode is one of the two
+    # scheduled modes — remind_tasks (nhắc task) or sync_membership
+    # (đồng bộ membership tasklist, option A). The other mode fields
+    # are optional — the skill reads them from the input each run and
     # falls back to its defaults when absent. recipients may be the
     # string "task_assignees" or a {type: fixed_user|fixed_chat, ...}
-    # object (see the loops design doc §3.5).
+    # object (see the loops design doc §3.5). A sync run sends no
+    # message — recipients = none.
     mode:
       type: string
-      const: remind_tasks
+      enum: [remind_tasks, sync_membership]
     recipients:
       type: [string, object]
     task_filter:
@@ -74,6 +76,7 @@ capabilities:
   - lark_messaging
   - lark_tasks
   - lark_calendar
+  - lark_sync
 
 # Harness: security.user_runnable: false (chỉ admin / API key chạy được
 # mission này — frame gọi bằng service API key; xem D-LARK-10),
@@ -104,6 +107,21 @@ harness:
         scope: all_tasklists
       enabled: false
       description: "Nhắc task đang làm dở mỗi sáng"
+    # Second harness loop (option A — sync membership, 2026-11-29):
+    # sync tasklist ↔ member (open_id only) into the user service
+    # every weekday morning, right after the remind loop. Seeded
+    # DISABLED — enable via the API only after a manual run with
+    # this exact input has been checked. The run sends no message.
+    # Seed never deletes: removing this loop from the YAML does NOT
+    # delete its Schedule row — disable/delete it via the schedules
+    # API instead.
+    - id: loop_lark_me_sync_membership
+      cron: "5 2 * * 1-5"
+      input:
+        mode: sync_membership
+        scope: all_tasklists
+      enabled: false
+      description: "Đồng bộ membership tasklist vào user service mỗi sáng"
   # Guest chat OFF (tran 2026-11-28): /guest/chat no longer routes
   # here — it was a stopgap after the hotel disable, not a product
   # decision. With no mission exposing public chat, /guest/chat
@@ -133,6 +151,10 @@ harness:
       - lark_list_tasklist_tasks
       - lark_get_task
       - lark_calendar_freebusy
+      # Option A sync (2026-11-29): one write per tasklist in a
+      # sync_membership run. The call cap below bounds a runaway
+      # run; one call per tasklist is the normal shape.
+      - lark_sync_tasklist_members
     max_result_tokens: 6000
     max_calls:
       lark_send_message: 5
@@ -141,6 +163,7 @@ harness:
       lark_create_group: 2
       lark_add_members: 3
       lark_update_group: 2
+      lark_sync_tasklist_members: 50
 
 # Output: tin nhắn Lark đã gửi + hành động đã làm (không có file —
 # lark_me không xuất báo cáo). User lấy qua GET /executions/{id}/result.

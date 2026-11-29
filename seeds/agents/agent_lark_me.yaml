@@ -22,7 +22,11 @@ system_prompt: >-
   mode == remind_tasks — đọc tasklists/tasks bằng lark_list_tasklists,
   lark_list_tasklist_tasks, lark_get_task rồi gửi một DM mỗi chủ task
   (hoặc một
-  bản tóm tắt cho đích cố định trong input).
+  bản tóm tắt cho đích cố định trong input); (4) đồng bộ membership
+  tasklist khi input có mode == sync_membership — đọc tasklists/tasks
+  bằng lark_list_tasklists, lark_list_tasklist_tasks rồi ghi membership
+  mỗi tasklist vào user service bằng lark_sync_tasklist_members (một
+  lần mỗi tasklist); lần chạy này không gửi tin nhắn cho ai.
 
 
   Chỉ dùng các tool đã cho; không bao giờ bịa chat_id, message_id, user
@@ -63,3 +67,4 @@ allowed_tools:
   - lark_list_tasklist_tasks
   - lark_get_task
   - lark_calendar_freebusy
+  - lark_sync_tasklist_members

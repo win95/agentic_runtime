@@ -7,6 +7,7 @@ from runtime.tools import (  # noqa: F401
     admin_tools,
     guest_channel_tools,
     lark_calendar_tools,
+    lark_sync_tools,
     lark_tools,
     tavily_tools,
 )
@@ -19,4 +20,5 @@ __all__ = [
     "tavily_tools",
     "lark_tools",
     "lark_calendar_tools",
+    "lark_sync_tools",
 ]

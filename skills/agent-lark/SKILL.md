@@ -8,12 +8,14 @@ map:
   reply_tools: [lark_reply_message, lark_send_message, lark_send_card]
   nodes:
     - id: route
-      goal: "Một lần mỗi lượt — chọn đúng một flow: alert khi user ra lệnh báo sự cố; task-query khi user hỏi trong chat về task/tasklist; calendar-query khi user hỏi trong chat về lịch/rảnh/bận/có họp không; card khi user yêu cầu gửi card/thẻ (thông báo dạng card) cho họ; answer khi user hỏi/chat chung; resolve khi user ra lệnh đã xử lý xong hoặc bấm nút Đã xử lý trên card; task-remind khi input có mode == remind_tasks (lần chạy định kỳ nhắc task, không phải lệnh trong chat). Không gọi tool ở bước này."
+      goal: "Một lần mỗi lượt — chọn đúng một flow: alert khi user ra lệnh báo sự cố; task-query khi user hỏi trong chat về task/tasklist; calendar-query khi user hỏi trong chat về lịch/rảnh/bận/có họp không; card khi user yêu cầu gửi card/thẻ (thông báo dạng card) cho họ; answer khi user hỏi/chat chung; resolve khi user ra lệnh đã xử lý xong hoặc bấm nút Đã xử lý trên card; task-remind khi input có mode == remind_tasks (lần chạy định kỳ nhắc task, không phải lệnh trong chat); task-sync khi input có mode == sync_membership (lần chạy định kỳ đồng bộ membership tasklist, không phải lệnh trong chat). Không gọi tool ở bước này."
       tools: []
       terminal: true
       branches:
         - when: "input có mode == remind_tasks — lần chạy định kỳ nhắc task"
           goto: task-remind
+        - when: "input có mode == sync_membership — lần chạy định kỳ đồng bộ membership tasklist"
+          goto: task-sync
         - when: "user ra lệnh báo sự cố (vd 'báo sự cố ... cho <team>')"
           goto: alert-create
         - when: "user hỏi trong chat về task hoặc tasklist của họ (liệt kê, trạng thái, chi tiết) — không phải lần chạy nhắc định kỳ"
@@ -66,6 +68,11 @@ map:
       goal: "Nhắc task đang làm dở theo input của lần chạy (execution_input — đọc mới mỗi lần chạy, không hard-code): recipients / task_filter / scope, thiếu thì dùng default (xem flow task-remind dưới). Đọc tasklists → lark_list_tasklist_tasks từng tasklist → lọc → gom theo người nhận → một DM mỗi chủ task (hoặc một bản tóm tắt cho đích cố định)."
       tools: [lark_list_tasklists, lark_list_tasklist_tasks, lark_get_task, lark_send_message]
       terminal: true
+    - id: task-sync
+      history_tokens: 0
+      goal: "Đồng bộ membership tasklist theo input của lần chạy (execution_input — scope, thiếu thì dùng default all_tasklists; xem flow task-sync dưới). Đọc tasklists → lark_list_tasklist_tasks từng tasklist (đọc TẤT CẢ task, không lọc completed) → gom member open_id → ghi mỗi tasklist một lần bằng lark_sync_tasklist_members. Không gửi tin nhắn cho ai."
+      tools: [lark_list_tasklists, lark_list_tasklist_tasks, lark_sync_tasklist_members]
+      terminal: true
 ---
 
 # Agent Lark
@@ -77,7 +84,9 @@ Khi yêu cầu tới từ Lark (DM hoặc group) và cần **trả lời trong c
 (retrospective + đổi tên group) — dùng với mission
 `agent_lark_me_mission`. Khi lần chạy là định kỳ với
 `mode == remind_tasks` trong input thì chạy flow **task-remind** dưới
-đây thay vì chờ lệnh trong chat.
+đây thay vì chờ lệnh trong chat. Khi lần chạy là định kỳ với
+`mode == sync_membership` thì chạy flow **task-sync** dưới đây —
+đồng bộ membership, không gửi tin.
 
 ## Steps
 
@@ -116,6 +125,9 @@ Khi yêu cầu tới từ Lark (DM hoặc group) và cần **trả lời trong c
 5. **Nhắc task (task-remind, chỉ khi input có
    `mode == remind_tasks`).** Xem flow riêng dưới đây — đọc cấu hình
    từ `execution_input` mỗi lần chạy, không hard-code.
+5b. **Đồng bộ membership (task-sync, chỉ khi input có
+    `mode == sync_membership`).** Xem flow riêng dưới đây — ghi
+    membership tasklist vào user service, không gửi tin nhắn cho ai.
 6. **Trả lời tóm tắt.** Câu trả lời cuối ghi rõ đã làm gì
    (`actions_taken`: chat_id, message_id của các tin đã gửi).
 
@@ -171,6 +183,40 @@ cap cố định 5 của mission.
    user khác); đích cố định chỉ lấy từ input. Không bịa user id,
    không nhắn cho người ngoài danh sách đó.
 
+## Đồng bộ membership (task-sync)
+
+Lần chạy định kỳ đồng bộ membership tasklist ↔ member vào user
+service (option A). Mọi cấu hình đọc từ `execution_input` của lần
+chạy này — mỗi loop khai khác nhau, không hard-code giá trị nào
+trong skill:
+
+| Field trong input | Thiếu thì dùng default |
+| --- | --- |
+| `scope` | `all_tasklists` |
+
+1. **Đọc tasklists** mà app đọc được bằng `lark_list_tasklists`
+   (phạm vi theo `scope` trong input; default `all_tasklists`).
+2. **Đọc tasks** trong mỗi tasklist bằng `lark_list_tasklist_tasks`
+   (`tasklist_guid` từ bước 1) — đọc TẤT CẢ task, không lọc
+   `completed`: member của task đã xong vẫn là member của tasklist.
+   Mỗi lần gọi chỉ trả một trang — còn `truncated` thì gọi tiếp với
+   `page_token` trong kết quả. Bước 1 trống thì relay
+   `visibility_note` và không sync gì.
+3. **Gom member open_id** của tasklist đó từ `members` của các task
+   (hợp các trang; member có thể là chuỗi id hoặc dict có `id` /
+   `open_id`). Chỉ member đã đọc được trong lần chạy này mới được
+   ghi — không bịa open_id.
+4. **Ghi một lần mỗi tasklist** bằng `lark_sync_tasklist_members`
+   (`tasklist_guid` + danh sách member open_id đã gom; tasklist
+   không có member thì ghi danh sách rỗng — sync về rỗng). Tool thay
+   toàn bộ member đã lưu của tasklist đó (replace-set).
+5. **Báo cáo số lượng** trong `answer` + `actions_taken`: mỗi
+   tasklist một dòng gồm guid + added/removed/kept/member_count mà
+   tool trả về. **Không gửi tin nhắn, DM hay card cho ai trong lần
+   chạy này.**
+6. **Không sync task động:** summary/due/status của task để tools
+   fetch live — bảng sync chỉ giữ quan hệ tasklist ↔ member.
+
 ## Roster team → open_id (v1)
 
 Config trong skill này — tran cung cấp. Team không có trong roster thì
@@ -216,14 +262,16 @@ hỏi lại user, không đoán open_id.
   `params.completed`); đọc history chat = `lark_get_history` với
   `params.container_id_type="chat"` + `params.container_id=<chat_id>`.
   Không đặt `useUAT` — bot luôn dùng danh tính app.
-- Không gọi tool Lark ngoài 13 tool đã đăng ký — 7 tool ghi chạy
+- Không gọi tool Lark ngoài 14 tool đã đăng ký — 7 tool ghi chạy
   tại chỗ (`lark_create_group`, `lark_send_message`, `lark_send_card`,
   `lark_upload_image`, `lark_add_members`, `lark_reply_message`,
   `lark_update_group`) + 5 tool đọc qua MCP (`lark_list_tasklists`,
   `lark_list_tasklist_tasks`, `lark_get_task`, `lark_get_group`,
   `lark_get_history`) + 1 tool đọc lịch free/busy chạy tại chỗ
   (`lark_calendar_freebusy`; không bịa tiêu đề sự kiện — free/busy chỉ
-  cho khung bận/rảnh). `lark_list_tasks` không còn tồn tại (không có
+  cho khung bận/rảnh) + 1 tool đồng bộ membership
+  (`lark_sync_tasklist_members`, ghi vào user service, không phải tool
+  Lark). `lark_list_tasks` không còn tồn tại (không có
   tool MCP tương đương) — đọc task luôn theo từng tasklist, không
   liệt kê toàn cục; không tìm web, không chạy code, không xuất file
   (không có sandbox).
@@ -234,3 +282,7 @@ hỏi lại user, không đoán open_id.
   task, không phải một DM mỗi task. Chỉ DM assignee mà chính lần chạy
   này đọc được từ Task API — không nhắn user chưa đọc được trong run
   (scope_tool chặn).
+- Đồng bộ membership: không gửi tin nhắn cho ai trong lần chạy sync;
+  chỉ ghi membership đã đọc được trong lần chạy này (scope_tool chặn
+  guid/member ngoài lần chạy); không bịa member open_id; không sync
+  task động (summary/due/status để tools fetch live).

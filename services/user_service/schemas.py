@@ -73,3 +73,33 @@ class AdminIdentityCreate(BaseModel):
 
     provider: str = Field(max_length=32)
     external_id: str = Field(max_length=255)
+
+
+class TasklistMembershipSync(BaseModel):
+    """Replace the synced member set of one Lark tasklist.
+
+    Service-to-service only (POST /admin/lark/tasklist-memberships,
+    X-Service-Key) — agent_lark_me's sync loop (option A) calls it
+    once per tasklist with the member open_ids it harvested from
+    that tasklist's tasks in the same run. Members are Lark open_ids
+    only; there is no link to a platform user (option B, not built).
+    """
+
+    tasklist_guid: str = Field(max_length=255)
+    # At most 1,000 members per call — a tasklist with more members
+    # than that is not realistic; the cap bounds a bad payload.
+    member_open_ids: list[str] = Field(default_factory=list, max_length=1000)
+
+
+class TasklistMembershipSyncRead(BaseModel):
+    """Result of one replace-set sync for one tasklist."""
+
+    tasklist_guid: str
+    # Members newly inserted.
+    added: int
+    # Members removed — stored before, absent from the new list.
+    removed: int
+    # Members stored before and still listed (last_seen_at refreshed).
+    kept: int
+    # Members in the new list (added + kept).
+    member_count: int

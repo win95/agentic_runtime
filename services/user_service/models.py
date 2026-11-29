@@ -10,7 +10,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from services.user_service.db import Base
@@ -67,4 +67,33 @@ class UserIdentity(Base):
 
     __table_args__ = (
         UniqueConstraint("provider", "external_id", name="uq_user_identities_provider_external"),
+    )
+
+
+class TasklistMembership(Base):
+    """One member of one Lark tasklist, synced by agent_lark_me (option A).
+
+    The sync loop (``mode == sync_membership``) reads tasklists, then
+    the tasks of each tasklist, and replaces the stored member set for
+    that tasklist (replace-set). Members are Lark open_ids ONLY — the
+    Task API returns no union_id for a member, so there is no link to
+    a platform user here (resolving open_id -> union_id is option B,
+    not built). The (tasklist_guid, member_open_id) pair is the key;
+    ``last_seen_at`` is when a sync run last saw this member in that
+    tasklist. A member with no task in the tasklist is invisible to
+    the sync — it only sees assignees of tasks the app can read.
+    """
+
+    __tablename__ = "tasklist_memberships"
+
+    tasklist_guid: Mapped[str] = mapped_column(String(255), primary_key=True)
+    member_open_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=_utcnow
+    )
+
+    __table_args__ = (
+        Index(
+            "ix_tasklist_memberships_member_open_id", "member_open_id"
+        ),
     )

@@ -39,6 +39,18 @@ come from ``input["recipients"]`` instead:
 - ``{"type": "fixed_chat", "chat_id": ...}`` — that one chat is
   seeded into the allowed chats at init, like the input chat is.
 
+Sync mode (``input["mode"] == "sync_membership"``, option A): the
+run has no input chat and sends nothing — its only write is
+``lark_sync_tasklist_members``, once per tasklist, with the member
+ids this run read from that tasklist's tasks. The guard allows it
+only when the guid was listed by ``lark_list_tasklists`` in this
+run, the tasklist's tasks were read in this run, and every member
+id was harvested from those tasks (per tasklist — a member of one
+tasklist never authorizes a write to another). Members of done
+tasks count: membership is who is in the tasklist, not who has a
+todo. The same post-tool result-feedback mechanism grows the
+per-tasklist member sets.
+
 The wrapper is a copy — the registered tool itself is never mutated
 (same pattern as the asset scope in ``runtime/tools/registry.py``).
 No ``guest_reply_tool`` override: replies go through the
@@ -146,11 +158,41 @@ def _chat_target_arg(kwargs: dict):
 # Calendar free/busy (capability ``lark_calendar``) — sender calendar only.
 LARK_CALENDAR_TOOLS = frozenset({"lark_calendar_freebusy"})
 
+# Membership sync (capability ``lark_sync``, option A) — writes the
+# member set of one tasklist to the user service. Only a sync-mode
+# run may call it (see scope_tool): the tasklist guid must have been
+# listed by lark_list_tasklists in this run, and every member id
+# must have been read from that tasklist's tasks in this run.
+# The run sends no message — recipients = none.
+LARK_SYNC_TOOLS = frozenset({"lark_sync_tasklist_members"})
+
 # Member-id keys accepted when harvesting assignees from a task
 # result. The Task API v2 task shape carries members as objects with
 # an ``id`` (an open_id) and may also surface open_id / user_id /
 # union_id directly; accept all of them, never the task's own guid.
 _TASK_MEMBER_ID_KEYS = ("open_id", "user_id", "union_id", "id", "member_id")
+
+
+def _member_ids_from_task(task: dict) -> set[str]:
+    """Member ids of one task dict (plain strings or id dicts)."""
+    ids: set[str] = set()
+    members = task.get("members")
+    if members is None:
+        members = task.get("assignees") or task.get("assignee")
+    if isinstance(members, (str, dict)):
+        members = [members]
+    if not isinstance(members, list):
+        return ids
+    for member in members:
+        if isinstance(member, str):
+            if member:
+                ids.add(member)
+        elif isinstance(member, dict):
+            for key in _TASK_MEMBER_ID_KEYS:
+                value = member.get(key)
+                if isinstance(value, str) and value:
+                    ids.add(value)
+    return ids
 
 
 def _tasks_from_result(result) -> list:
@@ -203,6 +245,11 @@ class LarkAgent(BaseAgent):
         # from Task API results (see _harvest_task_assignees).
         self._lark_reminder_recipients: set[str] = set()
         self._lark_allowed_tasklist_guids: set[str] = set()
+        # Sync mode only: member ids read from each tasklist's tasks
+        # in this run (guid -> ids), so the sync tool can only write
+        # membership this run actually read — per tasklist, never
+        # members of another tasklist.
+        self._lark_sync_members: dict[str, set[str]] = {}
 
     def _sender_open_id(self) -> str:
         """open_id of the user who sent this run's message ('' if none)."""
@@ -254,6 +301,10 @@ class LarkAgent(BaseAgent):
         """True when this run is a scheduled task reminder."""
         return (self.execution_input or {}).get("mode") == "remind_tasks"
 
+    def _is_sync_membership(self) -> bool:
+        """True when this run is a scheduled membership sync."""
+        return (self.execution_input or {}).get("mode") == "sync_membership"
+
     def _remind_is_task_assignees(self) -> bool:
         """True when remind recipients are the tasks' own assignees.
 
@@ -301,22 +352,20 @@ class LarkAgent(BaseAgent):
             status = task.get("status")
             if status is not None and str(status).lower() != "todo":
                 continue
-            members = task.get("members")
-            if members is None:
-                members = task.get("assignees") or task.get("assignee")
-            if isinstance(members, (str, dict)):
-                members = [members]
-            if not isinstance(members, list):
-                continue
-            for member in members:
-                if isinstance(member, str):
-                    if member:
-                        self._lark_reminder_recipients.add(member)
-                elif isinstance(member, dict):
-                    for key in _TASK_MEMBER_ID_KEYS:
-                        value = member.get(key)
-                        if isinstance(value, str) and value:
-                            self._lark_reminder_recipients.add(value)
+            self._lark_reminder_recipients |= _member_ids_from_task(task)
+
+    def _harvest_sync_members(self, tasklist_guid: str, result) -> None:
+        """Add member ids of a tasklist's tasks, for the sync guard.
+
+        Only called in sync mode, after a lark_list_tasklist_tasks
+        call for this guid. Unlike the remind harvest, no status
+        filter: a member of a done task is still a member of the
+        tasklist. An error result harvests nothing.
+        """
+        members = self._lark_sync_members.setdefault(tasklist_guid, set())
+        for task in _tasks_from_result(result):
+            if isinstance(task, dict):
+                members |= _member_ids_from_task(task)
 
     def _refuse(self, tool_name: str, detail: str) -> dict:
         return {
@@ -329,14 +378,16 @@ class LarkAgent(BaseAgent):
     def scope_tool(self, tool, session_id: str, mission_id: str = ""):
         """Wrap a Lark tool with this run's chat scope.
 
-        Tools outside ``LARK_TOOLS`` and ``LARK_TASK_TOOLS`` pass
-        through unchanged.
+        Tools outside ``LARK_TOOLS``, ``LARK_TASK_TOOLS``,
+        ``LARK_CALENDAR_TOOLS`` and ``LARK_SYNC_TOOLS`` pass through
+        unchanged.
         """
         name = getattr(tool, "name", "") or ""
         if (
             name not in LARK_TOOLS
             and name not in LARK_TASK_TOOLS
             and name not in LARK_CALENDAR_TOOLS
+            and name not in LARK_SYNC_TOOLS
         ):
             return tool
         self._seed_lark_scope()
@@ -388,9 +439,53 @@ class LarkAgent(BaseAgent):
                 result = tool.invoke(kwargs)
                 if name == "lark_list_tasklists":
                     self._harvest_tasklist_guids(result)
+                if self._is_sync_membership() and name == "lark_list_tasklist_tasks":
+                    guid = _tool_arg(kwargs, "tasklist_guid")
+                    if isinstance(guid, str) and guid:
+                        self._harvest_sync_members(guid, result)
                 if self._remind_is_task_assignees():
                     self._harvest_task_assignees(result)
                 return result
+            # Membership sync (option A): only a sync-mode run may
+            # write membership, only for a tasklist this run listed,
+            # and only for member ids this run read from that
+            # tasklist's tasks. The run sends no message — the sync
+            # tool is not a send, and no send tool is in the sync
+            # flow's tool list.
+            if name in LARK_SYNC_TOOLS:
+                if not self._is_sync_membership():
+                    return self._refuse(
+                        name,
+                        "only a mode == sync_membership run may sync "
+                        "tasklist membership",
+                    )
+                target = _tool_arg(kwargs, "tasklist_guid")
+                if not isinstance(target, str) or (
+                    target not in self._lark_allowed_tasklist_guids
+                ):
+                    return self._refuse(
+                        name,
+                        f"tasklist_guid '{target}' was not returned by "
+                        "lark_list_tasklists in this run",
+                    )
+                if target not in self._lark_sync_members:
+                    return self._refuse(
+                        name,
+                        f"tasks of tasklist '{target}' were not read "
+                        "in this run",
+                    )
+                member_ids = kwargs.get("member_open_ids")
+                if not isinstance(member_ids, list):
+                    return self._refuse(name, "member_open_ids must be a list")
+                seen = self._lark_sync_members[target]
+                for member_id in member_ids:
+                    if not isinstance(member_id, str) or member_id not in seen:
+                        return self._refuse(
+                            name,
+                            f"member '{member_id}' was not read from "
+                            f"tasklist '{target}' in this run",
+                        )
+                return tool.invoke(kwargs)
             # Reads / member adds target a chat_id argument.
             if name in _CHAT_TARGET_TOOLS:
                 target = _chat_target_arg(kwargs)
