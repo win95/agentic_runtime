@@ -215,6 +215,11 @@ class Flow:
     tool_requires: dict[str, frozenset[str]] = field(default_factory=dict)
 
     @property
+    def history_tokens(self) -> int | None:
+        """Session-history budget the entry node declares (None = default)."""
+        return self.nodes[0].history_tokens if self.nodes else None
+
+    @property
     def ends_turn(self) -> bool:
         """True when the flow's last map node is marked terminal."""
         return bool(self.nodes) and bool(self.nodes[-1].terminal)
@@ -501,8 +506,13 @@ def build_route_instruction(
     when_by_entry: dict[str, str],
     *,
     max_tokens: int = ROUTE_INSTRUCTION_TOKENS,
+    history_tokens: int | None = None,
 ) -> str:
     """Human prompt for the route model (catalog budget enforced).
+
+    ``history_tokens`` (from the skill map's ``route_history_tokens``)
+    caps the session history shown to the router; 0 shows none, so the
+    router decides from the flow catalog and the execution input only.
 
     The flow catalog (ids + branch ``when`` text) is sized first; session
     history is trimmed to fit whatever remains so routing stays stable when
@@ -551,6 +561,11 @@ def build_route_instruction(
     tokens_no_history = estimate_tokens(assembled_no_history)
 
     history_block = (state.get("history_block") or "").strip()
+    if history_tokens is not None:
+        if history_tokens <= 0:
+            history_block = ""
+        else:
+            history_block = trim_text_to_token_budget(history_block, history_tokens)
     history_intro = "Session history (prior turns):\n"
     intro_tokens = estimate_tokens(history_intro)
     history_token_budget = max(0, max_tokens - tokens_no_history - intro_tokens)
@@ -1015,6 +1030,12 @@ def build_flow_subgraph(
             f"Execution input:\n{wrap_data('execution_input', input_json)}",
         ]
         history_block = state.get("history_block") or ""
+        if history_block and flow.history_tokens is not None:
+            history_block = (
+                trim_text_to_token_budget(history_block, flow.history_tokens)
+                if flow.history_tokens > 0
+                else ""
+            )
         if history_block:
             parts.append(f"Session history (prior turns):\n{history_block}")
         return "\n\n".join(parts)
@@ -1037,7 +1058,10 @@ def build_flow_subgraph(
             messages = list(state.get("messages") or []) + [
                 HumanMessage(
                     content=build_route_instruction(
-                        state, route_flows, when_by_entry
+                        state,
+                        route_flows,
+                        when_by_entry,
+                        history_tokens=skill_map.route_history_tokens,
                     )
                 )
             ]
