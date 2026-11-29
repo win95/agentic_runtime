@@ -427,26 +427,47 @@ def build_report(results: list[dict], model: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _log_text_or_warn(text: str, artifact_file: str) -> None:
+    """Upload one text artifact; a failure only warns (the run stays valid)."""
+    import mlflow
+
+    try:
+        mlflow.log_text(text, artifact_file)
+    except Exception as exc:  # noqa: BLE001 — artifact store down / no S3 creds
+        print(f"WARNING: could not upload MLflow artifact {artifact_file}: "
+              f"{type(exc).__name__}: {str(exc)[:200]}")
+
+
 def log_to_mlflow(
     results: list[dict],
     tracking_uri: str,
     model: str,
     run_name: str | None = None,
     experiment: str = EXPERIMENT,
+    parent_run_id: str | None = None,
 ) -> str:
     """Log one check session to MLflow; returns the parent run id.
 
     Mirrors scripts/eval_mission.py's log_to_mlflow shape: experiment,
     params, metrics, report.md artifact — here as one parent run per
     session (run_name ``agent-check-<YYYYMMDD-HHMMSS>``) with one nested
-    child run per case.
+    child run per case. With ``parent_run_id`` the session run opened
+    before the cases (so their execution runs and traces nest under it)
+    is reused instead of a new one.
     """
     import mlflow
 
     mlflow.set_tracking_uri(tracking_uri)
     mlflow.set_experiment(experiment)
     run_name = run_name or datetime.now(timezone.utc).strftime("agent-check-%Y%m%d-%H%M%S")
-    with mlflow.start_run(run_name=run_name) as parent:
+    active = mlflow.active_run()
+    if parent_run_id and active is not None and active.info.run_id == parent_run_id:
+        session = active  # still open from _start_session_run; ends on exit
+    elif parent_run_id:
+        session = mlflow.start_run(run_id=parent_run_id)
+    else:
+        session = mlflow.start_run(run_name=run_name)
+    with session as parent:
         mlflow.log_params(
             {
                 "model": model,
@@ -461,7 +482,7 @@ def log_to_mlflow(
                 "failed": sum(1 for r in results if r["verdict"] == "FAIL"),
             }
         )
-        mlflow.log_text(build_report(results, model), "report.md")
+        _log_text_or_warn(build_report(results, model), "report.md")
         for r in results:
             with mlflow.start_run(run_name=r["case"], nested=True):
                 mlflow.log_params(
@@ -474,11 +495,35 @@ def log_to_mlflow(
                         "tool_calls": r["tool_calls"],
                     }
                 )
-                mlflow.log_text(
-                    build_report([r], model),
-                    "report.md",
-                )
+                _log_text_or_warn(build_report([r], model), "report.md")
         return parent.info.run_id
+
+
+def _start_session_run(tracking_uri: str, experiment: str, run_name: str) -> str | None:
+    """Open the session's parent run before the cases; None if MLflow is down.
+
+    Left active, so each case's nested execution run and its traces land
+    under it; log_to_mlflow reuses it after the cases.
+    """
+    try:
+        import mlflow
+
+        mlflow.set_tracking_uri(tracking_uri)
+        mlflow.set_experiment(experiment)
+        return mlflow.start_run(run_name=run_name).info.run_id
+    except Exception as exc:  # noqa: BLE001 — the cases still run without MLflow
+        print(f"WARNING: could not open MLflow run at {tracking_uri}: {exc}")
+        return None
+
+
+def _end_session_run(status: str) -> None:
+    try:
+        import mlflow
+
+        if mlflow.active_run() is not None:
+            mlflow.end_run(status)
+    except Exception:  # noqa: BLE001 — best effort
+        pass
 
 
 def _print_table(results: list[dict]) -> None:
@@ -529,6 +574,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    # .env supplies the artifact-store credentials boto3 reads from the
+    # process env (settings only reads its own fields); never overrides
+    # the forced in-memory env above or the caller's env, prints nothing.
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
+    # The executions' own runs and traces go to the check's experiment.
+    os.environ["MLFLOW_TRACKING_URI"] = args.tracking_uri
+    os.environ["MLFLOW_EXPERIMENT"] = args.experiment
+
     wanted = [m.strip() for m in args.missions.split(",") if m.strip()]
     unknown = [m for m in wanted if m not in CASES]
     if unknown:
@@ -577,6 +632,7 @@ def main(argv: list[str] | None = None) -> int:
     # through the same rule as a failed case.
     results: list[dict] = list(mcp_results)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    parent_run_id = _start_session_run(args.tracking_uri, args.experiment, f"agent-check-{stamp}")
     for mission_id in wanted:
         case = CASES[mission_id]
         row = db.get(models.Mission, mission_id)
@@ -612,10 +668,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         parent_run_id = log_to_mlflow(results, args.tracking_uri, model,
-                                      experiment=args.experiment)
+                                      experiment=args.experiment,
+                                      parent_run_id=parent_run_id)
     except Exception as exc:  # noqa: BLE001 — MLflow down, missing boto3, ...
         print(f"ERROR: could not log to MLflow at {args.tracking_uri}: {exc}")
         print("Case results above are unaffected (exit code still reflects verdicts).")
+        _end_session_run("FAILED")
     else:
         print(f"MLflow parent run: {parent_run_id}")
         print(f"Tracking URI: {args.tracking_uri}  experiment: {args.experiment}")

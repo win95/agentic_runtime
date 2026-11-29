@@ -308,6 +308,12 @@ def main() -> int:
     parser.add_argument("--golden-set", default=None,
                         help="Path to the golden set JSON.")
     args = parser.parse_args()
+    # Artifact-store credentials (AWS_*, MLFLOW_S3_ENDPOINT_URL) are read
+    # by boto3 from the process env, not from settings; the caller's env
+    # wins and nothing is printed.
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
 
     try:
         inventory = preflight_live_stores()
