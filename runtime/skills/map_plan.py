@@ -78,6 +78,11 @@ class MapNode:
     terminal: bool = False
     resume: bool = False
     requires: list[str] = field(default_factory=list)
+    # Token budget for the session-history block a flow shows its agent
+    # when this node is the flow's ENTRY node. None = the run's whole
+    # history budget (default); 0 = no history. Map data, so a flow that
+    # never needs earlier turns does not pay for them on every call.
+    history_tokens: int | None = None
 
 
 @dataclass
@@ -93,6 +98,10 @@ class SkillMap:
     # data — the flow compiler ends the turn after a terminal flow when
     # one succeeds, instead of re-running the router).
     reply_tools: list[str] = field(default_factory=list)
+    # Token budget for the session history the ROUTER sees next to the
+    # flow catalog. None = the router's default budget; 0 = the router
+    # decides from the catalog + the execution input alone.
+    route_history_tokens: int | None = None
 
     @property
     def node_ids(self) -> list[str]:
@@ -103,6 +112,18 @@ class SkillMap:
             if node.id == node_id:
                 return node
         return None
+
+
+def _parse_token_budget(value, skill_name: str, what: str) -> int | None:
+    """A non-negative integer token budget, or None (unset / invalid)."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        logger.warning(
+            "Skill %s: %s must be a non-negative integer; ignoring", skill_name, what
+        )
+        return None
+    return value
 
 
 def parse_skill_map(
@@ -128,7 +149,10 @@ def parse_skill_map(
         logger.warning("Skill %s: 'map' must be a mapping; ignoring", skill_name)
         return None
     for key in raw:
-        if key not in {"start", "nodes", "reply_tools", "pipelines", "write_preconditions"}:
+        if key not in {
+            "start", "nodes", "reply_tools", "pipelines",
+            "write_preconditions", "route_history_tokens",
+        }:
             logger.debug("Skill %s: ignoring unknown map key %r", skill_name, key)
     nodes_raw = raw.get("nodes")
     if not isinstance(nodes_raw, list) or not nodes_raw:
@@ -240,10 +264,13 @@ def parse_skill_map(
                 continue
             if tool not in requires:
                 requires.append(tool)
+        history_tokens = _parse_token_budget(
+            entry.get("history_tokens"), skill_name, f"node {node_id!r} history_tokens"
+        )
         nodes.append(
             MapNode(id=node_id, goal=goal, tools=tools, branches=branches,
                     stop_when=stop_when, terminal=terminal, resume=resume,
-                    requires=requires)
+                    requires=requires, history_tokens=history_tokens)
         )
     if not nodes:
         logger.warning("Skill %s: map has no usable nodes; ignoring", skill_name)
@@ -300,6 +327,9 @@ def parse_skill_map(
         pipelines=pipelines,
         write_preconditions=write_preconditions,
         reply_tools=reply_tools,
+        route_history_tokens=_parse_token_budget(
+            raw.get("route_history_tokens"), skill_name, "map route_history_tokens"
+        ),
     )
 
 

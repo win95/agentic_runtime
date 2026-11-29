@@ -114,6 +114,16 @@ def _effective_tool_budget_max_calls(
     return merged
 
 
+def _tools_prompt_text(tools: list) -> str:
+    """Text a model would be shown for these tools (name, description, args)."""
+    return "".join(
+        getattr(t, "name", "")
+        + (getattr(t, "description", "") or "")
+        + json.dumps(getattr(t, "args", {}) or {}, default=str)
+        for t in tools
+    )
+
+
 # --- Nodes ---
 def understand_mission(state: MissionState) -> dict:
     """Validate the execution input and sketch the plan from the mission."""
@@ -823,12 +833,7 @@ def deep_agent_node(state: MissionState) -> dict:
         # shared and each branch only sets its prompt + runs the check.
         from runtime.context_budget import check_prefix_budgets
 
-        tools_text = "".join(
-            getattr(t, "name", "")
-            + (getattr(t, "description", "") or "")
-            + json.dumps(getattr(t, "args", {}) or {}, default=str)
-            for t in tools
-        )
+        tools_text = _tools_prompt_text(tools)
         skills_text = "".join(s.raw for s in (selected_skills or []))
         if use_flow:
             # Direction C: compile the first mapped skill's map into
@@ -844,6 +849,25 @@ def deep_agent_node(state: MissionState) -> dict:
             from runtime.subgraph.flow import build_flow_subgraph, run_flow_subgraph
 
             prompt_for_budget = base_prompt_text
+            # A flow agent is handed only its flow's declared tools and
+            # the skills' name + description (progressive disclosure —
+            # the SKILL.md body is not in the prompt), and the router
+            # is handed no tools but its select_flow spec. Charging the
+            # whole registry and every SKILL.md body flagged an
+            # overrun no LLM call ever carried; measure what the
+            # largest flow actually receives.
+            from runtime.subgraph.common import tools_for_node
+            from runtime.subgraph.flow import derive_flows
+
+            flow_tools_texts = [
+                _tools_prompt_text(tools_for_node(tools, flow.tools))
+                for flow in derive_flows(mapped_skills[0].map)
+            ]
+            if flow_tools_texts:
+                tools_text = max(flow_tools_texts, key=len)
+            skills_text = "".join(
+                f"{s.name}{s.description}" for s in (selected_skills or [])
+            )
             prefix_overruns = check_prefix_budgets(prompt_for_budget, tools_text, skills_text)
             for overrun in prefix_overruns:
                 logger.warning("Context budget overrun: %s", overrun)

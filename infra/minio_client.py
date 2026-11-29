@@ -7,6 +7,7 @@ from datetime import timedelta
 
 from app.config import settings
 
+
 def get_client():
     """Build the MinIO client, or None when credentials are not configured."""
     if not settings.minio_access_key or not settings.minio_secret_key:

@@ -18,6 +18,11 @@ Safety rules for this module:
 - Idempotent: safe to call from every process entrypoint (API lifespan,
   Celery worker import, ``run_mission`` and the langgraph dev server,
   which imports the graph module). Autolog is installed only once.
+- Self-healing: a failed attempt (server down when the process started) is
+  retried after a cooldown the next time setup is called — ``run_mission``
+  calls it per execution — so a long-lived worker starts tracing once the
+  server is up instead of staying untraced until restarted. The cooldown
+  bounds the cost of a still-dead server to one fail-fast probe per window.
 - No cost estimation is done here. Cost via the LiteLLM price table is
   deliberately skipped (the user self-hosts LiteLLM calling vLLM and owns
   that setup); only token usage recorded by tracing is kept.
@@ -27,6 +32,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 
 from app.config import settings
 
@@ -34,6 +40,10 @@ logger = logging.getLogger(__name__)
 
 _setup_attempted = False
 _tracing_enabled = False
+_last_failure_at: float | None = None
+
+# Minimum seconds between setup retries after a failed attempt.
+RETRY_COOLDOWN_SECONDS = 60.0
 
 
 def _apply_fail_fast_http_defaults() -> None:
@@ -53,10 +63,14 @@ def _apply_fail_fast_http_defaults() -> None:
 
 def setup_mlflow_tracing() -> bool:
     """Enable MLflow tracing for this process. Returns True if enabled."""
-    global _setup_attempted, _tracing_enabled
+    global _setup_attempted, _tracing_enabled, _last_failure_at
     if _setup_attempted:
-        return _tracing_enabled
+        if _tracing_enabled or _last_failure_at is None:
+            return _tracing_enabled
+        if time.monotonic() - _last_failure_at < RETRY_COOLDOWN_SECONDS:
+            return False
     _setup_attempted = True
+    _last_failure_at = None
     if not settings.mlflow_tracing_enabled:
         logger.info("MLflow tracing disabled (MLFLOW_TRACING_ENABLED=false).")
         return False
@@ -72,6 +86,7 @@ def setup_mlflow_tracing() -> bool:
         # langgraph dev server runs graphs with ainvoke()).
         mlflow.langchain.autolog(log_traces=True, run_tracer_inline=True)
     except Exception as exc:  # noqa: BLE001 — tracing must never break the app
+        _last_failure_at = time.monotonic()
         logger.warning(
             "MLflow tracing unavailable (%s); continuing without tracing. "
             "Check MLFLOW_TRACKING_URI=%s and that the MLflow 3.x server is up.",
@@ -95,6 +110,7 @@ def is_mlflow_tracing_enabled() -> bool:
 
 def reset_mlflow_setup_for_tests() -> None:
     """Reset the once-only guard (tests only)."""
-    global _setup_attempted, _tracing_enabled
+    global _setup_attempted, _tracing_enabled, _last_failure_at
     _setup_attempted = False
     _tracing_enabled = False
+    _last_failure_at = None

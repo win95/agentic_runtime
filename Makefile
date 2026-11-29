@@ -126,8 +126,12 @@ eval-genai-real:
 # Runs ONLY when invoked — no cron, hook, CI or other target calls it.
 #   make agent-check [MISSIONS=system_admin] [TRACKING_URI=sqlite:////tmp/mlruns-agent-check/mlflow.db]
 # See docs/agent-check-pipeline.md.
+# Host-run check: the MCP server is reached through its published port
+# (docker-compose mcp-tools: 3003:3000), not the in-network address that
+# worker-lark uses. An explicit LARK_MCP_SERVER_URL in .env still wins.
+AGENT_CHECK_LARK_MCP_URL ?= http://localhost:3003/mcp
 agent-check:
-	$(PYTHON) scripts/manual/agent_check.py $(if $(MISSIONS),--missions $(MISSIONS)) $(if $(TRACKING_URI),--tracking-uri $(TRACKING_URI))
+	$(PYTHON) scripts/manual/agent_check.py --mcp-url lark=$(AGENT_CHECK_LARK_MCP_URL) $(if $(MISSIONS),--missions $(MISSIONS)) $(if $(TRACKING_URI),--tracking-uri $(TRACKING_URI))
 
 # Rebuild the MLflow report for the manual hotel runs (read-only; needs
 # the MLflow server only). Outputs under reports/ (git-ignored).

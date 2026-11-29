@@ -61,6 +61,43 @@ def test_autolog_called_once(monkeypatch):
     assert calls["n"] == 1
 
 
+def test_setup_retries_after_cooldown_when_server_comes_up(monkeypatch):
+    """A worker that started while MLflow was down must start tracing once the
+    server is reachable — not stay untraced until restarted."""
+    import mlflow.langchain
+
+    state = {"up": False, "autolog": 0, "probes": 0}
+
+    def _set_experiment(name):
+        state["probes"] += 1
+        if not state["up"]:
+            raise ConnectionError("mlflow down")
+
+    now = {"t": 1000.0}
+    monkeypatch.setattr(mlflow_setup.time, "monotonic", lambda: now["t"])
+    monkeypatch.setattr(mlflow, "set_tracking_uri", lambda uri: None)
+    monkeypatch.setattr(mlflow, "set_experiment", _set_experiment)
+    monkeypatch.setattr(
+        mlflow.langchain, "autolog", lambda *a, **k: state.update(autolog=state["autolog"] + 1)
+    )
+    monkeypatch.setattr(settings, "mlflow_tracing_enabled", True)
+
+    assert mlflow_setup.setup_mlflow_tracing() is False
+    assert state["probes"] == 1
+    # inside the cooldown: no new probe, still off
+    now["t"] += mlflow_setup.RETRY_COOLDOWN_SECONDS - 1
+    state["up"] = True
+    assert mlflow_setup.setup_mlflow_tracing() is False
+    assert state["probes"] == 1
+    # after the cooldown: probes again, succeeds, autolog installed once
+    now["t"] += 2
+    assert mlflow_setup.setup_mlflow_tracing() is True
+    assert mlflow_setup.is_mlflow_tracing_enabled() is True
+    assert mlflow_setup.setup_mlflow_tracing() is True
+    assert state["autolog"] == 1
+    assert state["probes"] == 2
+
+
 def test_setup_disabled_by_env(monkeypatch):
     monkeypatch.setattr(settings, "mlflow_tracing_enabled", False)
     assert mlflow_setup.setup_mlflow_tracing() is False

@@ -172,6 +172,46 @@ def _mcp_result(
     }
 
 
+def _describe_error(exc: BaseException) -> str:
+    """``Type: message`` of the root cause, unwrapping ExceptionGroups.
+
+    anyio/MCP clients wrap connection failures in a TaskGroup
+    ExceptionGroup whose own message ("unhandled errors in a TaskGroup")
+    says nothing; the operator needs the leaf (ConnectError, ...).
+    """
+    while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
+        exc = exc.exceptions[0]
+    return f"{type(exc).__name__}: {exc}"
+
+
+def apply_mcp_url_overrides(pairs: list[str] | None) -> list[str]:
+    """Point host-run MCP clients at host-reachable URLs (``server=url``).
+
+    ``*_MCP_SERVER_URL`` in .env/compose usually holds the in-network
+    address (``http://mcp-tools:3000/mcp``) which a host-run check cannot
+    resolve. An override applies only to a server whose URL is still
+    EMPTY on this host — an explicit setting always wins. Returns one
+    note per override applied.
+    """
+    from runtime.tools import mcp_adapter
+
+    notes: list[str] = []
+    for pair in pairs or []:
+        server, sep, url = pair.partition("=")
+        server, url = server.strip(), url.strip()
+        if not sep or not url or server not in mcp_adapter._MCP_SERVERS:
+            raise ValueError(
+                f"--mcp-url expects SERVER=URL with SERVER in "
+                f"{sorted(mcp_adapter._MCP_SERVERS)}, got {pair!r}"
+            )
+        field = mcp_adapter._MCP_SERVERS[server][0]
+        if (getattr(mcp_adapter.settings, field) or "").strip():
+            continue
+        setattr(mcp_adapter.settings, field, url)
+        notes.append(f"MCP {server}: using host URL {url}")
+    return notes
+
+
 def check_mcp_servers() -> tuple[list[dict], list[str]]:
     """Pre-flight health check for every configured MCP server.
 
@@ -212,6 +252,11 @@ def check_mcp_servers() -> tuple[list[dict], list[str]]:
         except Exception as exc:  # noqa: BLE001 — any probe failure means DOWN
             duration = round(time.monotonic() - start, 2)
             missing = ", ".join(capabilities) if capabilities else "none mapped"
+            kind = (
+                "MCP client library unusable"
+                if isinstance(exc, ImportError)
+                else "unreachable"
+            )
             results.append(
                 _mcp_result(
                     server,
@@ -220,8 +265,8 @@ def check_mcp_servers() -> tuple[list[dict], list[str]]:
                     duration,
                     0,
                     [
-                        f"MCP server {server} at {url} unreachable: "
-                        f"{type(exc).__name__}: {exc}",
+                        f"MCP server {server} at {url} {kind}: "
+                        f"{_describe_error(exc)}",
                         f"missing capabilities: {missing}",
                     ],
                     [],
@@ -474,6 +519,14 @@ def main(argv: list[str] | None = None) -> int:
         default=EXPERIMENT,
         help=f"MLflow experiment (default: {EXPERIMENT})",
     )
+    parser.add_argument(
+        "--mcp-url",
+        action="append",
+        default=[],
+        metavar="SERVER=URL",
+        help="host-reachable MCP URL for a server whose *_MCP_SERVER_URL is "
+        "empty on this host (repeatable; an explicit setting wins)",
+    )
     args = parser.parse_args(argv)
 
     wanted = [m.strip() for m in args.missions.split(",") if m.strip()]
@@ -486,6 +539,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     print("=== MCP servers ===", flush=True)
+    try:
+        for note in apply_mcp_url_overrides(args.mcp_url):
+            print(note)
+    except ValueError as exc:
+        print(f"ERROR: {exc}")
+        return 2
     try:
         mcp_results, mcp_skipped = check_mcp_servers()
     except Exception as exc:  # noqa: BLE001 — a broken probe must not mask the cases

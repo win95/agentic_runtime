@@ -198,3 +198,83 @@ def test_autonomous_run_writes_token_and_audit_rows(db_session, monkeypatch):
     assert audit[0].status == "success"
     assert audit[0].duration_ms is not None
     assert get_usage_totals(db_session, mission_id="system_admin")["total_tokens"] == 100
+
+
+def _rows(db_session):
+    db_session.expire_all()
+    return get_audit_for_execution(db_session, "exec-1")
+
+
+def test_nested_tool_runs_fold_into_one_audit_row(db_session):
+    """Agent call -> guard inner call -> MCP alias call = ONE row."""
+    handler = _handler(db_session)
+    outer, inner, alias = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    handler.on_tool_start(
+        {"name": "lark_send_card"}, json.dumps({"title": "T", "receive_id": ""}),
+        run_id=outer,
+    )
+    handler.on_tool_start(
+        {"name": "lark_send_card"},
+        json.dumps({"title": "T", "receive_id": "ou_1", "receive_id_type": "open_id"}),
+        run_id=inner, parent_run_id=outer,
+    )
+    handler.on_tool_start(
+        {"name": "task_v2_tasklist_list"}, "{}", run_id=alias, parent_run_id=inner,
+    )
+    handler.on_tool_end("ok", run_id=alias, parent_run_id=inner)
+    handler.on_tool_end("ok", run_id=inner, parent_run_id=outer)
+    assert len(_rows(db_session)) == 1  # nothing finished yet, still one row
+    handler.on_tool_end("ok", run_id=outer)
+    rows = _rows(db_session)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.tool_name == "lark_send_card" and row.status == "success"
+    assert json.loads(row.args_truncated)["receive_id"] == ""  # raw agent call
+    assert json.loads(row.resolved_args)["receive_id"] == "ou_1"  # after the guard
+    assert row.upstream_tool == "task_v2_tasklist_list"
+
+
+def test_nested_run_without_parent_link_folds_into_the_single_root(db_session):
+    handler = _handler(db_session)
+    outer, alias = uuid.uuid4(), uuid.uuid4()
+    handler.on_tool_start({"name": "lark_list_tasklists"}, '{"params": {}}', run_id=outer)
+    # MCP calls run on a worker thread: no parent link survives.
+    handler.on_tool_start({"name": "task_v2_tasklist_list"}, "{}", run_id=alias)
+    handler.on_tool_end("ok", run_id=alias)
+    handler.on_tool_end("ok", run_id=outer)
+    rows = _rows(db_session)
+    assert [r.tool_name for r in rows] == ["lark_list_tasklists"]
+    assert rows[0].upstream_tool == "task_v2_tasklist_list"
+    assert rows[0].resolved_args is None  # nothing differed to record
+
+
+def test_identical_resolved_args_are_not_duplicated(db_session):
+    handler = _handler(db_session)
+    outer, inner = uuid.uuid4(), uuid.uuid4()
+    handler.on_tool_start({"name": "get_missions"}, '{"a": 1}', run_id=outer)
+    handler.on_tool_start({"name": "get_missions"}, '{"a": 1}', run_id=inner, parent_run_id=outer)
+    handler.on_tool_end("ok", run_id=inner, parent_run_id=outer)
+    handler.on_tool_end("ok", run_id=outer)
+    rows = _rows(db_session)
+    assert len(rows) == 1 and rows[0].resolved_args is None
+
+
+def test_sequential_calls_each_get_their_own_row(db_session):
+    handler = _handler(db_session)
+    for i in range(3):
+        rid = uuid.uuid4()
+        handler.on_tool_start({"name": f"tool_{i}"}, "{}", run_id=rid)
+        handler.on_tool_end("ok", run_id=rid)
+    assert [r.tool_name for r in _rows(db_session)] == ["tool_0", "tool_1", "tool_2"]
+
+
+def test_nested_error_does_not_create_rows_and_root_error_is_recorded(db_session):
+    handler = _handler(db_session)
+    outer, inner = uuid.uuid4(), uuid.uuid4()
+    handler.on_tool_start({"name": "get_missions"}, "{}", run_id=outer)
+    handler.on_tool_start({"name": "mcp_x"}, "{}", run_id=inner, parent_run_id=outer)
+    handler.on_tool_error(ValueError("inner"), run_id=inner, parent_run_id=outer)
+    handler.on_tool_error(ValueError("outer"), run_id=outer)
+    rows = _rows(db_session)
+    assert len(rows) == 1 and rows[0].status == "error"
+    assert "outer" in rows[0].error and rows[0].upstream_tool == "mcp_x"

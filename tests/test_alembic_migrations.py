@@ -26,6 +26,15 @@ def _alembic(tmp_path, *args):
     )
 
 
+def _head_revision(tmp_path) -> str:
+    """The single head revision id, from the migration scripts themselves."""
+    result = _alembic(tmp_path, "heads")
+    assert result.returncode == 0, result.stderr
+    heads = [ln.split()[0] for ln in result.stdout.splitlines() if "(head)" in ln]
+    assert len(heads) == 1, result.stdout
+    return heads[0]
+
+
 def _tables(db_path):
     conn = sqlite3.connect(db_path)
     try:
@@ -53,7 +62,7 @@ def test_alembic_upgrade_head_then_downgrade_base(tmp_path):
     db_path = tmp_path / "migrate-test.db"
     result = _alembic(tmp_path, "upgrade", "head")
     assert result.returncode == 0, result.stderr
-    assert _version(db_path) == [("0015_ontology_state_only",)]
+    assert _version(db_path) == [(_head_revision(tmp_path),)]
     tables = _tables(db_path)
     assert {"missions", "executions", "tools", "agent_versions"} <= tables
     assert "ontology_entities" in tables
@@ -122,4 +131,4 @@ def test_alembic_current_matches_head(tmp_path):
     assert result.returncode == 0, result.stderr
     result = _alembic(tmp_path, "current")
     assert result.returncode == 0, result.stderr
-    assert "0015_ontology_state_only" in result.stdout
+    assert _head_revision(tmp_path) in result.stdout

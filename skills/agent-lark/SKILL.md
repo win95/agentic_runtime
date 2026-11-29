@@ -4,10 +4,11 @@ description: Bot Lark — hỏi–đáp trong chat đúng thread, cảnh báo s�
 keywords: lark bot chat group alert card retrospective cảnh báo nhóm
 map:
   start: route
+  route_history_tokens: 0
   reply_tools: [lark_reply_message, lark_send_message, lark_send_card]
   nodes:
     - id: route
-      goal: "Một lần mỗi lượt — chọn đúng một flow: alert khi user ra lệnh báo sự cố; task-query khi user hỏi trong chat về task/tasklist; card khi user yêu cầu gửi card/thẻ (thông báo dạng card) cho họ; answer khi user hỏi/chat chung; resolve khi user ra lệnh đã xử lý xong hoặc bấm nút Đã xử lý trên card; task-remind khi input có mode == remind_tasks (lần chạy định kỳ nhắc task, không phải lệnh trong chat). Không gọi tool ở bước này."
+      goal: "Một lần mỗi lượt — chọn đúng một flow: alert khi user ra lệnh báo sự cố; task-query khi user hỏi trong chat về task/tasklist; calendar-query khi user hỏi trong chat về lịch/rảnh/bận/có họp không; card khi user yêu cầu gửi card/thẻ (thông báo dạng card) cho họ; answer khi user hỏi/chat chung; resolve khi user ra lệnh đã xử lý xong hoặc bấm nút Đã xử lý trên card; task-remind khi input có mode == remind_tasks (lần chạy định kỳ nhắc task, không phải lệnh trong chat). Không gọi tool ở bước này."
       tools: []
       terminal: true
       branches:
@@ -19,35 +20,49 @@ map:
           goto: task-query
         - when: "user yêu cầu gửi card / thẻ tương tác (vd 'gửi cho tôi một card ...') — không phải báo sự cố"
           goto: card
+        - when: "user hỏi trong chat về lịch của họ (hôm nay/ngày mai/tuần này rảnh hay bận, có họp không, khung giờ trống) — không phải lần chạy nhắc định kỳ"
+          goto: calendar-query
         - when: "user hỏi hoặc chat — cần trả lời trong thread"
           goto: answer
         - when: "user ra lệnh đã xử lý xong / bấm nút Đã xử lý — cần retrospective + đổi tên group"
           goto: alert-resolve
     - id: alert-create
+      history_tokens: 0
       goal: "Tạo group cảnh báo bằng lark_create_group (tên + mô tả vụ việc), rồi thêm người phụ trách bằng lark_add_members (team → open_id trong roster dưới; team không rõ thì hỏi lại, không đoán). Ghi chat_id của group mới — các bước sau dùng nó."
       tools: [lark_create_group, lark_add_members]
     - id: alert-send
+      history_tokens: 0
       goal: "Gửi card cảnh báo vào group mới bằng lark_send_message (msg_type interactive, content là JSON card đã dựng bằng CardKit — không viết tay). Card có nút resolve/assign/escalate, mỗi nút có value {action, chat_id, incident_ref}."
       tools: [lark_send_message]
       requires: [lark_create_group]
       terminal: true
     - id: task-query
+      history_tokens: 0
       goal: "User hỏi trong chat về task/tasklist: đọc tasklists bằng lark_list_tasklists, tasks trong từng tasklist bằng lark_list_tasklist_tasks (guid từ kết quả list tasklists), chi tiết một task bằng lark_get_task nếu cần — chỉ đọc, không gửi DM nhắc. Khi list tasklists trả count=0, relay visibility_note cho user. Trả lời tóm tắt trong thread bằng lark_reply_message (message_id của tin user, reply_in_thread true). Không @all."
       tools: [lark_list_tasklists, lark_list_tasklist_tasks, lark_get_task, lark_reply_message]
       terminal: true
     - id: card
+      history_tokens: 0
       goal: "User yêu cầu một card: gọi lark_send_card MỘT lần với title, body (markdown) và buttons (nếu user đưa link https) — để trống receive_id thì card gửi cho chính người đang chat (DM). Nội dung lấy từ yêu cầu của user, không bịa. Không @all."
       tools: [lark_send_card]
       terminal: true
+    - id: calendar-query
+      history_tokens: 0
+      goal: "User hỏi lịch rảnh/bận: gọi lark_calendar_freebusy (range today|tomorrow|this_week|next_7_days|custom; timezone Asia/Saigon trừ khi user nói múi giờ khác — không tự tính ngày). Tool chỉ trả khung bận/rảnh, không có tên sự kiện; nếu user hỏi chi tiết meeting thì trả lời rõ API không cung cấp tiêu đề. Tóm tắt trong thread bằng lark_reply_message. Không @all."
+      tools: [lark_calendar_freebusy, lark_reply_message]
+      terminal: true
     - id: answer
+      history_tokens: 1500
       goal: "Trả lời đúng thread bằng lark_reply_message (message_id của tin user gửi, reply_in_thread true). Trả lời ngắn; câu hỏi mơ hồ thì hỏi lại 1 câu rồi dừng. Không @all."
       tools: [lark_reply_message]
       terminal: true
     - id: alert-resolve
+      history_tokens: 0
       goal: "Input lấy chat_id + incident_ref từ card action hoặc lệnh trong chat — không dựa vào session memory (người bấm nút không phải người tạo cảnh báo). Đọc history bằng lark_get_history (container chat, page_size 50) → tóm tắt diễn biến + kết luận → gửi tóm tắt vào group bằng lark_send_message → đổi tên group bằng lark_update_group đánh dấu resolved."
       tools: [lark_get_history, lark_send_message, lark_update_group]
       terminal: true
     - id: task-remind
+      history_tokens: 0
       goal: "Nhắc task đang làm dở theo input của lần chạy (execution_input — đọc mới mỗi lần chạy, không hard-code): recipients / task_filter / scope, thiếu thì dùng default (xem flow task-remind dưới). Đọc tasklists → lark_list_tasklist_tasks từng tasklist → lọc → gom theo người nhận → một DM mỗi chủ task (hoặc một bản tóm tắt cho đích cố định)."
       tools: [lark_list_tasklists, lark_list_tasklist_tasks, lark_get_task, lark_send_message]
       terminal: true
@@ -83,7 +98,11 @@ Khi yêu cầu tới từ Lark (DM hoặc group) và cần **trả lời trong c
    `lark_list_tasklist_tasks` (mỗi `guid`) → `lark_get_task` nếu cần;
    nếu `count=0` và có `visibility_note` thì nói rõ cho user. Tóm tắt
    trong thread bằng `lark_reply_message` — không gửi DM nhắc.
-3c. **Gửi card (card).** Khi user nhờ gửi card/thẻ cho họ: gọi
+3c. **Hỏi lịch trong chat (calendar-query).** Khi user hỏi rảnh/bận:
+   `lark_calendar_freebusy` (để tool chọn cửa sổ — không tự đổi ngày),
+   trả lời khung rảnh/bận trong thread bằng `lark_reply_message`. API
+   không trả tên sự kiện — nếu user hỏi «họp gì» thì nói rõ giới hạn đó.
+3d. **Gửi card (card).** Khi user nhờ gửi card/thẻ cho họ: gọi
    `lark_send_card` đúng một lần (`title`, `body` markdown, `buttons`
    là link https nếu user đưa; `receive_id` để trống = DM cho chính
    người đang chat). Không tự viết JSON card, không gửi cho người khác.
@@ -197,12 +216,14 @@ hỏi lại user, không đoán open_id.
   `params.completed`); đọc history chat = `lark_get_history` với
   `params.container_id_type="chat"` + `params.container_id=<chat_id>`.
   Không đặt `useUAT` — bot luôn dùng danh tính app.
-- Không gọi tool Lark ngoài 12 tool đã đăng ký — 7 tool ghi chạy
+- Không gọi tool Lark ngoài 13 tool đã đăng ký — 7 tool ghi chạy
   tại chỗ (`lark_create_group`, `lark_send_message`, `lark_send_card`,
   `lark_upload_image`, `lark_add_members`, `lark_reply_message`,
   `lark_update_group`) + 5 tool đọc qua MCP (`lark_list_tasklists`,
   `lark_list_tasklist_tasks`, `lark_get_task`, `lark_get_group`,
-  `lark_get_history`). `lark_list_tasks` không còn tồn tại (không có
+  `lark_get_history`) + 1 tool đọc lịch free/busy chạy tại chỗ
+  (`lark_calendar_freebusy`; không bịa tiêu đề sự kiện — free/busy chỉ
+  cho khung bận/rảnh). `lark_list_tasks` không còn tồn tại (không có
   tool MCP tương đương) — đọc task luôn theo từng tasklist, không
   liệt kê toàn cục; không tìm web, không chạy code, không xuất file
   (không có sandbox).
