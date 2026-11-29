@@ -129,7 +129,6 @@ harness:
       # §3.7 open question on the 5-send cap for team-sized runs).
       - lark_list_tasklists
       - lark_list_tasklist_tasks
-      - lark_list_tasks
       - lark_get_task
     max_result_tokens: 6000
     max_calls:

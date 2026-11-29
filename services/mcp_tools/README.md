@@ -28,23 +28,76 @@ via the `"as"` field; see `.env.example`.
 package) — in `--token-mode tenant_access_token` the server silently
 drops it, and a server started with only that tool answers
 `tools/list` with `Method not found`. It is therefore NOT in the
-compose `-t` list and has no MCP mapping; it stays in-process until
-the P1 rework (per-tasklist reads instead).
+compose `-t` list and has no MCP mapping. In P1 the in-process
+`lark_list_tasks` wrapper was deleted: the remind/task flows read per
+tasklist instead (`lark_list_tasklists` → `lark_list_tasklist_tasks`
+per guid).
 
-## Known gap (no shim in P0)
+## Result shape — P1 shim in the adapter
 
-The official server returns raw Lark API results: no
-`visibility_note` on empty task results, `due` as the raw
-`{timestamp, is_all_day}` object (not `due`/`due_ms`/`due_is_all_day`),
-and one page per call (the agent must pass `page_size`/`page_token`
-itself — no 100-cap pagination). See the P0 report for the full
-assessment.
+The official server returns raw Lark API results. The adapter
+(`runtime/tools/mcp_adapter.py`, `_shape_result`) restores the parts
+of the in-process contract the skill flows rely on — additive only,
+never overwriting keys the server already returns:
+
+- Task lists (`lark_list_tasklists`, `lark_list_tasklist_tasks`):
+  `items` (or `data.items`) is also exposed as `tasks`;
+  `count` = number of items; `truncated` from `has_more` /
+  `page_token`; `visibility_note` attached when the list is empty
+  (same text as `lark_client.TASK_EMPTY_VISIBILITY_NOTE`); each
+  task's raw `due` (`{timestamp, is_all_day}` or a bare ms number)
+  becomes `due` (ISO string) + `due_ms` + `due_is_all_day`.
+- Single task (`lark_get_task`): same due normalization.
+- History (`lark_get_history`): the newest messages fitting the
+  ~4,000-token budget are kept (oldest dropped first, D-LARK-20);
+  `messages` / `count` / `truncated` / `note` mirror the old
+  in-process shape. Message objects themselves stay raw.
+
+Open gaps (NOT shimmed — the flows must tolerate them):
+
+- One page per call: the server returns a single page; the agent
+  must page with `page_token` itself. There is no 100-cap
+  pagination like the in-process tools had.
+- Task/message field shapes stay raw apart from the keys above
+  (e.g. a message's sender is an object, `body.content` is a JSON
+  string). The scope harvester (`runtime/agents/lark.py`) already
+  accepts the raw shapes; the skill reads whatever keys exist.
+- The shim is written against the API shapes the SDK documents, not
+  verified against live server output — the post-pull live test
+  (task-query + remind) is what confirms it.
 
 ## Healthcheck
 
 A plain `GET /mcp` answers `405 Method Not Allowed` immediately
 (verified live) — the compose healthcheck treats exactly that 405 as
 "up". It creates no session.
+
+## Operations (P4)
+
+- **Logs:** `docker compose logs -f mcp-tools` (the server logs to
+  stdout; nothing is written to a file inside the container).
+- **Health:** `curl -i http://localhost:3003/mcp` must answer `405`
+  (see above). Compose marks the service healthy on the same probe.
+- **Restart:** `docker compose restart mcp-tools` (or `up -d`
+  after editing the command). No worker restart is needed: the
+  worker loads MCP tools fresh on every execution.
+- **Add a new tool:** add its API name to the `-t` list in the
+  `mcp-tools` command (`docker-compose.yml` + `docker-compose.dev.yml`),
+  add one line to `LARK_MCP_TOOL_CAPABILITIES` in `.env` (served name
+  → capability, plus `"as"` if our registry name differs), then
+  restart the server only — no worker change, no re-seed. The agent
+  also needs the tool's capability in the mission's `capabilities`
+  and, for a write, in `allowed_tools`.
+- **Credentials:** the server uses the same `LARK_APP_ID` /
+  `LARK_APP_SECRET` as worker-lark. Rotate both places together;
+  a secret that only matches one side fails tenant-token auth.
+- **Server down:** the adapter logs a warning and the run proceeds
+  without the MCP tools — the agent then has no read tools and the
+  run fails on the missing tool. `make agent-check` now reports
+  which capability is missing instead (see
+  `scripts/manual/agent_check.py`, MCP check); the live drill is:
+  stop the service, run a task-query, confirm the failure names the
+  missing capability, then `up -d` again.
 
 ## Standalone run (no Docker)
 

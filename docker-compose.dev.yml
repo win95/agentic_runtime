@@ -111,17 +111,19 @@ services:
       timeout: 5s
       retries: 10
 
-  # MCP tools server (P0, parallel-only) — the OFFICIAL Lark MCP
+  # MCP tools server — the OFFICIAL Lark MCP
   # server (@larksuiteoapi/lark-mcp@0.5.1, MIT, Beta). NOT custom code:
   # the image only installs the pinned official package at build time
   # (services/mcp_tools/Dockerfile); the command below is the official
-  # CLI. The agent does NOT use it yet: no LARK_MCP_SERVER_URL on any worker,
-  # so the server only serves direct MCP clients until the P1 switch.
+  # CLI. This dev compose has no worker-lark (the host-run platform
+  # does), so nothing here points at the server yet — it only serves
+  # direct MCP clients; the P1 switch lives on the main compose.
   # Host port 3003 (the host-run platform already uses 8000).
   # NOTE: -t lists only the 5 APIs the server serves in tenant-token
   # mode — task.v2.task.list (global task list) is user-token-only
   # upstream and is silently dropped in this mode, so lark_list_tasks
-  # has no MCP equivalent yet; it stays in-process.
+  # has no MCP equivalent; the remind/task flows read per tasklist
+  # instead (lark_list_tasks deleted in P1).
   mcp-tools:
     build:
       context: .

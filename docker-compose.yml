@@ -257,15 +257,16 @@ services:
 
   # Dedicated worker for agent_lark_me only — consumes queue `lark`
   # (see docs/worker-per-agent.md). Same image/env as the shared worker,
-  # except: no HOTEL_MCP_SERVER_URL (only hotel needs MCP; the MCP gate in
-  # mission_graph.py also skips the load for lark missions), plus the
-  # agent's own Lark credentials; it loads only its own mission's
-  # harness via load_mission_harness, so its log is not flooded by
-  # other missions' harness errors.
-  # NOTE: every service here also reads .env via env_file, so the real
-  # .env must NOT set LARK_MCP_SERVER_URL / LARK_MCP_TOOL_CAPABILITIES
-  # before the P1 switch — the code gate would let lark missions load
-  # them (P0 is parallel-only by design).
+  # except: no HOTEL_MCP_SERVER_URL (only hotel needs MCP), plus the
+  # agent's own Lark credentials and LARK_MCP_SERVER_URL (P1: the
+  # agent's READ tools come from the mcp-tools service); it loads only
+  # its own mission's harness via load_mission_harness, so its log is
+  # not flooded by other missions' harness errors.
+  # NOTE: every service here also reads .env via env_file — the live
+  # LARK_MCP_TOOL_CAPABILITIES map comes from there (see .env.example);
+  # the explicit LARK_MCP_SERVER_URL below wins over any .env value
+  # for this worker. If the map is empty, the adapter denies the MCP
+  # tools and the agent has no read tools.
   worker-lark:
     build: .
     command: celery -A app.worker.celery_app worker -Q lark --loglevel=info
@@ -296,6 +297,10 @@ services:
       # Same values as the frame's LARK_APP_ID / LARK_APP_SECRET.
       LARK_APP_ID: ${LARK_APP_ID:?}
       LARK_APP_SECRET: ${LARK_APP_SECRET:?}
+      # P1: the agent's READ tools come from the official MCP server
+      # (mcp-tools service in this compose file) — worker-lark points
+      # at it; the map lives in .env (LARK_MCP_TOOL_CAPABILITIES).
+      LARK_MCP_SERVER_URL: http://mcp-tools:3000/mcp
       NO_PROXY: 127.0.0.1,localhost,host.docker.internal
       no_proxy: 127.0.0.1,localhost,host.docker.internal
     extra_hosts:
@@ -315,17 +320,18 @@ services:
       minio:
         condition: service_healthy
 
-  # MCP tools server (P0, parallel-only) — the OFFICIAL Lark MCP
+  # MCP tools server — the OFFICIAL Lark MCP
   # server (@larksuiteoapi/lark-mcp@0.5.1, MIT, Beta). NOT custom code:
   # the image only installs the pinned official package at build time
   # (services/mcp_tools/Dockerfile); the command below is the official
-  # CLI. The agent does NOT use it yet: no LARK_MCP_SERVER_URL on worker /
-  # worker-lark, so the server only serves direct MCP clients until the
-  # P1 switch. Host port 3003 (api already publishes host 8000).
+  # CLI. Since P1, worker-lark uses it: LARK_MCP_SERVER_URL points
+  # here, so the agent's 5 READ tools come from this server. Host
+  # port 3003 (api already publishes host 8000).
   # NOTE: -t lists only the 5 APIs the server serves in tenant-token
   # mode — task.v2.task.list (global task list) is user-token-only
   # upstream and is silently dropped in this mode, so lark_list_tasks
-  # has no MCP equivalent yet; it stays in-process.
+  # has no MCP equivalent; the remind/task flows read per tasklist
+  # instead (lark_list_tasks deleted in P1).
   mcp-tools:
     build:
       context: .

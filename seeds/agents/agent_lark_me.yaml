@@ -60,5 +60,4 @@ allowed_tools:
   - lark_update_group
   - lark_list_tasklists
   - lark_list_tasklist_tasks
-  - lark_list_tasks
   - lark_get_task

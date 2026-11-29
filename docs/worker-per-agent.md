@@ -28,16 +28,19 @@ resume lẫn schedule (beat → `create_execution` → `dispatch_execution`)
 `worker-lark` (`docker-compose.yml`): cùng build `.` và env như worker
 chung, **trừ** `HOTEL_MCP_SERVER_URL`, **cộng** `LARK_APP_ID` /
 `LARK_APP_SECRET` (fail-fast `${...:?}` — worker chạy Lark tools +
-failure notifier nên bắt buộc phải có). Harness thì không lọc bằng env
+failure notifier nên bắt buộc phải có) và `LARK_MCP_SERVER_URL` (P1:
+trỏ tới service `mcp-tools` — tool READ của agent đi qua MCP; vận
+hành service đó xem `services/mcp_tools/README.md`). Harness thì không lọc bằng env
 nữa: worker chỉ load harness của mission nó phục vụ, qua
 `load_mission_harness(mission_id)` (per-mission lazy load trong
 `runtime/harness/registry.py`), nên lỗi harness của mission khác không
 còn flood log của nó.
 
-Lưu ý về `env_file`: mọi service đều đọc `.env` qua `env_file`, nên
-`.env` thật phải KHÔNG set `LARK_MCP_SERVER_URL` /
-`LARK_MCP_TOOL_CAPABILITIES` trước P1 — gate MCP sẽ cho mission lark
-load chúng. Còn `HOTEL_MCP_*` thì vô hại với worker-lark, vì gate chặn
+Lưu ý về `env_file`: mọi service đều đọc `.env` qua `env_file` — map
+`LARK_MCP_TOOL_CAPABILITIES` (live default trong `.env.example`) phải
+có trong `.env` thật, nếu không adapter từ chối hết tool MCP và agent
+mất tool đọc. URL thì worker-lark set tường minh trong compose nên
+thắng giá trị `.env`. Còn `HOTEL_MCP_*` thì vô hại với worker-lark, vì gate chặn
 (mission lark không match capability hotel). Đừng cố chặn ở tầng env_file.
 
 Vẫn dùng chung: harness (schema + loader code), Postgres / Redis /

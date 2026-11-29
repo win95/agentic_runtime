@@ -27,7 +27,9 @@ come from ``input["recipients"]`` instead:
 
 - ``"task_assignees"`` — ``lark_send_message`` to a user is allowed
   only for ids this run itself read from the Task API (assignees of
-  todo tasks returned by ``lark_list_tasks`` / ``lark_get_task``).
+  todo tasks returned by ``lark_list_tasklist_tasks`` / ``lark_get_task``).
+  Reads are per-tasklist now (P1: the global ``lark_list_tasks`` has
+  no MCP equivalent and is gone).
   The recipient set grows by the SAME post-tool result-feedback
   mechanism as ``lark_create_group`` grows the allowed chats: the
   task-tool wrapper invokes the tool, then harvests member ids from
@@ -77,7 +79,6 @@ LARK_TASK_TOOLS = frozenset(
     {
         "lark_list_tasklists",
         "lark_list_tasklist_tasks",
-        "lark_list_tasks",
         "lark_get_task",
     }
 )

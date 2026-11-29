@@ -30,7 +30,7 @@ map:
       requires: [lark_create_group]
       terminal: true
     - id: task-query
-      goal: "User hỏi trong chat về task/tasklist: đọc tasklists bằng lark_list_tasklists, tasks trong từng tasklist bằng lark_list_tasklist_tasks (guid từ kết quả list tasklists), chi tiết một task bằng lark_get_task nếu cần — chỉ đọc, không gửi DM nhắc. Khi list tasklists hoặc lark_list_tasks trả count=0, relay visibility_note cho user. Trả lời tóm tắt trong thread bằng lark_reply_message (message_id của tin user, reply_in_thread true). Không @all."
+      goal: "User hỏi trong chat về task/tasklist: đọc tasklists bằng lark_list_tasklists, tasks trong từng tasklist bằng lark_list_tasklist_tasks (guid từ kết quả list tasklists), chi tiết một task bằng lark_get_task nếu cần — chỉ đọc, không gửi DM nhắc. Khi list tasklists trả count=0, relay visibility_note cho user. Trả lời tóm tắt trong thread bằng lark_reply_message (message_id của tin user, reply_in_thread true). Không @all."
       tools: [lark_list_tasklists, lark_list_tasklist_tasks, lark_get_task, lark_reply_message]
       terminal: true
     - id: answer
@@ -81,7 +81,9 @@ Khi yêu cầu tới từ Lark (DM hoặc group) và cần **trả lời trong c
    card action hoặc lệnh trong chat — không dựa vào session memory.
    Đọc history bằng `lark_get_history` (limit 100), tóm tắt diễn biến
    + kết luận, gửi tóm tắt vào group bằng `lark_send_message`, rồi đổi
-   tên group bằng `lark_update_group` đánh dấu resolved.
+   tên group bằng `lark_update_group` đánh dấu resolved. History do
+   MCP trả về đã cắt còn ~4000 token (tin cũ nhất bỏ trước) — chỉ
+   tóm tắt những gì tool trả về.
 5. **Nhắc task (task-remind, chỉ khi input có
    `mode == remind_tasks`).** Xem flow riêng dưới đây — đọc cấu hình
    từ `execution_input` mỗi lần chạy, không hard-code.
@@ -114,7 +116,11 @@ cap cố định 5 của mission.
 2. **Đọc tasks** trong mỗi tasklist bằng `lark_list_tasklist_tasks`
    (`tasklist_guid` từ bước 1, `completed=false`). Cần chi tiết một
    task thì đọc thêm bằng `lark_get_task`. Bước 1 trống thì relay
-   `visibility_note`.
+   `visibility_note`. Kết quả list có dạng
+   `{tasks, count, truncated, visibility_note}` (note kèm khi trống);
+   `due` của mỗi task có cả chuỗi ISO (`due`) và mili-giây (`due_ms`).
+   Mỗi lần gọi chỉ trả một trang — cần trang sau thì gọi tiếp với
+   `page_token`.
 3. **Lọc** theo `task_filter` trong input (default: `status == todo`
    và quá hạn hoặc đến hạn hôm nay). "Đang làm" = todo chưa xong;
    nếu tran dùng custom field / section riêng để đánh dấu đang làm
@@ -175,10 +181,14 @@ hỏi lại user, không đoán open_id.
 - Không gửi tin vào chat khác chat của run này (scope_tool chặn).
 - Không dùng session memory để lấy context vụ việc khi resolve — đọc
   history bằng `lark_get_history`.
-- Không gọi tool Lark ngoài 11 tool đã đăng ký (8 tool nhắn tin /
-  group + 4 tool đọc task `lark_list_tasklists`, `lark_list_tasklist_tasks`,
-  `lark_list_tasks`, `lark_get_task`); không tìm web, không chạy code,
-  không xuất file
+- Không gọi tool Lark ngoài 11 tool đã đăng ký — 6 tool ghi chạy
+  tại chỗ (`lark_create_group`, `lark_send_message`,
+  `lark_upload_image`, `lark_add_members`, `lark_reply_message`,
+  `lark_update_group`) + 5 tool đọc qua MCP (`lark_list_tasklists`,
+  `lark_list_tasklist_tasks`, `lark_get_task`, `lark_get_group`,
+  `lark_get_history`). `lark_list_tasks` không còn tồn tại (không có
+  tool MCP tương đương) — đọc task luôn theo từng tasklist, không
+  liệt kê toàn cục; không tìm web, không chạy code, không xuất file
   (không có sandbox).
 - Nhắc task: không hard-code người nhận, bộ lọc hay phạm vi — đọc
   `recipients` / `task_filter` / `scope` từ `execution_input` mỗi lần

@@ -20,6 +20,12 @@ to in-memory SQLite below, before any repo import.
 WHAT: one fixed probe case per live mission (archived agents —
 fault_investigator / hotel_receptionist — are NOT covered; mock
 coverage is ``make eval``'s job, so there is no ``--mock`` mode here).
+Before any case runs, a pre-flight MCP health check
+(:func:`check_mcp_servers`) probes every CONFIGURED MCP server once
+(a single tool-list load, no LLM call): a down server is reported
+with the capabilities that would be missing, named, so a later run
+never fails cryptically on a missing tool. A server whose URL is not
+configured is skipped, not an error.
 
 Verdict per case (see :func:`decide_verdict`):
 - PASS — status SUCCEEDED and no known environmental limitation showed.
@@ -49,6 +55,7 @@ WHAT / WHERE results live).
 from __future__ import annotations
 
 import argparse
+import asyncio
 import os
 import sys
 import time
@@ -131,6 +138,136 @@ def decide_verdict(status: str, text: str) -> str:
     if (status or "").upper() == "SUCCEEDED":
         return "PASS"
     return "FAIL"
+
+
+# One probe attempt per MCP server, at most this long: a hung server
+# must not stall the check (and the probe is a single tool-list load,
+# never an LLM call).
+MCP_PROBE_TIMEOUT_SECONDS = 30
+
+
+def _mcp_result(
+    server: str,
+    status: str,
+    verdict: str,
+    duration: float,
+    tool_calls: int,
+    errors: list[str],
+    notes: list[str],
+) -> dict:
+    """One MCP-server row in the same shape as a case result, so the
+    verdict table, the Markdown report, MLflow logging and the exit
+    code all treat it like any other check."""
+    return {
+        "mission": "mcp",
+        "case": f"mcp_{server}",
+        "status": status,
+        "verdict": verdict,
+        "success": 1 if verdict == "PASS" else 0,
+        "duration_seconds": duration,
+        "tool_calls": tool_calls,
+        "errors": errors,
+        "notes": notes,
+        "answer": "",
+    }
+
+
+def check_mcp_servers() -> tuple[list[dict], list[str]]:
+    """Pre-flight health check for every configured MCP server.
+
+    Returns ``(results, skipped)``: one result row per CONFIGURED
+    server (its ``*_MCP_SERVER_URL`` is set) and the names of the
+    servers that were NOT configured (empty URL — not an error,
+    skipped).
+
+    Reachability is probed by reusing the adapter's own async loader
+    (:func:`runtime.tools.mcp_adapter.aload_mcp_tools`) once per
+    server. A server whose load raises is DOWN: every capability in
+    its ``*_MCP_TOOL_CAPABILITIES`` map is reported missing by name,
+    so the operator sees which mission capabilities would be absent
+    instead of a later run failing cryptically on a missing tool. A
+    server that answers but does not serve some mapped tool is
+    PARTIAL: only the capabilities of the absent tools are reported
+    missing. A server that serves every mapped tool is PASS.
+    """
+    from runtime.tools import mcp_adapter
+
+    results: list[dict] = []
+    skipped: list[str] = []
+    for server in mcp_adapter._MCP_SERVERS:
+        url, _, _ = mcp_adapter._server_config(server)
+        if not (url or "").strip():
+            skipped.append(server)
+            continue
+        mapping = mcp_adapter._capability_map(server)
+        capabilities = sorted({m.capability for m in mapping.values()})
+        start = time.monotonic()
+        try:
+            tools = asyncio.run(
+                asyncio.wait_for(
+                    mcp_adapter.aload_mcp_tools(server),
+                    MCP_PROBE_TIMEOUT_SECONDS,
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 — any probe failure means DOWN
+            duration = round(time.monotonic() - start, 2)
+            missing = ", ".join(capabilities) if capabilities else "none mapped"
+            results.append(
+                _mcp_result(
+                    server,
+                    "DOWN",
+                    "FAIL",
+                    duration,
+                    0,
+                    [
+                        f"MCP server {server} at {url} unreachable: "
+                        f"{type(exc).__name__}: {exc}",
+                        f"missing capabilities: {missing}",
+                    ],
+                    [],
+                )
+            )
+            continue
+        duration = round(time.monotonic() - start, 2)
+        served = {t.name for t in tools}
+        missing_tools = [name for name in mapping if name not in served]
+        missing_caps = sorted({mapping[name].capability for name in missing_tools})
+        if missing_tools:
+            detail = ", ".join(
+                f"{name} (capability {mapping[name].capability})"
+                for name in missing_tools
+            )
+            results.append(
+                _mcp_result(
+                    server,
+                    "PARTIAL",
+                    "FAIL",
+                    duration,
+                    len(tools),
+                    [
+                        f"MCP server {server} at {url} reachable but "
+                        f"missing tools: {detail}",
+                        f"missing capabilities: {', '.join(missing_caps)}",
+                    ],
+                    [],
+                )
+            )
+            continue
+        results.append(
+            _mcp_result(
+                server,
+                "OK",
+                "PASS",
+                duration,
+                len(tools),
+                [],
+                [
+                    f"{len(tools)} MCP tool(s) loaded; capabilities: "
+                    f"{', '.join(capabilities) if capabilities else 'none mapped'}"
+                ],
+            )
+        )
+    return results, skipped
 
 
 def _answer(state: dict) -> str:
@@ -348,6 +485,21 @@ def main(argv: list[str] | None = None) -> int:
         print("ERROR: no missions selected.")
         return 2
 
+    print("=== MCP servers ===", flush=True)
+    try:
+        mcp_results, mcp_skipped = check_mcp_servers()
+    except Exception as exc:  # noqa: BLE001 — a broken probe must not mask the cases
+        print(f"ERROR: MCP check itself failed: {type(exc).__name__}: {exc}")
+        print("Continuing with the mission cases; exit code reflects their verdicts.")
+        mcp_results, mcp_skipped = [], []
+    for server in mcp_skipped:
+        print(f"MCP {server}: not configured — skipped")
+    for r in mcp_results:
+        detail = "; ".join(r["errors"] + r["notes"])[:300]
+        line = f"MCP {r['case']}: {r['status']} — {r['verdict']}"
+        print(f"{line} — {detail}" if detail else line)
+    print(flush=True)
+
     print("Seeding missions + agents into in-memory SQLite ...", flush=True)
     from seeds.load_missions import main as seed_main
 
@@ -361,7 +513,10 @@ def main(argv: list[str] | None = None) -> int:
 
     db = SessionLocal()
     model = _model_name()
-    results: list[dict] = []
+    # MCP rows go first: a DOWN server explains any case below that
+    # then fails on a missing tool, and a FAIL row drives exit code 1
+    # through the same rule as a failed case.
+    results: list[dict] = list(mcp_results)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     for mission_id in wanted:
         case = CASES[mission_id]

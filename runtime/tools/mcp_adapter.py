@@ -41,6 +41,7 @@ import json
 import logging
 import threading
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 from langchain_core.tools import StructuredTool
 
@@ -191,12 +192,15 @@ def _as_sync_tool(mcp_tool, name: str | None = None):
 
     ``name`` overrides the registered name (the "as" rename); the
     underlying tool object is still invoked, so its args schema and
-    description travel with the rename.
+    description travel with the rename. Results pass through
+    ``_shape_result`` (P1 shim — restores the in-process result
+    contract for the Lark READ tools).
     """
     tool_name = name or mcp_tool.name
 
     async def _coro(**kwargs):
-        return await mcp_tool.ainvoke(kwargs)
+        raw = await mcp_tool.ainvoke(kwargs)
+        return _shape_result(tool_name, raw)
 
     def _sync(**kwargs):
         return _run_sync(_coro(**kwargs))
@@ -208,6 +212,203 @@ def _as_sync_tool(mcp_tool, name: str | None = None):
         description=mcp_tool.description or "",
         args_schema=mcp_tool.args_schema,
     )
+
+
+# --- P1 result shim (Lark READ tools) -------------------------------------
+# The official MCP server returns raw Lark API results, but the skill
+# flows were written against the in-process tools' contract
+# (runtime/integrations/lark_client.py). The shim restores the parts of
+# that contract that are cheap and shape-tolerant. Everything here only
+# ADDS keys, never removes or overwrites, and only runs on dict results
+# without an "error" key. A shim failure never breaks the call: it logs
+# and returns the raw result.
+#
+# What the shim does NOT do (open gaps — see services/mcp_tools/README.md):
+# one page per call (the agent must page with page_token itself), and
+# task/message shapes stay raw apart from the keys added here.
+
+# Mirrors runtime/integrations/lark_client.py TASK_EMPTY_VISIBILITY_NOTE
+# (kept as a local copy so the generic adapter does not import the Lark
+# client): shown when a task list response has zero items — the Task API
+# uses the app's tenant identity and only returns tasklists shared with
+# the app and tasks the app created.
+_TASK_EMPTY_VISIBILITY_NOTE = (
+    "The bot uses the Lark app's tenant identity (tenant_access_token). "
+    "It only sees tasklists that include the app as a member or viewer "
+    "(share the tasklist with the bot in Lark Tasks) and tasks the app "
+    "created. An empty list usually means missing access, not that Lark "
+    "has no tasks for the user."
+)
+
+_SHIM_TOKEN_BUDGET = 4000  # same budget as the in-process lark_get_history (D-LARK-20)
+
+
+def _shim_list_payload(result: dict, keys: tuple[str, ...]) -> list | None:
+    """The list inside a result dict, any raw shape.
+
+    Looks at the top level, then one level of "data" nesting, for a
+    list under any of ``keys``. The keys are per tool: a tasklist list
+    is searched under "tasklists"/"items" — never "tasks", so the
+    tasklists are not aliased to a task list the skill would read as
+    tasks.
+    """
+    containers = [result]
+    data = result.get("data")
+    if isinstance(data, dict):
+        containers.append(data)
+    for container in containers:
+        for key in keys:
+            value = container.get(key)
+            if isinstance(value, list):
+                return value
+    return None
+
+
+def _set_list_contract(result: dict, items: list, alias: str) -> None:
+    """Add count/truncated/visibility_note for one list result.
+
+    ``alias`` is the tool's own list key ("tasks" or "tasklists");
+    set only when the result does not already carry it.
+    """
+    if alias not in result:
+        result[alias] = items
+    if "count" not in result:
+        result["count"] = len(items)
+    if "truncated" not in result:
+        has_more = bool(result.get("has_more") or result.get("page_token"))
+        data = result.get("data")
+        if isinstance(data, dict):
+            has_more = has_more or bool(data.get("has_more") or data.get("page_token"))
+        result["truncated"] = has_more
+    if len(items) == 0 and "visibility_note" not in result:
+        result["visibility_note"] = _TASK_EMPTY_VISIBILITY_NOTE
+
+
+def _normalize_task_due(task: dict) -> None:
+    """Add ISO due + due_ms to one raw task dict (in place, additive only).
+
+    The raw API returns due as {"timestamp": "<ms>", "is_all_day": bool}
+    (or a bare ms number); the skill contract is due (ISO string) +
+    due_ms (int ms). Keys already present are left alone; a due that is
+    already a string is left alone.
+    """
+    if not isinstance(task, dict) or "error" in task:
+        return
+    due = task.get("due")
+    ts_ms = None
+    is_all_day = None
+    if isinstance(due, dict):
+        raw_ts = due.get("timestamp")
+        if isinstance(raw_ts, bool):
+            raw_ts = None
+        if isinstance(raw_ts, (int, float)):
+            ts_ms = int(raw_ts)
+        elif isinstance(raw_ts, str) and raw_ts.strip().lstrip("-").isdigit():
+            ts_ms = int(raw_ts.strip())
+        if isinstance(due.get("is_all_day"), bool):
+            is_all_day = due["is_all_day"]
+    elif isinstance(due, (int, float)) and not isinstance(due, bool):
+        ts_ms = int(due)
+    if ts_ms is None:
+        return
+    if "due_ms" not in task:
+        task["due_ms"] = ts_ms
+    if not isinstance(task.get("due"), str):
+        task["due"] = datetime.fromtimestamp(ts_ms / 1000, tz=timezone.utc).isoformat()
+    if is_all_day is not None and "due_is_all_day" not in task:
+        task["due_is_all_day"] = is_all_day
+
+
+def _message_text(msg: dict) -> str:
+    """Best-effort text of one raw message, for the token budget."""
+    if not isinstance(msg, dict):
+        return ""
+    content = msg.get("content")
+    if isinstance(content, str):
+        return content
+    body = msg.get("body")
+    if isinstance(body, dict):
+        inner = body.get("content")
+        if isinstance(inner, str):
+            try:
+                parsed = json.loads(inner)
+            except (json.JSONDecodeError, ValueError):
+                return inner
+            if isinstance(parsed, dict) and isinstance(parsed.get("text"), str):
+                return parsed["text"]
+            return inner
+        if isinstance(inner, dict) and isinstance(inner.get("text"), str):
+            return inner["text"]
+    if isinstance(body, str):
+        return body
+    return ""
+
+
+def _truncate_messages(messages: list[dict]) -> tuple[list[dict], bool]:
+    """Keep the newest messages fitting ~4,000 tokens (oldest first)."""
+    kept: list[dict] = []
+    used = 0
+    for msg in reversed(messages):
+        cost = len(_message_text(msg)) // 4 + 10
+        if kept and used + cost > _SHIM_TOKEN_BUDGET:
+            break
+        kept.append(msg)
+        used += cost
+    kept.reverse()
+    return kept, len(kept) < len(messages)
+
+
+def _shape_result(name: str, result) -> object:
+    """Restore the in-process result contract for one MCP tool call.
+
+    Additive only: adds tasks/count/truncated/visibility_note (task
+    lists), due/due_ms (tasks), messages/count/truncated/note
+    (history). Returns the result unchanged on any unexpected shape.
+    """
+    if not isinstance(result, dict) or "error" in result:
+        return result
+    try:
+        if name == "lark_list_tasklists":
+            items = _shim_list_payload(result, ("tasklists", "items"))
+            if items is not None:
+                _set_list_contract(result, items, "tasklists")
+        elif name == "lark_list_tasklist_tasks":
+            items = _shim_list_payload(result, ("tasks", "items"))
+            if items is not None:
+                _set_list_contract(result, items, "tasks")
+                for task in items:
+                    _normalize_task_due(task)
+        elif name == "lark_get_task":
+            task = None
+            for key in ("task", "data"):
+                value = result.get(key)
+                if isinstance(value, dict):
+                    task = value
+                    break
+            if task is None and ("guid" in result or "summary" in result):
+                task = result
+            if task is not None:
+                _normalize_task_due(task)
+        elif name == "lark_get_history":
+            items = _shim_list_payload(result, ("messages", "items"))
+            if items is not None:
+                kept, dropped = _truncate_messages(items)
+                if "messages" not in result:
+                    result["messages"] = kept
+                if "count" not in result:
+                    result["count"] = len(kept)
+                if "truncated" not in result:
+                    result["truncated"] = bool(
+                        dropped or result.get("has_more") or result.get("page_token")
+                    )
+                if dropped and "note" not in result:
+                    result["note"] = (
+                        "history truncated to fit the ~4000-token tool budget "
+                        "(oldest messages dropped first)"
+                    )
+    except Exception:  # noqa: BLE001 — the shim must never break a call
+        logger.warning("MCP result shim failed for %s; returning raw result", name)
+    return result
 
 
 # Servers this adapter knows, and the settings fields each one reads.
