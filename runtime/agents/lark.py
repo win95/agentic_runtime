@@ -55,6 +55,7 @@ LARK_TOOLS = frozenset(
     {
         "lark_create_group",
         "lark_send_message",
+        "lark_send_card",
         "lark_get_group",
         "lark_upload_image",
         "lark_add_members",
@@ -176,6 +177,12 @@ class LarkAgent(BaseAgent):
         # from Task API results (see _harvest_task_assignees).
         self._lark_reminder_recipients: set[str] = set()
         self._lark_allowed_tasklist_guids: set[str] = set()
+
+    def _sender_open_id(self) -> str:
+        """open_id of the user who sent this run's message ('' if none)."""
+        sender = (self.execution_input or {}).get("sender_id") or {}
+        value = sender.get("open_id") if isinstance(sender, dict) else None
+        return value if isinstance(value, str) else ""
 
     def _seed_lark_scope(self) -> None:
         """Seed the allowed set from this run's input (once per run)."""
@@ -358,8 +365,20 @@ class LarkAgent(BaseAgent):
                         "renamed",
                     )
                 return tool.invoke(kwargs)
-            if name == "lark_send_message":
-                receive_type = kwargs.get("receive_id_type", "chat_id")
+            if name in ("lark_send_message", "lark_send_card"):
+                if name == "lark_send_card" and not kwargs.get("receive_id"):
+                    # Default recipient: the person this run is talking to.
+                    sender_open_id = self._sender_open_id()
+                    if sender_open_id:
+                        kwargs = {
+                            **kwargs,
+                            "receive_id": sender_open_id,
+                            "receive_id_type": "open_id",
+                        }
+                receive_type = kwargs.get(
+                    "receive_id_type",
+                    "open_id" if name == "lark_send_card" else "chat_id",
+                )
                 receive_id = kwargs.get("receive_id")
                 if receive_type == "chat_id":
                     if (

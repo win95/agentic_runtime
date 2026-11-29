@@ -7,7 +7,7 @@ importing this module never fails when the SDK or the credentials are
 missing — the agent gets a structured error dict instead, per the
 codebase's tool-failure pattern.
 
-Capability: ``lark_messaging``. These are the 6 WRITE tools only —
+Capability: ``lark_messaging``. These are the 7 WRITE tools only —
 they are NOT read-only. The 2 reads (``lark_get_group``,
 ``lark_get_history``) are served by the official Lark MCP server
 (P1) and registered under the same names by
@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from langchain_core.tools import tool
 
-from runtime.integrations import lark_client
+from runtime.integrations import lark_card, lark_client
 from runtime.tools.registry import registry
 
 _MAX_TEXT_CHARS = 4000
@@ -90,6 +90,44 @@ def lark_send_message(
     if "error" in result:
         return _err("lark_send_message", result)
     return {**result, "stub": False, "provenance": "lark:send_message"}
+
+
+@tool
+def lark_send_card(
+    title: str,
+    body: str,
+    receive_id: str = "",
+    receive_id_type: str = "open_id",
+    template: str = "blue",
+    buttons: list[dict] | None = None,
+) -> dict:
+    """Send a Lark interactive card built from structured fields.
+
+    ``title`` is the card header, ``body`` is markdown (lark_md),
+    ``template`` the header colour (blue, green, orange, red, ...),
+    ``buttons`` up to 4 link buttons ``{"text", "url": "https://..."}``.
+    Leave ``receive_id`` empty to send to the person this run is
+    talking to (their open_id); a chat_id / open_id outside this run's
+    scope is refused. Returns {"message_id", "chat_id", "root_id"}.
+    """
+    card_json, problem = lark_card.build_card(title, body, template, buttons)
+    if problem:
+        return {
+            "error": problem,
+            "tool": "lark_send_card",
+            "stub": False,
+            "provenance": "lark:send_card",
+        }
+    result = lark_client.send_message(
+        receive_id=receive_id,
+        receive_id_type=receive_id_type,
+        msg_type="interactive",
+        text=card_json,
+    )
+    if "error" in result:
+        return {**result, "tool": "lark_send_card", "stub": False,
+                "provenance": "lark:send_card"}
+    return {**result, "stub": False, "provenance": "lark:send_card"}
 
 
 @tool
@@ -202,6 +240,10 @@ registry.register(
 )
 registry.register(
     lark_send_message, capability="lark_messaging", permission="lark:write",
+    timeout_seconds=60, read_only=False,
+)
+registry.register(
+    lark_send_card, capability="lark_messaging", permission="lark:write",
     timeout_seconds=60, read_only=False,
 )
 registry.register(

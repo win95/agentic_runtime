@@ -15,6 +15,7 @@ from runtime.tools.registry import registry
 ALL_LARK_TOOLS = {
     "lark_create_group",
     "lark_send_message",
+    "lark_send_card",
     "lark_upload_image",
     "lark_add_members",
     "lark_reply_message",

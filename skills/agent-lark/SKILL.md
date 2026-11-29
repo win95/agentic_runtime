@@ -4,10 +4,10 @@ description: Bot Lark — hỏi–đáp trong chat đúng thread, cảnh báo s�
 keywords: lark bot chat group alert card retrospective cảnh báo nhóm
 map:
   start: route
-  reply_tools: [lark_reply_message, lark_send_message]
+  reply_tools: [lark_reply_message, lark_send_message, lark_send_card]
   nodes:
     - id: route
-      goal: "Một lần mỗi lượt — chọn đúng một flow: alert khi user ra lệnh báo sự cố; task-query khi user hỏi trong chat về task/tasklist; answer khi user hỏi/chat chung; resolve khi user ra lệnh đã xử lý xong hoặc bấm nút Đã xử lý trên card; task-remind khi input có mode == remind_tasks (lần chạy định kỳ nhắc task, không phải lệnh trong chat). Không gọi tool ở bước này."
+      goal: "Một lần mỗi lượt — chọn đúng một flow: alert khi user ra lệnh báo sự cố; task-query khi user hỏi trong chat về task/tasklist; card khi user yêu cầu gửi card/thẻ (thông báo dạng card) cho họ; answer khi user hỏi/chat chung; resolve khi user ra lệnh đã xử lý xong hoặc bấm nút Đã xử lý trên card; task-remind khi input có mode == remind_tasks (lần chạy định kỳ nhắc task, không phải lệnh trong chat). Không gọi tool ở bước này."
       tools: []
       terminal: true
       branches:
@@ -17,6 +17,8 @@ map:
           goto: alert-create
         - when: "user hỏi trong chat về task hoặc tasklist của họ (liệt kê, trạng thái, chi tiết) — không phải lần chạy nhắc định kỳ"
           goto: task-query
+        - when: "user yêu cầu gửi card / thẻ tương tác (vd 'gửi cho tôi một card ...') — không phải báo sự cố"
+          goto: card
         - when: "user hỏi hoặc chat — cần trả lời trong thread"
           goto: answer
         - when: "user ra lệnh đã xử lý xong / bấm nút Đã xử lý — cần retrospective + đổi tên group"
@@ -32,6 +34,10 @@ map:
     - id: task-query
       goal: "User hỏi trong chat về task/tasklist: đọc tasklists bằng lark_list_tasklists, tasks trong từng tasklist bằng lark_list_tasklist_tasks (guid từ kết quả list tasklists), chi tiết một task bằng lark_get_task nếu cần — chỉ đọc, không gửi DM nhắc. Khi list tasklists trả count=0, relay visibility_note cho user. Trả lời tóm tắt trong thread bằng lark_reply_message (message_id của tin user, reply_in_thread true). Không @all."
       tools: [lark_list_tasklists, lark_list_tasklist_tasks, lark_get_task, lark_reply_message]
+      terminal: true
+    - id: card
+      goal: "User yêu cầu một card: gọi lark_send_card MỘT lần với title, body (markdown) và buttons (nếu user đưa link https) — để trống receive_id thì card gửi cho chính người đang chat (DM). Nội dung lấy từ yêu cầu của user, không bịa. Không @all."
+      tools: [lark_send_card]
       terminal: true
     - id: answer
       goal: "Trả lời đúng thread bằng lark_reply_message (message_id của tin user gửi, reply_in_thread true). Trả lời ngắn; câu hỏi mơ hồ thì hỏi lại 1 câu rồi dừng. Không @all."
@@ -77,6 +83,10 @@ Khi yêu cầu tới từ Lark (DM hoặc group) và cần **trả lời trong c
    `lark_list_tasklist_tasks` (mỗi `guid`) → `lark_get_task` nếu cần;
    nếu `count=0` và có `visibility_note` thì nói rõ cho user. Tóm tắt
    trong thread bằng `lark_reply_message` — không gửi DM nhắc.
+3c. **Gửi card (card).** Khi user nhờ gửi card/thẻ cho họ: gọi
+   `lark_send_card` đúng một lần (`title`, `body` markdown, `buttons`
+   là link https nếu user đưa; `receive_id` để trống = DM cho chính
+   người đang chat). Không tự viết JSON card, không gửi cho người khác.
 4. **Xong việc (resolve).** Input lấy `chat_id` + `incident_ref` từ
    card action hoặc lệnh trong chat — không dựa vào session memory.
    Đọc history bằng `lark_get_history` (container chat, `page_size` 50), tóm tắt diễn biến
@@ -187,8 +197,8 @@ hỏi lại user, không đoán open_id.
   `params.completed`); đọc history chat = `lark_get_history` với
   `params.container_id_type="chat"` + `params.container_id=<chat_id>`.
   Không đặt `useUAT` — bot luôn dùng danh tính app.
-- Không gọi tool Lark ngoài 11 tool đã đăng ký — 6 tool ghi chạy
-  tại chỗ (`lark_create_group`, `lark_send_message`,
+- Không gọi tool Lark ngoài 12 tool đã đăng ký — 7 tool ghi chạy
+  tại chỗ (`lark_create_group`, `lark_send_message`, `lark_send_card`,
   `lark_upload_image`, `lark_add_members`, `lark_reply_message`,
   `lark_update_group`) + 5 tool đọc qua MCP (`lark_list_tasklists`,
   `lark_list_tasklist_tasks`, `lark_get_task`, `lark_get_group`,

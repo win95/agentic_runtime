@@ -119,6 +119,7 @@ harness:
   tool_budget:
     tools:
       - lark_send_message
+      - lark_send_card
       - lark_reply_message
       - lark_create_group
       - lark_add_members
@@ -133,6 +134,7 @@ harness:
     max_result_tokens: 6000
     max_calls:
       lark_send_message: 5
+      lark_send_card: 2
       lark_reply_message: 3
       lark_create_group: 2
       lark_add_members: 3

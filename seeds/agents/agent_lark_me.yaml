@@ -52,6 +52,7 @@ session_history: {max_turns: 10, max_tokens: 4096}
 allowed_tools:
   - lark_create_group
   - lark_send_message
+  - lark_send_card
   - lark_get_group
   - lark_upload_image
   - lark_add_members

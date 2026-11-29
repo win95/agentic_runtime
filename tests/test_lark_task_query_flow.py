@@ -33,4 +33,8 @@ def test_agent_lark_skill_map_has_task_query_flow(lark_mcp_read_tools):
     assert "lark_list_tasklist_tasks" in remind_tools
     assert "lark_reply_message" not in remind_tools
 
-    assert skill_map.reply_tools == ["lark_reply_message", "lark_send_message"]
+    assert skill_map.reply_tools == [
+        "lark_reply_message",
+        "lark_send_message",
+        "lark_send_card",
+    ]

@@ -16,6 +16,7 @@ def test_lark_yaml_files_parse():
     assert agent["allowed_tools"] == [
         "lark_create_group",
         "lark_send_message",
+        "lark_send_card",
         "lark_get_group",
         "lark_upload_image",
         "lark_add_members",
