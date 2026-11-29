@@ -65,6 +65,18 @@ def test_down_server_names_exactly_its_mapped_capabilities(agent_check, monkeypa
     assert "missing capabilities: lark_messaging, lark_tasks" in row["errors"]
 
 
+def test_down_reason_unwraps_exception_groups(agent_check, monkeypatch):
+    monkeypatch.setattr(settings, "lark_mcp_server_url", "http://localhost:1/mcp")
+
+    async def _boom(server):
+        raise ExceptionGroup("unhandled errors in a TaskGroup", [ConnectionError("refused")])
+
+    monkeypatch.setattr(mcp_adapter, "aload_mcp_tools", _boom)
+    (row,), _ = agent_check.check_mcp_servers()
+    assert "ConnectionError: refused" in row["errors"][0]
+    assert "TaskGroup" not in row["errors"][0]
+
+
 def test_report_has_a_row_for_every_verdict(agent_check):
     base = {
         "status": "SUCCEEDED",

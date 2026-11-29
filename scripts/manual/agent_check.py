@@ -172,6 +172,18 @@ def _mcp_result(
     }
 
 
+def _describe_error(exc: BaseException) -> str:
+    """``Type: message`` of the root cause, unwrapping ExceptionGroups.
+
+    anyio/MCP clients wrap connection failures in a TaskGroup
+    ExceptionGroup whose own message ("unhandled errors in a TaskGroup")
+    says nothing; the operator needs the leaf (ConnectError, ...).
+    """
+    while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
+        exc = exc.exceptions[0]
+    return f"{type(exc).__name__}: {exc}"
+
+
 def apply_mcp_url_overrides(pairs: list[str] | None) -> list[str]:
     """Point host-run MCP clients at host-reachable URLs (``server=url``).
 
@@ -254,7 +266,7 @@ def check_mcp_servers() -> tuple[list[dict], list[str]]:
                     0,
                     [
                         f"MCP server {server} at {url} {kind}: "
-                        f"{type(exc).__name__}: {exc}",
+                        f"{_describe_error(exc)}",
                         f"missing capabilities: {missing}",
                     ],
                     [],
