@@ -163,6 +163,9 @@ services:
       MINIO_PRESIGN_SECURE: ${MINIO_PRESIGN_SECURE:-false}
       MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS: ${MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS:-86400}
       MLFLOW_TRACKING_URI: http://mlflow:5000
+      # In-network MinIO for MLflow artifact uploads (boto3); overrides
+      # .env's host value (localhost:9000), which is wrong in a container.
+      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
       NO_PROXY: 127.0.0.1,localhost,host.docker.internal
       no_proxy: 127.0.0.1,localhost,host.docker.internal
     extra_hosts:
@@ -234,6 +237,9 @@ services:
       MINIO_PRESIGN_SECURE: ${MINIO_PRESIGN_SECURE:-false}
       MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS: ${MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS:-86400}
       MLFLOW_TRACKING_URI: http://mlflow:5000
+      # In-network MinIO for MLflow artifact uploads (boto3); overrides
+      # .env's host value (localhost:9000), which is wrong in a container.
+      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
       # See the api service: the mock MCP server lives on the host.
       HOTEL_MCP_SERVER_URL: ${HOTEL_MCP_SERVER_URL_IN_CONTAINER:-http://host.docker.internal:${MOCK_HOTEL_MCP_PORT:-8082}/mcp}
       NO_PROXY: 127.0.0.1,localhost,host.docker.internal
@@ -291,6 +297,9 @@ services:
       MINIO_PRESIGN_SECURE: ${MINIO_PRESIGN_SECURE:-false}
       MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS: ${MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS:-86400}
       MLFLOW_TRACKING_URI: http://mlflow:5000
+      # In-network MinIO for MLflow artifact uploads (boto3); overrides
+      # .env's host value (localhost:9000), which is wrong in a container.
+      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
       # Lark tools (runtime/integrations/lark_client.py) + failure
       # notifier (runtime/integrations/lark_notify.py) run inside the
       # worker, so it needs the agent's own Custom App credentials.
@@ -401,6 +410,9 @@ services:
       MINIO_PRESIGN_SECURE: ${MINIO_PRESIGN_SECURE:-false}
       MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS: ${MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS:-86400}
       MLFLOW_TRACKING_URI: http://mlflow:5000
+      # In-network MinIO for MLflow artifact uploads (boto3); overrides
+      # .env's host value (localhost:9000), which is wrong in a container.
+      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
       NO_PROXY: 127.0.0.1,localhost,host.docker.internal
       no_proxy: 127.0.0.1,localhost,host.docker.internal
     extra_hosts:
