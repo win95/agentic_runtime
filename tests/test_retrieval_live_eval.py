@@ -23,6 +23,9 @@ from scripts.eval_retrieval_live import (
     build_live_baseline_retriever,
     preflight_live_stores,
 )
+from scripts.eval_retrieval_live import (
+    probe_embedding_endpoint as _real_probe_embedding_endpoint,  # before the autouse stub
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -168,6 +171,10 @@ def _live_settings(monkeypatch):
         lambda store=None: {"assets": 0, "components": 0, "buildings": 0,
                             "documents": 0, "source": "stubbed"},
     )
+    # The embedding endpoint probe is network I/O: stub it for the
+    # mocked-store tests (it has its own tests below).
+    monkeypatch.setattr("scripts.eval_retrieval_live.probe_embedding_endpoint",
+                        lambda *a, **k: None)
     yield
     clear_gazetteer_codes()
 
@@ -305,3 +312,34 @@ def test_script_fails_fast_naming_embedding_config_without_key():
     assert "PREFLIGHT FAILED" in output
     assert "EMBEDDING_MODEL" in output
     assert ".env" in output
+
+
+# --- Preflight: embedding endpoint reachability ------------------------------
+
+
+def test_embedding_probe_fails_fast_when_endpoint_refuses():
+    import socket
+
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()  # nothing listens on this port now
+    with pytest.raises(LivePreflightError) as excinfo:
+        _real_probe_embedding_endpoint(f"http://127.0.0.1:{port}/v1/accounts/secret-acct",
+                                       timeout=2)
+    message = str(excinfo.value)
+    assert f"127.0.0.1:{port}" in message
+    assert "EMBEDDING_API_BASE" in message
+    assert "secret-acct" not in message
+
+
+def test_embedding_probe_accepts_any_http_status(monkeypatch):
+    import httpx
+
+    monkeypatch.setattr(httpx, "get", lambda *a, **k: httpx.Response(401))
+    _real_probe_embedding_endpoint("http://llm.example/v1")
+
+
+def test_embedding_probe_rejects_empty_base():
+    with pytest.raises(LivePreflightError, match="EMBEDDING_API_BASE"):
+        _real_probe_embedding_endpoint("")
