@@ -8,14 +8,14 @@ can be regenerated after any test run.
 It works for any agent: ``--agent`` + ``--session-prefix`` select whose
 runs to report (the contract comes from that agent's YAML), and the
 hotel-only sections (booking gate, 3-turn memory) render only when
-those scenarios are in the data. The hotel receptionist is the
-default.
+those scenarios are in the data. The live agent ``agent_lark_me``
+(session prefix ``lark-``) is the default.
 
 Pipeline stages (each is a function below):
 
 1. **discover** — resolve the experiment, list runs and traces.
 2. **join** — keep runs/traces whose ``session_id`` starts with the
-   configured prefix (``sess-hotel-``), link a trace to its run via
+   configured prefix (default ``lark-``), link a trace to its run via
    ``mlflow.sourceRun``, and de-duplicate.
 3. **classify** — per trace: scenario, turn index in the session,
    status/version/drift, latency, tokens, tool calls (contract vs
@@ -33,7 +33,8 @@ Usage (from the repo root, stack and MLflow running):
     .venv/bin/python scripts/manual/mlflow_report.py --since 2026-11-12
     .venv/bin/python scripts/manual/mlflow_report.py --out "" --csv ""
     .venv/bin/python scripts/manual/mlflow_report.py \
-        --experiment agentic-runtime --session-prefix sess-hotel- \
+        --agent hotel_receptionist --session-prefix sess-hotel- \
+        --memory-code-regex 'HOTEL-[A-Z0-9]+' \
         --out reports/hotel-mlflow-report.md \
         --csv reports/hotel-mlflow-traces.csv
     .venv/bin/python scripts/manual/mlflow_report.py \
@@ -41,11 +42,13 @@ Usage (from the repo root, stack and MLflow running):
         --out reports/fault-mlflow-report.md \
         --csv reports/fault-mlflow-traces.csv
 
-Defaults: experiment ``agentic-runtime``, session prefix ``sess-hotel-``,
-contract tools = the ``allowed_tools`` of ``seeds/agents/<agent>.yaml``
-(``--agent`` or ``hotel_receptionist``; ``--contract-tools`` overrides;
-the literal ``HOTEL_TOOLS`` below is only the fallback when the YAML
-cannot be read), outputs under ``reports/``.
+Defaults: experiment ``agentic-runtime``, agent ``agent_lark_me``,
+session prefix ``lark-``, contract tools = the ``allowed_tools`` of
+``seeds/agents/<agent>.yaml`` (``--contract-tools`` overrides; the
+literal ``HOTEL_TOOLS`` below is only the fallback for the hotel agent
+when its YAML cannot be read), no memory-recall scenario unless
+``--memory-code-regex`` is given, outputs
+``reports/<agent>-mlflow-report.md`` / ``reports/<agent>-mlflow-traces.csv``.
 
 Only reads MLflow; it never starts executions, never touches the mock
 MCP server, and does not need the API/worker.
@@ -97,6 +100,8 @@ HOTEL_TOOLS = (
 
 # deepagents built-ins that run outside the MCP registry gate. They are
 # the main source of noise with the local 3B model.
+DEFAULT_AGENT = "agent_lark_me"
+
 BUILTIN_TOOLS = (
     "read_file",
     "write_file",
@@ -288,7 +293,7 @@ def load_traces(experiment_id: str, max_results: int) -> pd.DataFrame:
 
 def collect(runs: pd.DataFrame, traces: pd.DataFrame, *, prefix: str,
             contract: set[str], builtin: set[str],
-            memory_regex: re.Pattern) -> pd.DataFrame:
+            memory_regex: re.Pattern | None) -> pd.DataFrame:
     by_run: dict[str, list] = {}
     for _, trace in traces.iterrows():
         meta = _as_dict(trace.get("trace_metadata"))
@@ -396,7 +401,8 @@ def collect(runs: pd.DataFrame, traces: pd.DataFrame, *, prefix: str,
                                            message, re.I)),
                 "fanout": ",".join(str(n) for n in fanout),
                 "memory_code": (memory_regex.search(message).group(0)
-                                if memory_regex.search(message) else ""),
+                                if memory_regex and memory_regex.search(message)
+                                else ""),
             })
 
     if not rows:
@@ -540,7 +546,7 @@ def render(df: pd.DataFrame, meta: dict, *, contract: set[str],
         _section_no[0] += 1
         return f"## {_section_no[0]}. {title}"
 
-    agent_label = meta["agent"] or "hotel reception"
+    agent_label = meta["agent"] or "all agents"
     out = [f"# Báo cáo MLflow — manual test {agent_label}", ""]
     out.append(f"- Thời điểm tạo: {meta['generated_at']}")
     out.append(f"- Tracking URI: `{meta['tracking_uri']}`")
@@ -756,13 +762,13 @@ def main() -> int:
                              "MLFLOW_TRACKING_URI or http://localhost:5000)")
     parser.add_argument("--experiment", default="agentic-runtime",
                         help="experiment name or id (default: agentic-runtime)")
-    parser.add_argument("--session-prefix", default="sess-hotel-",
+    parser.add_argument("--session-prefix", default="lark-",
                         help="only runs whose session_id starts with this "
-                             "(default: sess-hotel-)")
-    parser.add_argument("--agent", default=None,
+                             "(default: lark-, the Lark frame's sessions)")
+    parser.add_argument("--agent", default=DEFAULT_AGENT,
                         help="only runs tagged with this agent_id (also "
                              "selects the agent YAML for the contract; "
-                             "default: hotel_receptionist)")
+                             f"default: {DEFAULT_AGENT}; '' = every agent)")
     parser.add_argument("--since", default=None,
                         help="only runs started on/after this ISO date")
     parser.add_argument("--exclude-scenarios", default="adhoc,probe",
@@ -774,17 +780,27 @@ def main() -> int:
                              "which YAML)")
     parser.add_argument("--builtin-tools", default=",".join(BUILTIN_TOOLS),
                         help="comma-separated built-in tool names")
-    parser.add_argument("--memory-code-regex", default=r"HOTEL-[A-Z0-9]+",
-                        help="regex of the code the memory scenario recalls")
+    parser.add_argument("--memory-code-regex", default="",
+                        help="regex of the code the memory scenario recalls "
+                             "(default: none — e.g. 'HOTEL-[A-Z0-9]+' for the "
+                             "hotel suite)")
     parser.add_argument("--max-traces", type=int, default=5000,
                         help="upper bound for run/trace searches")
     parser.add_argument("--top", type=int, default=5,
                         help="rows in outlier tables (default: 5)")
-    parser.add_argument("--out", default="reports/hotel-mlflow-report.md",
-                        help="Markdown output path ('' = stdout)")
-    parser.add_argument("--csv", default="reports/hotel-mlflow-traces.csv",
-                        help="per-trace CSV path ('' = skip)")
+    parser.add_argument("--out", default=None,
+                        help="Markdown output path (default: "
+                             "reports/<agent>-mlflow-report.md; '' = stdout)")
+    parser.add_argument("--csv", default=None,
+                        help="per-trace CSV path (default: "
+                             "reports/<agent>-mlflow-traces.csv; '' = skip)")
     args = parser.parse_args()
+    args.agent = args.agent or None
+    label = args.agent or "all-agents"
+    if args.out is None:
+        args.out = f"reports/{label}-mlflow-report.md"
+    if args.csv is None:
+        args.csv = f"reports/{label}-mlflow-traces.csv"
 
     load_dotenv()
     tracking = (args.tracking_uri or os.environ.get("MLFLOW_TRACKING_URI")
@@ -806,8 +822,8 @@ def main() -> int:
         contract = set(_split(args.contract_tools))
         contract_source = "--contract-tools"
     else:
-        agent_id = args.agent or "hotel_receptionist"
-        loaded = load_contract_tools(agent_id)
+        agent_id = args.agent or ""
+        loaded = load_contract_tools(agent_id) if agent_id else None
         if loaded is not None:
             contract = set(loaded)
             contract_source = f"seeds/agents/{agent_id}.yaml"
@@ -825,7 +841,7 @@ def main() -> int:
                   file=sys.stderr)
     builtin = set(_split(args.builtin_tools))
     excluded = set(_split(args.exclude_scenarios))
-    memory_regex = re.compile(args.memory_code_regex)
+    memory_regex = re.compile(args.memory_code_regex) if args.memory_code_regex else None
 
     print(f"MLflow {tracking} · experiment {experiment_name} "
           f"(id={experiment_id}) · contract: {len(contract)} tools "
