@@ -95,13 +95,30 @@ def _tool_arg(kwargs: dict, name: str):
     Lark MCP server's tools nest them under ``path`` (identifiers in the
     URL) and ``params`` (query). Scope guards must judge the target the
     tool will really act on, whichever shape the call used.
+
+    When the same argument appears both flat and nested with different
+    values, the call's real target is ambiguous — the MCP server only
+    reads the nested shape, while a flat-first read would judge the
+    flat one — so the argument is unresolvable and this returns None,
+    letting the guard refuse (fail-closed). Equal values agree, so
+    either shape gives the same target.
     """
-    if name in kwargs:
-        return kwargs[name]
+    flat_present = name in kwargs
+    flat = kwargs.get(name)
+    nested_present = False
+    nested = None
     for group in ("path", "params"):
-        nested = kwargs.get(group)
-        if isinstance(nested, dict) and name in nested:
-            return nested[name]
+        group_value = kwargs.get(group)
+        if isinstance(group_value, dict) and name in group_value:
+            nested = group_value[name]
+            nested_present = True
+            break
+    if flat_present and nested_present:
+        return flat if flat == nested else None
+    if flat_present:
+        return flat
+    if nested_present:
+        return nested
     return None
 
 
@@ -111,9 +128,16 @@ def _chat_target_arg(kwargs: dict):
     ``im.v1.message.list`` names its chat as ``container_id`` with
     ``container_id_type == "chat"``; any other container type (a thread
     id) is not a chat id and yields None, so the guard refuses it.
+    A flat ``chat_id`` alongside a nested ``container_id`` naming a
+    different chat is the same ambiguity as in ``_tool_arg`` (the MCP
+    server acts on ``container_id``) — unresolvable, so None.
     """
     target = _tool_arg(kwargs, "chat_id")
     if target is not None:
+        if _tool_arg(kwargs, "container_id_type") == "chat":
+            container = _tool_arg(kwargs, "container_id")
+            if container is not None and container != target:
+                return None
         return target
     if _tool_arg(kwargs, "container_id_type") == "chat":
         return _tool_arg(kwargs, "container_id")

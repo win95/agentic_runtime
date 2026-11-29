@@ -241,6 +241,13 @@ def run_genai_eval(cases: list[dict], mock_llm: bool, tracking_uri: str) -> int 
         import mlflow
         from mlflow.genai import evaluate, make_judge
 
+        # Fail fast against a dead MLflow server: without this,
+        # set_experiment() retries with exponential backoff and the
+        # eval hangs for minutes (L15). setdefault — a user-set value
+        # still wins.
+        from infra.mlflow_setup import _apply_fail_fast_http_defaults
+
+        _apply_fail_fast_http_defaults()
         mlflow.set_tracking_uri(tracking_uri)
         mlflow.set_experiment(EXPERIMENT)
         judge = make_judge(

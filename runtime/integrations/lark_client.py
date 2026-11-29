@@ -841,9 +841,15 @@ def _parse_rfc3339(value: str) -> datetime | None:
     if text.endswith("Z"):
         text = text[:-1] + "+00:00"
     try:
-        return datetime.fromisoformat(text)
+        parsed = datetime.fromisoformat(text)
     except ValueError:
         return None
+    if parsed.tzinfo is None:
+        # A naive RFC3339 carries no offset; treat it as UTC, like
+        # _format_local in lark_calendar_tools does — otherwise
+        # comparing it with an aware bound raises TypeError (L8).
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
 
 
 def get_freebusy(
