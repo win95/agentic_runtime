@@ -150,17 +150,17 @@ def test_layer4_mcp_default_deny_and_mapping(monkeypatch):
         """Probe tool from an MCP server."""
         return {"asset_id": asset_id}
 
-    async def _fake_load():
-        return [mcp_probe]
+    async def _fake_load(server):
+        return [mcp_probe] if server == "hotel" else []
 
     monkeypatch.setattr(mcp_adapter, "aload_mcp_tools", _fake_load)
-    monkeypatch.setattr(mcp_adapter.settings, "mcp_server_url", "http://mcp.test")
-    monkeypatch.setattr(mcp_adapter.settings, "mcp_tool_capabilities", "")
+    monkeypatch.setattr(mcp_adapter.settings, "hotel_mcp_server_url", "http://mcp.test")
+    monkeypatch.setattr(mcp_adapter.settings, "hotel_mcp_tool_capabilities", "")
     try:
         assert mcp_adapter.load_mcp_tools() == []
         assert registry.get("mcp_probe") is None
         monkeypatch.setattr(
-            mcp_adapter.settings, "mcp_tool_capabilities", '{"mcp_probe": "fault_history"}'
+            mcp_adapter.settings, "hotel_mcp_tool_capabilities", '{"mcp_probe": "fault_history"}'
         )
         assert [t.name for t in mcp_adapter.load_mcp_tools()] == ["mcp_probe"]
         assert registry.get("mcp_probe").read_only is False

@@ -87,6 +87,38 @@ LARK_TASK_TOOLS = frozenset(
 # lark_list_tasklists results in this run (same pattern as chats).
 _TASKLIST_GUID_TOOLS = frozenset({"lark_list_tasklist_tasks"})
 
+def _tool_arg(kwargs: dict, name: str):
+    """Value of one tool argument, flat or in the official-server nesting.
+
+    In-process tools take flat arguments (``chat_id=...``); the official
+    Lark MCP server's tools nest them under ``path`` (identifiers in the
+    URL) and ``params`` (query). Scope guards must judge the target the
+    tool will really act on, whichever shape the call used.
+    """
+    if name in kwargs:
+        return kwargs[name]
+    for group in ("path", "params"):
+        nested = kwargs.get(group)
+        if isinstance(nested, dict) and name in nested:
+            return nested[name]
+    return None
+
+
+def _chat_target_arg(kwargs: dict):
+    """The chat a chat-scoped tool call targets (flat or MCP-nested).
+
+    ``im.v1.message.list`` names its chat as ``container_id`` with
+    ``container_id_type == "chat"``; any other container type (a thread
+    id) is not a chat id and yields None, so the guard refuses it.
+    """
+    target = _tool_arg(kwargs, "chat_id")
+    if target is not None:
+        return target
+    if _tool_arg(kwargs, "container_id_type") == "chat":
+        return _tool_arg(kwargs, "container_id")
+    return None
+
+
 # Member-id keys accepted when harvesting assignees from a task
 # result. The Task API v2 task shape carries members as objects with
 # an ``id`` (an open_id) and may also surface open_id / user_id /
@@ -282,7 +314,7 @@ class LarkAgent(BaseAgent):
             # the result and add them to run state).
             if name in LARK_TASK_TOOLS:
                 if name in _TASKLIST_GUID_TOOLS:
-                    target = kwargs.get("tasklist_guid")
+                    target = _tool_arg(kwargs, "tasklist_guid")
                     if not isinstance(target, str) or target not in (
                         self._lark_allowed_tasklist_guids
                     ):
@@ -299,7 +331,7 @@ class LarkAgent(BaseAgent):
                 return result
             # Reads / member adds target a chat_id argument.
             if name in _CHAT_TARGET_TOOLS:
-                target = kwargs.get("chat_id")
+                target = _chat_target_arg(kwargs)
                 if not isinstance(target, str) or target not in self._lark_allowed_chats:
                     return self._refuse(
                         name, f"chat_id '{target}' is outside this run's chat"

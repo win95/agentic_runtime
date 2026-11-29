@@ -199,7 +199,11 @@ def _as_sync_tool(mcp_tool, name: str | None = None):
     tool_name = name or mcp_tool.name
 
     async def _coro(**kwargs):
+        for arg in _STRIPPED_ARGS:
+            kwargs.pop(arg, None)
         raw = await mcp_tool.ainvoke(kwargs)
+        if tool_name in _SHAPED_TOOLS:
+            raw = _decode_mcp_result(raw)
         return _shape_result(tool_name, raw)
 
     def _sync(**kwargs):
@@ -212,6 +216,63 @@ def _as_sync_tool(mcp_tool, name: str | None = None):
         description=mcp_tool.description or "",
         args_schema=mcp_tool.args_schema,
     )
+
+
+# Arguments the official Lark server advertises but this runtime never
+# forwards: ``useUAT`` asks the server to act with a user access token.
+# The bot works with groups and the organization, so it always acts as
+# the app (tenant identity) — an LLM-supplied flag must not switch that.
+_STRIPPED_ARGS = ("useUAT",)
+
+# Tools whose results go through the P1 shim (our registry names).
+_SHAPED_TOOLS = frozenset(
+    {
+        "lark_list_tasklists",
+        "lark_list_tasklist_tasks",
+        "lark_get_task",
+        "lark_get_history",
+        "lark_get_group",
+    }
+)
+
+
+def _decode_mcp_result(raw):
+    """Decode an MCP tool result into the JSON object it carries.
+
+    ``langchain-mcp-adapters`` hands a tool call back as MCP content:
+    a list of ``{"type": "text", "text": "<json>"}`` blocks (or a plain
+    string). The official Lark server puts the API response as JSON in
+    that text. Return the parsed dict so the shim and the agent's scope
+    guards see a mapping; anything that is not a JSON object is returned
+    unchanged. A non-zero Lark ``code`` without an ``error`` key gets
+    one, so callers can tell failure from an empty result.
+    """
+    if isinstance(raw, tuple) and raw:
+        raw = raw[0]
+    texts = None
+    if isinstance(raw, str):
+        texts = [raw]
+    elif (
+        isinstance(raw, list)
+        and raw
+        and all(
+            isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)
+            for b in raw
+        )
+    ):
+        texts = [b["text"] for b in raw]
+    if texts is None:
+        return raw
+    try:
+        parsed = json.loads("".join(texts))
+    except (json.JSONDecodeError, ValueError):
+        return raw
+    if not isinstance(parsed, dict):
+        return raw
+    code = parsed.get("code")
+    if isinstance(code, int) and not isinstance(code, bool) and code != 0 and "error" not in parsed:
+        parsed["error"] = f"lark code {code}: {parsed.get('msg', '')}".strip()
+    return parsed
 
 
 # --- P1 result shim (Lark READ tools) -------------------------------------

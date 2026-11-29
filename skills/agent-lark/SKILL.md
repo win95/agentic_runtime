@@ -38,7 +38,7 @@ map:
       tools: [lark_reply_message]
       terminal: true
     - id: alert-resolve
-      goal: "Input lấy chat_id + incident_ref từ card action hoặc lệnh trong chat — không dựa vào session memory (người bấm nút không phải người tạo cảnh báo). Đọc history bằng lark_get_history (limit 100) → tóm tắt diễn biến + kết luận → gửi tóm tắt vào group bằng lark_send_message → đổi tên group bằng lark_update_group đánh dấu resolved."
+      goal: "Input lấy chat_id + incident_ref từ card action hoặc lệnh trong chat — không dựa vào session memory (người bấm nút không phải người tạo cảnh báo). Đọc history bằng lark_get_history (container chat, page_size 50) → tóm tắt diễn biến + kết luận → gửi tóm tắt vào group bằng lark_send_message → đổi tên group bằng lark_update_group đánh dấu resolved."
       tools: [lark_get_history, lark_send_message, lark_update_group]
       terminal: true
     - id: task-remind
@@ -79,7 +79,7 @@ Khi yêu cầu tới từ Lark (DM hoặc group) và cần **trả lời trong c
    trong thread bằng `lark_reply_message` — không gửi DM nhắc.
 4. **Xong việc (resolve).** Input lấy `chat_id` + `incident_ref` từ
    card action hoặc lệnh trong chat — không dựa vào session memory.
-   Đọc history bằng `lark_get_history` (limit 100), tóm tắt diễn biến
+   Đọc history bằng `lark_get_history` (container chat, `page_size` 50), tóm tắt diễn biến
    + kết luận, gửi tóm tắt vào group bằng `lark_send_message`, rồi đổi
    tên group bằng `lark_update_group` đánh dấu resolved. History do
    MCP trả về đã cắt còn ~4000 token (tin cũ nhất bỏ trước) — chỉ
@@ -181,6 +181,12 @@ hỏi lại user, không đoán open_id.
 - Không gửi tin vào chat khác chat của run này (scope_tool chặn).
 - Không dùng session memory để lấy context vụ việc khi resolve — đọc
   history bằng `lark_get_history`.
+- 5 tool đọc qua MCP nhận tham số lồng theo schema của tool: định danh
+  nằm trong `path` (`path.tasklist_guid`, `path.task_guid`, `path.chat_id`),
+  phân trang/lọc nằm trong `params` (`params.page_size`, `params.page_token`,
+  `params.completed`); đọc history chat = `lark_get_history` với
+  `params.container_id_type="chat"` + `params.container_id=<chat_id>`.
+  Không đặt `useUAT` — bot luôn dùng danh tính app.
 - Không gọi tool Lark ngoài 11 tool đã đăng ký — 6 tool ghi chạy
   tại chỗ (`lark_create_group`, `lark_send_message`,
   `lark_upload_image`, `lark_add_members`, `lark_reply_message`,

@@ -104,7 +104,7 @@ def test_dm_to_sender_allowed_other_user_refused(agent, stub_client):
     assert "error" in out
 
 
-def test_created_group_becomes_allowed(agent, stub_client):
+def test_created_group_becomes_allowed(agent, stub_client, lark_mcp_read_tools):
     create = _scoped(agent, "lark_create_group")
     out = create.invoke({"name": "incident"})
     assert out["chat_id"] == "oc_new"
@@ -112,8 +112,15 @@ def test_created_group_becomes_allowed(agent, stub_client):
     out = send.invoke({"receive_id": "oc_new", "text": "alert"})
     assert out["message_id"] == "om_sent"
     get = _scoped(agent, "lark_get_history")
-    out = get.invoke({"chat_id": "oc_new"})
+    # History is an MCP-served read: the chat sits in params.container_id.
+    out = get.invoke(
+        {"params": {"container_id_type": "chat", "container_id": "oc_new"}}
+    )
     assert out["count"] == 0
+    refused = get.invoke(
+        {"params": {"container_id_type": "chat", "container_id": "oc_other"}}
+    )
+    assert "refused" in refused.get("error", "")
 
 
 def test_update_group_only_for_created_groups(agent, stub_client):

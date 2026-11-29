@@ -60,8 +60,9 @@ def _disable_mcp(monkeypatch):
     """
     from app.config import settings
 
-    monkeypatch.setattr(settings, "mcp_server_url", "")
-    monkeypatch.setattr(settings, "mcp_tool_capabilities", "")
+    for server in ("lark", "hotel"):
+        monkeypatch.setattr(settings, f"{server}_mcp_server_url", "")
+        monkeypatch.setattr(settings, f"{server}_mcp_tool_capabilities", "")
 
 
 @pytest.fixture()
@@ -103,3 +104,48 @@ def demo_gazetteer():
     refresh_demo_gazetteer()
     yield
     clear_gazetteer_codes()
+
+
+@pytest.fixture()
+def lark_mcp_read_tools():
+    """Register stand-ins for the Lark READ tools served over MCP.
+
+    Since P1 these five tools exist in the registry only after
+    ``load_mcp_tools`` ran against the official Lark MCP server; unit
+    tests that need them (scope guards, skill-map tool validation)
+    register same-named tools with the registry metadata the live
+    ``LARK_MCP_TOOL_CAPABILITIES`` map gives them. The autouse
+    registry-isolation fixture restores the registry afterwards.
+    """
+    from langchain_core.tools import StructuredTool
+
+    from runtime.skills.loader import reset_known_tools_cache
+    from runtime.tools.registry import registry
+
+    capabilities = {
+        "lark_list_tasklists": "lark_tasks",
+        "lark_list_tasklist_tasks": "lark_tasks",
+        "lark_get_task": "lark_tasks",
+        "lark_get_group": "lark_messaging",
+        "lark_get_history": "lark_messaging",
+    }
+    schema = {"type": "object", "properties": {}, "additionalProperties": True}
+    tools = {}
+    for name, capability in capabilities.items():
+        tool = StructuredTool(
+            name=name,
+            description=name,
+            func=lambda **kw: {"messages": [], "count": 0, "truncated": False},
+            args_schema=schema,
+        )
+        registry.register(
+            tool,
+            capability=capability,
+            permission="mcp",
+            read_only=True,
+            requires_approval=False,
+        )
+        tools[name] = tool
+    reset_known_tools_cache()
+    yield tools
+    reset_known_tools_cache()
