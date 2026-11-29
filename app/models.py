@@ -630,6 +630,13 @@ class AuditLog(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     duration_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    # One row per agent-visible call. ``args_truncated`` is the raw call
+    # the agent made; ``resolved_args`` the arguments the scope guard
+    # actually executed with (defaults filled in) when they differ;
+    # ``upstream_tool`` the tool name of the system behind the call when
+    # it differs (an MCP alias such as ``task_v2_tasklist_list``).
+    resolved_args: Mapped[str | None] = mapped_column(Text, nullable=True)
+    upstream_tool: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
 
 # Ontology canonical tables — side-effect import so Alembic sees metadata.
