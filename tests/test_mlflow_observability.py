@@ -110,6 +110,7 @@ def test_register_prompts_sqlite_roundtrip(tmp_path):
 
     module = _load_script("register_prompts")
     db_path = tmp_path / "mlflow.db"
+    previous_uri = mlflow.get_tracking_uri()
     try:
         assert module.main(["--tracking-uri", f"sqlite:///{db_path}"]) == 0
         fault = genai.load_prompt("prompts:/fault_investigator@production")
@@ -117,7 +118,7 @@ def test_register_prompts_sqlite_roundtrip(tmp_path):
         admin = genai.load_prompt("prompts:/admin_bot@production")
         assert admin.template == AdminAgent.FALLBACK_SYSTEM_PROMPT
     finally:
-        mlflow.set_tracking_uri("http://localhost:5000")
+        mlflow.set_tracking_uri(previous_uri)
 
 
 def test_register_prompts_fails_cleanly_without_server(capsys):

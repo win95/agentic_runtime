@@ -6,6 +6,7 @@ no broker is needed either.
 """
 
 import os
+import tempfile
 
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 os.environ["API_KEY"] = ""
@@ -14,6 +15,14 @@ os.environ["CELERY_RESULT_BACKEND"] = "cache+memory://"
 os.environ["LANGSMITH_TRACING"] = "false"
 os.environ["CHECKPOINT_ENABLED"] = "false"
 os.environ["HARNESS_SOURCE"] = "seed"
+# MLflow: no tracing, and any tracking call lands in a throwaway local
+# store — never the dev MLflow server a .env points at (pytest runs used
+# to fill the live `agentic-runtime` experiment with test executions).
+# Tests that exercise MLflow opt in with their own sqlite URI.
+os.environ["MLFLOW_TRACING_ENABLED"] = "false"
+os.environ["MLFLOW_TRACKING_URI"] = (
+    "sqlite:///" + os.path.join(tempfile.mkdtemp(prefix="pytest-mlflow-"), "mlflow.db")
+)
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
