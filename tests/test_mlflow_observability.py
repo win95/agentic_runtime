@@ -131,6 +131,12 @@ def test_register_prompts_fails_cleanly_without_server(capsys):
 
 def test_genai_skips_without_judge_routing(monkeypatch, capsys):
     module = _load_script("eval_mission")
+    # The skip check reads settings.resolved_llm_api_key, which returns
+    # the cloudflare token when llm_provider == "cloudflare" — setting
+    # llm_api_key alone leaves the key set, so the eval proceeds instead
+    # of skipping. Route through the litellm provider with no key so the
+    # no-judge-routing state is actually exercised.
+    monkeypatch.setattr(settings, "llm_provider", "litellm")
     monkeypatch.setattr(settings, "llm_api_key", "")
     result = module.run_genai_eval([], mock_llm=True, tracking_uri="http://127.0.0.1:1")
     out = capsys.readouterr().out

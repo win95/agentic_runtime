@@ -124,13 +124,81 @@ def test_created_group_becomes_allowed(agent, stub_client, lark_mcp_read_tools):
     assert "refused" in refused.get("error", "")
 
 
-def test_update_group_only_for_created_groups(agent, stub_client):
+def test_update_group_only_for_own_chat_and_created_groups(agent, stub_client):
+    # The run's own chat IS the incident group: the resolve flow renames
+    # it to mark the incident resolved (module docstring, code comment
+    # and skill §"What NOT to Do" all agree) — so it is allowed, as is
+    # any group this run created. Any other chat is refused.
     update = _scoped(agent, "lark_update_group")
-    out = update.invoke({"chat_id": "oc_home", "name": "renamed"})
+    out = update.invoke({"chat_id": "oc_home", "name": "resolved"})
+    assert out["ok"] is True
+    out = update.invoke({"chat_id": "oc_elsewhere", "name": "renamed"})
     assert "error" in out and "not created by this run" in out["error"]
     _scoped(agent, "lark_create_group").invoke({"name": "incident"})
     out = update.invoke({"chat_id": "oc_new", "name": "resolved"})
     assert out["ok"] is True
+
+
+# --- M1: flat + nested conflict must refuse (fail-closed) -------------------
+# The MCP server only reads the nested shape (path/params); a flat key
+# alongside a nested one naming a different target is ambiguous — the
+# guard must refuse instead of judging the flat value.
+
+
+def test_history_scope_refuses_flat_chat_conflicting_with_nested_container(
+    agent, stub_client, lark_mcp_read_tools
+):
+    get = _scoped(agent, "lark_get_history")
+    # Flat chat_id is this run's chat, but the server reads
+    # params.container_id — a different chat.
+    out = get.invoke(
+        {
+            "chat_id": "oc_home",
+            "params": {"container_id_type": "chat", "container_id": "oc_other"},
+        }
+    )
+    assert "refused" in out.get("error", "")
+    # Both shapes naming the same chat agree — allowed.
+    out = get.invoke(
+        {
+            "chat_id": "oc_home",
+            "params": {"container_id_type": "chat", "container_id": "oc_home"},
+        }
+    )
+    assert "error" not in out
+
+
+def _fake_lark_tool(name, result):
+    """StructuredTool returning a canned result (no registry needed)."""
+    from langchain_core.tools import StructuredTool
+
+    return StructuredTool(
+        name=name,
+        description=name,
+        func=lambda **kw: result,
+        args_schema={"type": "object", "properties": {}, "additionalProperties": True},
+    )
+
+
+def test_tasklist_scope_refuses_flat_guid_conflicting_with_nested_path(agent):
+    lists = agent.scope_tool(
+        _fake_lark_tool("lark_list_tasklists", {"tasklists": [{"guid": "tl_1"}], "count": 1}),
+        "lark-abc",
+        "agent_lark_me_mission",
+    )
+    tasks = agent.scope_tool(
+        _fake_lark_tool("lark_list_tasklist_tasks", {"tasks": [], "count": 0}),
+        "lark-abc",
+        "agent_lark_me_mission",
+    )
+    lists.invoke({"params": {"page_size": 10}})
+    # Flat guid was harvested, but the server reads path.tasklist_guid —
+    # a different tasklist.
+    out = tasks.invoke({"tasklist_guid": "tl_1", "path": {"tasklist_guid": "tl_other"}})
+    assert "refused" in out.get("error", "")
+    # Both shapes naming the same guid agree — allowed.
+    out = tasks.invoke({"tasklist_guid": "tl_1", "path": {"tasklist_guid": "tl_1"}})
+    assert "error" not in out
 
 
 def test_reply_only_in_own_threads(agent, stub_client):
@@ -144,19 +212,26 @@ def test_reply_only_in_own_threads(agent, stub_client):
 
 
 def test_calendar_freebusy_uses_sender_only(agent, monkeypatch):
-    monkeypatch.setattr(
-        lark_client,
-        "get_freebusy",
-        lambda **kw: {
-            "busy_intervals": [],
-            "count": 0,
-            "user_open_id": kw["user_open_id"],
-        },
-    )
+    seen = {}
+
+    def _fake_get_freebusy(**kw):
+        seen.update(kw)
+        return {"busy_intervals": [], "count": 0}
+
+    monkeypatch.setattr(lark_client, "get_freebusy", _fake_get_freebusy)
     entry = registry.get("lark_calendar_freebusy")
     tool = agent.scope_tool(entry.tool, "lark-abc", "agent_lark_me_mission")
     out = tool.invoke({"range": "today"})
     assert out["count"] == 0
+    assert seen["user_open_id"] == "ou_1"
+    # A model-supplied user_open_id is ignored: the guard always
+    # queries the sender's own calendar. Delivered via ``tool.func``
+    # (not ``invoke``): langchain strips unknown args before the guard
+    # sees them, so only a direct call proves the guard itself ignores
+    # the key — the guard is the security boundary, not the arg filter.
+    out = tool.func(range="today", user_open_id="ou_VICTIM")
+    assert out["count"] == 0
+    assert seen["user_open_id"] == "ou_1"
 
     bare = registry.get("lark_calendar_freebusy").tool
     out = bare.invoke({"range": "today"})

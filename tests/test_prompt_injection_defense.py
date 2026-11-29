@@ -25,7 +25,14 @@ from runtime.tools.registry import registry
 from seeds import load_missions
 
 MISSION = {
-    "input_schema": {"required": ["asset_id", "start_date", "end_date"]},
+    "input_schema": {
+        "required": ["asset_id", "start_date", "end_date"],
+        "properties": {
+            "asset_id": {"pattern": "^[A-Za-z0-9_-]{1,64}$"},
+            "start_date": {"format": "date"},
+            "end_date": {"format": "date"},
+        },
+    },
 }
 VALID_INPUT = {"asset_id": "O21", "start_date": "2026-10-01", "end_date": "2026-10-31"}
 

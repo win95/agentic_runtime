@@ -83,3 +83,34 @@ def test_get_freebusy_missing_scope_99991672(monkeypatch):
     )
     assert "99991672" in out["error"]
     assert "calendar:calendar.free_busy:read" in out["error"]
+
+
+def test_get_freebusy_mixed_naive_aware_does_not_raise(monkeypatch):
+    # L8: same normalization as the window layer — a naive bound is
+    # read as UTC, so comparing it with an aware bound no longer
+    # raises TypeError.
+    from lark_oapi.api.calendar.v4 import model as cal_model
+
+    fake_client = SimpleNamespace(
+        calendar=SimpleNamespace(
+            v4=SimpleNamespace(
+                freebusy=SimpleNamespace(
+                    list=lambda req: _Resp(
+                        data=SimpleNamespace(freebusy_list=[])
+                    )
+                )
+            )
+        )
+    )
+    monkeypatch.setattr(
+        lark_client, "_calendar_model", lambda: (fake_client, cal_model)
+    )
+    for time_min, time_max in (
+        ("2026-12-01T00:00:00Z", "2026-12-02T00:00:00"),
+        ("2026-12-01T00:00:00", "2026-12-02T00:00:00Z"),
+    ):
+        out = lark_client.get_freebusy(
+            user_open_id="ou_1", time_min=time_min, time_max=time_max
+        )
+        assert "error" not in out
+        assert out["count"] == 0

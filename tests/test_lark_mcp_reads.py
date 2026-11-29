@@ -230,6 +230,47 @@ def test_get_group_scope_reads_path_chat_id():
     assert "refused" in grp.invoke({"path": {"chat_id": "oc_x"}}).get("error", "")
 
 
+def test_end_to_end_decode_shape_harvest_locks_tasklist_guid():
+    """The full MCP chain, not just its pieces: content blocks →
+    ``_decode_mcp_result`` → ``_shape_result`` (aliases the list to
+    top-level ``tasklists``) → ``scope_tool`` harvests the guid, so a
+    later ``lark_list_tasklist_tasks`` with that guid is allowed and
+    any other guid is refused.
+
+    This is the integration that P1 broke silently: each piece tested
+    alone was green while the shim was a no-op on real results, so no
+    guid was ever harvested. The list payload deliberately carries the
+    tasklists nested under ``data.items`` — the real server's shape —
+    so without the shim aliasing them to top-level ``tasklists``,
+    harvest finds nothing and the tasks call below is refused.
+    """
+    agent = _agent()
+    lists = agent.scope_tool(
+        mcp_adapter._as_sync_tool(
+            _FakeMcpTool(
+                {"data": {"items": [{"guid": "tl_ok"}]}, "has_more": False}
+            ),
+            "lark_list_tasklists",
+        ),
+        "",
+    )
+    tasks = agent.scope_tool(
+        mcp_adapter._as_sync_tool(
+            _FakeMcpTool(
+                {"items": [{"guid": "t1", "summary": "A"}], "has_more": False}
+            ),
+            "lark_list_tasklist_tasks",
+        ),
+        "",
+    )
+    out = lists.invoke({"params": {"page_size": 10}})
+    assert out["tasklists"][0]["guid"] == "tl_ok"
+    assert agent._lark_allowed_tasklist_guids == {"tl_ok"}
+    assert "error" not in tasks.invoke({"path": {"tasklist_guid": "tl_ok"}})
+    refused = tasks.invoke({"path": {"tasklist_guid": "tl_other"}})
+    assert "refused" in refused.get("error", "")
+
+
 def test_decode_runs_inside_event_loop_free_sync_path():
     # _run_sync must work from plain sync code (the agent's tool call).
     fake = _FakeMcpTool({"items": []})

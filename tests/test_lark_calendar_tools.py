@@ -69,3 +69,18 @@ def test_run_freebusy_formats_busy_local(monkeypatch):
 def test_tool_without_user_errors():
     out = calendar_tools.lark_calendar_freebusy.invoke({"range": "today"})
     assert "error" in out
+
+
+def test_compute_custom_range_mixed_naive_aware_does_not_raise():
+    # L8: a naive bound next to an aware one used to raise TypeError
+    # when compared; naive is read as UTC, like _format_local does.
+    for start, end in (
+        ("2026-12-01T00:00:00Z", "2026-12-02T00:00:00"),
+        ("2026-12-01T00:00:00", "2026-12-02T00:00:00Z"),
+    ):
+        out = calendar_tools.compute_freebusy_window(
+            range_name="custom", start=start, end=end, timezone="Asia/Saigon"
+        )
+        assert "error" not in out
+        assert out["time_min"] == start
+        assert out["time_max"] == end
