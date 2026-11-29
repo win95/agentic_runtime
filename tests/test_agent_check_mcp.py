@@ -96,3 +96,42 @@ def test_report_has_a_row_for_every_verdict(agent_check):
     for case in ("| a |", "| lark_ping |", "| mcp_lark |"):
         assert case in report
     assert "1 PASS, 1 LIMIT, 1 FAIL of 3 case(s)" in report
+
+
+def test_artifact_failure_warns_and_keeps_session_run(agent_check, monkeypatch, tmp_path, capsys):
+    """An artifact-store failure must not leave the parent FAILED with no children."""
+    import mlflow
+
+    previous_uri = mlflow.get_tracking_uri()
+    uri = f"sqlite:///{tmp_path / 'mlflow.db'}"
+
+    def broken_log_text(*_a, **_k):
+        raise RuntimeError("Unable to locate credentials")
+
+    monkeypatch.setattr(mlflow, "log_text", broken_log_text)
+    base = {
+        "mission": "m", "status": "SUCCEEDED", "verdict": "PASS", "success": 1,
+        "duration_seconds": 1.0, "tool_calls": 0, "errors": [], "notes": [], "answer": "",
+    }
+    results = [{**base, "case": "a"}, {**base, "case": "b"}]
+    try:
+        session_id = agent_check._start_session_run(uri, "agent-check-test", "agent-check-t")
+        with mlflow.start_run(run_name="execution-x", nested=True) as execution:
+            pass  # stands in for the case's nested execution run
+        parent_id = agent_check.log_to_mlflow(
+            results, uri, "model", experiment="agent-check-test", parent_run_id=session_id
+        )
+        client = mlflow.MlflowClient(uri)
+        children = client.search_runs(
+            [client.get_run(parent_id).info.experiment_id],
+            filter_string=f"tags.mlflow.parentRunId = '{parent_id}'",
+        )
+    finally:
+        if mlflow.active_run() is not None:
+            mlflow.end_run()
+        mlflow.set_tracking_uri(previous_uri)
+    assert parent_id == session_id
+    assert client.get_run(parent_id).info.status == "FINISHED"
+    assert {r.info.run_name for r in children} == {"a", "b", "execution-x"}
+    assert execution.info.run_id in {r.info.run_id for r in children}
+    assert "WARNING: could not upload MLflow artifact report.md" in capsys.readouterr().out

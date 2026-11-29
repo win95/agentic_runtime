@@ -2,7 +2,6 @@
 and the MLflow eval harness (mock mode). No infra, no real key, no
 network calls anywhere in this file."""
 
-import importlib.util
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -180,61 +179,3 @@ def test_langgraph_json_exposes_compiled_graph():
     assert spec["graphs"]["mission_graph"] == "./runtime/mission_graph.py:mission_graph"
     assert spec["env"] == ".env"
 
-
-def _load_eval_module():
-    spec = importlib.util.spec_from_file_location(
-        "eval_mission", ROOT / "scripts" / "eval_mission.py"
-    )
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def test_eval_mock_mode_logs_to_mlflow(monkeypatch, tmp_path):
-    import infra.repositories as repos
-    import runtime.deep_agent as deep_agent_module
-
-    monkeypatch.setattr(
-        repos, "search_fault_history",
-        lambda *a, **k: ([{"id": "fh-1", "code": "F-101", "title": "Door sensor fault"}], False),
-    )
-    monkeypatch.setattr(
-        repos, "get_maintenance_records",
-        lambda *a, **k: ([{"id": "mr-1", "action": "Sensor cleaned"}], False),
-    )
-    monkeypatch.setattr(
-        repos, "search_documents",
-        lambda *a, **k: ([{"doc_id": "d1", "title": "Door sensor doc"}], False),
-    )
-    monkeypatch.setattr(
-        repos, "query_asset_relationships",
-        lambda *a, **k: ([{"from": "O21", "type": "HAS_COMPONENT", "to": "motor-M2"}], False),
-    )
-
-    eval_module = _load_eval_module()
-
-    def _fake_build_deep_agent(*args, **kwargs):  # noqa: ARG001
-        return eval_module._FakeAgent()
-
-    monkeypatch.setattr(deep_agent_module, "build_deep_agent", _fake_build_deep_agent)
-    assert deep_agent_module.build_deep_agent() is not None
-
-    case = eval_module.TEST_CASES[0]
-    result = eval_module.run_case(case, mock_llm=True, model_name="mock")
-    assert result["success"] == 1
-    assert result["validation_passed"] == 1
-    assert result["evidence_count"] >= 3
-    assert result["llm"] == "mock"
-
-    tracking_uri = f"sqlite:///{tmp_path}/mlflow.db"
-    run_id = eval_module.log_to_mlflow(result, tracking_uri)
-    assert run_id
-
-    import mlflow
-
-    mlflow.set_tracking_uri(tracking_uri)
-    client = mlflow.tracking.MlflowClient()
-    run = client.get_run(run_id)
-    assert run.data.params["llm"] == "mock"
-    assert run.data.metrics["success"] == 1.0
-    assert run.data.metrics["validation_passed"] == 1.0
