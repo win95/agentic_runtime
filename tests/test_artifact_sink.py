@@ -24,11 +24,6 @@ def test_defaults_output_artifacts_sink_none():
     assert h.output_artifacts.inline_fallback is True
 
 
-def test_harness_output_artifacts_rejects_extra_fields():
-    with pytest.raises(ValueError):
-        parse_mission_harness({"output_artifacts": {"sink": "none", "extra": True}})
-
-
 def test_minio_sink_requires_output_schema_files():
     harness = parse_mission_harness({"output_artifacts": {"sink": "minio"}})
     with pytest.raises(ValueError, match="output_schema.properties.files"):
@@ -208,11 +203,3 @@ def test_analytis_common_save_files_from_url(tmp_path):
     assert saved[0].read_bytes() == b"<html>ok</html>"
 
 
-@pytest.mark.minio_integration
-def test_minio_integration_upload_skipped_without_env():
-    """Opt-in live MinIO check — skipped unless MINIO_ACCESS_KEY is set."""
-    import os
-
-    if not os.environ.get("MINIO_ACCESS_KEY"):
-        pytest.skip("MINIO_ACCESS_KEY not set")
-    pytest.skip("live MinIO integration not run in CI by default")

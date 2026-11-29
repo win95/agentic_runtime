@@ -2,15 +2,15 @@
 
 Research report:
 `~/workspace/research_notes/hybrid-vector-graph-retrieval-20261114-0430/report.md`
-Per-phase docs: `docs/hybrid-retrieval-phase0.md` (golden set +
-harness + baseline), `docs/hybrid-retrieval-phase1.md` (link +
-fused rerank), `docs/hybrid-retrieval-phase2.md` (PPR + coverage +
-hub), `docs/hybrid-retrieval-phase3.md` (gated expansion,
-decomposition, LTR logging), `docs/hybrid-retrieval-phase4.md`
-(QueryPlan: link + intent + gated expansion),
-`docs/hybrid-retrieval-phase5.md` (live wiring: real Qdrant +
-Neo4j, dynamic gazetteer, live eval — no new scoring). Pilot
-mission: `fault_analysis`.
+Per-phase working docs (phase0–phase5: golden set + harness,
+link + fused rerank, PPR + coverage + hub, gated expansion + LTR
+logging, QueryPlan, live wiring) were removed in the 2026-11-29
+repo cleanup — everything still true is in this document; the
+originals (with their HISTORICAL, non-reproducible fake-setup
+numbers) stay readable with
+`git show 48093a4:docs/hybrid-retrieval-phase<N>.md`. Short
+Vietnamese summary: `docs/features/hybrid-retrieval.md`. Pilot
+mission: `fault_analysis` (archived 2026-11-27, see `archive/`).
 
 This document is the consolidated as-built record. Where it
 disagrees with the research report, **this document wins** — it
@@ -279,7 +279,7 @@ their ask, never `unanswerable`).
 Phase 5 changes NO scoring, weight, guardrail or gating
 threshold — it replaces the data sources under the formula so
 the same retriever can run against the real stores. Full
-detail: `docs/hybrid-retrieval-phase5.md`.
+detail: `git show 48093a4:docs/hybrid-retrieval-phase5.md`.
 
 * **Factory** —
   `runtime/retrieval_hybrid.py::build_hybrid_retriever`
@@ -468,7 +468,7 @@ setups. Gate opened on 14/36 (BoW) / 12/36 (blurred)
 questions. **Note on the Phase 3 trigger counts:** the
 blurred count is now 11/36, not 12/36 — Worker A's gazetteer
 normalisation lets U04 ("building B2") link, so it is no
-longer a gazetteer miss (see `docs/hybrid-retrieval-phase4.md`
+longer a gazetteer miss (see `git show 48093a4:docs/hybrid-retrieval-phase4.md`
 §7 for the verified cause); every Phase 3 headline number
 still reproduces.
 

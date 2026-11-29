@@ -52,7 +52,7 @@ its *document node's* score (``runtime/retrieval_graph.py``
 doc's linked entities — was prototyped and REJECTED: it lets a doc
 inherit a seed-adjacent entity's mass even when the doc itself is
 far, and it dropped aggregate nDCG@6 0.838 -> 0.822 on the blurred
-setup (see docs/hybrid-retrieval-phase2.md).
+setup (see ``git show 48093a4:docs/hybrid-retrieval-phase2.md``).
 """
 
 from __future__ import annotations

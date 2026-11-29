@@ -124,9 +124,11 @@ dòng `NEXT:` nằm trong cùng message trả lời khách, một quyết địn
 routing cho mỗi node, và một lần parse lỗi đi bộ xuyên flow — chứ không
 phải lỗi parse để vá. Bằng chứng gốc của run v4b (log +
 `reports/hotel-mlflow-report-v4b.md` / `reports/hotel-mlflow-traces-v4b.csv`
-mà file verify trích dẫn) hiện không còn trong repo — chỉ còn
-`reports/phase3-subgraph-verify-2e9ab1a.md` và
-`reports/phase3-subgraph-fix-proposals.md` làm bằng chứng lịch sử.
+mà file verify trích dẫn) hiện không còn trong repo. Hai báo cáo
+lịch sử `reports/phase3-subgraph-verify-2e9ab1a.md` và
+`reports/phase3-subgraph-fix-proposals.md` đã được tóm tắt vào
+`docs/features/skill-subgraph.md` và xóa ngày 2026-11-29; bản gốc xem
+bằng `git show 48093a4:reports/<tên file>`.
 
 Map 20 node suy ra 8 flow:
 

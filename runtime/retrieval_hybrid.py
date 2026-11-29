@@ -2,7 +2,7 @@
 
 It does NOT change ``infra.qdrant_client.search_documents`` or the
 ``retrieval_context`` hook — those keep their current behaviour
-(see ``docs/hybrid-retrieval-phase1.md`` for the follow-up wiring
+(see ``docs/hybrid-retrieval.md`` §12 for the follow-up wiring
 step, opt-in behind mission config).
 
 All data sources are INJECTED (see ``build_hybrid_retriever``):
