@@ -173,6 +173,7 @@ def _run_agent(
     pending_turns: list[dict],
     timeout_seconds: float,
     deadline: float,
+    history_turns: list[dict] | None = None,
 ) -> tuple[dict | None, list[str]]:
     """One classification call (+1 reprompt when the decision is invalid).
 
@@ -182,7 +183,9 @@ def _run_agent(
 
     The session history goes in whenever there is one: whether the
     turn refers to earlier messages is the model's call, not a
-    keyword list's (AR-19). The prompt budget trims it first.
+    keyword list's (AR-19). The router renders it compactly from the
+    structured turns, within ``router.history_turns`` /
+    ``router.history_tokens`` (AR-21).
     """
     config = state["router_config"]
     reply_keys = sorted((config.canned_replies or {}).keys())
@@ -197,8 +200,14 @@ def _run_agent(
         pending_turns=pending_turns,
         max_tokens=config.prompt_tokens,
         reply_keys=reply_keys,
+        canned_replies=config.canned_replies,
+        history_turns=history_turns,
+        history_max_turns=config.history_turns,
+        history_max_tokens=config.history_tokens,
     )
-    tool_spec = select_decision_tool_spec(reply_keys)
+    tool_spec = select_decision_tool_spec(
+        reply_keys, [flow["id"] for flow in catalog.get("flows") or []]
+    )
     try:
         reply = invoke_router_model(deps, state, messages, tool_spec, timeout_seconds)
     except Exception as exc:  # noqa: BLE001 — agent failure fails open
@@ -356,6 +365,7 @@ def understand_node(state: dict, deps) -> dict:
         pending_turns,
         timeout,
         deadline,
+        history_turns=(history or {}).get("turns") or [],
     )
     if decision is None:
         errors.extend(reasons or ["agent decision invalid"])

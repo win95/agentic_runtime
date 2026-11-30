@@ -14,6 +14,9 @@ router:
   max_pending_turns: 5
   max_pending_chars: 2000
   prompt_tokens: 1024
+  # Router-only history: last N turns (user message + outcome), capped.
+  history_turns: 3
+  history_tokens: 300
   route_timeout_seconds: 3
   # Router model: null = ROUTER_LLM_MODEL when set, else the agent's
   # model. Every turn past validation + the structural rules (mode,

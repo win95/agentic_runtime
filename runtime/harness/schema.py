@@ -94,6 +94,12 @@ class RouterHarness(BaseModel):
     max_pending_turns: int = 5
     max_pending_chars: int = 2000
     prompt_tokens: int = 1024
+    # Session history in the router prompt: the last N turns, rendered
+    # compactly (user message + outcome), capped at this many tokens.
+    # 0 turns / 0 tokens = no history for the router (the deep agent
+    # keeps its own, larger history budget).
+    history_turns: int = 3
+    history_tokens: int = 300
     route_timeout_seconds: int = 3
     # Router model. null = ``settings.router_llm_model`` (env
     # ROUTER_LLM_MODEL) when set, else the mission agent's model.
@@ -137,6 +143,12 @@ class RouterHarness(BaseModel):
             raise ValueError("router.max_pending_chars must be >= 0")
         if self.prompt_tokens < 256:
             raise ValueError("router.prompt_tokens must be >= 256")
+        if self.history_turns < 0:
+            raise ValueError("router.history_turns must be >= 0")
+        if not 0 <= self.history_tokens < self.prompt_tokens:
+            raise ValueError(
+                "router.history_tokens must be >= 0 and below router.prompt_tokens"
+            )
         if not 1 <= self.route_timeout_seconds <= 4:
             raise ValueError(
                 "router.route_timeout_seconds must be 1..4 (frame budget is 5s)"
