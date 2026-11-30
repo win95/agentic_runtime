@@ -117,6 +117,7 @@ Docker images copy `seeds/` and `skills/` at build time — rebuild the image
 | `router.model` | Fast pre-worker router model (null → `ROUTER_LLM_MODEL` → agent model). Classifies every chat turn; no keyword/regex routing |
 | `router.canned_replies` | `{key: text}` fast answers the router model picks by `reply_key`; `{skill_list}` expands from the catalog |
 | `router.fallback_decision` | `execute` (default) or `hold` when the router model gives no usable decision |
+| `loops[].preserve_input_keys` | Loop `input` keys whose stored Schedule value wins on re-seed (like `enabled`); the YAML value seeds a fresh row only |
 | `guest_output.register_reply_tools` | Register `reply_to_guest` / booking confirmation tools (seed-time only) |
 | `guest_output.capability` | Registry capability for those synthetic tools |
 | `notifications.notify_admin_actions` | SUCCEEDED runs of this mission notify Slack when output has a non-empty `actions_taken` (admin actions; failures notify for every mission) |

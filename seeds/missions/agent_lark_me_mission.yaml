@@ -120,31 +120,37 @@ harness:
   security:
     user_runnable: false
   # First harness loop (P1 — loops design doc §3.1/§4): remind users
-  # of their unfinished tasks each weekday morning. Seeded DISABLED —
-  # enable via the API only after a manual run with this exact input
-  # has been checked. Seed never deletes: removing this loop from the
-  # YAML does NOT delete its Schedule row — disable/delete it via the
-  # schedules API instead.
+  # of their unfinished tasks each weekday morning. A FRESH row is
+  # created disabled; after that the stored row is the source of
+  # truth: re-seed keeps its `enabled` value and every key listed in
+  # `preserve_input_keys` (set via the schedules API). Enable only
+  # after a manual run with this exact input has been checked. Seed
+  # never deletes: removing this loop from the YAML does NOT delete
+  # its Schedule row — disable/delete it via the schedules API.
   loops:
     - id: loop_lark_me_remind_weekday
       cron: "0 2 * * 1-5"
       input:
         mode: remind_tasks
+        # Initial default for a fresh row only. Who gets reminded is
+        # an operator choice (PATCH /schedules/{id}); the seed keeps
+        # the stored value (preserve_input_keys below).
         recipients: task_assignees
         task_filter:
           status: todo
           due: overdue_or_today
         scope: all_tasklists
+      preserve_input_keys: [recipients]
       enabled: false
       description: "Nhắc task đang làm dở mỗi sáng"
     # Second harness loop (option A — sync membership, 2026-11-29):
     # sync tasklist ↔ member (open_id only) into the user service
-    # every weekday morning, right after the remind loop. Seeded
-    # DISABLED — enable via the API only after a manual run with
-    # this exact input has been checked. The run sends no message.
-    # Seed never deletes: removing this loop from the YAML does NOT
-    # delete its Schedule row — disable/delete it via the schedules
-    # API instead.
+    # every weekday morning, right after the remind loop. A fresh row
+    # is created disabled; re-seed keeps the stored `enabled` value.
+    # Enable only after a manual run with this exact input has been
+    # checked. The run sends no message. Seed never deletes: removing
+    # this loop from the YAML does NOT delete its Schedule row —
+    # disable/delete it via the schedules API.
     - id: loop_lark_me_sync_membership
       cron: "5 2 * * 1-5"
       input:

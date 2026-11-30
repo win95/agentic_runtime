@@ -265,6 +265,102 @@ def test_reseed_keeps_stored_enabled(db_session, tmp_base):
     assert row.next_run_at == first_next_run
 
 
+# --- (d2) re-seed keeps operator-owned input keys (AR-19 #3) ---
+
+PRESERVE_LOOP = GOOD_LOOP.replace(
+    "      enabled: false\n",
+    "      preserve_input_keys: [recipients]\n      enabled: false\n",
+)
+
+FIXED_USER = {"type": "fixed_user", "open_id": "ou_test_operator"}
+
+
+def _set_stored_input(db_session, schedule_id, **changes):
+    row = db_session.get(models.Schedule, schedule_id)
+    row.input_data = {**row.input_data, **changes}
+    db_session.commit()
+    return row
+
+
+def test_reseed_keeps_preserved_input_keys(db_session, tmp_base):
+    mission_path = tmp_base / "missions" / "test_mission.yaml"
+    _write(
+        tmp_base, "missions", "test_mission.yaml",
+        MISSION_TEMPLATE.format(mission_id="test_mission", loops_yaml=PRESERVE_LOOP),
+    )
+    assert load_missions.main() == []
+    row = db_session.get(models.Schedule, "loop_test_weekday")
+    # Fresh row: the YAML value is the initial default.
+    assert row.input_data["recipients"] == "task_assignees"
+
+    # Operator changes recipients (and, wrongly, scope) via the API.
+    _set_stored_input(
+        db_session, "loop_test_weekday", recipients=FIXED_USER, scope="stale"
+    )
+    # The YAML changes a non-preserved key.
+    mission_path.write_text(
+        mission_path.read_text(encoding="utf-8").replace(
+            "scope: all_tasklists", "scope: my_tasklists"
+        ),
+        encoding="utf-8",
+    )
+    assert load_missions.main() == []
+
+    db_session.refresh(row)
+    assert row.input_data["recipients"] == FIXED_USER  # stored value wins
+    assert row.input_data["scope"] == "my_tasklists"  # YAML still owns the rest
+    assert row.input_data["mode"] == "remind_tasks"
+
+
+def test_reseed_without_preserve_keys_still_takes_yaml_input(db_session, tmp_base):
+    """Unchanged default: a loop that lists no keys keeps YAML input."""
+    _write(tmp_base, "missions", "test_mission.yaml", GOOD_MISSION)
+    assert load_missions.main() == []
+    _set_stored_input(db_session, "loop_test_weekday", recipients=FIXED_USER)
+    assert load_missions.main() == []
+    row = db_session.get(models.Schedule, "loop_test_weekday")
+    db_session.refresh(row)
+    assert row.input_data["recipients"] == "task_assignees"
+
+
+def test_preserved_value_failing_validation_fails_seed(db_session, tmp_base):
+    """The merged input is validated: a stored value that no longer
+    passes the mission's input schema fails the seed loudly."""
+    loop = GOOD_LOOP.replace(
+        "      enabled: false\n",
+        "      preserve_input_keys: [mode]\n      enabled: false\n",
+    )
+    _write(
+        tmp_base, "missions", "test_mission.yaml",
+        MISSION_TEMPLATE.format(mission_id="test_mission", loops_yaml=loop),
+    )
+    assert load_missions.main() == []
+    _set_stored_input(db_session, "loop_test_weekday", mode="other_mode")
+
+    failures = load_missions.main()
+
+    assert len(failures) == 1
+    assert "loop_test_weekday" in failures[0][0]
+    assert "validation" in failures[0][1]
+
+
+def test_preserve_key_must_be_in_loop_input():
+    with pytest.raises(ValueError, match="preserve_input_keys"):
+        parse_mission_harness(
+            {
+                "loops": [
+                    {
+                        "id": "loop_x",
+                        "cron": "0 2 * * 1-5",
+                        "input": {"mode": "remind_tasks"},
+                        "preserve_input_keys": ["recipients"],
+                    }
+                ]
+            },
+            source="test",
+        )
+
+
 # --- (e) cron change on re-seed recomputes next_run_at ---
 
 
@@ -416,6 +512,8 @@ def test_real_lark_mission_loop_parses_and_validates(db_session):
         "task_filter": {"status": "todo", "due": "overdue_or_today"},
         "scope": "all_tasklists",
     }
+    # recipients is operator-owned after the first seed (AR-19 #3).
+    assert loop["preserve_input_keys"] == ["recipients"]
     row = mission_service.upsert_mission(db_session, data)
     assert execution_service.validate_execution_input(row, loop["input"]) == []
     # Second loop (option A, 2026-11-29): membership sync, 09:05
@@ -444,4 +542,18 @@ def test_real_lark_mission_seed_materializes_loop(db_session):
     assert row.mission_id == "agent_lark_me_mission"
     assert row.cron == "0 2 * * 1-5"
     assert row.enabled is False
+    assert row.input_data["mode"] == "remind_tasks"
+
+
+def test_real_lark_mission_reseed_keeps_fixed_user_recipients(db_session):
+    """AR-19 #3: the user's remind recipients choice (fixed_user, set
+    via PATCH) survives a re-seed of the real mission YAML."""
+    assert load_missions.main(mission="agent_lark_me_mission") == []
+    _set_stored_input(db_session, "loop_lark_me_remind_weekday", recipients=FIXED_USER)
+
+    assert load_missions.main(mission="agent_lark_me_mission") == []
+
+    row = db_session.get(models.Schedule, "loop_lark_me_remind_weekday")
+    db_session.refresh(row)
+    assert row.input_data["recipients"] == FIXED_USER
     assert row.input_data["mode"] == "remind_tasks"

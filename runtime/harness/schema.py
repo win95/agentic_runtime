@@ -304,6 +304,23 @@ class LoopHarness(BaseModel):
     input: dict = Field(default_factory=dict)
     enabled: StrictBool = False
     description: str | None = None
+    # Top-level ``input`` keys the operator owns after the first seed:
+    # on re-seed the stored Schedule.input_data value wins over the
+    # YAML one (same rule as ``enabled``). The YAML value is only the
+    # initial default for a fresh row. Example: ``[recipients]`` keeps
+    # a recipients choice PATCHed via the schedules API.
+    preserve_input_keys: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_preserve_keys(self) -> LoopHarness:
+        for key in self.preserve_input_keys:
+            if key not in self.input:
+                raise ValueError(
+                    f"loop {self.id!r}: preserve_input_keys names {key!r}, "
+                    "which is not a key of its input (the YAML must still "
+                    "give the initial value)"
+                )
+        return self
 
 
 class MissionHarness(BaseModel):

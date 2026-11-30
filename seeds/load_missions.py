@@ -184,6 +184,25 @@ def _collect_loop_ids() -> set[str]:
     return ids
 
 
+def _merge_preserved_input(loop, existing) -> dict:
+    """Loop input with the stored values of ``preserve_input_keys``.
+
+    The YAML input is the initial default; for every key the loop
+    lists in ``preserve_input_keys`` the stored row's value wins when
+    the row exists and has that key (same rule as ``enabled``), so a
+    choice made via the schedules API survives a re-seed. Keys not
+    listed always come from the YAML.
+    """
+    merged = dict(loop.input)
+    stored = (existing.input_data if existing is not None else None) or {}
+    if not isinstance(stored, dict):
+        return merged
+    for key in loop.preserve_input_keys:
+        if key in stored:
+            merged[key] = stored[key]
+    return merged
+
+
 def seed_mission_loops(
     db,
     mission_row,
@@ -226,18 +245,26 @@ def seed_mission_loops(
                     "in seeds/schedules/*.yaml (shared id namespace)"
                 )
             schedule_service.validate_cron(loop.cron)
+            existing = schedule_service.get_schedule(db, loop.id)
+            # Preserve only from this mission's own row; a collision
+            # with another mission's row fails just below.
+            own = existing if (
+                existing is not None and existing.mission_id == mission_row.id
+            ) else None
+            loop_input = _merge_preserved_input(loop, own)
             # Same validator create_execution uses, on the sanitized
             # input exactly as create_execution sees it — a loop whose
             # input would fail must fail the seed, not every beat tick.
+            # It runs on the MERGED input: a preserved stored value
+            # that no longer validates fails the seed loudly.
             problems = execution_service.validate_execution_input(
-                mission_row, sanitize_input_value(loop.input)
+                mission_row, sanitize_input_value(loop_input)
             )
             if problems:
                 raise ValueError(
                     f"loop {loop.id!r} input fails mission input "
                     f"validation: {problems}"
                 )
-            existing = schedule_service.get_schedule(db, loop.id)
             if existing is not None and existing.mission_id != mission_row.id:
                 raise ValueError(
                     f"loop id {loop.id!r} collides with existing schedule "
@@ -271,7 +298,7 @@ def seed_mission_loops(
                 "id": loop.id,
                 "mission_id": mission_row.id,
                 "cron": loop.cron,
-                "input_data": loop.input,
+                "input_data": loop_input,
                 "enabled": loop.enabled,
                 "tenant": "default",
                 "source": "loop",
