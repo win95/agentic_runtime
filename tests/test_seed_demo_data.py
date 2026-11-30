@@ -1,7 +1,7 @@
 """Seed demo-data tests — no live stores needed.
 
 The Postgres part runs against the in-memory SQLite DB from conftest
-(`db.merge` is store-agnostic); Qdrant/FalkorDB seeding needs live
+(`db.merge` is store-agnostic); Qdrant/Neo4j seeding needs live
 services and is covered by `make seed-dry-run` + the data validation
 below, not by these tests.
 """

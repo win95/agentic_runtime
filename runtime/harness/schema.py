@@ -53,28 +53,39 @@ class FlowSubgraphHarness(BaseModel):
     enabled: StrictBool = False
 
 
-class RouterRuleHarness(BaseModel):
-    """One mission-specific routing rule: regex pattern → decision."""
+# Removed in AR-19 (2026-11-30): keyword/regex routing config. The
+# fast router model classifies every turn now; these keys fail loudly
+# at seed time instead of being silently ignored.
+_REMOVED_ROUTER_KEYS = {
+    "rules": "regex execute/fast_answer rules",
+    "greeting_patterns": "greeting regex patterns",
+    "greeting_fillers": "greeting filler words",
+    "history_reference_words": "history-reference words",
+    "agent_when": "keyword triggers gating the model call",
+}
 
-    model_config = ConfigDict(extra="forbid")
-
-    pattern: str
-    reply: str | None = None  # fast_answer: canned reply (required then)
-    # execute: flow id — must stay null. A regex match may trigger
-    # "execute" but never pick the flow (keyword-routing boundary,
-    # 2026-11-30); the validator below rejects a non-null value.
-    flow: str | None = None
-
-
-class RouterRulesHarness(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    fast_answer: list[RouterRuleHarness] = Field(default_factory=list)
-    execute: list[RouterRuleHarness] = Field(default_factory=list)
+# Canned replies the router model may pick by key (``reply_key``) for a
+# fast answer. The model classifies the turn; the text stays config so
+# a capability list never promises something the mission cannot do.
+# ``{skill_list}`` expands to "- <skill>: <description>" lines.
+_DEFAULT_CANNED_REPLIES = {
+    "greeting": "Chào bạn, tôi có thể giúp gì?",
+    "capabilities": (
+        "Tôi có thể giúp các việc sau:\n{skill_list}\n"
+        "Bạn thử mô tả việc cần làm nhé."
+    ),
+}
 
 
 class RouterHarness(BaseModel):
-    """Fast pre-worker router (opt-in per mission)."""
+    """Fast pre-worker router (opt-in per mission).
+
+    Every turn that passes validation and the structural rules (a
+    scheduled ``mode``, the pending cap) is classified by one fast
+    model call (``model``). There is no keyword/regex routing: when the
+    model call fails, times out or returns an invalid decision, the
+    router applies ``fallback_decision`` — config, not a keyword match.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -84,58 +95,37 @@ class RouterHarness(BaseModel):
     max_pending_chars: int = 2000
     prompt_tokens: int = 1024
     route_timeout_seconds: int = 3
-    agent_when: list[Literal[
-        "ambiguous", "history_reference", "pending_continuation", "semantic_match"
-    ]] = Field(default_factory=lambda: [
-        "ambiguous", "history_reference", "pending_continuation", "semantic_match",
-    ])
-    rules: RouterRulesHarness = Field(default_factory=RouterRulesHarness)
-    model: str | None = None  # null = use the mission's model
-    # Greeting/help patterns live in config, not code: a pattern is a
-    # mission rule whose reply is canned text. ``{skill_list}`` in a
-    # reply expands to "- <skill>: <description>" lines at runtime.
-    greeting_patterns: list[RouterRuleHarness] = Field(default_factory=lambda: [
-        RouterRuleHarness(
-            pattern=r"^(chào|hello|hi|hey)\b",
-            reply="Chào bạn, tôi có thể giúp gì?",
-        ),
-        RouterRuleHarness(
-            pattern=r"^bot (làm được gì|giúp được gì|biết làm gì)",
-            reply="Tôi có thể giúp các việc sau:\n{skill_list}\n"
-            "Bạn thử mô tả việc cần làm nhé.",
-        ),
-        RouterRuleHarness(
-            pattern=r"^help$",
-            reply="Tôi có thể giúp các việc sau:\n{skill_list}\n"
-            "Bạn thử mô tả việc cần làm nhé.",
-        ),
-    ])
-    # Words after a greeting that do NOT count as a question on their
-    # own ("chào bot" is still a bare greeting, "chào, xem task" is
-    # a question). A remainder is substantive only when it still has
-    # a word token outside this set.
-    greeting_fillers: list[str] = Field(
-        default_factory=lambda: ["bot", "bạn", "ơi", "nhé", "nha", "ạ", "à"]
+    # Router model. null = ``settings.router_llm_model`` (env
+    # ROUTER_LLM_MODEL) when set, else the mission agent's model.
+    model: str | None = None
+    # Decision when the model gives no usable answer. ``execute`` lets
+    # the deep agent handle the turn (never drops it); ``hold`` buffers
+    # it for the flush.
+    fallback_decision: Literal["execute", "hold"] = "execute"
+    canned_replies: dict[str, str] = Field(
+        default_factory=lambda: dict(_DEFAULT_CANNED_REPLIES)
     )
-    # Words/phrases that mark a turn as referring to earlier context
-    # (§4.3). Matched by word boundary, never by substring ("nó"
-    # must not match inside "nói").
-    history_reference_words: list[str] = Field(default_factory=lambda: [
-        "như đã nói",
-        "cái đó",
-        "cái này",
-        "nó",
-        "thêm",
-        "nữa",
-        "đổi",
-        "không phải",
-        "ý tôi là",
-        "vậy",
-        "thế",
-    ])
     # Regex extracting a scheduled mode from a flow's ``when`` clause
-    # (``mode == <name>``). One capture group = the mode name.
+    # (``mode == <name>``) in the skill map. Parses skill config, never
+    # the user's text. One capture group = the mode name.
     mode_pattern: str = r"mode\s*==\s*([A-Za-z0-9_]+)"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_removed_keys(cls, data):
+        if isinstance(data, dict):
+            removed = sorted(key for key in data if key in _REMOVED_ROUTER_KEYS)
+            if removed:
+                detail = ", ".join(
+                    f"{key} ({_REMOVED_ROUTER_KEYS[key]})" for key in removed
+                )
+                raise ValueError(
+                    f"router: removed keys {detail} — keyword routing was "
+                    "replaced by the fast model's classification (AR-19); "
+                    "use router.model, router.canned_replies and "
+                    "router.fallback_decision instead"
+                )
+        return data
 
     @model_validator(mode="after")
     def _validate_router(self) -> RouterHarness:
@@ -151,33 +141,15 @@ class RouterHarness(BaseModel):
             raise ValueError(
                 "router.route_timeout_seconds must be 1..4 (frame budget is 5s)"
             )
-        for rule in self.rules.fast_answer:
-            if not (rule.reply or "").strip():
-                raise ValueError("router.rules.fast_answer rule needs a reply")
-        for rule in self.rules.execute:
-            if rule.flow is not None:
+        if self.model is not None and not self.model.strip():
+            raise ValueError("router.model must be null or a model name")
+        for key, reply in self.canned_replies.items():
+            if not re.fullmatch(r"[a-z][a-z0-9_]*", key or ""):
                 raise ValueError(
-                    "router.rules.execute rule must not name a flow "
-                    f"({rule.pattern!r} -> {rule.flow!r}): a regex match "
-                    "may trigger 'execute' but never pick the flow — "
-                    "the flow is chosen by the agent or by the "
-                    "in-execution flow router (keyword-routing "
-                    "boundary, 2026-11-30)"
+                    f"router.canned_replies key {key!r} must be snake_case"
                 )
-        for rule in self.greeting_patterns:
-            if not (rule.reply or "").strip():
-                raise ValueError("router.greeting_patterns rule needs a reply")
-            try:
-                re.compile(rule.pattern, re.IGNORECASE)
-            except re.error as exc:
-                raise ValueError(
-                    f"router.greeting_patterns pattern {rule.pattern!r} "
-                    f"does not compile: {exc}"
-                ) from exc
-        if any(not (word or "").strip() for word in self.history_reference_words):
-            raise ValueError("router.history_reference_words must be non-empty")
-        if any(not (word or "").strip() for word in self.greeting_fillers):
-            raise ValueError("router.greeting_fillers must be non-empty")
+            if not (reply or "").strip():
+                raise ValueError(f"router.canned_replies[{key!r}] is empty")
         try:
             compiled_mode = re.compile(self.mode_pattern)
         except re.error as exc:
@@ -332,6 +304,23 @@ class LoopHarness(BaseModel):
     input: dict = Field(default_factory=dict)
     enabled: StrictBool = False
     description: str | None = None
+    # Top-level ``input`` keys the operator owns after the first seed:
+    # on re-seed the stored Schedule.input_data value wins over the
+    # YAML one (same rule as ``enabled``). The YAML value is only the
+    # initial default for a fresh row. Example: ``[recipients]`` keeps
+    # a recipients choice PATCHed via the schedules API.
+    preserve_input_keys: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_preserve_keys(self) -> LoopHarness:
+        for key in self.preserve_input_keys:
+            if key not in self.input:
+                raise ValueError(
+                    f"loop {self.id!r}: preserve_input_keys names {key!r}, "
+                    "which is not a key of its input (the YAML must still "
+                    "give the initial value)"
+                )
+        return self
 
 
 class MissionHarness(BaseModel):

@@ -4,10 +4,11 @@ The real path builds the model from the mission's pinned AgentVersion
 (``settings.model_copy`` — same pattern as ``deep_agent_node``'s
 ``version_cfg``), with the router's overrides: deterministic
 temperature, a short request timeout, no retries, no thinking, and a
-256-token output cap. A mission-level ``harness.router.model`` override
-wins over the version's model; without a version the global settings
-apply. The provider always comes from the global config (the version
-does not pin it).
+256-token output cap. The model is ``router_model_name``: the
+mission's ``harness.router.model``, then ``ROUTER_LLM_MODEL``, then the
+version's model; without a version the global settings apply. The
+provider always comes from the global config (the version does not
+pin it).
 
 ``RouterDeps.invoke_model`` replaces this whole path in tests: it is
 called as ``invoke_model(messages, tool_spec, timeout_seconds)`` and
@@ -50,15 +51,25 @@ def resolve_version_model(db, agent_id: str | None) -> tuple[str | None, list[st
 
 
 def router_model_name(state: dict, version_model: str | None) -> str:
-    """Model for this request: harness override > version pin > global."""
+    """Model for this request.
+
+    Order: mission ``harness.router.model`` > ``settings.router_llm_model``
+    (env ROUTER_LLM_MODEL) > the agent version's pin > ``settings.llm_model``.
+    The router is a short classification call, so it may run on a
+    smaller, faster model than the deep agent; the deep agent's model
+    (version pin / LLM_MODEL) is never changed by this.
+    """
+    from app.config import settings
+
     router_config = state.get("router_config")
     override = getattr(router_config, "model", None) if router_config else None
     if override:
         return override
+    global_router_model = (settings.router_llm_model or "").strip()
+    if global_router_model:
+        return global_router_model
     if version_model:
         return version_model
-    from app.config import settings
-
     return settings.llm_model
 
 

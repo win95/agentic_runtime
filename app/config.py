@@ -65,6 +65,12 @@ class Settings(BaseSettings):
     # no extra parameter is sent, so other providers/models behave
     # exactly as before.
     llm_enable_thinking: bool = False
+    # Fast router model (pre-worker classification of chat turns).
+    # Empty = no global override: a mission's harness.router.model wins
+    # when set, else the router falls back to the mission agent's
+    # model. Set ROUTER_LLM_MODEL to point every router at one small,
+    # fast model without touching the deep agent's LLM_MODEL.
+    router_llm_model: str = ""
 
     # --- LLM provider switch ---
     # "litellm" (default): the user's LiteLLM proxy above.

@@ -15,14 +15,10 @@ from langchain_core.messages import AIMessage
 import runtime.tools.lark_calendar_tools  # noqa: F401 — registers calendar tools
 import runtime.tools.lark_sync_tools  # noqa: F401 — registers the sync tool
 import runtime.tools.lark_tools  # noqa: F401 — registers the messaging tools
-from runtime.harness.schema import (
-    RouterHarness,
-    RouterRuleHarness,
-    RouterRulesHarness,
-)
+from runtime.harness.schema import RouterHarness
 from runtime.router import RouterDeps, build_router_graph, initial_state
 from runtime.router.catalog import build_router_catalog
-from runtime.router.model import router_trace_config
+from runtime.router.model import router_model_name, router_trace_config
 from runtime.router.pending import (
     append_turn,
     clear_turns,
@@ -36,12 +32,7 @@ from runtime.router.prompt import (
     parse_router_decision,
     select_decision_tool_spec,
 )
-from runtime.router.understand import (
-    _phrase_matches,
-    _substantive_remainder,
-    detect_triggers,
-    understand_node,
-)
+from runtime.router.understand import understand_node
 from runtime.skills.loader import Skill
 from runtime.skills.map_plan import parse_skill_map
 
@@ -198,59 +189,130 @@ def test_catalog_duplicate_flow_id_drops_second(monkeypatch):
 # --- rules (§4.2) + triggers (§4.3) ---
 
 
-def test_rules_greeting_fast_answer_no_llm():
-    calls = []
-    deps = RouterDeps(
-        db=None,
-        redis_client=FakeRedis(),
-        invoke_model=lambda *a: calls.append(a) or AIMessage(content=""),
+def _recording_invoker(*answers):
+    """Fake fast-model call: returns ``answers`` in order, records calls."""
+    calls: list = []
+    queue = list(answers)
+
+    def invoker(messages, tool_spec, timeout):
+        calls.append({"messages": messages, "tool_spec": tool_spec})
+        return queue.pop(0)
+
+    return invoker, calls
+
+
+def test_greeting_classified_by_model_uses_canned_reply():
+    """AR-19: no greeting regex — the fast model classifies the turn;
+    the reply text is the config canned reply it picked by key."""
+    invoker, calls = _recording_invoker(
+        _tool_call_message(
+            decision="fast_answer", flow_id=None, skill=None,
+            intent="greeting", missing_info=[], reply="", reply_key="greeting",
+        )
     )
+    deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=invoker)
     out = understand_node(_state(message_text="chào bot"), deps)
     assert out["decision"] == "fast_answer"
-    assert out["agent_used"] is False
-    assert calls == []
+    assert out["reply"] == RouterHarness().canned_replies["greeting"]
+    assert out["agent_used"] is True
+    assert len(calls) == 1
+    spec = calls[0]["tool_spec"]
+    assert spec["function"]["parameters"]["properties"]["reply_key"]["enum"] == [
+        "capabilities",
+        "greeting",
+    ]
 
 
-def test_rules_mission_execute_pattern_no_flow_hint():
-    """#6 round 2: a mission execute rule triggers "execute" but
-    never picks the flow — the flow is chosen by the agent or by the
-    in-execution flow router (keyword-routing boundary)."""
-    config = _router_config(
-        rules=RouterRulesHarness(
-            execute=[
-                RouterRuleHarness(
-                    pattern="(xem|liệt kê).{0,30}(task|nhiệm vụ)"
-                )
-            ]
+def test_capabilities_reply_expands_skill_list():
+    """The canned capability reply expands {skill_list} from the catalog."""
+    invoker, _ = _recording_invoker(
+        _tool_call_message(
+            decision="fast_answer", flow_id=None, skill=None, intent="help",
+            missing_info=[], reply="model draft", reply_key="capabilities",
         )
     )
-    deps = RouterDeps(db=None, redis_client=FakeRedis())
-    out = understand_node(
-        _state(message_text="xem task của tôi", router_config=config), deps
+    deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=invoker)
+    out = understand_node(_state(message_text="bạn làm được gì?"), deps)
+    assert out["decision"] == "fast_answer"
+    assert "{skill_list}" not in out["reply"]
+    assert "- agent-lark:" in out["reply"]
+    assert out["reply"] != "model draft"  # canned text wins over a draft
+
+
+def test_fast_answer_without_reply_key_keeps_model_draft():
+    invoker, _ = _recording_invoker(
+        _tool_call_message(
+            decision="fast_answer", flow_id=None, skill=None, intent="q&a",
+            missing_info=[], reply="Hôm nay là thứ Hai.",
+        )
     )
-    assert out["decision"] == "execute"
-    assert out["flow_id"] is None
-    assert out["skill_name"] is None
+    deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=invoker)
+    out = understand_node(_state(message_text="hôm nay thứ mấy"), deps)
+    assert out["decision"] == "fast_answer"
+    assert out["reply"] == "Hôm nay là thứ Hai."
 
 
-def test_execute_rule_naming_a_flow_rejected_at_seed():
-    """#6 round 2: the schema rejects an execute rule that names a
-    flow — the boundary is enforced at seed time, not just in code."""
-    with pytest.raises(ValueError, match="must not name a flow"):
-        _router_config(
-            rules=RouterRulesHarness(
-                execute=[
-                    RouterRuleHarness(pattern="task", flow="no-such-flow")
-                ]
+def test_no_keyword_shortcut_every_turn_calls_model():
+    """AR-19: text that the old execute regex matched ("xem task")
+    is classified by the model too — no rule decides on the words."""
+    for text in ("xem task của tôi", "chào", "help", "nó ở đâu rồi"):
+        invoker, calls = _recording_invoker(
+            _tool_call_message(
+                decision="execute", flow_id=None, skill=None, intent="x",
+                missing_info=[], reply="",
             )
         )
+        deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=invoker)
+        out = understand_node(_state(message_text=text), deps)
+        assert len(calls) == 1, text
+        assert out["agent_used"] is True, text
+        assert out["decision"] == "execute", text
+
+
+def test_removed_keyword_keys_rejected_at_seed():
+    """AR-19: the keyword/regex config keys fail loudly at seed time
+    (strict path) instead of being silently ignored."""
+    removed = {
+        "rules": {"execute": [{"pattern": "task"}]},
+        "greeting_patterns": [{"pattern": "^hi", "reply": "x"}],
+        "greeting_fillers": ["bot"],
+        "history_reference_words": ["nó"],
+        "agent_when": ["ambiguous"],
+    }
+    for key, value in removed.items():
+        with pytest.raises(ValueError, match=f"removed keys {key}"):
+            RouterHarness(enabled=True, **{key: value})
+
+
+def test_removed_keys_in_stored_row_are_dropped_by_lenient_read():
+    """A DB row seeded before AR-19 still loads on the runtime path:
+    the removed keys are dropped (forward-compat), not fatal."""
+    from runtime.harness.loader import parse_mission_harness_lenient
+
+    harness = parse_mission_harness_lenient(
+        {
+            "router": {
+                "enabled": True,
+                "agent_when": ["ambiguous"],
+                "rules": {"fast_answer": [], "execute": []},
+                "greeting_patterns": [],
+                "history_reference_words": ["nó"],
+            }
+        },
+        source="test",
+    )
+    assert harness.router.enabled is True
+    assert harness.router.fallback_decision == "execute"
 
 
 def test_rules_mode_maps_to_flow():
-    deps = RouterDeps(db=None, redis_client=FakeRedis())
+    """Structural rule: a scheduled mode maps to its flow, no model call."""
+    invoker, calls = _recording_invoker()
+    deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=invoker)
     out = understand_node(_state(message_text="x", mode="remind_tasks"), deps)
     assert out["decision"] == "execute"
     assert out["flow_id"] == "task-remind"
+    assert calls == []
 
 
 def test_rules_pending_cap_forces_execute():
@@ -269,42 +331,60 @@ def test_rules_pending_cap_forces_execute():
     redis = FakeRedis()
     for turn in pending:
         append_turn("agent_lark_me_mission", "lark-abc123", turn, client=redis)
-    deps = RouterDeps(db=None, redis_client=redis)
+    invoker, calls = _recording_invoker()
+    deps = RouterDeps(db=None, redis_client=redis, invoke_model=invoker)
     out = understand_node(_state(message_text="thêm nữa"), deps)
     assert out["decision"] == "execute"
+    assert calls == []  # structural rule, no model call
 
 
-def test_triggers_agent_disabled_fails_open_to_execute():
-    calls = []
-    config = _router_config(agent_when=[])
-    deps = RouterDeps(
-        db=None,
-        redis_client=FakeRedis(),
-        invoke_model=lambda *a: calls.append(a) or AIMessage(content=""),
-    )
-    out = understand_node(
-        _state(message_text="tuần này team làm được gì", router_config=config),
-        deps,
-    )
+def test_model_failure_applies_fallback_decision():
+    """AR-19: no keyword fallback — a failed model call applies the
+    configured ``fallback_decision`` (execute by default)."""
+
+    def boom(messages, tool_spec, timeout):
+        raise RuntimeError("429 quota")
+
+    deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=boom)
+    out = understand_node(_state(message_text="chào bot"), deps)
     assert out["decision"] == "execute"
-    assert out["agent_used"] is False
-    assert calls == []
+    assert out["flow_id"] is None
+    assert out["fallback"] == "model_unavailable"
+    assert any("429 quota" in e for e in out["errors"])
+
+    config = _router_config(fallback_decision="hold")
+    out = understand_node(
+        _state(message_text="chào bot", router_config=config), deps
+    )
+    assert out["decision"] == "hold"
 
 
-def test_triggers_detected():
-    catalog = build_router_catalog(_mission_dict(), {"message": "x", "chat_id": "c"})
-    state = _state(message_text="thêm nữa")
-    held = turn_record(
-        kind="held", text="a", message_id=None, chat_id="c", flow_id=None,
-        skill=None, at="t",
+def test_router_config_rejects_bad_fallback_decision():
+    with pytest.raises(ValueError):
+        RouterHarness(enabled=True, fallback_decision="fast_answer")
+
+
+def test_history_always_passed_to_model(monkeypatch):
+    """AR-19: whether the turn refers to history is the model's call —
+    the history block goes in for any wording, not only keyword hits."""
+    from runtime.router import understand as understand_mod
+
+    monkeypatch.setattr(
+        understand_mod,
+        "_load_history",
+        lambda deps, state: ({"turns": []}, "user: xem task tuần này"),
     )
-    assert "pending_continuation" in detect_triggers(state, catalog, [held])
-    assert "history_reference" in detect_triggers(
-        _state(message_text="cái đó thì sao"), catalog, []
-    )
-    assert "semantic_match" in detect_triggers(
-        _state(message_text="zzzzqqq wwwww"), catalog, []
-    )
+    for text in ("cái đó thì sao", "lịch ngày mai"):
+        invoker, calls = _recording_invoker(
+            _tool_call_message(
+                decision="execute", flow_id=None, skill=None, intent="x",
+                missing_info=[], reply="",
+            )
+        )
+        deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=invoker)
+        understand_node(_state(message_text=text), deps)
+        prompt = calls[0]["messages"][1].content
+        assert "xem task tuần này" in prompt, text
 
 
 def test_long_message_gets_fixed_clarification():
@@ -419,6 +499,20 @@ def test_parse_decision_tool_spec_shape():
         "intent",
         "missing_info",
     }
+    assert "reply_key" not in spec["function"]["parameters"]["properties"]
+    keyed = select_decision_tool_spec(["greeting"])
+    assert keyed["function"]["parameters"]["properties"]["reply_key"]["enum"] == [
+        "greeting"
+    ]
+
+
+def test_parse_decision_text_form_reply_key():
+    catalog = build_router_catalog(_mission_dict(), {"message": "x", "chat_id": "c"})
+    msg = AIMessage(content="DECISION: fast_answer reply_key=greeting")
+    decision, _ = parse_router_decision(msg, catalog, reply_keys=["greeting"])
+    assert decision is not None and decision["reply_key"] == "greeting"
+    decision, reasons = parse_router_decision(msg, catalog, reply_keys=[])
+    assert decision is None and "unknown reply_key" in reasons[0]
 
 
 # --- prompt sizing (§4.4) ---
@@ -466,7 +560,13 @@ def test_pending_roundtrip_and_marker():
 
 
 def test_graph_greeting_end_to_end_no_execution():
-    deps = RouterDeps(db=None, redis_client=FakeRedis())
+    invoker, _ = _recording_invoker(
+        _tool_call_message(
+            decision="fast_answer", flow_id=None, skill=None,
+            intent="greeting", missing_info=[], reply="", reply_key="greeting",
+        )
+    )
+    deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=invoker)
     graph = build_router_graph(deps)
     final = graph.invoke(_state(message_text="chào bot"))
     assert final["decision"] == "fast_answer"
@@ -633,57 +733,6 @@ def test_greeting_with_question_routes_on():
     assert out["flow_id"] == "calendar-query"
 
 
-def test_greeting_bare_variants_still_fast_answer():
-    """#1: a bare greeting (greeting + filler only) still fast-answers."""
-    for text in ("chào", "chào bot", "chào bạn", "hello!", "hi bạn ơi"):
-        calls = []
-        deps = RouterDeps(
-            db=None,
-            redis_client=FakeRedis(),
-            invoke_model=lambda *a: calls.append(a) or AIMessage(content=""),
-        )
-        out = understand_node(_state(message_text=text), deps)
-        assert out["decision"] == "fast_answer", text
-        assert out["agent_used"] is False
-        assert calls == []
-
-
-def test_substantive_remainder():
-    import re
-
-    pattern = re.compile(r"^(chào|hello|hi|hey)\b", re.IGNORECASE)
-    fillers = ["bot", "bạn", "ơi", "nhé", "nha", "ạ", "à"]
-    assert _substantive_remainder("chào bot", pattern.search("chào bot"), fillers) is False
-    assert _substantive_remainder("chào", pattern.search("chào"), fillers) is False
-    assert _substantive_remainder(
-        "chào, xem task hôm nay", pattern.search("chào, xem task hôm nay"), fillers
-    ) is True
-    assert _substantive_remainder(
-        "chào, task?", pattern.search("chào, task?"), fillers
-    ) is True
-
-
-def test_phrase_matches_word_boundary():
-    """#7: 'nó' must not match inside 'nói'; phrases need boundaries."""
-    assert _phrase_matches("nói chuyện với tôi hôm nay", "nó") is False
-    assert _phrase_matches("nó ở đâu rồi", "nó") is True
-    assert _phrase_matches("như đã nói hôm qua", "như đã nói") is True
-    assert _phrase_matches("cái đó thì sao", "cái đó") is True
-    assert _phrase_matches("không phải vậy", "không phải") is True
-    assert _phrase_matches("thêm nữa đi", "thêm") is True
-
-
-def test_triggers_no_false_history_reference_from_noi():
-    """#7: a sentence containing 'nói' is not a history reference."""
-    catalog = build_router_catalog(_mission_dict(), {"message": "x", "chat_id": "c"})
-    triggers = detect_triggers(
-        _state(message_text="nói chuyện với tôi hôm nay"), catalog, []
-    )
-    assert "history_reference" not in triggers
-    triggers = detect_triggers(_state(message_text="nó ở đâu rồi nhỉ"), catalog, [])
-    assert "history_reference" in triggers
-
-
 def test_reprompt_uses_remaining_deadline(monkeypatch):
     """#3: first call 3s, reprompt only the time left (4s total budget),
     minus the safety margin for the model build + timeout floor."""
@@ -820,35 +869,38 @@ def test_reprompt_skipped_when_deadline_reached(monkeypatch):
     assert out["flow_id"] is None
 
 
-def test_greeting_patterns_come_from_config():
-    """#6: a mission can replace the greeting patterns; code reads config."""
-    config = _router_config(
-        greeting_patterns=[
-            RouterRuleHarness(pattern="^xin chào", reply="Xin chào, custom.")
-        ]
+def test_canned_replies_come_from_config():
+    """A mission's canned_replies drive both the reply_key enum and
+    the text; a key the config lacks is invalid (reprompt, fallback)."""
+    config = _router_config(canned_replies={"welcome": "Xin chào, custom."})
+    invoker, calls = _recording_invoker(
+        _tool_call_message(
+            decision="fast_answer", flow_id=None, skill=None, intent="hi",
+            missing_info=[], reply="", reply_key="welcome",
+        )
     )
-    deps = RouterDeps(db=None, redis_client=FakeRedis())
+    deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=invoker)
     out = understand_node(
         _state(message_text="xin chào", router_config=config), deps
     )
-    assert out["decision"] == "fast_answer"
     assert out["reply"] == "Xin chào, custom."
-    # The default "chào" pattern is gone with the custom config.
-    out = understand_node(
-        _state(
-            message_text="chào",
-            router_config=config,
-        ),
-        RouterDeps(
-            db=None,
-            redis_client=FakeRedis(),
-            invoke_model=lambda *a: _tool_call_message(
-                decision="execute", flow_id="task-query", skill="agent-lark",
-                intent="x", missing_info=[], reply="",
-            ),
-        ),
+    enum = calls[0]["tool_spec"]["function"]["parameters"]["properties"][
+        "reply_key"
+    ]["enum"]
+    assert enum == ["welcome"]
+
+    bad = _tool_call_message(
+        decision="fast_answer", flow_id=None, skill=None, intent="hi",
+        missing_info=[], reply="", reply_key="greeting",
     )
+    invoker, calls = _recording_invoker(bad, bad)
+    deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=invoker)
+    out = understand_node(
+        _state(message_text="xin chào", router_config=config), deps
+    )
+    assert len(calls) == 2  # initial + 1 reprompt
     assert out["decision"] == "execute"
+    assert any("unknown reply_key" in e for e in out["errors"])
 
 
 def test_router_config_rejects_bad_mode_pattern():
@@ -859,13 +911,37 @@ def test_router_config_rejects_bad_mode_pattern():
         RouterHarness(enabled=True, mode_pattern=r"(mode)\s*==\s*([A-Za-z]+)")
 
 
-def test_router_config_rejects_bad_greeting_pattern():
-    """#6: a greeting pattern that does not compile fails at seed time."""
-    with pytest.raises(ValueError, match="greeting_patterns"):
-        RouterHarness(
-            enabled=True,
-            greeting_patterns=[RouterRuleHarness(pattern="^(chào", reply="x")],
-        )
+def test_router_config_rejects_bad_canned_replies():
+    with pytest.raises(ValueError, match="canned_replies"):
+        RouterHarness(enabled=True, canned_replies={"greeting": "  "})
+    with pytest.raises(ValueError, match="snake_case"):
+        RouterHarness(enabled=True, canned_replies={"Bad Key": "x"})
+
+
+def test_router_model_name_order(monkeypatch):
+    """AR-19: harness.router.model > ROUTER_LLM_MODEL > version pin >
+    LLM_MODEL. The deep agent's model is never touched by this."""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "llm_model", "deep-model")
+    monkeypatch.setattr(settings, "router_llm_model", "")
+    plain = _state(router_config=_router_config())
+    assert router_model_name(plain, None) == "deep-model"
+    assert router_model_name(plain, "version-model") == "version-model"
+    monkeypatch.setattr(settings, "router_llm_model", "env-fast-model")
+    assert router_model_name(plain, "version-model") == "env-fast-model"
+    pinned = _state(router_config=_router_config(model="mission-fast-model"))
+    assert router_model_name(pinned, "version-model") == "mission-fast-model"
+
+
+def test_lark_me_mission_pins_a_fast_router_model():
+    """The mission YAML pins the router to a fast model, distinct from
+    the deep agent's model (which stays on the agent version)."""
+    data = yaml.safe_load(MISSION_YAML.read_text(encoding="utf-8"))
+    router = data["harness"]["router"]
+    assert router["model"] == "@cf/ibm-granite/granite-4.0-h-micro"
+    harness = RouterHarness(**router)
+    assert harness.fallback_decision == "execute"
 
 
 def test_mode_pattern_from_config_drives_catalog():
@@ -895,12 +971,10 @@ def test_router_trace_config_links_session_and_mission():
 def test_mission_help_reply_promises_no_disabled_remind():
     """#10: the canned help reply must not promise the (disabled) remind loop."""
     data = yaml.safe_load(MISSION_YAML.read_text(encoding="utf-8"))
-    fast = data["harness"]["router"]["rules"]["fast_answer"]
-    help_rule = next(
-        r for r in fast if "làm được gì" in r["pattern"]
-    )
-    assert "nhắc" not in help_rule["reply"]
-    assert "mỗi sáng" not in help_rule["reply"]
+    canned = data["harness"]["router"]["canned_replies"]
+    for key in ("greeting", "capabilities"):
+        assert "nhắc" not in canned[key], key
+        assert "mỗi sáng" not in canned[key], key
     # The remind loop really is disabled in the same YAML.
     remind = next(
         loop for loop in data["harness"]["loops"]

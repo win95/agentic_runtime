@@ -53,7 +53,7 @@ class RouterState(TypedDict, total=False):
     skill_name: str | None  # skill owning the flow (None when flow_id is None)
     intent: str  # one-line reading of the request
     missing_info: list[str]  # key pieces still missing (if any)
-    reply: str | None  # draft reply (rules canned / agent draft)
+    reply: str | None  # reply (config canned reply_key / model draft)
 
     # Results
     merged_input: dict
@@ -62,7 +62,6 @@ class RouterState(TypedDict, total=False):
     pending_count: int  # pending turns after a hold (response field)
     fallback: str | None  # fail-open reason, for logging
     agent_used: bool
-    trigger: list[str]  # unclear triggers found (§4.3)
     errors: list[str]  # accumulated like MissionState.errors — errors are state
     started_at: float  # internal ~4s deadline (§4.6)
 

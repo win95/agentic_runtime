@@ -51,25 +51,8 @@ MISSION_PAYLOAD = {
                 "max_pending_chars": 2000,
                 "prompt_tokens": 1024,
                 "route_timeout_seconds": 3,
-                "agent_when": [
-                    "ambiguous",
-                    "history_reference",
-                    "pending_continuation",
-                    "semantic_match",
-                ],
-                "rules": {
-                    "fast_answer": [
-                        {
-                            "pattern": "^(chào|hello|hi|hey)\\b",
-                            "reply": "Chào bạn!",
-                        },
-                    ],
-                    "execute": [
-                        {
-                            "pattern": "(xem|liệt kê).{0,30}(task|nhiệm vụ)",
-                        },
-                    ],
-                },
+                "canned_replies": {"greeting": "Chào bạn!"},
+                "fallback_decision": "execute",
                 "model": None,
             }
         },
@@ -151,6 +134,39 @@ class FakeRedis:
         return self.keys.get(key)
 
 
+def _decision_message(**args):
+    base = {
+        "flow_id": None,
+        "skill": None,
+        "intent": "x",
+        "missing_info": [],
+        "reply": "",
+    }
+    base.update(args)
+    return AIMessage(
+        content="",
+        tool_calls=[
+            {"name": "select_decision", "args": base, "id": "c1", "type": "tool_call"}
+        ],
+    )
+
+
+@pytest.fixture
+def fake_router_model(monkeypatch):
+    """Stub the router's fast-model call; records each call's tool spec."""
+    calls: list = []
+    answers: list = []
+
+    def fake_model(deps, state, messages, tool_spec, timeout):
+        calls.append(tool_spec)
+        return answers.pop(0)
+
+    monkeypatch.setattr(
+        "runtime.router.understand.invoke_router_model", fake_model
+    )
+    return answers, calls
+
+
 @pytest.fixture
 def stub_dispatch(monkeypatch):
     calls: list[str] = []
@@ -176,19 +192,27 @@ def test_route_invalid_session_id_422(client):
     assert response.status_code == 422
 
 
-def test_route_greeting_fast_answer(client):
+def test_route_greeting_fast_answer(client, fake_router_model):
+    """AR-19: the fast model classifies the greeting (no regex rule);
+    the reply text is the mission's canned reply picked by key."""
+    answers, calls = fake_router_model
+    answers.append(_decision_message(decision="fast_answer", reply_key="greeting"))
     _create_mission(client)
     response = client.post("/router/route", json=_route_body())
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["action"] == "fast_answer"
     assert body["reply"] == "Chào bạn!"
+    assert len(calls) == 1
+    reply_key = calls[0]["function"]["parameters"]["properties"]["reply_key"]
+    assert "greeting" in reply_key["enum"]
 
 
-def test_route_opens_mlflow_trace_with_session(client, monkeypatch):
+def test_route_opens_mlflow_trace_with_session(
+    client, monkeypatch, fake_router_model
+):
     """#9 round 2: every router turn gets one MLflow trace carrying
-    the session + mission, and the decision is recorded on it — even
-    a rules-only fast_answer turn with no model call."""
+    the session + mission, and the decision is recorded on it."""
     import contextlib
 
     import app.routers.fast_router as fast_router_module
@@ -211,6 +235,9 @@ def test_route_opens_mlflow_trace_with_session(client, monkeypatch):
     monkeypatch.setattr(
         fast_router_module, "set_router_trace_result", _recording_result
     )
+    fake_router_model[0].append(
+        _decision_message(decision="fast_answer", reply_key="greeting")
+    )
     _create_mission(client)
     response = client.post("/router/route", json=_route_body())
     assert response.status_code == 200, response.text
@@ -220,10 +247,11 @@ def test_route_opens_mlflow_trace_with_session(client, monkeypatch):
     assert ("trace_close", "lark-abc123", MISSION_ID) in calls
 
 
-def test_route_execute_pattern_creates_execution(client, stub_dispatch):
-    """#6 round 2: the execute rule triggers "execute" but names no
+def test_route_execute_creates_execution(client, stub_dispatch, fake_router_model):
+    """AR-19: the fast model classifies the turn as execute with no
     flow — the execution is created without a router_flow hint; the
     in-execution flow router picks the flow."""
+    fake_router_model[0].append(_decision_message(decision="execute"))
     _create_mission(client)
     body = _route_body()
     body["message"]["text"] = "xem task của tôi"

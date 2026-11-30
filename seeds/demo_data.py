@@ -492,8 +492,8 @@ def seed_qdrant_demo(embeddings=None) -> dict:
     return {"collection": created, "dim": dim, **result}
 
 
-def seed_falkor_demo() -> dict:
-    """Seed ontology relations (legacy entrypoint name)."""
+def seed_graph_demo() -> dict:
+    """Seed ontology relations (Neo4j via the write service)."""
     from seeds.seed_ontology_demo import seed_ontology_demo
 
     return seed_ontology_demo()

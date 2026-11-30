@@ -29,6 +29,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from services.lark_frame.log_redaction import install_secret_redaction
 from services.lark_frame.webhook import FrameConfig, FrameState, run_webhook
 
 logger = logging.getLogger(__name__)
@@ -104,6 +105,9 @@ def main() -> None:
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    # The SDK logs its websocket URL (access_key, ticket) on connect —
+    # mask credential query params before any handler writes them.
+    install_secret_redaction("Lark")
     env_path = load_env_file()
     if env_path is not None:
         logger.info("Lark frame loaded env from %s", env_path)

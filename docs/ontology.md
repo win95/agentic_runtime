@@ -14,8 +14,9 @@ The knowledge graph has two layers with different jobs:
 | **Neo4j** | Objects: nodes + edges + properties + ontology metadata + derived edges | The real graph — every object read and every object write goes here |
 
 Nothing writes Cypher `MERGE` directly any more except the write
-service and the backfill script: ingest, seeds and the API all go
-through `OntologyWriteService`, which dual-writes Neo4j + L1.
+service and the L1 → Neo4j backfill script: ingest, seeds and the
+API all go through `OntologyWriteService`, which dual-writes Neo4j +
+L1.
 
 ## L1 — state-only (PostgreSQL)
 
@@ -393,9 +394,10 @@ curl -X POST http://localhost:8000/ontology/reasoning/recompute \
 | `PROJECTION_DRAIN_BATCH_SIZE` | `32` | Rows per drain (beat, CLI default, internal endpoint). |
 | `PROJECTION_MAX_ATTEMPTS` | `5` | Failures before a projection row goes `dead`. |
 
-No `FALKOR_*` variables exist in the app any more. `FALKOR_HOST` /
-`FALKOR_PORT` are accepted **only** as env fallbacks by the one-off
-FalkorDB backfill script below, never by `app/config.py`.
+No `FALKOR_*` variables exist in the app any more: FalkorDB, its
+one-off backfill script, the backfill fixture and the `FalkorDB` pin
+were removed (2026-11-30). A leftover `FALKOR_HOST` / `FALKOR_PORT`
+in a local `.env` is ignored.
 
 ## How to run Neo4j + seed + drain
 
@@ -468,83 +470,6 @@ without a backup.**
    no node — restore that object from the Neo4j backup, do not
    re-enqueue blindly.
 
-### Backfill — FalkorDB → canonical (legacy, one-off)
-
-Script: `scripts/backfill_falkor_to_canonical.py`. It reads **all**
-nodes and relationships from a FalkorDB graph and writes them through
-`OntologyWriteService` into the canonical tables; the dual write
-carries them into Neo4j.
-
-**Run it BEFORE deleting the FalkorDB service.** If there is no
-production graph data to migrate, skip it entirely and re-seed /
-re-ingest instead (`make seed`, `make ingest`).
-
-```bash
-# Dry run first — counts what would be imported, writes nothing:
-.venv/bin/python -m scripts.backfill_falkor_to_canonical \
-  --falkor-host localhost --falkor-port 6379 \
-  --falkor-graph knowledge_graph --dry-run
-
-# Real run (same flags without --dry-run). Env fallbacks for this
-# one-off run only: FALKOR_HOST / FALKOR_PORT.
-.venv/bin/python -m scripts.backfill_falkor_to_canonical \
-  --falkor-host localhost --falkor-port 6379 \
-  --falkor-graph knowledge_graph
-```
-
-Rules and guarantees:
-
-- Needs the driver: `pip install falkordb==1.2.0` (backfill-only pin
-  in `requirements.txt`). If it is missing, the script exits non-zero
-  with that instruction. If FalkorDB is unreachable, it exits
-  non-zero with a clear message and writes nothing.
-- Only entity types in `ENTITY_TYPES_V1` are written; anything else
-  is skipped with a warning. Relationship types must be in
-  `RELATIONSHIP_TYPES_V1`. A node needs an `id` property (its key);
-  nodes without one are skipped with a warning. The node's `id`
-  property itself is not stored as a property (it is the key).
-- One session, entities committed first, then relationships; on any
-  error the session rolls back and the script exits 1.
-- Idempotent: `trace_id="falkor-backfill"`,
-  `source_event_id="falkor:{type}:{key}"` per node and
-  `source_event_id="falkor:rel:{from_key}:{rel_type}:{to_key}"` per
-  relationship, so a re-run replays instead of duplicating.
-- Relationship endpoints that have no node row in FalkorDB are created
-  bare (`ensure_entity`, no properties) so the relationship still has
-  endpoints.
-- After the backfill, run the drain (`python -m
-  scripts.project_ontology_queue`) and check the Neo4j graph before
-  deleting the FalkorDB service.
-
-### Backfill fixture — test the script without production data
-
-`seeds/backfill_fixture.json` is a small legacy FalkorDB graph that is
-NOT in canonical: asset O19 (freight elevator) + building B1 +
-component motor-M9 + a Document node, with PART_OF / HAS_COMPONENT /
-DOCUMENTED_BY edges. Load it into a FalkorDB instance, then run the
-backfill against that graph and verify O19 appears in canonical +
-Neo4j.
-
-No compose service is shipped for FalkorDB (it exists only for this
-one-off migration); run it externally:
-
-```bash
-docker run -d -p 6379:6379 falkordb/falkordb:latest
-
-# Load the fixture (idempotent MERGE; env FALKOR_HOST/FALKOR_PORT):
-python -m scripts.load_backfill_fixture
-# or dry-run (validate only, writes nothing):
-python -m scripts.load_backfill_fixture --dry-run
-
-# Backfill the fixture graph (not knowledge_graph):
-.venv/bin/python -m scripts.backfill_falkor_to_canonical \
-  --falkor-host localhost --falkor-port 6379 \
-  --falkor-graph backfill_fixture --dry-run
-.venv/bin/python -m scripts.backfill_falkor_to_canonical \
-  --falkor-host localhost --falkor-port 6379 \
-  --falkor-graph backfill_fixture
-```
-
 ## Verify live on tran's machine (Neo4j + Postgres real)
 
 Run after pulling, with the real stack up (`docker compose up -d`,
@@ -598,9 +523,6 @@ curl -X POST http://localhost:8000/ontology/internal/project-drain \
 
 ## Deferred
 
-- **FalkorDB pin removal**: `FalkorDB==1.2.0` stays in
-  `requirements.txt` (commented "backfill-only") until the migration
-  is done and the backfill script is deleted; remove both together.
 - **Archived stays deleted-from-graph**: `archived` canonical rows are
   projected as deletions from Neo4j, same as `deleted`. Keeping
   archived entities in the graph was considered and deferred.
