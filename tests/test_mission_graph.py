@@ -2,7 +2,7 @@
 
 No LLM, no live DB, no API keys: the repository boundary is monkeypatched
 to return rows in the shape of real FaultHistory / MaintenanceRecord /
-Qdrant document / FalkorDB relation rows, so the graph runs end-to-end
+Qdrant document / Neo4j relation rows, so the graph runs end-to-end
 with no infra. Repositories themselves never return fake data in
 production.
 """

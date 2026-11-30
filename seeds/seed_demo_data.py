@@ -56,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
 
     from seeds.demo_data import (
         seed_executions_demo,
-        seed_falkor_demo,
+        seed_graph_demo,
         seed_policies_demo,
         seed_postgres_demo,
         seed_qdrant_demo,
@@ -97,11 +97,11 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     try:
-        falkor = seed_falkor_demo()
+        graph = seed_graph_demo()
         print(
-            f"Ontology/Neo4j: seeded {falkor.get('relations', 0)} relations "
+            f"Ontology/Neo4j: seeded {graph.get('relations', 0)} relations "
             f"for assets O21/O22/O23/O24 (+ archived O20) "
-            f"(projection={falkor.get('projection', {})})"
+            f"(projection={graph.get('projection', {})})"
         )
     except Exception as exc:  # noqa: BLE001 — best-effort, reported clearly
         print(

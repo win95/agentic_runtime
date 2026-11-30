@@ -1,7 +1,7 @@
 """Batch ingest (Option B) tests — no live stores needed.
 
 Postgres loaders run against the in-memory SQLite DB from conftest;
-Qdrant/FalkorDB loaders are monkeypatched. The beat schedule is
+Qdrant/Neo4j loaders are monkeypatched. The beat schedule is
 asserted the same way test_schedules.py asserts the scheduler entry.
 """
 

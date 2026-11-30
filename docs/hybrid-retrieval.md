@@ -81,8 +81,9 @@ where known) in its payload. Coverage on the demo corpus: **7/7
 `upsert_documents` passes extra payload keys through, so the seed
 path just attaches them; the ingest path fills missing links
 (`with_document_links`); existing points are backfilled
-payload-only, no re-embedding
-(`python -m scripts.backfill_qdrant_links`, idempotent).
+payload-only, no re-embedding, by
+`infra.qdrant_client.backfill_document_links()` (idempotent; the
+one-off `scripts/backfill_qdrant_links.py` wrapper was removed).
 
 `DOCUMENTED_BY` direction (locked): **Asset → Document** (the
 asset is documented by the document), per the report's §4.2
@@ -601,8 +602,9 @@ the runner for the §8 metric table.
    this VM — push from the parent agent; do not push from
    here).
 2. **Seed Qdrant:** `make seed` (re-seeds Qdrant docs with
-   payload links) or `python -m scripts.backfill_qdrant_links`
-   for an existing collection; confirm with a Qdrant scroll
+   payload links) or call
+   `infra.qdrant_client.backfill_document_links()` for an existing
+   collection; confirm with a Qdrant scroll
    that all 7 points carry non-empty `node_ids`.
 3. **Drain Neo4j:** run the ontology L2 queue drain so the
    live graph holds the projected entities and relationships
