@@ -104,7 +104,7 @@ harness:
     # keeps its own model). ROUTER_LLM_MODEL only applies when this is
     # null. granite-4.0-h-micro: Workers AI, function calling, no
     # reasoning step, ~1.5k neurons per M input tokens (gemma-4: ~9.1k).
-    model: "@cf/ibm-granite/granite-4.0-h-micro"
+    model: "@cf/meta/llama-3.1-8b-instruct-fp8-fast"
     # When the model gives no usable decision (error, timeout, invalid
     # output): let the deep agent handle the turn — never drop it.
     fallback_decision: execute
