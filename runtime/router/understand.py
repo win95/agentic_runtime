@@ -22,7 +22,6 @@ from langchain_core.messages import HumanMessage
 
 from runtime.router.catalog import (
     build_router_catalog,
-    catalog_flow_ids,
     catalog_skill_for_flow,
 )
 from runtime.router.model import invoke_router_model, resolve_version_model
@@ -48,7 +47,16 @@ LONG_MESSAGE_REPLY = (
 )
 
 _ROUTER_DEADLINE_SECONDS = 4.0
-_MIN_AGENT_SECONDS = 0.5
+# A model call's wall-clock is longer than its HTTP timeout: the
+# factory floors ``llm_request_timeout_seconds`` at 1s
+# (``max(1, int(timeout))`` in ``invoke_router_model``), and the
+# model build (version resolve + client construction) runs before
+# the HTTP timeout starts counting. So a call is only attempted
+# when the time left covers the 1s floor plus this margin — a
+# reprompt with 0.6s left used to start a 1s call and land ~0.5s
+# past the deadline (round-2 #3).
+_SAFETY_MARGIN_SECONDS = 0.5
+_MIN_CALL_SECONDS = 1.0
 
 
 def _tokens(text: str) -> set[str]:
@@ -168,21 +176,15 @@ def apply_rules(state: dict, catalog: dict, pending_turns: list[dict]) -> dict |
     for rule in config.rules.execute:
         pattern = _compile_rule(rule.pattern)
         if pattern is not None and pattern.search(text):
-            flow_id = rule.flow
-            if flow_id is not None and flow_id not in catalog_flow_ids(catalog):
-                logger.warning(
-                    "Router: mission execute rule %r names unknown flow %r; "
-                    "keeping execute, dropping the hint",
-                    rule.pattern,
-                    flow_id,
-                )
-                flow_id = None
+            # A regex match triggers "execute" but never picks the
+            # flow (keyword-routing boundary, 2026-11-30): the flow
+            # is chosen by the agent or by the in-execution flow
+            # router. ``rule.flow`` is rejected at seed time by the
+            # schema validator — it is ignored here even if present.
             return {
                 "decision": "execute",
-                "flow_id": flow_id,
-                "skill_name": catalog_skill_for_flow(catalog, flow_id)
-                if flow_id
-                else None,
+                "flow_id": None,
+                "skill_name": None,
                 "intent": f"mission rule {rule.pattern!r}",
                 "missing_info": [],
             }
@@ -317,8 +319,13 @@ def _run_agent(
     )
     if decision is not None:
         return decision, []
-    remaining = deadline - time.monotonic()
-    if remaining < _MIN_AGENT_SECONDS:
+    # Recompute the remaining time right here, at reprompt time —
+    # the value from before the first call is stale by the call's own
+    # duration — then subtract the safety margin (model build + the
+    # factory's 1s timeout floor). A reprompt that cannot fit inside
+    # the deadline is skipped, never started.
+    remaining = deadline - time.monotonic() - _SAFETY_MARGIN_SECONDS
+    if remaining < _MIN_CALL_SECONDS:
         return None, reasons + ["reprompt skipped: deadline reached"]
     try:
         reprompt_messages = list(messages) + [HumanMessage(content=ROUTER_REPROMPT)]
@@ -453,8 +460,14 @@ def understand_node(state: dict, deps) -> dict:
             "agent_used": False,
         }
     deadline = started_at + _ROUTER_DEADLINE_SECONDS
-    timeout = min(float(config.route_timeout_seconds), deadline - time.monotonic())
-    if timeout < _MIN_AGENT_SECONDS:
+    # Same margin as the reprompt: the factory floors the HTTP
+    # timeout at 1s and the model build runs before it starts
+    # counting, so the first call also needs 1s + margin left.
+    timeout = min(
+        float(config.route_timeout_seconds),
+        deadline - time.monotonic() - _SAFETY_MARGIN_SECONDS,
+    )
+    if timeout < _MIN_CALL_SECONDS:
         return {
             **base,
             "decision": "execute",

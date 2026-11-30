@@ -533,6 +533,7 @@ def flush_router_pending(
     from runtime.router import RouterDeps, build_router_graph, initial_state
     from runtime.router.errors import RouterValidationError
     from runtime.router.pending import broker_redis, read_turns
+    from runtime.tracing import mlflow_router_trace, set_router_trace_result
 
     try:
         pending = read_turns(mission_id, session_id, client=broker_redis())
@@ -572,7 +573,17 @@ def flush_router_pending(
             flush=True,
         )
         try:
-            final = build_router_graph(RouterDeps(db=db)).invoke(state)
+            # The flush is a router turn too (decision: execute) — it
+            # gets the same MLflow trace as an endpoint route, so the
+            # held turns' execution links back to the session.
+            with mlflow_router_trace(session_id, mission_id) as trace_span:
+                final = build_router_graph(RouterDeps(db=db)).invoke(state)
+                set_router_trace_result(
+                    trace_span,
+                    decision="execute",
+                    flow_id=final.get("flow_id"),
+                    execution_id=final.get("execution_id"),
+                )
         except RouterValidationError as exc:
             # Non-transient: the merged input fails Layer-1; retrying
             # fails the same way. Pending expires by TTL; the next

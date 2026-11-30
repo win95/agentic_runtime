@@ -111,9 +111,13 @@ def lark_sync_tasklist_members(
     come from ``lark_list_tasklists`` in this run, and
     ``member_open_ids`` must be the member ids harvested from that
     tasklist's tasks in this run — never invented. One call per
-    tasklist; an empty list is allowed (a tasklist with no members
-    syncs to empty). Returns added/removed/kept/member_count for the
-    tasklist. Never sends a message to anyone.
+    tasklist. An empty list syncs to empty only when nothing is
+    stored for the tasklist (a no-op); when members are stored, the
+    user service refuses the empty replace (409) — a single empty
+    read cannot prove the tasklist is empty — and the refusal is
+    returned here as an error dict, so the run's result records it.
+    Returns added/removed/kept/member_count for the tasklist. Never
+    sends a message to anyone.
     """
     return run_lark_sync_tasklist_members(
         tasklist_guid=tasklist_guid, member_open_ids=member_open_ids

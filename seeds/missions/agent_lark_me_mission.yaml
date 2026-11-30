@@ -109,10 +109,12 @@ harness:
           # No "nhắc task mỗi sáng" promise here: the remind loop
           # below is seeded DISABLED, so the bot must not claim it.
       execute:
+        # Keyword routing boundary (2026-11-30): a regex match may
+        # trigger "execute" but must NEVER pick the flow — the flow
+        # is chosen by the agent or by the in-execution flow router.
+        # These rules carry no `flow:` (the schema rejects it).
         - pattern: "(xem|liệt kê|cho tôi xem).{0,30}(task|nhiệm vụ)"
-          flow: task-query
         - pattern: "(rảnh|bận|họp).{0,30}(hôm nay|ngày mai|tuần)"
-          flow: calendar-query
     model: null
   security:
     user_runnable: false

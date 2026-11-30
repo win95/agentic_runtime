@@ -17,6 +17,7 @@ from typing import Any
 from uuid import UUID
 
 from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.messages import ToolMessage
 from langchain_core.outputs import LLMResult
 
 from app import models
@@ -68,6 +69,57 @@ def truncate_args(args: Any) -> str | None:
     else:
         text = json.dumps(redact_value(args), ensure_ascii=False, default=str)
     return text[:MAX_ARGS_CHARS]
+
+
+def _tool_message_text(message: ToolMessage) -> str:
+    """Content of a ToolMessage as plain text (blocks joined)."""
+    content = message.content
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and isinstance(block.get("text"), str):
+                parts.append(block["text"])
+        return "".join(parts)
+    return str(content) if content is not None else ""
+
+
+def _tool_error_text(output: Any) -> str | None:
+    """Error text of a tool result, in the shape the audit sees it.
+
+    In a real agent run ``on_tool_end`` receives a ``ToolMessage``:
+    ``langchain_core.tools.base._format_output`` wraps the tool's raw
+    output whenever the call carries a tool_call_id — every
+    agent-driven call (verified live against the installed
+    langchain-core: a dict-returning tool invoked via a ToolNode
+    arrives as ``ToolMessage(content='{"error": ...}',
+    status='success')``). The Lark tools report failures as an
+    ``{"error": ...}`` dict, stringified to JSON by ``_stringify``,
+    so the check must unwrap the message and parse the content. A
+    ``ToolMessage`` with ``status == "error"`` (a handled tool
+    exception) is an error too. Plain dicts (a direct ``tool.invoke``
+    without a tool_call_id) and JSON strings are handled the same way.
+    """
+    if isinstance(output, ToolMessage):
+        if output.status == "error":
+            return _tool_message_text(output) or "tool error"
+        return _tool_error_text(_tool_message_text(output))
+    if isinstance(output, dict):
+        error = output.get("error")
+        return str(error) if error else None
+    if isinstance(output, str):
+        try:
+            parsed = json.loads(output)
+        except (ValueError, TypeError):
+            return None
+        if isinstance(parsed, dict):
+            error = parsed.get("error")
+            return str(error) if error else None
+        return None
+    return None
 
 
 class TokenAuditCallbackHandler(BaseCallbackHandler):
@@ -262,10 +314,9 @@ class TokenAuditCallbackHandler(BaseCallbackHandler):
         # on_tool_error only for exceptions — so a tool that returns
         # an error dict (the Lark ``{"error": ...}`` refusal pattern)
         # used to be recorded as success. An error-shaped result is
-        # an error in the audit log.
-        error_text = None
-        if isinstance(output, dict) and output.get("error"):
-            error_text = str(output["error"])
+        # an error in the audit log. The result arrives as a
+        # ToolMessage in real runs (see _tool_error_text).
+        error_text = _tool_error_text(output)
         self._finish_audit(
             run_id,
             status="error" if error_text else "success",

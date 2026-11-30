@@ -67,7 +67,6 @@ MISSION_PAYLOAD = {
                     "execute": [
                         {
                             "pattern": "(xem|liệt kê).{0,30}(task|nhiệm vụ)",
-                            "flow": "task-query",
                         },
                     ],
                 },
@@ -186,7 +185,45 @@ def test_route_greeting_fast_answer(client):
     assert body["reply"] == "Chào bạn!"
 
 
+def test_route_opens_mlflow_trace_with_session(client, monkeypatch):
+    """#9 round 2: every router turn gets one MLflow trace carrying
+    the session + mission, and the decision is recorded on it — even
+    a rules-only fast_answer turn with no model call."""
+    import contextlib
+
+    import app.routers.fast_router as fast_router_module
+
+    calls: list = []
+
+    @contextlib.contextmanager
+    def _recording_trace(session_id, mission_id):
+        calls.append(("trace_open", session_id, mission_id))
+        span = object()
+        yield span
+        calls.append(("trace_close", session_id, mission_id))
+
+    def _recording_result(span, **kwargs):
+        calls.append(("trace_result", kwargs.get("decision"), kwargs.get("flow_id")))
+
+    monkeypatch.setattr(
+        fast_router_module, "mlflow_router_trace", _recording_trace
+    )
+    monkeypatch.setattr(
+        fast_router_module, "set_router_trace_result", _recording_result
+    )
+    _create_mission(client)
+    response = client.post("/router/route", json=_route_body())
+    assert response.status_code == 200, response.text
+    assert response.json()["action"] == "fast_answer"
+    assert ("trace_open", "lark-abc123", MISSION_ID) in calls
+    assert ("trace_result", "fast_answer", None) in calls
+    assert ("trace_close", "lark-abc123", MISSION_ID) in calls
+
+
 def test_route_execute_pattern_creates_execution(client, stub_dispatch):
+    """#6 round 2: the execute rule triggers "execute" but names no
+    flow — the execution is created without a router_flow hint; the
+    in-execution flow router picks the flow."""
     _create_mission(client)
     body = _route_body()
     body["message"]["text"] = "xem task của tôi"
@@ -195,9 +232,9 @@ def test_route_execute_pattern_creates_execution(client, stub_dispatch):
     data = response.json()
     assert data["action"] == "execute"
     assert data["execution_id"]
-    assert data["flow"] == "task-query"
+    assert data["flow"] is None
     assert stub_dispatch == [data["execution_id"]]
-    # The execution row carries the flow hint.
+    # The execution row exists (no flow hint on it).
     got = client.get(f"/executions/{data['execution_id']}")
     assert got.status_code == 200
 

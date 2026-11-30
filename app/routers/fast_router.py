@@ -26,6 +26,7 @@ from runtime.harness.registry import effective_harness
 from runtime.router import RouterDeps, build_router_graph, initial_state
 from runtime.router.errors import RouterDispatchError, RouterValidationError
 from runtime.security import is_valid_session_id
+from runtime.tracing import mlflow_router_trace, set_router_trace_result
 
 logger = logging.getLogger(__name__)
 
@@ -138,7 +139,19 @@ def route(req: RouteRequest, db: Session = Depends(get_db)) -> dict:
         sender=req.sender,
     )
     try:
-        final = build_router_graph(deps).invoke(state)
+        # One MLflow trace per router turn (fast_answer included —
+        # the trace is opened here, not on the model call, so a
+        # rules-only turn still gets one). The decision is recorded
+        # on the trace before the context exits.
+        with mlflow_router_trace(req.session_id, req.mission_id) as trace_span:
+            final = build_router_graph(deps).invoke(state)
+            set_router_trace_result(
+                trace_span,
+                decision=final.get("decision") or "",
+                flow_id=final.get("flow_id"),
+                execution_id=final.get("execution_id"),
+                ms=(time.monotonic() - started) * 1000,
+            )
     except RouterValidationError as exc:
         raise HTTPException(
             status_code=422, detail=f"Invalid execution input: {exc.problems}"

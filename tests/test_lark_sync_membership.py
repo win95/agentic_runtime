@@ -528,3 +528,16 @@ def test_sync_refused_when_only_error_read(sync_http):
     _read_tasks(agent, "tl_1", {"error": "boom"})
     assert "error" in _sync(agent, "tl_1", [])
     assert sync_http == []
+
+
+def test_sync_refused_when_task_read_returns_plain_list(sync_http):
+    """#4 round 2: a bare list result carries no pagination signal
+    (no has_more / page_token / truncated), and the real MCP path
+    always returns a dict — so a list can never prove a complete
+    read and the sync is refused, even though its members were
+    harvested."""
+    agent = _agent_for(SYNC_INPUT)
+    _scoped(agent, "lark_list_tasklists").invoke({})
+    agent._harvest_sync_members("tl_1", [TL1_TASKS["tasks"][0]])
+    assert "error" in _sync(agent, "tl_1", ["ou_anna"])
+    assert sync_http == []

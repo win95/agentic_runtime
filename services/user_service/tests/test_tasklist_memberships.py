@@ -105,14 +105,26 @@ def test_replace_set_adds_removes_and_keeps(client, service_key):
     assert [r.member_open_id for r in _rows("tl_1")] == ["ou_b", "ou_c"]
 
 
-def test_empty_list_clears_membership(client, service_key):
+def test_empty_list_refused_when_members_stored(client, service_key):
+    """#5 round 2: a non-empty → empty replace on one read is refused
+    (409) — a successful-but-empty read cannot prove the tasklist is
+    empty, so stored members are never wiped by it. Rows unchanged."""
     assert _sync(client, service_key, "tl_1", ["ou_a", "ou_b"]).status_code == 200
     resp = _sync(client, service_key, "tl_1", [])
-    assert resp.status_code == 200
+    assert resp.status_code == 409, resp.text
+    assert "empty replace" in resp.json()["detail"]
+    assert [r.member_open_id for r in _rows("tl_1")] == ["ou_a", "ou_b"]
+
+
+def test_empty_list_allowed_when_nothing_stored(client, service_key):
+    """#5 round 2: an empty replace is allowed only when nothing is
+    stored for the tasklist (a no-op)."""
+    resp = _sync(client, service_key, "tl_1", [])
+    assert resp.status_code == 200, resp.text
     assert resp.json() == {
         "tasklist_guid": "tl_1",
         "added": 0,
-        "removed": 2,
+        "removed": 0,
         "kept": 0,
         "member_count": 0,
     }
@@ -122,8 +134,9 @@ def test_empty_list_clears_membership(client, service_key):
 def test_sync_is_per_tasklist(client, service_key):
     assert _sync(client, service_key, "tl_1", ["ou_a"]).status_code == 200
     assert _sync(client, service_key, "tl_2", ["ou_b"]).status_code == 200
-    resp = _sync(client, service_key, "tl_1", [])
+    resp = _sync(client, service_key, "tl_1", ["ou_c"])
     assert resp.json()["removed"] == 1
+    assert resp.json()["added"] == 1
     assert [r.member_open_id for r in _rows("tl_2")] == ["ou_b"]
 
 

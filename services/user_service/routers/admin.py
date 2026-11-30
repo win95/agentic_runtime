@@ -13,6 +13,7 @@ through /auth/register.
 
 from __future__ import annotations
 
+import logging
 import secrets
 from datetime import datetime, timezone
 
@@ -25,6 +26,8 @@ from services.user_service.auth import hash_password
 from services.user_service.db import get_db
 from services.user_service.dependencies import require_admin, require_service_key
 from services.user_service.models import TasklistMembership, User, UserIdentity
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["admin"])
 
@@ -286,6 +289,14 @@ def sync_tasklist_memberships(
     Members are Lark open_ids only — the endpoint stores no link to
     a platform user (option B, not built). The sync is per-tasklist:
     it never touches another tasklist's rows.
+
+    A replace to EMPTY is refused (409) when members are already
+    stored for the tasklist: a successful-but-empty read is
+    indistinguishable from a truly empty tasklist, so a non-empty →
+    empty transition on one read must never wipe stored members
+    (round-2 #5). An empty replace is allowed only when nothing is
+    stored (a no-op). If a tasklist really became empty, clear it
+    out of band (direct DB delete) — the sync cannot prove it.
     """
     tasklist_guid = payload.tasklist_guid.strip()
     if not tasklist_guid:
@@ -309,6 +320,25 @@ def sync_tasklist_memberships(
         .all()
     )
     existing_ids = {row.member_open_id for row in existing_rows}
+    if not wanted_set and existing_ids:
+        # Fail-closed, checked here (not in the caller) so the
+        # decision is atomic with the rows it protects: no
+        # read-then-write race between a check and this replace.
+        logger.warning(
+            "Refusing empty replace for tasklist %s: %d member(s) "
+            "stored — a single empty read cannot prove the tasklist "
+            "is empty",
+            tasklist_guid,
+            len(existing_ids),
+        )
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"refusing empty replace for tasklist '{tasklist_guid}': "
+                f"{len(existing_ids)} member(s) stored — a single "
+                "empty read cannot prove the tasklist is empty"
+            ),
+        )
     to_add = wanted_set - existing_ids
     to_remove = existing_ids - wanted_set
     kept = existing_ids & wanted_set

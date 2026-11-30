@@ -378,14 +378,21 @@ class LarkAgent(BaseAgent):
         empty tasklist). A successful-but-empty page is
         indistinguishable from a truly empty tasklist — that residual
         risk is documented in the fix notes, not guessed away.
+
+        A bare list result can never prove a complete read: it
+        carries no pagination signal at all, and the real MCP path
+        always returns a dict (``_decode_mcp_result`` + the
+        ``_shape_result`` shim add ``truncated`` from ``has_more`` /
+        ``page_token``). So a list marks the read truncated
+        (fail-closed: the sync is refused) while its members are
+        still harvested.
         """
         state = self._lark_sync_reads.setdefault(
             tasklist_guid,
             {"errored": False, "truncated": False, "clean_read": False},
         )
         if isinstance(result, list):
-            state["truncated"] = False
-            state["clean_read"] = True
+            state["truncated"] = True
             members = self._lark_sync_members.setdefault(tasklist_guid, set())
             for task in _tasks_from_result(result):
                 if isinstance(task, dict):
@@ -538,7 +545,11 @@ class LarkAgent(BaseAgent):
                 if not member_ids and not read.get("clean_read"):
                     # An empty replace is allowed only after a
                     # complete clean read (a genuinely empty
-                    # tasklist) — never on an incomplete read.
+                    # tasklist) — never on an incomplete read. The
+                    # user service additionally refuses an empty
+                    # replace when members are already stored for
+                    # the tasklist (round-2 #5): one empty read
+                    # cannot prove the tasklist is empty.
                     return self._refuse(
                         name,
                         f"empty member list for tasklist '{target}' "

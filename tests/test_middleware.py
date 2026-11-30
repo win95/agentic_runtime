@@ -143,6 +143,88 @@ def test_tool_end_with_error_dict_records_error(db_session):
     assert "outside scope" in (rows[0].error or "")
 
 
+def test_tool_end_with_error_tool_message_records_error(db_session):
+    """#12 round 2 (2026-11-30): in a real agent run on_tool_end
+    receives a ToolMessage, not the raw dict — langchain wraps the
+    tool output (``_format_output``) whenever the call carries a
+    tool_call_id, and the Lark error dict arrives as a JSON string
+    in ``content`` with status "success". The audit must unwrap it."""
+    from langchain_core.messages import ToolMessage
+
+    handler = _handler(db_session)
+    run_id = uuid.uuid4()
+    handler.on_tool_start(
+        {"name": "lark_reply_message"}, "{}", run_id=run_id
+    )
+    handler.on_tool_end(
+        ToolMessage(
+            content=(
+                '{"error": "lark code 99991679: scope missing", '
+                '"tool": "lark_reply_message"}'
+            ),
+            tool_call_id="call_1",
+            name="lark_reply_message",
+            status="success",
+        ),
+        run_id=run_id,
+    )
+    db_session.expire_all()
+    rows = get_audit_for_execution(db_session, "exec-1")
+    assert len(rows) == 1
+    assert rows[0].status == "error"
+    assert "99991679" in (rows[0].error or "")
+
+
+def test_tool_end_with_error_status_tool_message_records_error(db_session):
+    """#12 round 2: a ToolMessage with status "error" (handled tool
+    exception) is an error even when the content is plain text."""
+    from langchain_core.messages import ToolMessage
+
+    handler = _handler(db_session)
+    run_id = uuid.uuid4()
+    handler.on_tool_start({"name": "get_missions"}, "{}", run_id=run_id)
+    handler.on_tool_end(
+        ToolMessage(
+            content="tool blew up",
+            tool_call_id="call_2",
+            name="get_missions",
+            status="error",
+        ),
+        run_id=run_id,
+    )
+    db_session.expire_all()
+    rows = get_audit_for_execution(db_session, "exec-1")
+    assert len(rows) == 1
+    assert rows[0].status == "error"
+    assert "tool blew up" in (rows[0].error or "")
+
+
+def test_tool_end_with_ok_tool_message_still_success(db_session):
+    """#12 round 2: a success ToolMessage whose JSON content has no
+    "error" key stays a success."""
+    from langchain_core.messages import ToolMessage
+
+    handler = _handler(db_session)
+    run_id = uuid.uuid4()
+    handler.on_tool_start(
+        {"name": "lark_reply_message"}, "{}", run_id=run_id
+    )
+    handler.on_tool_end(
+        ToolMessage(
+            content='{"message_id": "om_1"}',
+            tool_call_id="call_3",
+            name="lark_reply_message",
+            status="success",
+        ),
+        run_id=run_id,
+    )
+    db_session.expire_all()
+    rows = get_audit_for_execution(db_session, "exec-1")
+    assert len(rows) == 1
+    assert rows[0].status == "success"
+    assert rows[0].error is None
+
+
 def test_tool_end_with_ok_dict_still_success(db_session):
     handler = _handler(db_session)
     run_id = uuid.uuid4()

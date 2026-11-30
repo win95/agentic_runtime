@@ -60,7 +60,10 @@ class RouterRuleHarness(BaseModel):
 
     pattern: str
     reply: str | None = None  # fast_answer: canned reply (required then)
-    flow: str | None = None  # execute: flow id (null = execute, no hint)
+    # execute: flow id — must stay null. A regex match may trigger
+    # "execute" but never pick the flow (keyword-routing boundary,
+    # 2026-11-30); the validator below rejects a non-null value.
+    flow: str | None = None
 
 
 class RouterRulesHarness(BaseModel):
@@ -151,6 +154,16 @@ class RouterHarness(BaseModel):
         for rule in self.rules.fast_answer:
             if not (rule.reply or "").strip():
                 raise ValueError("router.rules.fast_answer rule needs a reply")
+        for rule in self.rules.execute:
+            if rule.flow is not None:
+                raise ValueError(
+                    "router.rules.execute rule must not name a flow "
+                    f"({rule.pattern!r} -> {rule.flow!r}): a regex match "
+                    "may trigger 'execute' but never pick the flow — "
+                    "the flow is chosen by the agent or by the "
+                    "in-execution flow router (keyword-routing "
+                    "boundary, 2026-11-30)"
+                )
         for rule in self.greeting_patterns:
             if not (rule.reply or "").strip():
                 raise ValueError("router.greeting_patterns rule needs a reply")

@@ -211,12 +211,15 @@ def test_rules_greeting_fast_answer_no_llm():
     assert calls == []
 
 
-def test_rules_mission_execute_pattern_with_flow():
+def test_rules_mission_execute_pattern_no_flow_hint():
+    """#6 round 2: a mission execute rule triggers "execute" but
+    never picks the flow — the flow is chosen by the agent or by the
+    in-execution flow router (keyword-routing boundary)."""
     config = _router_config(
         rules=RouterRulesHarness(
             execute=[
                 RouterRuleHarness(
-                    pattern="(xem|liệt kê).{0,30}(task|nhiệm vụ)", flow="task-query"
+                    pattern="(xem|liệt kê).{0,30}(task|nhiệm vụ)"
                 )
             ]
         )
@@ -226,22 +229,21 @@ def test_rules_mission_execute_pattern_with_flow():
         _state(message_text="xem task của tôi", router_config=config), deps
     )
     assert out["decision"] == "execute"
-    assert out["flow_id"] == "task-query"
-    assert out["skill_name"] == "agent-lark"
-
-
-def test_rules_mission_execute_pattern_stale_flow_dropped():
-    config = _router_config(
-        rules=RouterRulesHarness(
-            execute=[RouterRuleHarness(pattern="task", flow="no-such-flow")]
-        )
-    )
-    deps = RouterDeps(db=None, redis_client=FakeRedis())
-    out = understand_node(
-        _state(message_text="task", router_config=config), deps
-    )
-    assert out["decision"] == "execute"
     assert out["flow_id"] is None
+    assert out["skill_name"] is None
+
+
+def test_execute_rule_naming_a_flow_rejected_at_seed():
+    """#6 round 2: the schema rejects an execute rule that names a
+    flow — the boundary is enforced at seed time, not just in code."""
+    with pytest.raises(ValueError, match="must not name a flow"):
+        _router_config(
+            rules=RouterRulesHarness(
+                execute=[
+                    RouterRuleHarness(pattern="task", flow="no-such-flow")
+                ]
+            )
+        )
 
 
 def test_rules_mode_maps_to_flow():
@@ -683,7 +685,8 @@ def test_triggers_no_false_history_reference_from_noi():
 
 
 def test_reprompt_uses_remaining_deadline(monkeypatch):
-    """#3: first call 3s, reprompt only the time left (4s total budget)."""
+    """#3: first call 3s, reprompt only the time left (4s total budget),
+    minus the safety margin for the model build + timeout floor."""
     import types
 
     from runtime.router import understand as understand_mod
@@ -715,8 +718,75 @@ def test_reprompt_uses_remaining_deadline(monkeypatch):
     )
     assert out["decision"] == "execute"
     assert out["flow_id"] == "task-query"
-    assert timeouts[0] == 3  # min(route_timeout 3, deadline 4 - 0)
-    assert timeouts[1] == 1.5  # min(3, deadline 1004 - 1002.5), not a fresh 3
+    assert timeouts[0] == 3  # min(route_timeout 3, deadline 4 - 0 - margin)
+    # Remaining 1.5s minus the 0.5s safety margin = 1.0s, not a fresh 3.
+    assert timeouts[1] == 1.0
+
+
+def test_reprompt_skipped_when_only_0_6s_left(monkeypatch):
+    """#3 round 2: first call consumed 3.4s, leaving 0.6s — the old
+    code started a reprompt with a 1s floored HTTP timeout and landed
+    ~0.5s past the deadline. Now the reprompt is skipped."""
+    import types
+
+    from runtime.router import understand as understand_mod
+
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(
+        understand_mod,
+        "time",
+        types.SimpleNamespace(monotonic=lambda: clock["now"]),
+    )
+    calls = {"n": 0}
+
+    def invoker(messages, tool_spec, timeout):
+        calls["n"] += 1
+        clock["now"] = 1003.4  # only 0.6s left of the 4s budget
+        return _tool_call_message(
+            decision="execute", flow_id="no-such-flow", skill=None,
+            intent="x", missing_info=[], reply="",
+        )
+
+    deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=invoker)
+    out = understand_node(
+        _state(message_text="xem task của tôi", started_at=1000.0), deps
+    )
+    assert calls["n"] == 1
+    assert out["decision"] == "execute"  # fail-open, no hint
+    assert out["flow_id"] is None
+
+
+def test_agent_skipped_when_first_call_cannot_fit(monkeypatch):
+    """#3 round 2: the turn arrived with only 1.4s of budget left
+    (slow history/catalog load) — 1s floor + 0.5s margin do not fit,
+    so the agent is not called at all."""
+    import types
+
+    from runtime.router import understand as understand_mod
+
+    clock = {"now": 1002.6}
+    monkeypatch.setattr(
+        understand_mod,
+        "time",
+        types.SimpleNamespace(monotonic=lambda: clock["now"]),
+    )
+    calls = {"n": 0}
+
+    def invoker(messages, tool_spec, timeout):
+        calls["n"] += 1
+        return _tool_call_message(
+            decision="execute", flow_id="task-query", skill="agent-lark",
+            intent="x", missing_info=[], reply="",
+        )
+
+    deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=invoker)
+    out = understand_node(
+        _state(message_text="xem task của tôi", started_at=1000.0), deps
+    )
+    assert calls["n"] == 0
+    assert out["decision"] == "execute"
+    assert out["flow_id"] is None
+    assert out["agent_used"] is False
 
 
 def test_reprompt_skipped_when_deadline_reached(monkeypatch):
