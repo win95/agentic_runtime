@@ -93,6 +93,12 @@ services:
       # Empty allowlist refuses every sender — fail fast instead.
       LARK_ALLOWLIST: ${LARK_ALLOWLIST:?LARK_ALLOWLIST must be set in .env}
       REDIS_URL: redis://host.docker.internal:6379/2
+      # Router dedupe marker (router:exec:{message_id}) lives in the API
+      # broker's Redis DB 0. Set the broker URL explicitly for the frame:
+      # .env's CELERY_BROKER_URL (localhost:6379/0) is the host value and
+      # is unreachable from this container, which made the frame's
+      # duplicate-run check silently fail open. Same server as REDIS_URL.
+      CELERY_BROKER_URL: redis://host.docker.internal:6379/0
       FRAME_HEALTH_PORT: 8002
     env_file:
       - path: .env
