@@ -123,6 +123,40 @@ def test_tool_error_row(db_session):
     assert rows[0].duration_ms is not None
 
 
+def test_tool_end_with_error_dict_records_error(db_session):
+    """#12 (2026-11-30): a tool returning {"error": ...} is an error,
+    not a success — LangChain calls on_tool_end for error dicts too
+    (on_tool_error fires only for exceptions)."""
+    handler = _handler(db_session)
+    run_id = uuid.uuid4()
+    handler.on_tool_start(
+        {"name": "lark_reply_message"}, "{}", run_id=run_id
+    )
+    handler.on_tool_end(
+        {"error": "lark_reply_message: chat outside scope; refused"},
+        run_id=run_id,
+    )
+    db_session.expire_all()
+    rows = get_audit_for_execution(db_session, "exec-1")
+    assert len(rows) == 1
+    assert rows[0].status == "error"
+    assert "outside scope" in (rows[0].error or "")
+
+
+def test_tool_end_with_ok_dict_still_success(db_session):
+    handler = _handler(db_session)
+    run_id = uuid.uuid4()
+    handler.on_tool_start(
+        {"name": "lark_reply_message"}, "{}", run_id=run_id
+    )
+    handler.on_tool_end({"message_id": "om_1"}, run_id=run_id)
+    db_session.expire_all()
+    rows = get_audit_for_execution(db_session, "exec-1")
+    assert len(rows) == 1
+    assert rows[0].status == "success"
+    assert rows[0].error is None
+
+
 def test_tool_end_without_start_still_logs(db_session):
     handler = _handler(db_session)
     handler.on_tool_end("ok", run_id=uuid.uuid4())

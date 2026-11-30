@@ -458,3 +458,73 @@ def test_sync_refused_in_interactive_mode(sync_http):
     _read_tasks(agent, "tl_1", TL1_TASKS)
     assert "error" in _sync(agent, "tl_1", ["ou_anna"])
     assert sync_http == []
+
+
+# --- 2026-11-30 fix round: sync must not wipe members on an
+# incomplete read (#4 pagination, #5 transient empty read) ---
+
+PAGE1_TRUNCATED = {
+    "tasks": [
+        {
+            "guid": "t_1",
+            "summary": "Fix the leak",
+            "status": "todo",
+            "members": [{"id": "ou_anna", "type": "user"}],
+            "url": "https://example.invalid/task/t_1",
+        }
+    ],
+    "truncated": True,
+}
+
+PAGE2_CLEAN = {
+    "tasks": [
+        {
+            "guid": "t_2",
+            "summary": "Order parts",
+            "status": "todo",
+            "members": ["ou_bo"],
+            "url": "https://example.invalid/task/t_2",
+        }
+    ],
+    "truncated": False,
+}
+
+
+def test_sync_refused_when_tasks_truncated(sync_http):
+    """#4: page 1 says more pages remain — the replace would delete
+    members on later pages, so the sync is refused."""
+    agent = _agent_for(SYNC_INPUT)
+    _read_tasks(agent, "tl_1", PAGE1_TRUNCATED)
+    assert "error" in _sync(agent, "tl_1", ["ou_anna"])
+    assert sync_http == []
+
+
+def test_sync_refused_when_later_page_errors(sync_http):
+    """#5: a clean first page then an error — a transient empty read
+    must not wipe the tasklist's members."""
+    agent = _agent_for(SYNC_INPUT)
+    _read_tasks(agent, "tl_1", TL1_TASKS)
+    _read_tasks(agent, "tl_1", {"error": "boom"})
+    assert "error" in _sync(agent, "tl_1", ["ou_anna", "ou_bo"])
+    assert sync_http == []
+
+
+def test_sync_allowed_after_truncated_then_clean_page(sync_http):
+    """#4: page 1 truncated + page 2 clean = a complete read."""
+    agent = _agent_for(SYNC_INPUT)
+    _read_tasks(agent, "tl_1", PAGE1_TRUNCATED)
+    _read_tasks(agent, "tl_1", PAGE2_CLEAN)
+    out = _sync(agent, "tl_1", ["ou_anna", "ou_bo"])
+    assert "error" not in out
+    assert out["member_count"] == 2
+    assert sync_http == [
+        {"tasklist_guid": "tl_1", "member_open_ids": ["ou_anna", "ou_bo"]}
+    ]
+
+
+def test_sync_refused_when_only_error_read(sync_http):
+    """#5: the only read errored — nothing was harvested, no replace."""
+    agent = _agent_for(SYNC_INPUT)
+    _read_tasks(agent, "tl_1", {"error": "boom"})
+    assert "error" in _sync(agent, "tl_1", [])
+    assert sync_http == []
