@@ -258,12 +258,21 @@ class TokenAuditCallbackHandler(BaseCallbackHandler):
         duration = (
             (time.monotonic() - started["started_at"]) * 1000 if started else None
         )
+        # LangChain calls on_tool_end for every tool result and
+        # on_tool_error only for exceptions — so a tool that returns
+        # an error dict (the Lark ``{"error": ...}`` refusal pattern)
+        # used to be recorded as success. An error-shaped result is
+        # an error in the audit log.
+        error_text = None
+        if isinstance(output, dict) and output.get("error"):
+            error_text = str(output["error"])
         self._finish_audit(
             run_id,
-            status="success",
+            status="error" if error_text else "success",
             duration_ms=duration,
             tool_name=started["tool_name"] if started else None,
             started=started,
+            error=error_text,
         )
 
     def on_tool_error(

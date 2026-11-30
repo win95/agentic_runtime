@@ -38,28 +38,10 @@ from runtime.security import sanitize_input_value, validate_execution_input_data
 
 logger = logging.getLogger(__name__)
 
-# Common greeting/help patterns (fixed list, documented here — missions
-# with their own greeting rule in YAML take precedence, R4 runs first).
-GREETING_PATTERNS = [
-    (re.compile(r"^(chào|hello|hi|hey)\b", re.IGNORECASE), "greeting"),
-    (re.compile(r"^bot (làm được gì|giúp được gì|biết làm gì)", re.IGNORECASE), "help"),
-    (re.compile(r"^help$", re.IGNORECASE), "help"),
-]
-
-# Words that mark a turn as referring to earlier context (§4.3).
-HISTORY_REFERENCE_WORDS = [
-    "như đã nói",
-    "cái đó",
-    "cái này",
-    "nó",
-    "thêm",
-    "nữa",
-    "đổi",
-    "không phải",
-    "ý tôi là",
-    "vậy",
-    "thế",
-]
+# Greeting patterns, history-reference words and the mode pattern are
+# config (``harness.router`` in the mission YAML), not code — this
+# module reads them from ``state["router_config"]`` only. The defaults
+# live in ``runtime/harness/schema.py`` / ``defaults.yaml``.
 
 LONG_MESSAGE_REPLY = (
     "Tin nhắn của bạn dài quá 500 ký tự — bạn tách thành vài tin ngắn giúp tôi nhé."
@@ -96,16 +78,53 @@ def _compile_rule(pattern: str):
         return None
 
 
-def _greeting_reply(kind: str, catalog: dict) -> str:
-    if kind == "greeting":
-        return "Chào bạn, tôi có thể giúp gì?"
-    lines = ["Tôi có thể giúp các việc sau:"]
+def _skill_list_lines(catalog: dict) -> str:
+    lines = []
     for skill in catalog.get("skills") or []:
         lines.append(f"- {skill['name']}: {skill['description']}")
     for skill in catalog.get("unmapped_skills") or []:
         lines.append(f"- {skill['name']}: {skill['description']}")
-    lines.append("Bạn thử mô tả việc cần làm nhé.")
     return "\n".join(lines)
+
+
+def _expand_greeting_reply(reply: str, catalog: dict) -> str:
+    """Expand the ``{skill_list}`` placeholder in a canned reply."""
+    if "{skill_list}" in reply:
+        return reply.replace("{skill_list}", _skill_list_lines(catalog))
+    return reply
+
+
+def _phrase_matches(text: str, phrase: str) -> bool:
+    """Word-boundary match for one history-reference word/phrase.
+
+    Single words match as whole tokens ("nó" must not match inside
+    "nói"); multi-word phrases match on word boundaries.
+    """
+    phrase = (phrase or "").strip()
+    if not phrase:
+        return False
+    if " " not in phrase:
+        return phrase.lower() in _tokens(text)
+    return (
+        re.search(r"\b" + re.escape(phrase) + r"\b", text, re.IGNORECASE)
+        is not None
+    )
+
+
+def _substantive_remainder(text: str, match, fillers: list[str]) -> bool:
+    """True when text after a start-anchored match still asks something.
+
+    A greeting rule fast-answers only when nothing substantive follows
+    it: "chào" / "chào bot" -> fast answer; "chào, xem task hôm nay"
+    -> the question survives and routes on. Words in ``fillers``
+    (addressees, politeness particles) do not count as substance.
+    """
+    if match is None or match.start() != 0:
+        return False
+    rest = text[match.end():].strip(" \t,.:;!?—–-")
+    tokens = _tokens(rest)
+    filler_set = {filler.lower() for filler in fillers or []}
+    return bool(tokens - filler_set)
 
 
 def detect_triggers(state: dict, catalog: dict, pending_turns: list[dict]) -> list[str]:
@@ -114,9 +133,9 @@ def detect_triggers(state: dict, catalog: dict, pending_turns: list[dict]) -> li
     text = state.get("message_text") or ""
     if pending_turns:
         triggers.append("pending_continuation")
-    lowered = text.lower()
     overlap = bool(_tokens(text) & _catalog_tokens(catalog))
-    if any(word in lowered for word in HISTORY_REFERENCE_WORDS) or (
+    reference_words = state["router_config"].history_reference_words
+    if any(_phrase_matches(text, word) for word in reference_words) or (
         len(text.split()) < 4 and not overlap
     ):
         triggers.append("history_reference")
@@ -169,21 +188,35 @@ def apply_rules(state: dict, catalog: dict, pending_turns: list[dict]) -> dict |
             }
     for rule in config.rules.fast_answer:
         pattern = _compile_rule(rule.pattern)
-        if pattern is not None and pattern.search(text):
-            return {
-                "decision": "fast_answer",
-                "reply": rule.reply or "",
-                "intent": f"mission rule {rule.pattern!r}",
-                "missing_info": [],
-            }
-    for pattern, kind in GREETING_PATTERNS:
-        if pattern.search(text):
-            return {
-                "decision": "fast_answer",
-                "reply": _greeting_reply(kind, catalog),
-                "intent": f"common {kind}",
-                "missing_info": [],
-            }
+        if pattern is None:
+            continue
+        match = pattern.search(text)
+        if match is None:
+            continue
+        if _substantive_remainder(text, match, config.greeting_fillers):
+            # Prefix only — the rest is a real question, keep routing.
+            continue
+        return {
+            "decision": "fast_answer",
+            "reply": rule.reply or "",
+            "intent": f"mission rule {rule.pattern!r}",
+            "missing_info": [],
+        }
+    for rule in config.greeting_patterns:
+        pattern = _compile_rule(rule.pattern)
+        if pattern is None:
+            continue
+        match = pattern.search(text)
+        if match is None:
+            continue
+        if _substantive_remainder(text, match, config.greeting_fillers):
+            continue
+        return {
+            "decision": "fast_answer",
+            "reply": _expand_greeting_reply(rule.reply or "", catalog),
+            "intent": f"common greeting {rule.pattern!r}",
+            "missing_info": [],
+        }
     pending_chars = sum(len(str(t.get("text") or "")) for t in pending_turns)
     if (
         len(pending_turns) >= config.max_pending_turns
@@ -249,8 +282,14 @@ def _run_agent(
     history_block: str,
     pending_turns: list[dict],
     timeout_seconds: float,
+    deadline: float,
 ) -> tuple[dict | None, list[str]]:
-    """One routing-agent call (+1 reprompt when the decision is invalid)."""
+    """One routing-agent call (+1 reprompt when the decision is invalid).
+
+    Both calls share one deadline (monotonic): the reprompt only gets
+    the time left, never a fresh full timeout, so the node can never
+    exceed the frame's 5s budget (3s + 3s = 6s was the old bug).
+    """
     config = state["router_config"]
     need_history = bool(pending_turns) or any(
         trigger in ("history_reference", "pending_continuation")
@@ -278,10 +317,14 @@ def _run_agent(
     )
     if decision is not None:
         return decision, []
+    remaining = deadline - time.monotonic()
+    if remaining < _MIN_AGENT_SECONDS:
+        return None, reasons + ["reprompt skipped: deadline reached"]
     try:
         reprompt_messages = list(messages) + [HumanMessage(content=ROUTER_REPROMPT)]
         reply = invoke_router_model(
-            deps, state, reprompt_messages, tool_spec, timeout_seconds
+            deps, state, reprompt_messages, tool_spec,
+            min(timeout_seconds, remaining),
         )
     except Exception as exc:  # noqa: BLE001 — agent failure fails open
         logger.warning("Router: agent reprompt call failed: %s", exc)
@@ -345,7 +388,10 @@ def understand_node(state: dict, deps) -> dict:
     )
     try:
         catalog = build_router_catalog(
-            mission, {"message": text, "chat_id": chat_id}, allowed_tools
+            mission,
+            {"message": text, "chat_id": chat_id},
+            allowed_tools,
+            mode_pattern=config.mode_pattern,
         )
     except Exception as exc:  # noqa: BLE001 — degraded catalog, rules still run
         logger.warning("Router: catalog build failed: %s", exc)
@@ -406,8 +452,8 @@ def understand_node(state: dict, deps) -> dict:
             "missing_info": [],
             "agent_used": False,
         }
-    elapsed = time.monotonic() - started_at
-    timeout = min(float(config.route_timeout_seconds), _ROUTER_DEADLINE_SECONDS - elapsed)
+    deadline = started_at + _ROUTER_DEADLINE_SECONDS
+    timeout = min(float(config.route_timeout_seconds), deadline - time.monotonic())
     if timeout < _MIN_AGENT_SECONDS:
         return {
             **base,
@@ -425,6 +471,7 @@ def understand_node(state: dict, deps) -> dict:
         history_block,
         pending_turns,
         timeout,
+        deadline,
     )
     if decision is None:
         errors.extend(reasons or ["agent decision invalid"])

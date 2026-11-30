@@ -105,7 +105,9 @@ harness:
         - pattern: "^(chào|hello|hi|hey)\\b"
           reply: "Chào bạn, tôi có thể giúp gì? Tôi trả lời câu hỏi về task, lịch, gửi card, hoặc nhận báo sự cố."
         - pattern: "^bot (làm được gì|giúp được gì|biết làm gì)"
-          reply: "Tôi có thể: trả lời câu hỏi về task và lịch của bạn, gửi card, nhận báo sự cố (tạo group + thêm người phụ trách), và nhắc task mỗi sáng."
+          reply: "Tôi có thể: trả lời câu hỏi về task và lịch của bạn, gửi card, nhận báo sự cố (tạo group + thêm người phụ trách)."
+          # No "nhắc task mỗi sáng" promise here: the remind loop
+          # below is seeded DISABLED, so the bot must not claim it.
       execute:
         - pattern: "(xem|liệt kê|cho tôi xem).{0,30}(task|nhiệm vụ)"
           flow: task-query

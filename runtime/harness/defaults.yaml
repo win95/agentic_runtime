@@ -20,6 +20,25 @@ router:
     fast_answer: []
     execute: []
   model: null
+  # Greeting/help patterns and the words that mark a turn as referring
+  # to earlier context live here (config), not in code. Defaults
+  # mirror the schema; a mission overrides them under harness.router.
+  greeting_patterns:
+    - pattern: ^(chào|hello|hi|hey)\b
+      reply: "Chào bạn, tôi có thể giúp gì?"
+    - pattern: ^bot (làm được gì|giúp được gì|biết làm gì)
+      reply: |
+        Tôi có thể giúp các việc sau:
+        {skill_list}
+        Bạn thử mô tả việc cần làm nhé.
+    - pattern: ^help$
+      reply: |
+        Tôi có thể giúp các việc sau:
+        {skill_list}
+        Bạn thử mô tả việc cần làm nhé.
+  greeting_fillers: [bot, bạn, ơi, nhé, nha, ạ, à]
+  history_reference_words: [như đã nói, cái đó, cái này, nó, thêm, nữa, đổi, không phải, ý tôi là, vậy, thế]
+  mode_pattern: 'mode\s*==\s*([A-Za-z0-9_]+)'
 guest_output:
   register_reply_tools: false
   capability: null

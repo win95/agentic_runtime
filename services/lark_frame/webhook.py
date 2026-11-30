@@ -92,6 +92,10 @@ class FrameConfig:
     # health server needs its own port.
     health_port: int = 8002
     redis_url: str | None = None
+    # Redis the API broker uses (env CELERY_BROKER_URL, DB 0) — the
+    # router's dedupe marker lives there, not in redis_url (DB 2).
+    # None = derive DB 0 from redis_url (same server).
+    broker_redis_url: str | None = None
     transport: str = "webhook"
     # Mission to enqueue (env LARK_MISSION_ID; default is the
     # agent_lark_me mission).
@@ -104,7 +108,9 @@ class FrameState:
     def __init__(self, config: FrameConfig):
         self.config = config
         self.rate_limiter = RateLimiter()
-        self.seen = SeenSet(config.redis_url)
+        self.seen = SeenSet(
+            config.redis_url, broker_redis_url=config.broker_redis_url
+        )
         self.started_at = time.time()
         self.bot_open_id = config.bot_open_id
 

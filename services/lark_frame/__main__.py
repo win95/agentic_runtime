@@ -93,6 +93,7 @@ def load_config() -> FrameConfig:
         port=int(_env("FRAME_PORT", "8000") or 8000),
         health_port=int(_env("FRAME_HEALTH_PORT", "8002") or 8002),
         redis_url=_env("REDIS_URL") or None,
+        broker_redis_url=_env("CELERY_BROKER_URL") or None,
         transport=transport,
         mission_id=_env("LARK_MISSION_ID", "agent_lark_me_mission"),
     )

@@ -368,24 +368,32 @@ def compute_plan_trace(skill_map: SkillMap, called_tools: list[str]) -> dict:
     """Trace a run against a map, deterministically from tool calls.
 
     ``called_tools`` is the run's tool-call sequence (in call order, may
-    repeat). A node counts as visited when any of its tools was called;
-    a tool claimed by two nodes counts for the first node in map order.
-    Deviations are tools that belong to no node of this map. Failed
-    calls still count — the agent attempted the node.
+    repeat). A node counts as visited only when a tool it alone owns
+    was called; a tool claimed by two or more nodes (e.g. the task
+    reads shared by task-query and task-sync) proves nothing about
+    which node ran, so it is reported under ``shared_tools`` and does
+    not create a visit. Deviations are tools that belong to no node
+    of this map. Failed calls still count — the agent attempted the
+    node.
     """
     ordered = list(dict.fromkeys(called_tools))
-    tool_to_node: dict[str, str] = {}
+    tool_claims: dict[str, list[str]] = {}
     for node in skill_map.nodes:
         for tool in node.tools:
-            tool_to_node.setdefault(tool, node.id)
+            tool_claims.setdefault(tool, []).append(node.id)
     visited: list[str] = []
     tools_by_node: dict[str, list[str]] = {}
+    shared_tools: list[str] = []
     deviations: list[dict] = []
     for tool in ordered:
-        node_id = tool_to_node.get(tool)
-        if node_id is None:
+        claimants = tool_claims.get(tool)
+        if claimants is None:
             deviations.append({"tool": tool})
             continue
+        if len(claimants) > 1:
+            shared_tools.append(tool)
+            continue
+        node_id = claimants[0]
         if node_id not in visited:
             visited.append(node_id)
         tools_by_node.setdefault(node_id, []).append(tool)
@@ -393,6 +401,7 @@ def compute_plan_trace(skill_map: SkillMap, called_tools: list[str]) -> dict:
     return {
         "visited": visited,
         "tools_by_node": tools_by_node,
+        "shared_tools": shared_tools,
         "skipped": skipped,
         "deviations": deviations,
     }
@@ -404,6 +413,11 @@ def plan_trace_note(skill_name: str, trace: dict) -> str:
     visited = trace.get("visited") or []
     if visited:
         parts.append("visited " + " -> ".join(str(v) for v in visited))
+    shared = trace.get("shared_tools") or []
+    if shared:
+        parts.append(
+            "shared tools (no node proven): " + ", ".join(str(t) for t in shared)
+        )
     skipped = trace.get("skipped") or []
     if skipped:
         parts.append("skipped " + ", ".join(str(s) for s in skipped))

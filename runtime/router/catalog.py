@@ -34,13 +34,16 @@ from runtime.subgraph.flow import derive_flows
 
 logger = logging.getLogger(__name__)
 
-MODE_RE = re.compile(r"mode\s*==\s*([A-Za-z0-9_]+)")
+# The default mode pattern — a mission overrides it via
+# ``harness.router.mode_pattern``; the code only reads config.
+DEFAULT_MODE_PATTERN = r"mode\s*==\s*([A-Za-z0-9_]+)"
 
 
 def build_router_catalog(
     mission_dict: dict,
     input_data: dict | None = None,
     allowed_tools: list[str] | None = None,
+    mode_pattern: str | None = None,
 ) -> dict:
     """Derive the routing catalog for one mission.
 
@@ -48,8 +51,11 @@ def build_router_catalog(
     "primary_skill"}``. ``skills`` is per-skill (name, description,
     flows); ``flows`` is the flat list (id, skill, when, goal, tools,
     resume_gated, executable). ``primary_skill`` is the first mapped
-    skill — the one the execution's flow subgraph runs.
+    skill — the one the execution's flow subgraph runs. ``mode_pattern``
+    extracts a scheduled mode (``mode == <name>``) from a flow's
+    ``when`` clause; one capture group = the mode name.
     """
+    mode_re = re.compile(mode_pattern or DEFAULT_MODE_PATTERN)
     selected = select_skills(mission_dict, input_data)
     skills_out: list[dict] = []
     flows_out: list[dict] = []
@@ -113,7 +119,7 @@ def build_router_catalog(
             skill_flows.append(flow_dict)
             flows_out.append(flow_dict)
             if when:
-                match = MODE_RE.search(when)
+                match = mode_re.search(when)
                 if match:
                     mode_map[match.group(1)] = flow.id
         skills_out.append(

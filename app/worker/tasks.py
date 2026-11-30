@@ -599,6 +599,14 @@ def flush_router_pending(
                 "flush_router_pending: nothing to flush for %s", session_id
             )
             return {"flushed": False, "reason": "empty"}
+        logger.info(
+            "flush_router_pending mission=%s session=%s execution_id=%s "
+            "duplicate_suppressed=%s",
+            mission_id,
+            session_id,
+            final.get("execution_id"),
+            bool(final.get("duplicate_suppressed")),
+        )
         return {
             "flushed": True,
             "execution_id": final.get("execution_id"),

@@ -250,6 +250,10 @@ class LarkAgent(BaseAgent):
         # membership this run actually read — per tasklist, never
         # members of another tasklist.
         self._lark_sync_members: dict[str, set[str]] = {}
+        # Sync mode only: read state per tasklist (guid -> {errored,
+        # truncated, clean_read}) — the sync guard refuses a replace
+        # unless the reads are complete (see _harvest_sync_members).
+        self._lark_sync_reads: dict[str, dict[str, bool]] = {}
 
     def _sender_open_id(self) -> str:
         """open_id of the user who sent this run's message ('' if none)."""
@@ -360,8 +364,47 @@ class LarkAgent(BaseAgent):
         Only called in sync mode, after a lark_list_tasklist_tasks
         call for this guid. Unlike the remind harvest, no status
         filter: a member of a done task is still a member of the
-        tasklist. An error result harvests nothing.
+        tasklist. An error result harvests nothing AND marks the
+        read errored, so a later sync is refused (fail-closed: a
+        transient empty read must never wipe the tasklist's members).
+
+        Read state per guid (``_lark_sync_reads``): ``errored`` (any
+        read errored or was malformed), ``truncated`` (the last read
+        said more pages remain — ``has_more`` / ``truncated`` /
+        ``page_token``), ``clean_read`` (at least one read completed
+        a full page with no more pages). A replace is allowed only
+        when the reads are complete: not errored, not truncated, and
+        an empty member list only after a clean read (a genuinely
+        empty tasklist). A successful-but-empty page is
+        indistinguishable from a truly empty tasklist — that residual
+        risk is documented in the fix notes, not guessed away.
         """
+        state = self._lark_sync_reads.setdefault(
+            tasklist_guid,
+            {"errored": False, "truncated": False, "clean_read": False},
+        )
+        if isinstance(result, list):
+            state["truncated"] = False
+            state["clean_read"] = True
+            members = self._lark_sync_members.setdefault(tasklist_guid, set())
+            for task in _tasks_from_result(result):
+                if isinstance(task, dict):
+                    members |= _member_ids_from_task(task)
+            return
+        if not isinstance(result, dict) or "error" in result:
+            state["errored"] = True
+            return
+        if "tasks" not in result and "items" not in result and "data" not in result:
+            # A well-formed list read always carries a tasks list —
+            # a result without one is not evidence of anything.
+            state["errored"] = True
+            return
+        truncated = bool(
+            result.get("truncated") or result.get("has_more") or result.get("page_token")
+        )
+        state["truncated"] = truncated
+        if not truncated:
+            state["clean_read"] = True
         members = self._lark_sync_members.setdefault(tasklist_guid, set())
         for task in _tasks_from_result(result):
             if isinstance(task, dict):
@@ -449,9 +492,10 @@ class LarkAgent(BaseAgent):
             # Membership sync (option A): only a sync-mode run may
             # write membership, only for a tasklist this run listed,
             # and only for member ids this run read from that
-            # tasklist's tasks. The run sends no message — the sync
-            # tool is not a send, and no send tool is in the sync
-            # flow's tool list.
+            # tasklist's tasks — and only after the reads are
+            # complete (no error, no more pages). The run sends no
+            # message — the sync tool is not a send, and no send
+            # tool is in the sync flow's tool list.
             if name in LARK_SYNC_TOOLS:
                 if not self._is_sync_membership():
                     return self._refuse(
@@ -474,9 +518,32 @@ class LarkAgent(BaseAgent):
                         f"tasks of tasklist '{target}' were not read "
                         "in this run",
                     )
+                read = self._lark_sync_reads.get(target) or {}
+                if read.get("errored"):
+                    return self._refuse(
+                        name,
+                        f"tasks of tasklist '{target}' errored during "
+                        "this run — sync refused rather than risk "
+                        "wiping members",
+                    )
+                if read.get("truncated"):
+                    return self._refuse(
+                        name,
+                        f"tasks of tasklist '{target}' were not fully "
+                        "read (more pages remain) — sync refused",
+                    )
                 member_ids = kwargs.get("member_open_ids")
                 if not isinstance(member_ids, list):
                     return self._refuse(name, "member_open_ids must be a list")
+                if not member_ids and not read.get("clean_read"):
+                    # An empty replace is allowed only after a
+                    # complete clean read (a genuinely empty
+                    # tasklist) — never on an incomplete read.
+                    return self._refuse(
+                        name,
+                        f"empty member list for tasklist '{target}' "
+                        "with no complete clean read — sync refused",
+                    )
                 seen = self._lark_sync_members[target]
                 for member_id in member_ids:
                     if not isinstance(member_id, str) or member_id not in seen:

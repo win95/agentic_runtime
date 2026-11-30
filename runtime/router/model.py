@@ -62,6 +62,32 @@ def router_model_name(state: dict, version_model: str | None) -> str:
     return settings.llm_model
 
 
+def router_trace_config(state: dict) -> dict:
+    """LangSmith run config tagging a router call to its conversation.
+
+    The router runs before any execution exists, so there is no
+    execution_id yet — the session_id + mission_id are what link the
+    trace to the conversation. The endpoint log line (fast_router)
+    carries the execution_id once the execution is created. Tags
+    reuse ``runtime.tracing.build_run_tags`` so the router trace is
+    searchable the same way as an execution trace.
+    """
+    from runtime.tracing import build_run_tags
+
+    mission_id = state.get("mission_id") or ""
+    session_id = state.get("session_id") or ""
+    agent_id = (state.get("mission") or {}).get("agent_id")
+    return {
+        "metadata": {
+            "component": "router",
+            "mission_id": mission_id,
+            "session_id": session_id,
+            **({"agent_id": agent_id} if agent_id else {}),
+        },
+        "tags": ["router", *build_run_tags(mission_id, agent_id, session_id)],
+    }
+
+
 def invoke_router_model(
     deps,
     state: dict,
@@ -92,7 +118,7 @@ def invoke_router_model(
     model = build_chat_model(cfg, max_tokens=256)
     if tool_spec is not None:
         model = model.bind_tools([tool_spec], tool_choice=DECISION_TOOL_NAME)
-    reply = model.invoke(messages)
+    reply = model.invoke(messages, config=router_trace_config(state))
     if not isinstance(reply, AIMessage):
         return AIMessage(content=message_text(reply))
     return reply

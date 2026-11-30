@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
@@ -87,6 +88,51 @@ class RouterHarness(BaseModel):
     ])
     rules: RouterRulesHarness = Field(default_factory=RouterRulesHarness)
     model: str | None = None  # null = use the mission's model
+    # Greeting/help patterns live in config, not code: a pattern is a
+    # mission rule whose reply is canned text. ``{skill_list}`` in a
+    # reply expands to "- <skill>: <description>" lines at runtime.
+    greeting_patterns: list[RouterRuleHarness] = Field(default_factory=lambda: [
+        RouterRuleHarness(
+            pattern=r"^(chào|hello|hi|hey)\b",
+            reply="Chào bạn, tôi có thể giúp gì?",
+        ),
+        RouterRuleHarness(
+            pattern=r"^bot (làm được gì|giúp được gì|biết làm gì)",
+            reply="Tôi có thể giúp các việc sau:\n{skill_list}\n"
+            "Bạn thử mô tả việc cần làm nhé.",
+        ),
+        RouterRuleHarness(
+            pattern=r"^help$",
+            reply="Tôi có thể giúp các việc sau:\n{skill_list}\n"
+            "Bạn thử mô tả việc cần làm nhé.",
+        ),
+    ])
+    # Words after a greeting that do NOT count as a question on their
+    # own ("chào bot" is still a bare greeting, "chào, xem task" is
+    # a question). A remainder is substantive only when it still has
+    # a word token outside this set.
+    greeting_fillers: list[str] = Field(
+        default_factory=lambda: ["bot", "bạn", "ơi", "nhé", "nha", "ạ", "à"]
+    )
+    # Words/phrases that mark a turn as referring to earlier context
+    # (§4.3). Matched by word boundary, never by substring ("nó"
+    # must not match inside "nói").
+    history_reference_words: list[str] = Field(default_factory=lambda: [
+        "như đã nói",
+        "cái đó",
+        "cái này",
+        "nó",
+        "thêm",
+        "nữa",
+        "đổi",
+        "không phải",
+        "ý tôi là",
+        "vậy",
+        "thế",
+    ])
+    # Regex extracting a scheduled mode from a flow's ``when`` clause
+    # (``mode == <name>``). One capture group = the mode name.
+    mode_pattern: str = r"mode\s*==\s*([A-Za-z0-9_]+)"
 
     @model_validator(mode="after")
     def _validate_router(self) -> RouterHarness:
@@ -105,6 +151,31 @@ class RouterHarness(BaseModel):
         for rule in self.rules.fast_answer:
             if not (rule.reply or "").strip():
                 raise ValueError("router.rules.fast_answer rule needs a reply")
+        for rule in self.greeting_patterns:
+            if not (rule.reply or "").strip():
+                raise ValueError("router.greeting_patterns rule needs a reply")
+            try:
+                re.compile(rule.pattern, re.IGNORECASE)
+            except re.error as exc:
+                raise ValueError(
+                    f"router.greeting_patterns pattern {rule.pattern!r} "
+                    f"does not compile: {exc}"
+                ) from exc
+        if any(not (word or "").strip() for word in self.history_reference_words):
+            raise ValueError("router.history_reference_words must be non-empty")
+        if any(not (word or "").strip() for word in self.greeting_fillers):
+            raise ValueError("router.greeting_fillers must be non-empty")
+        try:
+            compiled_mode = re.compile(self.mode_pattern)
+        except re.error as exc:
+            raise ValueError(
+                f"router.mode_pattern does not compile: {exc}"
+            ) from exc
+        if compiled_mode.groups != 1:
+            raise ValueError(
+                "router.mode_pattern must have exactly one capture group "
+                "(the mode name)"
+            )
         return self
 
 

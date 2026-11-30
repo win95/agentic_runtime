@@ -138,6 +138,28 @@ class RateLimiter:
         )
 
 
+def _broker_url(redis_url: str | None, broker_redis_url: str | None) -> str | None:
+    """The Redis the API broker uses (DB 0) for the router marker.
+
+    The router's dedupe marker (``router:exec:{message_id}``) lives in
+    the API broker (``CELERY_BROKER_URL``, DB 0); the frame's own seen
+    set lives in ``REDIS_URL`` (DB 2). The two must not be mixed: the
+    frame checks the marker in the broker DB. When no explicit broker
+    URL is given, derive DB 0 from REDIS_URL (same server).
+    """
+    if broker_redis_url:
+        return broker_redis_url
+    if not redis_url:
+        return None
+    from urllib.parse import urlparse, urlunparse
+
+    parsed = urlparse(redis_url)
+    if parsed.path in ("", "/"):
+        # No DB in the URL — the default Redis DB is 0, already the broker.
+        return redis_url
+    return urlunparse(parsed._replace(path="/0"))
+
+
 class SeenSet:
     """Dedupe by message_id (D-LARK-19).
 
@@ -146,13 +168,25 @@ class SeenSet:
     a frame restart must not re-enqueue messages Lark already saw
     answered. The in-memory fallback logs a warning and accepts the
     restart risk. ``mark`` is called ONLY after a successful enqueue.
+
+    The router's dedupe marker (``router:exec:{message_id}``) lives in
+    the API broker (DB 0), not in the frame's DB (DB 2) — see
+    ``contains_key``. ``broker_redis_url`` (env ``CELERY_BROKER_URL``)
+    is the canonical broker URL; without it, DB 0 is derived from
+    ``REDIS_URL`` (same server).
     """
 
-    def __init__(self, redis_url: str | None = None, ttl_seconds: int = 3600):
+    def __init__(
+        self,
+        redis_url: str | None = None,
+        ttl_seconds: int = 3600,
+        broker_redis_url: str | None = None,
+    ):
         self.ttl_seconds = ttl_seconds
         self._lock = threading.Lock()
         self._memory: dict[str, float] = {}
         self._redis = None
+        self._broker = None
         self._redis_error_logged = False
         if redis_url:
             try:
@@ -169,6 +203,26 @@ class SeenSet:
                 logging.getLogger(__name__).warning(
                     "SeenSet: Redis unreachable (%s) — in-memory dedupe only", exc
                 )
+        broker_url = _broker_url(redis_url, broker_redis_url)
+        if broker_url and broker_url != redis_url:
+            try:
+                import redis as redis_lib
+
+                self._broker = redis_lib.Redis.from_url(
+                    broker_url, socket_connect_timeout=2, socket_timeout=2
+                )
+                self._broker.ping()
+            except Exception as exc:  # noqa: BLE001 — broker is optional
+                self._broker = None
+                import logging
+
+                logging.getLogger(__name__).warning(
+                    "SeenSet: broker Redis unreachable (%s) — "
+                    "router markers unchecked",
+                    exc,
+                )
+        elif broker_url:
+            self._broker = self._redis  # same URL — same client
 
     def contains(self, key: str) -> bool:
         if self._redis is not None:
@@ -192,14 +246,17 @@ class SeenSet:
         Used by the router fallback (§7.3 of the router design doc):
         before re-enqueueing after a router 5xx/timeout, the frame
         checks ``router:exec:{message_id}`` — present means the router
-        already claimed the message. False when Redis is unreachable
-        (the caller then enqueues as usual). Only meaningful when the
-        frame's REDIS_URL points at the same server as the API broker.
+        already claimed the message. The marker lives in the API broker
+        (DB 0), so ``router:`` keys are read from the broker client,
+        never from the frame's own DB (DB 2) — checking DB 2 was the
+        double-processing bug. False when Redis is unreachable (the
+        caller then enqueues as usual).
         """
-        if self._redis is None:
+        client = self._broker if key.startswith("router:") else self._redis
+        if client is None:
             return False
         try:
-            return bool(self._redis.exists(key))
+            return bool(client.exists(key))
         except Exception:  # noqa: BLE001 — Redis read failed: treat as absent
             return False
 

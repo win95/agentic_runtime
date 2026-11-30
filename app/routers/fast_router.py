@@ -11,6 +11,7 @@ never a gate.
 from __future__ import annotations
 
 import logging
+import time
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -87,6 +88,17 @@ def _enqueue_fallback(db: Session, req: RouteRequest, *, fallback: str) -> dict:
         raise HTTPException(
             status_code=422, detail=f"Invalid execution input: {problems}"
         )
+    # The router trace (LangSmith metadata/tags) carries session_id +
+    # mission_id but no execution_id (none exists yet at model-call
+    # time) — this log line is what links the router decision to the
+    # execution it created.
+    logger.info(
+        "router fallback mission=%s session=%s execution_id=%s fallback=%s",
+        req.mission_id,
+        req.session_id,
+        execution.id,
+        fallback,
+    )
     return {
         "action": "execute",
         "execution_id": execution.id,
@@ -96,6 +108,7 @@ def _enqueue_fallback(db: Session, req: RouteRequest, *, fallback: str) -> dict:
 
 @router.post("/route")
 def route(req: RouteRequest, db: Session = Depends(get_db)) -> dict:
+    started = time.monotonic()
     mission = mission_service.get_mission(db, req.mission_id)
     if mission is None:
         raise HTTPException(status_code=404, detail="Mission not found")
@@ -140,6 +153,16 @@ def route(req: RouteRequest, db: Session = Depends(get_db)) -> dict:
         )
         return _enqueue_fallback(db, req, fallback=f"router_error: {exc}")
     decision = final.get("decision")
+    logger.info(
+        "router route mission=%s session=%s decision=%s execution_id=%s "
+        "flow=%s ms=%.0f",
+        req.mission_id,
+        req.session_id,
+        decision,
+        final.get("execution_id"),
+        final.get("flow_id"),
+        (time.monotonic() - started) * 1000,
+    )
     if decision in ("fast_answer", "clarify"):
         return {"action": "fast_answer", "reply": final.get("reply") or ""}
     if decision == "hold":
