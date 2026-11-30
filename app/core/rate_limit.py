@@ -1,7 +1,8 @@
 """Redis-backed sliding-window rate limit with bounded in-process fallback.
 
 Shared store (the Celery broker Redis, ``CELERY_BROKER_URL``): the
-limit is global across API processes when Redis is healthy. When Redis is unavailable the check fails open (requests are allowed)
+limit is global across API processes when Redis is healthy. When
+Redis is unavailable the check fails open (requests are allowed)
 so one unhealthy broker does not block guest chat cluster-wide. Two
 concurrent requests at the boundary can both pass when Redis is up.
 """
@@ -63,6 +64,33 @@ def _check_fallback(user_id: str, limit: int, window_seconds: int) -> bool:
         return False
     window.append(now)
     return True
+
+
+ROUTER_LIMIT = 300
+ROUTER_WINDOW_SECONDS = 60
+_ROUTER_KEY_PREFIX = "ratelimit:router:"
+
+
+def check_router_rate_limit(mission_id: str) -> bool:
+    """True when the mission may call the fast router (300 req/min).
+
+    Fail-open when Redis is down (the limit is a guard against a
+    looping frame burning LLM calls, not a correctness gate). The
+    caller enqueues directly when this returns False.
+    """
+    try:
+        return _check_redis(
+            _redis_client(),
+            f"{_ROUTER_KEY_PREFIX}{mission_id}",
+            ROUTER_LIMIT,
+            ROUTER_WINDOW_SECONDS,
+        )
+    except Exception:
+        logger.warning(
+            "router rate limit unavailable — fail-open (allowing request)",
+            exc_info=True,
+        )
+        return True
 
 
 def check_guest_rate_limit(user_id: str) -> None:

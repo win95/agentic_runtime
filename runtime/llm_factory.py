@@ -214,7 +214,7 @@ def require_embedding_config(cfg: Settings | None = None) -> None:
         )
 
 
-def build_chat_model(cfg: Settings | None = None):
+def build_chat_model(cfg: Settings | None = None, *, max_tokens: int | None = None):
     """Build the chat model via the selected provider (OpenAI-compatible).
 
     ``max_tokens`` is the context budget's output reserve
@@ -229,6 +229,10 @@ def build_chat_model(cfg: Settings | None = None):
     ``chat_template_kwargs`` ``{"enable_thinking": true}`` — the
     Qwen3 thinking switch, verified live 2026-11-27 against the
     LiteLLM proxy (the parameter form that backend honors).
+
+    ``max_tokens`` overrides the output reserve for this model only
+    (the fast router passes 256 for short routing decisions); None
+    keeps the default reserve, so existing callers are unaffected.
     """
     from runtime.context_budget import OUTPUT_RESERVE_TOKENS
 
@@ -244,7 +248,7 @@ def build_chat_model(cfg: Settings | None = None):
         api_key=cfg.resolved_llm_api_key,
         model=cfg.llm_model,
         temperature=cfg.llm_temperature,
-        max_tokens=OUTPUT_RESERVE_TOKENS,
+        max_tokens=max_tokens if max_tokens is not None else OUTPUT_RESERVE_TOKENS,
         timeout=cfg.llm_request_timeout_seconds,
         max_retries=cfg.llm_request_max_retries,
         **extra,

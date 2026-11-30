@@ -87,6 +87,31 @@ capabilities:
 harness:
   flow_subgraph:
     enabled: true
+  # Fast pre-worker router (design doc fast-router-harness-design-detail-
+  # 2026-11-29 §8.3): answers simple turns without opening an execution
+  # and merges multi-turn requests into one execution. Opt-in here;
+  # kill switch is enabled: false + re-seed (the frame then enqueues
+  # directly, as before).
+  router:
+    enabled: true
+    hold_seconds: 20
+    max_pending_turns: 5
+    max_pending_chars: 2000
+    prompt_tokens: 1024
+    route_timeout_seconds: 3
+    agent_when: [ambiguous, history_reference, pending_continuation, semantic_match]
+    rules:
+      fast_answer:
+        - pattern: "^(chào|hello|hi|hey)\\b"
+          reply: "Chào bạn, tôi có thể giúp gì? Tôi trả lời câu hỏi về task, lịch, gửi card, hoặc nhận báo sự cố."
+        - pattern: "^bot (làm được gì|giúp được gì|biết làm gì)"
+          reply: "Tôi có thể: trả lời câu hỏi về task và lịch của bạn, gửi card, nhận báo sự cố (tạo group + thêm người phụ trách), và nhắc task mỗi sáng."
+      execute:
+        - pattern: "(xem|liệt kê|cho tôi xem).{0,30}(task|nhiệm vụ)"
+          flow: task-query
+        - pattern: "(rảnh|bận|họp).{0,30}(hôm nay|ngày mai|tuần)"
+          flow: calendar-query
+    model: null
   security:
     user_runnable: false
   # First harness loop (P1 — loops design doc §3.1/§4): remind users

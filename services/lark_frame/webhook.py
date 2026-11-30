@@ -56,6 +56,7 @@ from services.lark_frame.routing import (
     PLATFORM_DOWN_TEXT,
     RATE_LIMIT_TEXT,
     REFUSAL_TEXT,
+    ROUTER_ERROR_TEXT,
     NormalizedMessage,
     RateLimiter,
     RouteDecision,
@@ -227,13 +228,49 @@ def normalize_message_event(event: dict) -> NormalizedMessage | None:
     )
 
 
+def _route_via_router(
+    state: FrameState,
+    msg: NormalizedMessage,
+    session_id: str,
+    user_id: str | None,
+) -> tuple[int | None, dict | None]:
+    """Call POST /router/route. Transport failure → (None, None)."""
+    cfg = state.config
+    message: dict = {
+        "text": msg.text,
+        "message_id": msg.message_id,
+        "chat_id": msg.chat_id,
+        "chat_type": msg.chat_type,
+    }
+    if msg.root_id:
+        message["root_id"] = msg.root_id
+    sender = {k: v for k, v in (msg.sender_id or {}).items() if v}
+    try:
+        return platform_io.route_via_router(
+            cfg.platform_base_url,
+            cfg.platform_api_key,
+            mission_id=cfg.mission_id,
+            channel="lark",
+            session_id=session_id,
+            user_id=user_id,
+            message=message,
+            sender=sender,
+        )
+    except Exception as exc:  # noqa: BLE001 — 5xx/timeout: caller falls back
+        state.log_event(
+            event_id=msg.message_id, decision="router_error", error=str(exc)[:200]
+        )
+        return None, None
+
+
 def handle_routed_message(
     state: FrameState, msg: NormalizedMessage, decision: RouteDecision
 ) -> int:
-    """Sync the sender + enqueue the run. Returns the HTTP status for Lark.
+    """Sync the sender, route via the fast router, fall back to enqueue.
 
     200 on success (and after a successful mark-seen); 500 on a
-    platform failure so Lark retries the event.
+    platform failure so Lark retries the event. Card actions do not
+    come through here — they enqueue directly (see handle_card_action).
     """
     cfg = state.config
     open_id = (msg.sender_id or {}).get("open_id") or ""
@@ -246,6 +283,100 @@ def handle_routed_message(
             union_id=union_id,
         )
         user_id = synced.get("user_id")
+    except platform_io.PlatformError as exc:
+        state.log_event(
+            event_id=msg.message_id, decision="platform_error", error=str(exc)[:200]
+        )
+        if state.rate_limiter.allow_platform_down_notice(open_id):
+            platform_io.send_lark_text(
+                cfg.app_id, cfg.app_secret, chat_id=msg.chat_id, text=PLATFORM_DOWN_TEXT
+            )
+        return 500
+    except Exception as exc:  # noqa: BLE001 — the frame must never die here
+        state.log_event(
+            event_id=msg.message_id, decision="error", error=str(exc)[:200]
+        )
+        return 500
+    session_id = decision.session_id or session_id_for(msg.chat_id, open_id)
+    status, resp = _route_via_router(state, msg, session_id, user_id)
+    if status == 200 and isinstance(resp, dict):
+        action = resp.get("action")
+        if action == "fast_answer":
+            reply = resp.get("reply") or ""
+            if not platform_io.send_lark_text(
+                cfg.app_id, cfg.app_secret, chat_id=msg.chat_id, text=reply
+            ):
+                # The reply never went out — do NOT mark seen; 500 so
+                # Lark retries and the turn is answered again.
+                state.log_event(event_id=msg.message_id, decision="reply_failed")
+                return 500
+            state.seen.mark(msg.message_id)
+            state.log_event(
+                event_id=msg.message_id,
+                decision="routed_fast_answer",
+                chat_id=msg.chat_id,
+                user_id=user_id,
+                session_id=session_id,
+            )
+            return 200
+        if action == "hold":
+            state.seen.mark(msg.message_id)
+            state.log_event(
+                event_id=msg.message_id,
+                decision="routed_hold",
+                chat_id=msg.chat_id,
+                user_id=user_id,
+                session_id=session_id,
+            )
+            return 200
+        if action == "execute":
+            if resp.get("fallback"):
+                state.log_event(
+                    event_id=msg.message_id,
+                    decision="routed_fallback",
+                    error=str(resp.get("fallback"))[:200],
+                )
+            state.seen.mark(msg.message_id)
+            state.log_event(
+                event_id=msg.message_id,
+                decision="routed",
+                chat_id=msg.chat_id,
+                user_id=user_id,
+                session_id=session_id,
+            )
+            return 200
+        state.log_event(
+            event_id=msg.message_id,
+            decision="router_unknown_action",
+            error=str(action)[:200],
+        )
+    elif status in (422, 404):
+        # Invalid input / mission gone — re-enqueueing fails the same
+        # way. One notice, mark seen, 200.
+        platform_io.send_lark_text(
+            cfg.app_id, cfg.app_secret, chat_id=msg.chat_id, text=ROUTER_ERROR_TEXT
+        )
+        state.seen.mark(msg.message_id)
+        state.log_event(
+            event_id=msg.message_id,
+            decision="router_rejected",
+            error=str(resp)[:200],
+        )
+        return 200
+    # 5xx / timeout / connection / unknown action: fall back to the
+    # direct enqueue path — unless the router already claimed this
+    # message (marker §7.3), in which case do not double-enqueue.
+    if msg.message_id and state.seen.contains_key(f"router:exec:{msg.message_id}"):
+        state.seen.mark(msg.message_id)
+        state.log_event(
+            event_id=msg.message_id,
+            decision="routed_marker",
+            chat_id=msg.chat_id,
+            user_id=user_id,
+            session_id=session_id,
+        )
+        return 200
+    try:
         platform_io.enqueue(
             cfg.platform_base_url,
             cfg.platform_api_key,
@@ -258,7 +389,7 @@ def handle_routed_message(
                 "message_id": msg.message_id,
                 "root_id": msg.root_id or "",
             },
-            session_id=decision.session_id or session_id_for(msg.chat_id, open_id),
+            session_id=session_id,
             user_id=user_id,
         )
     except platform_io.PlatformError as exc:
@@ -284,7 +415,7 @@ def handle_routed_message(
         decision="routed",
         chat_id=msg.chat_id,
         user_id=user_id,
-        session_id=decision.session_id,
+        session_id=session_id,
     )
     return 200
 

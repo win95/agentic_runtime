@@ -49,6 +49,7 @@ REFUSAL_TEXT = (
 )
 RATE_LIMIT_TEXT = "Bạn nhắn quá nhanh, thử lại sau ít phút."
 PLATFORM_DOWN_TEXT = "Hệ thống đang bận, thử lại sau ít phút."
+ROUTER_ERROR_TEXT = "Tôi gặp lỗi khi xử lý tin này, bạn thử lại sau nhé."
 
 
 @dataclass
@@ -184,6 +185,23 @@ class SeenSet:
         with self._lock:
             expiry = self._memory.get(key)
             return expiry is not None and expiry > time.time()
+
+    def contains_key(self, key: str) -> bool:
+        """Read an arbitrary Redis key (not the ``lark:seen:`` namespace).
+
+        Used by the router fallback (§7.3 of the router design doc):
+        before re-enqueueing after a router 5xx/timeout, the frame
+        checks ``router:exec:{message_id}`` — present means the router
+        already claimed the message. False when Redis is unreachable
+        (the caller then enqueues as usual). Only meaningful when the
+        frame's REDIS_URL points at the same server as the API broker.
+        """
+        if self._redis is None:
+            return False
+        try:
+            return bool(self._redis.exists(key))
+        except Exception:  # noqa: BLE001 — Redis read failed: treat as absent
+            return False
 
     def mark(self, key: str) -> None:
         if self._redis is not None:

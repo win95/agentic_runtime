@@ -92,7 +92,13 @@ Khi yêu cầu tới từ Lark (DM hoặc group) và cần **trả lời trong c
 
 1. **Hiểu yêu cầu.** User hỏi gì, hay ra lệnh báo sự cố / đã xử lý
    xong? Thiếu thông tin (vd team nào, sự cố gì) thì hỏi lại trước khi
-   làm — đừng đoán.
+   làm — đừng đoán. Input có thể chứa `router_prior_turns` (các turn
+   trước của cùng một yêu cầu, do router gộp lại — mỗi turn có `text`,
+   `message_id`, `at`, và `assistant_reply` nếu turn đó đã được trả lời
+   nhanh) và `router_flow` (flow mà router đã match cho yêu cầu này —
+   chỉ là gợi ý, flow router bên trong vẫn tự validate lại). Đọc
+   `router_prior_turns` như phần của yêu cầu hiện tại; `message` là
+   turn mới nhất. Không trả lời lại các turn đã có `assistant_reply`.
 2. **Báo sự cố.** Tạo group bằng `lark_create_group` (tên + mô tả vụ
    việc), thêm người phụ trách bằng `lark_add_members` (team → open_id
    trong roster dưới; team không rõ thì hỏi lại, không đoán), rồi gửi

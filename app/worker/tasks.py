@@ -507,3 +507,102 @@ def reap_stale_executions() -> dict:
         return execution_service.reap_stale_running_executions(db)
     finally:
         db.close()
+
+
+@celery_app.task(
+    bind=True,
+    name="app.worker.tasks.flush_router_pending",
+    max_retries=3,
+    default_retry_delay=60,
+)
+def flush_router_pending(
+    self, mission_id: str, session_id: str, user_id: str | None = None
+) -> dict:
+    """Flush held router turns for one session into a single execution.
+
+    Scheduled by the router's hold node (``countdown=hold_seconds``).
+    Empty pending is the cheap exit — no DB, no graph (the common path
+    for over-scheduled flushes, e.g. a turn that executed early). A
+    missing mission or a disabled router is a config state, not a
+    transient failure: no retry, pending expires by TTL. Transient
+    failures retry 3x60s; the pending list is only cleared after a
+    successful ``create_execution``, so a retry re-attempts the same
+    flush. No FAILED row is persisted (a flush is not an execution).
+    """
+    from runtime.harness.registry import effective_harness
+    from runtime.router import RouterDeps, build_router_graph, initial_state
+    from runtime.router.errors import RouterValidationError
+    from runtime.router.pending import broker_redis, read_turns
+
+    try:
+        pending = read_turns(mission_id, session_id, client=broker_redis())
+    except Exception as exc:  # noqa: BLE001 — transient Redis failure
+        if self.request.retries < self.max_retries:
+            raise self.retry(exc=exc, countdown=60) from exc
+        logger.error("flush_router_pending: Redis still down: %s", exc)
+        raise
+    if not pending:
+        return {"flushed": False, "reason": "empty"}
+    db = SessionLocal()
+    try:
+        mission = mission_service.resolve_mission(db, mission_id)
+        if mission is None:
+            logger.warning(
+                "flush_router_pending: mission %s gone; pending left to TTL",
+                mission_id,
+            )
+            return {"flushed": False, "reason": "mission_not_found"}
+        router_config = effective_harness(
+            mission.id, mission.execution_config
+        ).router
+        if not router_config.enabled:
+            logger.warning(
+                "flush_router_pending: router disabled for %s; pending left to TTL",
+                mission_id,
+            )
+            return {"flushed": False, "reason": "router_disabled"}
+        state = initial_state(
+            mission_id=mission_id,
+            mission=mission_service.mission_to_dict(mission),
+            router_config=router_config,
+            session_id=session_id,
+            message_text="",
+            chat_id="",
+            user_id=user_id,
+            flush=True,
+        )
+        try:
+            final = build_router_graph(RouterDeps(db=db)).invoke(state)
+        except RouterValidationError as exc:
+            # Non-transient: the merged input fails Layer-1; retrying
+            # fails the same way. Pending expires by TTL; the next
+            # turn of the session merges what is left.
+            logger.warning(
+                "flush_router_pending: merged input invalid for %s: %s",
+                session_id,
+                exc.problems,
+            )
+            return {"flushed": False, "reason": "invalid_input"}
+        except Exception as exc:  # noqa: BLE001 — transient (broker/Redis)
+            if self.request.retries < self.max_retries:
+                raise self.retry(exc=exc, countdown=60) from exc
+            logger.error(
+                "flush_router_pending: still failing for %s: %s", session_id, exc
+            )
+            raise
+        if final.get("execution_id") is None and not final.get(
+            "duplicate_suppressed"
+        ):
+            # Pending vanished between the read and the invoke (another
+            # flush / turn executed first) — nothing to do.
+            logger.info(
+                "flush_router_pending: nothing to flush for %s", session_id
+            )
+            return {"flushed": False, "reason": "empty"}
+        return {
+            "flushed": True,
+            "execution_id": final.get("execution_id"),
+            "duplicate_suppressed": bool(final.get("duplicate_suppressed")),
+        }
+    finally:
+        db.close()

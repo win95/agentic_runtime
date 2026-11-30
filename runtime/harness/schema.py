@@ -52,6 +52,62 @@ class FlowSubgraphHarness(BaseModel):
     enabled: StrictBool = False
 
 
+class RouterRuleHarness(BaseModel):
+    """One mission-specific routing rule: regex pattern → decision."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    pattern: str
+    reply: str | None = None  # fast_answer: canned reply (required then)
+    flow: str | None = None  # execute: flow id (null = execute, no hint)
+
+
+class RouterRulesHarness(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    fast_answer: list[RouterRuleHarness] = Field(default_factory=list)
+    execute: list[RouterRuleHarness] = Field(default_factory=list)
+
+
+class RouterHarness(BaseModel):
+    """Fast pre-worker router (opt-in per mission)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: StrictBool = False
+    hold_seconds: int = 20
+    max_pending_turns: int = 5
+    max_pending_chars: int = 2000
+    prompt_tokens: int = 1024
+    route_timeout_seconds: int = 3
+    agent_when: list[Literal[
+        "ambiguous", "history_reference", "pending_continuation", "semantic_match"
+    ]] = Field(default_factory=lambda: [
+        "ambiguous", "history_reference", "pending_continuation", "semantic_match",
+    ])
+    rules: RouterRulesHarness = Field(default_factory=RouterRulesHarness)
+    model: str | None = None  # null = use the mission's model
+
+    @model_validator(mode="after")
+    def _validate_router(self) -> RouterHarness:
+        if not 1 <= self.hold_seconds <= 300:
+            raise ValueError("router.hold_seconds must be 1..300")
+        if self.max_pending_turns < 1:
+            raise ValueError("router.max_pending_turns must be >= 1")
+        if self.max_pending_chars < 0:
+            raise ValueError("router.max_pending_chars must be >= 0")
+        if self.prompt_tokens < 256:
+            raise ValueError("router.prompt_tokens must be >= 256")
+        if not 1 <= self.route_timeout_seconds <= 4:
+            raise ValueError(
+                "router.route_timeout_seconds must be 1..4 (frame budget is 5s)"
+            )
+        for rule in self.rules.fast_answer:
+            if not (rule.reply or "").strip():
+                raise ValueError("router.rules.fast_answer rule needs a reply")
+        return self
+
+
 class GuestOutputHarness(BaseModel):
     """Synthetic guest reply / confirmation tools in the registry."""
 
@@ -216,6 +272,7 @@ class MissionHarness(BaseModel):
     guest_channel: GuestChannelHarness = Field(default_factory=GuestChannelHarness)
     builtin_tools: BuiltinToolsHarness = Field(default_factory=BuiltinToolsHarness)
     flow_subgraph: FlowSubgraphHarness = Field(default_factory=FlowSubgraphHarness)
+    router: RouterHarness = Field(default_factory=RouterHarness)
     guest_output: GuestOutputHarness = Field(default_factory=GuestOutputHarness)
     notifications: NotificationsHarness = Field(default_factory=NotificationsHarness)
     context_budget: ContextBudgetHarness = Field(default_factory=ContextBudgetHarness)

@@ -8,6 +8,18 @@ builtin_tools:
   deny_message_template: null
 flow_subgraph:
   enabled: false
+router:
+  enabled: false
+  hold_seconds: 20
+  max_pending_turns: 5
+  max_pending_chars: 2000
+  prompt_tokens: 1024
+  route_timeout_seconds: 3
+  agent_when: [ambiguous, history_reference, pending_continuation, semantic_match]
+  rules:
+    fast_answer: []
+    execute: []
+  model: null
 guest_output:
   register_reply_tools: false
   capability: null

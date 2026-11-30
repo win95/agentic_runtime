@@ -128,6 +128,54 @@ def enqueue(
     return body
 
 
+def route_via_router(
+    base_url: str,
+    api_key: str,
+    *,
+    mission_id: str,
+    channel: str,
+    session_id: str,
+    user_id: str | None,
+    message: dict,
+    sender: dict,
+    timeout: float = _TIMEOUT_SECONDS,
+) -> tuple[int, dict]:
+    """POST /router/route — the fast pre-worker router.
+
+    Returns ``(status, body)`` without raising on HTTP statuses: the
+    caller branches on 200 (fast_answer/hold/execute), 422/404 (notice,
+    no fallback enqueue) and 5xx (fallback enqueue). Transport errors
+    (timeout / connection) raise PlatformError, like ``enqueue``.
+    """
+    payload: dict = {
+        "mission_id": mission_id,
+        "channel": channel,
+        "session_id": session_id,
+        "message": message,
+        "sender": sender,
+    }
+    if user_id:
+        payload["user_id"] = user_id
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base_url.rstrip('/')}/router/route",
+        data=data,
+        headers={"X-API-Key": api_key, "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        try:
+            body = json.loads(exc.read().decode("utf-8"))
+        except Exception:  # noqa: BLE001 — body is not JSON
+            body = {"detail": exc.reason}
+        return exc.code, body
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise PlatformError(f"/router/route -> {exc}") from exc
+
+
 def platform_health(base_url: str, timeout: float = 2.0) -> bool:
     """GET /health on the platform (for the frame's /readyz)."""
     try:

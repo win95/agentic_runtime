@@ -823,6 +823,7 @@ class FlowState(TypedDict, total=False):
     flow_answers: list[str]
     execution_id: str
     turn_complete: bool
+    router_flow_used: str | None  # fast-router hint accepted on the first route
 
 
 def build_flow_subgraph(
@@ -1055,6 +1056,45 @@ def build_flow_subgraph(
             steps = int(state.get("steps") or 0) + 1
             eligible_ids = set(eligible_flow_ids(flows, state))
             route_flows = [f for f in flows if f.id in eligible_ids]
+            errors = list(state.get("errors") or [])
+            answer = state.get("answer") or ""
+            # Fast-router hint (§10.3 of the router design doc): on the
+            # FIRST route only, a hint the pre-worker router set in the
+            # execution input is validated with the same classifier the
+            # model route uses — a valid hint skips the route model
+            # call entirely. A stale/unknown hint is recorded and the
+            # model re-routes (the hint is a suggestion, not a command).
+            if steps == 1:
+                hint = (state.get("input_data") or {}).get("router_flow")
+                if hint:
+                    route_next, reasons, ok = classify_route_choice(
+                        hint,
+                        state,
+                        by_id,
+                        max_steps=max_steps,
+                        steps=steps,
+                        at_route=True,
+                    )
+                    if ok and route_next != "END":
+                        return {
+                            "messages": list(state.get("messages") or []),
+                            "current": "route",
+                            "visited": list(state.get("visited") or []),
+                            "declared_flow": hint,
+                            "route_next": route_next,
+                            "steps": steps,
+                            "errors": errors,
+                            "answer": answer,
+                            "router_flow_used": hint,
+                        }
+                    append_unique_errors(
+                        errors,
+                        [
+                            "Router hint "
+                            f"'{hint}' rejected: "
+                            f"{reasons[0] if reasons else 'invalid'}"
+                        ],
+                    )
             messages = list(state.get("messages") or []) + [
                 HumanMessage(
                     content=build_route_instruction(
@@ -1066,8 +1106,6 @@ def build_flow_subgraph(
                 )
             ]
             config = _config()
-            errors = list(state.get("errors") or [])
-            answer = state.get("answer") or ""
             _, new_messages, declared, route_next, reasons, ok = _route_attempt(
                 messages, config, state, steps
             )
