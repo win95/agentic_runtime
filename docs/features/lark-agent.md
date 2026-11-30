@@ -43,6 +43,12 @@ make agent-check                                                       # live ch
 ## Quyết định chính
 - Không seed toàn bộ (`make seed`) cho agent này; chỉ `seed-agent`.
 - Loop `loop_lark_me_remind_weekday` được seed ở trạng thái DISABLED.
+- Fast router (AR-19): không còn routing bằng keyword/regex. Mỗi tin (sau validate,
+  `mode` theo lịch và giới hạn pending) được phân loại bằng 1 call model nhanh
+  `harness.router.model` (`@cf/ibm-granite/granite-4.0-h-micro`; null → `ROUTER_LLM_MODEL`
+  → model của agent). Câu trả lời soạn sẵn nằm ở `router.canned_replies` (model chọn
+  `reply_key`); model lỗi/timeout → `router.fallback_decision` (mặc định `execute`).
+  Deep agent vẫn dùng model của agent version (gemma-4).
 - Không sandbox (mission chỉ gọi Lark API).
 - Tối ưu context (nhánh `lark-optimize`): ngân sách lịch sử khai báo
   trong skill map (`history_tokens`, `route_history_tokens: 0` — router

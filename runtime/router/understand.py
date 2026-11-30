@@ -1,12 +1,19 @@
-"""Understand node: validate → rules → agent (only when rules are unclear).
+"""Understand node: validate → structural rules → fast-model classification.
 
-Three steps, in order. Steps 1 and 2 are pure (no LLM). Step 3 is at
-most one model call (+1 reprompt only when the decision fails to
-parse). The node resolves, in order: the agent version (model pin +
-``allowed_tools`` for catalog filtering), the skill-driven catalog,
-the session history, and the pending turns — each best-effort (a
-failure degrades to an empty catalog / history / pending list with a
-warning, never to a dropped turn).
+Steps 1 and 2 are pure (no LLM): input validation, then the structural
+rules — a scheduled ``mode`` that maps to a flow, and the pending cap.
+Neither reads the user's words. Every other turn goes to step 3: one
+classification call on the router's fast model (``router.model`` /
+ROUTER_LLM_MODEL) — +1 reprompt only when the decision fails to parse.
+There is no keyword or regex routing on the user's text (AR-19): when
+the model gives no usable decision (error, timeout, invalid output, or
+no time left), ``router.fallback_decision`` applies.
+
+The node resolves, in order: the agent version (``allowed_tools`` for
+catalog filtering), the skill-driven catalog, the session history, and
+the pending turns — each best-effort (a failure degrades to an empty
+catalog / history / pending list with a warning, never to a dropped
+turn).
 
 Flush mode (``state["flush"]``) short-circuits straight to ``execute``:
 the decision was already made when the turn was held.
@@ -15,7 +22,6 @@ the decision was already made when the turn was held.
 from __future__ import annotations
 
 import logging
-import re
 import time
 
 from langchain_core.messages import HumanMessage
@@ -37,11 +43,6 @@ from runtime.security import sanitize_input_value, validate_execution_input_data
 
 logger = logging.getLogger(__name__)
 
-# Greeting patterns, history-reference words and the mode pattern are
-# config (``harness.router`` in the mission YAML), not code — this
-# module reads them from ``state["router_config"]`` only. The defaults
-# live in ``runtime/harness/schema.py`` / ``defaults.yaml``.
-
 LONG_MESSAGE_REPLY = (
     "Tin nhắn của bạn dài quá 500 ký tự — bạn tách thành vài tin ngắn giúp tôi nhé."
 )
@@ -59,33 +60,6 @@ _SAFETY_MARGIN_SECONDS = 0.5
 _MIN_CALL_SECONDS = 1.0
 
 
-def _tokens(text: str) -> set[str]:
-    return {
-        token
-        for token in re.findall(r"[\w]+", (text or "").lower())
-        if len(token) >= 2
-    }
-
-
-def _catalog_tokens(catalog: dict) -> set[str]:
-    tokens: set[str] = set()
-    for skill in catalog.get("skills") or []:
-        tokens |= _tokens(skill.get("name") or "")
-        tokens |= _tokens(skill.get("description") or "")
-        for flow in skill.get("flows") or []:
-            tokens |= _tokens(flow.get("when") or "")
-            tokens |= _tokens(flow.get("goal") or "")
-    return tokens
-
-
-def _compile_rule(pattern: str):
-    try:
-        return re.compile(pattern, re.IGNORECASE)
-    except re.error:
-        logger.warning("Router: dropping invalid rule pattern %r", pattern)
-        return None
-
-
 def _skill_list_lines(catalog: dict) -> str:
     lines = []
     for skill in catalog.get("skills") or []:
@@ -95,74 +69,22 @@ def _skill_list_lines(catalog: dict) -> str:
     return "\n".join(lines)
 
 
-def _expand_greeting_reply(reply: str, catalog: dict) -> str:
+def _expand_canned_reply(reply: str, catalog: dict) -> str:
     """Expand the ``{skill_list}`` placeholder in a canned reply."""
     if "{skill_list}" in reply:
         return reply.replace("{skill_list}", _skill_list_lines(catalog))
     return reply
 
 
-def _phrase_matches(text: str, phrase: str) -> bool:
-    """Word-boundary match for one history-reference word/phrase.
-
-    Single words match as whole tokens ("nó" must not match inside
-    "nói"); multi-word phrases match on word boundaries.
-    """
-    phrase = (phrase or "").strip()
-    if not phrase:
-        return False
-    if " " not in phrase:
-        return phrase.lower() in _tokens(text)
-    return (
-        re.search(r"\b" + re.escape(phrase) + r"\b", text, re.IGNORECASE)
-        is not None
-    )
-
-
-def _substantive_remainder(text: str, match, fillers: list[str]) -> bool:
-    """True when text after a start-anchored match still asks something.
-
-    A greeting rule fast-answers only when nothing substantive follows
-    it: "chào" / "chào bot" -> fast answer; "chào, xem task hôm nay"
-    -> the question survives and routes on. Words in ``fillers``
-    (addressees, politeness particles) do not count as substance.
-    """
-    if match is None or match.start() != 0:
-        return False
-    rest = text[match.end():].strip(" \t,.:;!?—–-")
-    tokens = _tokens(rest)
-    filler_set = {filler.lower() for filler in fillers or []}
-    return bool(tokens - filler_set)
-
-
-def detect_triggers(state: dict, catalog: dict, pending_turns: list[dict]) -> list[str]:
-    """Deterministic unclear triggers (§4.3)."""
-    triggers: list[str] = []
-    text = state.get("message_text") or ""
-    if pending_turns:
-        triggers.append("pending_continuation")
-    overlap = bool(_tokens(text) & _catalog_tokens(catalog))
-    reference_words = state["router_config"].history_reference_words
-    if any(_phrase_matches(text, word) for word in reference_words) or (
-        len(text.split()) < 4 and not overlap
-    ):
-        triggers.append("history_reference")
-    if not overlap:
-        triggers.append("semantic_match")
-    if not triggers:
-        triggers.append("ambiguous")
-    return triggers
-
-
 def apply_rules(state: dict, catalog: dict, pending_turns: list[dict]) -> dict | None:
-    """Pure rules (§4.2). Returns a decision update, or None (unclear).
+    """Structural rules (§4.2). Returns a decision update, or None.
 
-    Order: mode map (R2) → mission execute rules (R3) → mission
-    fast_answer rules (R4) → common greeting/help (R5) → pending cap
-    (R6). Validation (R1) already ran in the node.
+    Only signals that are not the user's words: the scheduled ``mode``
+    (R2, mapped through the skill map) and the pending cap (R6).
+    Validation (R1) already ran in the node. Everything else is the
+    fast model's call.
     """
     config = state["router_config"]
-    text = state.get("message_text") or ""
     mode = state.get("mode")
     if mode and mode in (catalog.get("mode_map") or {}):
         flow_id = catalog["mode_map"][mode]
@@ -171,52 +93,6 @@ def apply_rules(state: dict, catalog: dict, pending_turns: list[dict]) -> dict |
             "flow_id": flow_id,
             "skill_name": catalog_skill_for_flow(catalog, flow_id),
             "intent": f"scheduled mode {mode}",
-            "missing_info": [],
-        }
-    for rule in config.rules.execute:
-        pattern = _compile_rule(rule.pattern)
-        if pattern is not None and pattern.search(text):
-            # A regex match triggers "execute" but never picks the
-            # flow (keyword-routing boundary, 2026-11-30): the flow
-            # is chosen by the agent or by the in-execution flow
-            # router. ``rule.flow`` is rejected at seed time by the
-            # schema validator — it is ignored here even if present.
-            return {
-                "decision": "execute",
-                "flow_id": None,
-                "skill_name": None,
-                "intent": f"mission rule {rule.pattern!r}",
-                "missing_info": [],
-            }
-    for rule in config.rules.fast_answer:
-        pattern = _compile_rule(rule.pattern)
-        if pattern is None:
-            continue
-        match = pattern.search(text)
-        if match is None:
-            continue
-        if _substantive_remainder(text, match, config.greeting_fillers):
-            # Prefix only — the rest is a real question, keep routing.
-            continue
-        return {
-            "decision": "fast_answer",
-            "reply": rule.reply or "",
-            "intent": f"mission rule {rule.pattern!r}",
-            "missing_info": [],
-        }
-    for rule in config.greeting_patterns:
-        pattern = _compile_rule(rule.pattern)
-        if pattern is None:
-            continue
-        match = pattern.search(text)
-        if match is None:
-            continue
-        if _substantive_remainder(text, match, config.greeting_fillers):
-            continue
-        return {
-            "decision": "fast_answer",
-            "reply": _expand_greeting_reply(rule.reply or "", catalog),
-            "intent": f"common greeting {rule.pattern!r}",
             "missing_info": [],
         }
     pending_chars = sum(len(str(t.get("text") or "")) for t in pending_turns)
@@ -235,6 +111,18 @@ def apply_rules(state: dict, catalog: dict, pending_turns: list[dict]) -> dict |
             "missing_info": [],
         }
     return None
+
+
+def _fallback(config, intent: str) -> dict:
+    """The configured decision when the model gives no usable answer."""
+    return {
+        "decision": config.fallback_decision,
+        "flow_id": None,
+        "skill_name": None,
+        "intent": intent,
+        "missing_info": [],
+        "fallback": "model_unavailable",
+    }
 
 
 def _load_history(deps, state: dict) -> tuple[dict, str]:
@@ -286,17 +174,18 @@ def _run_agent(
     timeout_seconds: float,
     deadline: float,
 ) -> tuple[dict | None, list[str]]:
-    """One routing-agent call (+1 reprompt when the decision is invalid).
+    """One classification call (+1 reprompt when the decision is invalid).
 
     Both calls share one deadline (monotonic): the reprompt only gets
     the time left, never a fresh full timeout, so the node can never
     exceed the frame's 5s budget (3s + 3s = 6s was the old bug).
+
+    The session history goes in whenever there is one: whether the
+    turn refers to earlier messages is the model's call, not a
+    keyword list's (AR-19). The prompt budget trims it first.
     """
     config = state["router_config"]
-    need_history = bool(pending_turns) or any(
-        trigger in ("history_reference", "pending_continuation")
-        for trigger in state.get("trigger") or []
-    )
+    reply_keys = sorted((config.canned_replies or {}).keys())
     messages = build_router_instruction(
         mission_id=state["mission_id"],
         mission_objective=(state.get("mission") or {}).get("objective") or "",
@@ -304,18 +193,19 @@ def _run_agent(
         message_text=state.get("message_text") or "",
         chat_id=state.get("chat_id") or "",
         chat_type=state.get("chat_type"),
-        history_block=history_block if need_history else "",
+        history_block=history_block,
         pending_turns=pending_turns,
         max_tokens=config.prompt_tokens,
+        reply_keys=reply_keys,
     )
-    tool_spec = select_decision_tool_spec()
+    tool_spec = select_decision_tool_spec(reply_keys)
     try:
         reply = invoke_router_model(deps, state, messages, tool_spec, timeout_seconds)
     except Exception as exc:  # noqa: BLE001 — agent failure fails open
         logger.warning("Router: agent call failed: %s", exc)
         return None, [f"agent call failed: {exc}"]
     decision, reasons = parse_router_decision(
-        reply, catalog, reply_text=message_text(reply)
+        reply, catalog, reply_text=message_text(reply), reply_keys=reply_keys
     )
     if decision is not None:
         return decision, []
@@ -337,7 +227,7 @@ def _run_agent(
         logger.warning("Router: agent reprompt call failed: %s", exc)
         return None, reasons + [f"agent reprompt failed: {exc}"]
     decision, reasons2 = parse_router_decision(
-        reply, catalog, reply_text=message_text(reply)
+        reply, catalog, reply_text=message_text(reply), reply_keys=reply_keys
     )
     return decision, reasons + reasons2
 
@@ -381,7 +271,6 @@ def understand_node(state: dict, deps) -> dict:
             "pending_turns": pending,
             "catalog": catalog,
             "agent_used": False,
-            "trigger": [],
         }
 
     mission = state.get("mission") or {}
@@ -437,28 +326,14 @@ def understand_node(state: dict, deps) -> dict:
             "intent": "invalid input",
             "missing_info": [],
             "agent_used": False,
-            "trigger": [],
         }
 
     # 2. Rules.
     ruled = apply_rules(state, catalog, pending_turns)
     if ruled is not None:
-        return {**base, **ruled, "agent_used": False, "trigger": []}
+        return {**base, **ruled, "agent_used": False}
 
-    # 3. Agent — only when a trigger it is enabled for fired.
-    triggers = detect_triggers(state, catalog, pending_turns)
-    base["trigger"] = triggers
-    agent_when = set(config.agent_when or [])
-    if not (set(triggers) & agent_when):
-        return {
-            **base,
-            "decision": "execute",
-            "flow_id": None,
-            "skill_name": None,
-            "intent": "unclear, agent not enabled for triggers",
-            "missing_info": [],
-            "agent_used": False,
-        }
+    # 3. Fast-model classification — every remaining turn.
     deadline = started_at + _ROUTER_DEADLINE_SECONDS
     # Same margin as the reprompt: the factory floors the HTTP
     # timeout at 1s and the model build runs before it starts
@@ -470,11 +345,7 @@ def understand_node(state: dict, deps) -> dict:
     if timeout < _MIN_CALL_SECONDS:
         return {
             **base,
-            "decision": "execute",
-            "flow_id": None,
-            "skill_name": None,
-            "intent": "deadline reached before agent call",
-            "missing_info": [],
+            **_fallback(config, "deadline reached before model call"),
             "agent_used": False,
         }
     decision, reasons = _run_agent(
@@ -490,17 +361,19 @@ def understand_node(state: dict, deps) -> dict:
         errors.extend(reasons or ["agent decision invalid"])
         return {
             **base,
-            "decision": "execute",
-            "flow_id": None,
-            "skill_name": None,
-            "intent": "agent decision invalid — fail-open",
-            "missing_info": [],
+            **_fallback(config, "model decision unusable — fallback"),
             "agent_used": True,
             "errors": errors,
         }
     skill_name = decision.get("skill")
     if decision.get("flow_id") and not skill_name:
         skill_name = catalog_skill_for_flow(catalog, decision["flow_id"])
+    reply = decision.get("reply") or None
+    reply_key = decision.get("reply_key")
+    if decision["decision"] == "fast_answer" and reply_key:
+        # Canned text from config wins over a drafted reply: the
+        # capability list can never promise what the mission lacks.
+        reply = _expand_canned_reply(config.canned_replies[reply_key], catalog)
     return {
         **base,
         "decision": decision["decision"],
@@ -508,7 +381,7 @@ def understand_node(state: dict, deps) -> dict:
         "skill_name": skill_name,
         "intent": decision.get("intent") or "",
         "missing_info": decision.get("missing_info") or [],
-        "reply": decision.get("reply") or None,
+        "reply": reply,
         "agent_used": True,
         "errors": errors,
     }
