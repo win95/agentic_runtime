@@ -2,7 +2,9 @@
 
 Wraps the official ``lark-oapi`` SDK (``lark.Client``). The App ID /
 Secret come from the platform ``.env`` (``LARK_APP_ID`` /
-``LARK_APP_SECRET`` — the *agent's* credentials, never Muse's vault);
+``LARK_APP_SECRET`` — the *agent's* credentials, never Muse's vault;
+in compose the secret arrives as a Docker secret via
+``LARK_APP_SECRET_FILE``, see ``runtime/env_secrets.py``);
 the SDK fetches + caches + refreshes the tenant access token itself.
 
 Two rules the whole file follows (same as the Tavily tools):
@@ -25,6 +27,8 @@ import os
 import uuid
 from datetime import datetime, timedelta, timezone
 
+from runtime.env_secrets import getenv_secret
+
 logger = logging.getLogger(__name__)
 
 LARK_DOMAIN = "https://open.larksuite.com"
@@ -37,7 +41,7 @@ _client = None
 def _build_client():
     """Build the SDK client, or raise a clear error when unusable."""
     app_id = os.environ.get("LARK_APP_ID", "").strip()
-    app_secret = os.environ.get("LARK_APP_SECRET", "").strip()
+    app_secret = getenv_secret("LARK_APP_SECRET")
     if not app_id or not app_secret:
         raise RuntimeError(
             "LARK_APP_ID / LARK_APP_SECRET are not set — add the agent's "

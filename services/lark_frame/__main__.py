@@ -6,7 +6,9 @@ frame. Only the transport layer changes between modes; routing, user
 sync, enqueue, session, agent, tools and skills are identical.
 
 Environment (see services/lark_frame/README.md):
-- LARK_APP_ID / LARK_APP_SECRET — the agent's own Custom App
+- LARK_APP_ID / LARK_APP_SECRET — the agent's own Custom App (any
+  variable may instead come from a file named by ``<NAME>_FILE``, e.g.
+  ``LARK_APP_SECRET_FILE=/run/secrets/lark_app_secret``)
 - LARK_VERIFICATION_TOKEN / LARK_ENCRYPT_KEY — webhook mode only
 - PLATFORM_BASE_URL / PLATFORM_API_KEY — the platform API
 - LARK_ALLOWLIST — comma-separated sender open_ids (D-LARK-06)
@@ -23,12 +25,12 @@ platform reads instead of being passed on every command line.
 from __future__ import annotations
 
 import logging
-import os
 import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
 
+from runtime.env_secrets import getenv_secret
 from services.lark_frame.log_redaction import install_secret_redaction
 from services.lark_frame.webhook import FrameConfig, FrameState, run_webhook
 
@@ -36,7 +38,12 @@ logger = logging.getLogger(__name__)
 
 
 def _env(name: str, default: str = "") -> str:
-    return os.environ.get(name, default).strip()
+    """``$NAME``, or the content of the file named by ``$NAME_FILE``.
+
+    Compose hands secrets (LARK_APP_SECRET) to the frame as Docker
+    secrets under /run/secrets/ — see runtime/env_secrets.py.
+    """
+    return getenv_secret(name, default)
 
 
 def load_env_file(path: Path | None = None) -> Path | None:

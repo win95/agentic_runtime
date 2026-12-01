@@ -13,6 +13,10 @@ WORKDIR /app
 COPY services/lark_frame/requirements.txt ./requirements.txt
 RUN pip install --upgrade pip && pip install -r requirements.txt
 
+# The frame's only runtime import: the generic NAME / NAME_FILE secret
+# reader (runtime/__init__.py is a bare docstring, no heavy deps).
+COPY runtime/__init__.py ./runtime/__init__.py
+COPY runtime/env_secrets.py ./runtime/env_secrets.py
 COPY services/__init__.py ./services/__init__.py
 COPY services/lark_frame ./services/lark_frame
 

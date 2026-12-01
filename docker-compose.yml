@@ -4,6 +4,20 @@
 # EXCEPTION: API_KEY and JWT_SECRET have NO default — compose refuses to
 # start without them, so the platform never runs with auth disabled or
 # with the publicly known dev JWT secret. Put both in your .env.
+# LARK_APP_SECRET is a Docker secret, never an environment value:
+# `env_file: .env` inlines every .env variable into each service, so
+# every service that reads .env blanks LARK_APP_SECRET (the value would
+# otherwise show in `docker compose config` / `docker inspect`), and the
+# consumers read it from /run/secrets/lark_app_secret through
+# LARK_APP_SECRET_FILE (runtime/env_secrets.py; mcp-tools: its command).
+# The secret's source is the same .env variable (top-level `secrets:`),
+# so .env stays the single place to set or rotate it.
+x-no-lark-app-secret: &no-lark-app-secret
+  LARK_APP_SECRET: ""
+x-lark-app-secret-file: &lark-app-secret-file
+  LARK_APP_SECRET: ""
+  LARK_APP_SECRET_FILE: /run/secrets/lark_app_secret
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -135,6 +149,7 @@ services:
   api:
     build: .
     environment:
+      <<: *no-lark-app-secret
       # Required: compose fails fast without it, so the
       # platform never starts with API-key auth disabled.
       API_KEY: ${API_KEY:?API_KEY must be set}
@@ -192,6 +207,7 @@ services:
       context: .
       dockerfile: services/user_service/Dockerfile
     environment:
+      <<: *no-lark-app-secret
       USER_SERVICE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/user_service
       # Must match the api service's JWT_SECRET — the service signs
       # tokens with it, the API verifies them.
@@ -217,6 +233,7 @@ services:
     build: .
     command: celery -A app.worker.celery_app worker -Q celery --loglevel=info
     environment:
+      <<: *lark-app-secret-file
       # Required: compose fails fast without it, so the
       # platform never starts with API-key auth disabled.
       API_KEY: ${API_KEY:?API_KEY must be set}
@@ -246,6 +263,8 @@ services:
       no_proxy: 127.0.0.1,localhost,host.docker.internal
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    secrets:
+      - lark_app_secret
     env_file:
       - path: .env
         required: false  # optional: create from .env.example to inject secrets
@@ -277,6 +296,7 @@ services:
     build: .
     command: celery -A app.worker.celery_app worker -Q lark --loglevel=info
     environment:
+      <<: *lark-app-secret-file
       # Required: compose fails fast without it, so the
       # platform never starts with API-key auth disabled.
       API_KEY: ${API_KEY:?API_KEY must be set}
@@ -303,9 +323,9 @@ services:
       # Lark tools (runtime/integrations/lark_client.py) + failure
       # notifier (runtime/integrations/lark_notify.py) run inside the
       # worker, so it needs the agent's own Custom App credentials.
-      # Same values as the frame's LARK_APP_ID / LARK_APP_SECRET.
+      # Same app as the frame; LARK_APP_SECRET comes from the
+      # lark_app_secret Docker secret (x-lark-app-secret-file).
       LARK_APP_ID: ${LARK_APP_ID:?}
-      LARK_APP_SECRET: ${LARK_APP_SECRET:?}
       # P1: the agent's READ tools come from the official MCP server
       # (mcp-tools service in this compose file) — worker-lark points
       # at it; the map lives in .env (LARK_MCP_TOOL_CAPABILITIES).
@@ -320,6 +340,8 @@ services:
       no_proxy: 127.0.0.1,localhost,host.docker.internal
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    secrets:
+      - lark_app_secret
     env_file:
       - path: .env
         required: false  # optional: create from .env.example to inject secrets
@@ -351,23 +373,28 @@ services:
     build:
       context: .
       dockerfile: services/mcp_tools/Dockerfile
-    # The app secret never reaches compose: `$$` escapes interpolation,
-    # so `docker compose config` / `docker inspect` show only variable
-    # names. The container shell maps env_file's LARK_APP_ID /
-    # LARK_APP_SECRET to APP_ID / APP_SECRET, which lark-mcp reads
-    # itself (dist/utils/constants.js OAPI_MCP_ENV_ARGS) — so the secret
-    # is not in the process argv either. Fails fast when either is
-    # unset. Same values as worker-lark's: rotate in both places.
+    # The app secret never reaches compose: it arrives as the
+    # lark_app_secret Docker secret (see x-lark-app-secret-file), and
+    # the container shell maps it and env_file's LARK_APP_ID to
+    # APP_ID / APP_SECRET, which lark-mcp reads itself
+    # (dist/utils/constants.js OAPI_MCP_ENV_ARGS) — so the secret is in
+    # neither `docker compose config`, `docker inspect` nor the process
+    # argv. Fails fast when either is unset or empty.
     entrypoint: ["/bin/sh", "-c"]
     command:
       - >-
         : "$${LARK_APP_ID:?LARK_APP_ID must be set in .env}"
-        "$${LARK_APP_SECRET:?LARK_APP_SECRET must be set in .env}"
-        && export APP_ID="$$LARK_APP_ID" APP_SECRET="$$LARK_APP_SECRET"
+        && APP_SECRET="$$(cat "$${LARK_APP_SECRET_FILE:?LARK_APP_SECRET_FILE must be set}")"
+        && : "$${APP_SECRET:?the lark_app_secret secret is empty - set LARK_APP_SECRET in .env}"
+        && export APP_ID="$$LARK_APP_ID" APP_SECRET
         && exec lark-mcp mcp
         -d https://open.larksuite.com -m streamable --host 0.0.0.0 -p 3000
         --token-mode tenant_access_token -c snake
         -t task.v2.tasklist.list,task.v2.tasklist.tasks,task.v2.task.get,im.v1.chat.get,im.v1.message.list
+    environment:
+      <<: *lark-app-secret-file
+    secrets:
+      - lark_app_secret
     env_file:
       - path: .env
         required: false  # optional: create from .env.example to inject secrets
@@ -394,6 +421,7 @@ services:
     build: .
     command: celery -A app.worker.celery_app beat --loglevel=info
     environment:
+      <<: *no-lark-app-secret
       # Required: compose fails fast without it, so the
       # platform never starts with API-key auth disabled.
       API_KEY: ${API_KEY:?API_KEY must be set}
@@ -444,6 +472,7 @@ services:
     build: .
     command: python -m seeds.seed_demo_data
     environment:
+      <<: *no-lark-app-secret
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-agentic_runtime}
       QDRANT_URL: http://qdrant:6333
       NEO4J_URI: bolt://neo4j:7687
@@ -473,3 +502,10 @@ volumes:
   qdrant-data:
   neo4j-data:
   minio-data:
+
+secrets:
+  # Value of LARK_APP_SECRET from the project .env (compose's own
+  # interpolation environment); compose copies it into each consumer as
+  # /run/secrets/lark_app_secret. Nothing is written to the host disk.
+  lark_app_secret:
+    environment: LARK_APP_SECRET
