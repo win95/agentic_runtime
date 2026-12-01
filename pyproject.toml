@@ -91,6 +91,7 @@ testpaths = ["tests", "services"]
 asyncio_mode = "auto"
 markers = [
     "minio_integration: optional live MinIO artifact sink check",
+    "live: needs real external services (LLM, Neo4j, Qdrant, ...); skipped unless AGENTIC_LIVE_TESTS=1",
 ]
 
 [tool.ruff]
