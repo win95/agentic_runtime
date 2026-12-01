@@ -53,14 +53,16 @@ import json
 import logging
 from dataclasses import dataclass
 
-from runtime.context_budget import estimate_tokens
+from runtime.context_budget import SESSION_HISTORY_TOKENS, estimate_tokens
 from runtime.security import truncate_text
 
 logger = logging.getLogger(__name__)
 
 # --- Caps ---
+# SESSION_HISTORY_TOKENS derives from the window share in
+# runtime/context_budget.py (1/8 of MAX_CONTEXT_TOKENS); it lives
+# there, not here, so the history sub-split has one source of truth.
 MAX_SESSION_TURNS = 10
-SESSION_HISTORY_TOKENS = 2_048
 MAX_TURN_INPUT_CHARS = 1_000
 MAX_TURN_ANSWER_CHARS = 1_500
 MAX_TURN_CAUSES = 5

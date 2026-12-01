@@ -24,8 +24,12 @@ import re
 import unicodedata
 from datetime import date
 
+from runtime.context_budget import CHARS_PER_TOKEN, EXECUTION_INPUT_TOKENS
+
 # --- Layer 1 limits ---
-MAX_INPUT_JSON_BYTES = 8192
+# The input byte cap derives from the window's input share (the input
+# bucket in tokens x chars per token), so it rescales with the window.
+MAX_INPUT_JSON_BYTES = EXECUTION_INPUT_TOKENS * CHARS_PER_TOKEN  # 8,192
 MAX_STRING_FIELD_CHARS = 500
 ASSET_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 # Session ids (docs/sessions.md) use the same allowlist shape as

@@ -239,12 +239,17 @@ class ToolBudgetHarness(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     tools: list[str] = Field(default_factory=list)
-    max_result_tokens: int = 0
+    # None = derive from the window ratio (TOOL_RESULT_SHARE in
+    # runtime/context_budget.py — ~36.6% of the window, 6,000 tokens at
+    # 16,384); 0 = budget disabled; > 0 = explicit per-mission override.
+    # The shared defaults file deliberately does NOT pin this key, so an
+    # omitted mission value stays None instead of merging to 0.
+    max_result_tokens: int | None = None
     max_calls: dict[str, int] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _validate_budget(self) -> ToolBudgetHarness:
-        if self.max_result_tokens < 0:
+        if self.max_result_tokens is not None and self.max_result_tokens < 0:
             raise ValueError("tool_budget.max_result_tokens must be >= 0")
         for name, cap in self.max_calls.items():
             if not (name or "").strip():

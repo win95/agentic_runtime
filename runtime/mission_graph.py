@@ -635,6 +635,7 @@ def deep_agent_node(state: MissionState) -> dict:
         # effective_history_tokens) minus those (a fresh session
         # with no history keeps the full slice for its own turns).
         from runtime.context_budget import (
+            default_max_result_tokens,
             effective_history_tokens,
             estimate_tokens,
         )
@@ -666,7 +667,13 @@ def deep_agent_node(state: MissionState) -> dict:
             ),
             sequential_tool_names=frozenset(_run_harness.tool_calls.sequential),
             tool_budget_tools=frozenset(_run_harness.tool_budget.tools),
-            tool_budget_max_result_tokens=_run_harness.tool_budget.max_result_tokens,
+            # None = derive from the window ratio (TOOL_RESULT_SHARE);
+            # an explicit YAML value overrides, 0 disables the budget.
+            tool_budget_max_result_tokens=(
+                _run_harness.tool_budget.max_result_tokens
+                if _run_harness.tool_budget.max_result_tokens is not None
+                else default_max_result_tokens()
+            ),
             tool_budget_max_calls=_effective_tool_budget_max_calls(
                 _run_harness,
                 input_data,

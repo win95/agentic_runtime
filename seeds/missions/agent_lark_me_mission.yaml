@@ -194,7 +194,10 @@ harness:
       # sync_membership run. The call cap below bounds a runaway
       # run; one call per tasklist is the normal shape.
       - lark_sync_tasklist_members
-    max_result_tokens: 6000
+    # max_result_tokens is intentionally omitted: it derives from the
+    # window ratio (TOOL_RESULT_SHARE ≈ 36.6% of MAX_CONTEXT_TOKENS —
+    # 6,000 tokens at a 16,384 window). Set it explicitly here only to
+    # override the ratio for this mission; 0 disables the budget.
     max_calls:
       lark_send_message: 5
       lark_send_card: 2

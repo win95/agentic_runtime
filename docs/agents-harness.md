@@ -131,7 +131,7 @@ Docker images copy `seeds/` and `skills/` at build time — rebuild the image
 | `sandbox.command_timeout_max_seconds` | Ceiling for model-requested timeouts (default `600`); must be ≥ `command_timeout_seconds` |
 | `tool_calls.sequential` | Tool names that must not run in parallel within one model turn; later parallel calls get a deferral `ToolMessage` (enforced in middleware, not via model bind) |
 | `tool_budget.tools` | Tool names subject to the shared execution result budget |
-| `tool_budget.max_result_tokens` | Max estimated tokens of tool results charged per execution (main + subagents) |
+| `tool_budget.max_result_tokens` | Max estimated tokens of tool results charged per execution (main + subagents). Omitted = derive from the window ratio (~36.6% of the window, 6,000 at 16,384); `0` disables the budget; a value overrides the ratio |
 | `tool_budget.max_calls` | Per-tool call caps for the execution (e.g. `tavily_search: 4`) |
 
 Agent fallback prompt (no AgentVersion): the agent class declares it

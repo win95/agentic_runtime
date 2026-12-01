@@ -50,7 +50,9 @@ tool_calls:
   sequential: []
 tool_budget:
   tools: []
-  max_result_tokens: 0
+  # max_result_tokens is intentionally NOT pinned here: an omitted
+  # mission value stays None and derives from the window ratio
+  # (TOOL_RESULT_SHARE); 0 disables the budget, > 0 overrides it.
   max_calls: {}
 sandbox:
   command_timeout_seconds: 90

@@ -62,7 +62,10 @@ Two config domains, split by tool origin (2026-12-01):
   `max_result_tokens` pool as YAML-listed tools and truncated/blocked
   like them — the gate keys on the tool's registry origin
   (`runtime/tools/registry.py::is_mcp_tool`), not on
-  `tool_budget.tools`. `SharedRunCounters.mcp_budget_tokens_used`
+  `tool_budget.tools`. The pool size itself derives from the window
+  ratio (`TOOL_RESULT_SHARE`, ~36.6% of `MAX_CONTEXT_TOKENS`) unless
+  the mission overrides `max_result_tokens` in YAML.
+  `SharedRunCounters.mcp_budget_tokens_used`
   tracks the MCP share of the pool for logs/audit; enforcement
   blocks/truncates on the common total. No call cap is added for
   MCP reads (the YAML has no read caps).

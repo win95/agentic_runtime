@@ -14,10 +14,16 @@ It translates hook decisions into agent behavior:
   total exceeds the effective history budget (HISTORY_TOKENS minus
   the history/long-term-memory blocks rendered for the run,
   ``reserved_history_tokens``), via ``RemoveMessage`` — system/human
-  messages are never removed. Before the removal goes out, the
+  messages are never removed. It ALSO trims when the WHOLE prompt
+  exceeds 80% of the window (TOTAL_TRIM_TOKENS): the turn budget
+  then becomes the 80% cap minus the never-removed system/human
+  messages, so a fat prompt is pulled back under the cap before it
+  eats the output reserve. Before the removal goes out, the
   trimmed turns are encoded into long-term memory
   (``runtime/long_term_memory.py``) so a later execution can
   retrieve them by keyword — encode-then-remove, never the reverse.
+  If every trimmable turn is gone and the total is still over (pinned
+  buckets overran), the run proceeds with a warning.
   A trimming failure never fails the run.
 - ``wrap_tool_call`` — PreToolUse: a ``deny`` returns an error
   ``ToolMessage`` and the tool never runs. PostToolUse /
@@ -56,6 +62,7 @@ from langchain_core.messages import (
 
 from runtime.context_budget import (
     HISTORY_TOKENS,
+    TOTAL_TRIM_TOKENS,
     group_turns,
     message_tokens,
     trim_history,
@@ -304,8 +311,34 @@ class HookMiddleware(AgentMiddleware):
             budget = max(
                 0, self.history_budget_tokens - self.reserved_history_tokens
             )
-            remove = trim_history(messages, budget)
+            # Total-window trigger (in addition to the history slice
+            # above): when the WHOLE prompt exceeds 80% of the window,
+            # trim the oldest turns until it fits. Only turns are
+            # removable, so the turn budget for the total trigger is
+            # the 80% cap minus the never-removed system/human messages.
+            total_tokens = sum(message_tokens(m) for m in messages)
+            turn_tokens = sum(
+                message_tokens(m)
+                for turn in group_turns(messages)
+                for m in turn
+            )
+            total_turn_budget = max(
+                0, TOTAL_TRIM_TOKENS - (total_tokens - turn_tokens)
+            )
+            total_trigger = total_turn_budget < budget
+            effective_budget = min(budget, total_turn_budget)
+            remove = trim_history(messages, effective_budget)
             if not remove:
+                if total_tokens > TOTAL_TRIM_TOKENS:
+                    # No trimmable turns at all (e.g. a giant input) —
+                    # pinned buckets overran; never fail the run.
+                    logger.warning(
+                        "Context budget: total prompt ~%d tokens over "
+                        "the 80%% window cap (%d) with no trimmable "
+                        "turns; proceeding",
+                        total_tokens,
+                        TOTAL_TRIM_TOKENS,
+                    )
                 return None
             # Encode-then-remove on the main agent only — subagent turns
             # can contain untrusted web/tool text and must not enter LTM.
@@ -320,15 +353,38 @@ class HookMiddleware(AgentMiddleware):
             removed_tokens = sum(message_tokens(m) for m in remove)
             self.trimmed_messages += len(remove)
             self.trimmed_tokens += removed_tokens
-            logger.info(
-                "Context budget: trimmed %d message(s) (~%d tokens) "
-                "to fit the %d-token history budget "
-                "(%d reserved for history/LTM blocks)",
-                len(remove),
-                removed_tokens,
-                budget,
-                self.reserved_history_tokens,
-            )
+            remaining_total = total_tokens - removed_tokens
+            if total_trigger:
+                logger.info(
+                    "Context budget: trimmed %d message(s) (~%d tokens); "
+                    "total prompt ~%d -> ~%d tokens vs 80%% window cap %d",
+                    len(remove),
+                    removed_tokens,
+                    total_tokens,
+                    remaining_total,
+                    TOTAL_TRIM_TOKENS,
+                )
+            else:
+                logger.info(
+                    "Context budget: trimmed %d message(s) (~%d tokens) "
+                    "to fit the %d-token history budget "
+                    "(%d reserved for history/LTM blocks)",
+                    len(remove),
+                    removed_tokens,
+                    budget,
+                    self.reserved_history_tokens,
+                )
+            if remaining_total > TOTAL_TRIM_TOKENS:
+                # Every trimmable turn is gone and the total is still
+                # over: pinned buckets (system/tools/skills/retrieval/
+                # input) overran. Never fail the run — proceed, warned.
+                logger.warning(
+                    "Context budget: total prompt ~%d tokens still over "
+                    "the 80%% window cap (%d) after trimming all turns; "
+                    "proceeding",
+                    remaining_total,
+                    TOTAL_TRIM_TOKENS,
+                )
             # Messages carry ids once they are in the graph state; a
             # missing id cannot be removed by id, so it is left alone.
             return {

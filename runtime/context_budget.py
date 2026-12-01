@@ -6,19 +6,25 @@ long-term-memory block carved out of history; halved 2026-11-27 to
 fit the qwen3-8b window — 16,384 input tokens on the LiteLLM proxy).
 
 ========================  =========  ======
-Component                 Tokens     Share
+Component                 Tokens*    Share
 ========================  =========  ======
-System prompt             512        3%
-Tool definitions          1,024      6%
-Skills                    1,024      6%
+System prompt             512        3.125%
+Tool definitions          1,024      6.25%
+Skills                    1,024      6.25%
 Retrieved context         4,096      25%
-Execution input           2,048      13%
+Execution input           2,048      12.5%
 Conversation + tool out   4,096      25%
-Output reserve            2,560      16%
-KV cache / agent          1,024      6%
+Output reserve            2,560      15.625%
+KV cache / agent          1,024      6.25%
 ------------------------  ---------  ------
 TOTAL                     16,384     100%
 ========================  =========  ======
+
+* Token counts at the 16,384-token window. Shares are the source of
+  truth — every token value derives from its share of
+  ``MAX_CONTEXT_TOKENS`` (exact fractions, all denominators powers of
+  two), so changing the window rescales the whole table instead of
+  leaving hardcoded numbers behind.
 
 The history slice (4,096) is shared three ways: the session-history
 block (2,048 — prior turns, ``runtime/session_history.py``), the
@@ -39,9 +45,10 @@ Enforcement (best-effort where noted, never crash a run):
 - Retrieved context: ``retrieval_max_chars()`` derives the hook's char
   cap from RETRIEVAL_TOKENS (4,096 tok x 4 chars). The mission YAML
   may still override ``max_chars`` per mission.
-- Execution input: already capped upstream at 8,192 bytes
-  (``MAX_INPUT_JSON_BYTES``) = 2,048 tokens — this table just names
-  that cap as the input bucket.
+- Execution input: already capped upstream at ``MAX_INPUT_JSON_BYTES``
+  (``EXECUTION_INPUT_TOKENS`` x 4 chars — the byte cap itself derives
+  from the input share, see ``runtime/security.py``) = 2,048 tokens —
+  this table just names that cap as the input bucket.
 - History: ``HookMiddleware.before_model`` trims the oldest complete
   turns (AIMessage + its ToolMessages) until the turn total fits the
   effective history budget. System/human messages are never removed
@@ -49,6 +56,15 @@ Enforcement (best-effort where noted, never crash a run):
   buckets). A trimmed turn is NOT lost: it is encoded into
   long-term memory first (``runtime/long_term_memory.py``), so a
   later execution can retrieve it by keyword.
+- Total window: the same hook also trims when the WHOLE prompt
+  exceeds 80% of the window (``TOTAL_TRIM_TOKENS`` = 13,107 at
+  16,384): the turn budget becomes the 80% cap minus the
+  never-removed system/human messages. If every trimmable turn is
+  gone and the total is still over (pinned buckets overran), the run
+  proceeds with a warning — trimming never fails a run.
+- Tool results: ``tool_budget.max_result_tokens`` defaults to the
+  window-ratio share (``TOOL_RESULT_SHARE`` ≈ 36.6%, 6,000 tokens at
+  16,384); a mission may override it in YAML, 0 disables the budget.
 - Output reserve: passed as ``max_tokens`` when the chat model is
   built (``runtime/llm_factory.py``) — one response can never eat more
   than the reserve.
@@ -75,24 +91,61 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from runtime.harness.schema import MissionHarness
 
+from fractions import Fraction
+
 MAX_CONTEXT_TOKENS = 16_384
-SYSTEM_PROMPT_TOKENS = 512
-TOOL_DEFINITIONS_TOKENS = 1_024
-SKILLS_TOKENS = 1_024
+
+# Shares of the window — the source of truth. Every component budget
+# below derives from its share, so changing MAX_CONTEXT_TOKENS
+# rescales the whole table (a 32,768 window doubles every budget).
+# Shares are exact fractions (all denominators are powers of two),
+# so the derived values are exact at any power-of-two window.
+SYSTEM_PROMPT_SHARE = Fraction(1, 32)  # 3.125%
+TOOL_DEFINITIONS_SHARE = Fraction(1, 16)  # 6.25%
+SKILLS_SHARE = Fraction(1, 16)  # 6.25%
 # Flow router: the per-route human message (catalog + instructions). The
 # catalog is compiled from the skill map, not the full SKILL body.
 # NOT part of the window table above — it is a per-call cap, and the
 # flow router is the known weak point, so it stays at 2,048.
 ROUTE_INSTRUCTION_TOKENS = 2_048
-RETRIEVAL_TOKENS = 4_096
-EXECUTION_INPUT_TOKENS = 2_048
-HISTORY_TOKENS = 4_096
+RETRIEVAL_SHARE = Fraction(1, 4)  # 25%
+EXECUTION_INPUT_SHARE = Fraction(1, 8)  # 12.5%
+HISTORY_SHARE = Fraction(1, 4)  # 25%
 # The long-term-memory block (keyword-retrieved trimmed turns) is
 # carved out of the history slice, not added on top of it:
-# 4,096 = 2,048 session history + 512 LTM + 1,536 live turns.
-LTM_TOKENS = 512
-OUTPUT_RESERVE_TOKENS = 2_560
-KV_CACHE_TOKENS_PER_AGENT = 1_024
+# 1/4 = 1/8 session history + 1/32 LTM + 3/32 live turns.
+SESSION_HISTORY_SHARE = Fraction(1, 8)  # 12.5% of the window
+LTM_SHARE = Fraction(1, 32)  # 3.125%
+LIVE_TURNS_SHARE = Fraction(3, 32)  # 9.375%
+OUTPUT_RESERVE_SHARE = Fraction(5, 32)  # 15.625%
+KV_CACHE_SHARE = Fraction(1, 16)  # 6.25%
+# Tool results (tool_budget.max_result_tokens): the share of the window
+# a run may spend on tool results before they are truncated/blocked.
+# 375/1024 ≈ 36.6% — 6,000 tokens at a 16,384 window.
+TOOL_RESULT_SHARE = Fraction(375, 1024)
+# Total-window auto-trim: before_model trims the oldest turns whenever
+# the whole prompt exceeds this share of the window (80% — 13,107
+# tokens at 16,384).
+TOTAL_TRIM_SHARE = Fraction(4, 5)
+
+
+def _share_tokens(share: Fraction) -> int:
+    """Tokens for one share of the window (exact at power-of-two windows)."""
+    return round(share * MAX_CONTEXT_TOKENS)
+
+
+SYSTEM_PROMPT_TOKENS = _share_tokens(SYSTEM_PROMPT_SHARE)  # 512
+TOOL_DEFINITIONS_TOKENS = _share_tokens(TOOL_DEFINITIONS_SHARE)  # 1,024
+SKILLS_TOKENS = _share_tokens(SKILLS_SHARE)  # 1,024
+RETRIEVAL_TOKENS = _share_tokens(RETRIEVAL_SHARE)  # 4,096
+EXECUTION_INPUT_TOKENS = _share_tokens(EXECUTION_INPUT_SHARE)  # 2,048
+HISTORY_TOKENS = _share_tokens(HISTORY_SHARE)  # 4,096
+SESSION_HISTORY_TOKENS = _share_tokens(SESSION_HISTORY_SHARE)  # 2,048
+LTM_TOKENS = _share_tokens(LTM_SHARE)  # 512
+LIVE_TURNS_TOKENS = _share_tokens(LIVE_TURNS_SHARE)  # 1,536
+OUTPUT_RESERVE_TOKENS = _share_tokens(OUTPUT_RESERVE_SHARE)  # 2,560
+KV_CACHE_TOKENS_PER_AGENT = _share_tokens(KV_CACHE_SHARE)  # 1,024
+TOTAL_TRIM_TOKENS = _share_tokens(TOTAL_TRIM_SHARE)  # 13,107
 
 # Prompt side: everything except the output reserve and the KV cache
 # reserve. 512 + 1,024 + 1,024 + 4,096 + 2,048 + 4,096 = 12,800.
@@ -163,6 +216,16 @@ def estimate_tokens(text) -> int:
 def retrieval_max_chars() -> int:
     """Char cap for the retrieval_context hook block, from its token budget."""
     return RETRIEVAL_TOKENS * CHARS_PER_TOKEN
+
+
+def default_max_result_tokens() -> int:
+    """Default tool-result budget for a run: the window-ratio share.
+
+    Used when a mission does not set ``tool_budget.max_result_tokens``
+    (None in the harness); an explicit YAML value overrides it and 0
+    disables the budget.
+    """
+    return _share_tokens(TOOL_RESULT_SHARE)
 
 
 def _message_text(message) -> str:
