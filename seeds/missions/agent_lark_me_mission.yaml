@@ -102,9 +102,15 @@ harness:
     # AR-19 (2026-11-30): no keyword/regex routing. Every chat turn is
     # classified by one call on this small, fast model (the deep agent
     # keeps its own model). ROUTER_LLM_MODEL only applies when this is
-    # null. granite-4.0-h-micro: Workers AI, function calling, no
-    # reasoning step, ~1.5k neurons per M input tokens (gemma-4: ~9.1k).
-    model: "@cf/meta/llama-3.1-8b-instruct-fp8-fast"
+    # null. Picked 2026-12-01 from this account's Workers AI catalog by
+    # a live check (real router prompt, 3s route timeout): llama-4-scout
+    # (MoE, 17B active, function calling, no reasoning step) routed
+    # greeting / capabilities / task question correctly in 0.9-1.1s.
+    # Rejected: granite-4.0-h-micro (sent a task question to a canned
+    # reply), glm-4.7-flash and gemma-4 (reasoning: >3s timeout),
+    # apertus-8b (403), eurollm-9b (400 on tools); llama-3.1-8b-fast is
+    # not in the catalog.
+    model: "@cf/meta/llama-4-scout-17b-16e-instruct"
     # When the model gives no usable decision (error, timeout, invalid
     # output): let the deep agent handle the turn — never drop it.
     fallback_decision: execute
