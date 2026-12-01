@@ -58,6 +58,14 @@ Two config domains, split by tool origin (2026-12-01):
   missing mapping surfaces there instead of later as a missing tool
   at runtime. To block an MCP tool, remove it from the capability
   map (or from the server's `-t` list) — no YAML or code change.
+- **Budget (mcp_budget):** MCP results are charged into the same
+  `max_result_tokens` pool as YAML-listed tools and truncated/blocked
+  like them — the gate keys on the tool's registry origin
+  (`runtime/tools/registry.py::is_mcp_tool`), not on
+  `tool_budget.tools`. `SharedRunCounters.mcp_budget_tokens_used`
+  tracks the MCP share of the pool for logs/audit; enforcement
+  blocks/truncates on the common total. No call cap is added for
+  MCP reads (the YAML has no read caps).
 
 ## Result shape — P1 shim in the adapter
 

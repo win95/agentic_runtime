@@ -111,6 +111,11 @@ class SharedRunCounters:
         self._lock = threading.Lock()
         self.tool_calls_made = 0
         self.tool_budget_tokens_used = 0
+        # mcp_budget: subtotal of tool_budget_tokens_used consumed by
+        # MCP-origin tools. Enforcement (block/truncate) uses the
+        # common total vs max_result_tokens; this counter exists only
+        # so logs/audit can tell how much of the pool MCP ate.
+        self.mcp_budget_tokens_used = 0
         self.tool_budget_calls: dict[str, int] = {}
 
     def increment_tool_calls(self) -> int:
@@ -342,11 +347,19 @@ class HookMiddleware(AgentMiddleware):
             sequential_defer_message,
             tool_budget_enabled,
         )
+        from runtime.tools.registry import registry as tool_registry
 
         tool_call = request.tool_call or {}
         tool_name = str(tool_call.get("name") or "")
         tool_input = dict(tool_call.get("args") or {})
         tool_call_id = str(tool_call.get("id") or "")
+
+        # mcp_budget: MCP-origin tools are charged into the same token
+        # pool as the YAML-listed tools (they are not in
+        # tool_budget.tools since the split — the gate keys on origin,
+        # not on the list). No call cap is added for them: max_calls
+        # has no MCP entry, so reserve_budget_call is a no-op.
+        is_mcp = tool_registry.is_mcp_tool(tool_name)
 
         deferred = sequential_defer_message(
             request,
@@ -358,7 +371,7 @@ class HookMiddleware(AgentMiddleware):
             return deferred
 
         cap_reserved = False
-        if tool_name in self.tool_budget_tools and tool_budget_enabled(
+        if (tool_name in self.tool_budget_tools or is_mcp) and tool_budget_enabled(
             budget_tools=self.tool_budget_tools,
             max_result_tokens=self.tool_budget_max_result_tokens,
             max_calls=self.tool_budget_max_calls,
@@ -460,6 +473,7 @@ class HookMiddleware(AgentMiddleware):
                 budget_tools=self.tool_budget_tools,
                 max_result_tokens=self.tool_budget_max_result_tokens,
                 max_calls=self.tool_budget_max_calls,
+                is_mcp=is_mcp,
             )
         if feedback and isinstance(result, ToolMessage) and isinstance(
             result.content, str

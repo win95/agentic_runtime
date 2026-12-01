@@ -182,11 +182,13 @@ harness:
       # Self-written tools only (see the split): the read-only Task API
       # tools (lark_list_tasklists, lark_list_tasklist_tasks,
       # lark_get_task) come from the Lark MCP server via
-      # LARK_MCP_TOOL_CAPABILITIES, not from this list. Consequence:
-      # their results no longer count toward max_result_tokens (the
-      # budget only charges tools listed here) — reads are uncapped
-      # in max_calls today (see the build notes, §3.7 open question
-      # on the 5-send cap for team-sized runs).
+      # LARK_MCP_TOOL_CAPABILITIES, not from this list. Their results
+      # still count toward max_result_tokens, as mcp_budget: MCP-origin
+      # tools are charged into the same pool (the gate keys on the
+      # tool's registry origin, not on this list) and truncated/blocked
+      # like listed tools. Reads are uncapped in max_calls today (see
+      # the build notes, §3.7 open question on the 5-send cap for
+      # team-sized runs).
       - lark_calendar_freebusy
       # Option A sync (2026-11-29): one write per tasklist in a
       # sync_membership run. The call cap below bounds a runaway

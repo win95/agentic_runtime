@@ -90,6 +90,16 @@ class ToolRegistry:
     def get(self, name: str) -> ToolEntry | None:
         return self._tools.get(name)
 
+    def is_mcp_tool(self, name: str) -> bool:
+        """True when the named tool is registered from an MCP server.
+
+        The budget gate (mcp_budget) keys on this, not on the YAML
+        tool list: MCP tools are charged into max_result_tokens even
+        though they are not listed in tool_budget.tools.
+        """
+        entry = self._tools.get(name)
+        return entry is not None and entry.origin.startswith("mcp")
+
     def list(self) -> list[ToolEntry]:
         return sorted(self._tools.values(), key=lambda e: e.name)
 
