@@ -7,6 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
+from runtime.context_budget import ROUTER_HISTORY_TOKENS, ROUTER_PROMPT_TOKENS
 from runtime.harness.validation import validate_deny_message_template
 
 
@@ -93,13 +94,18 @@ class RouterHarness(BaseModel):
     hold_seconds: int = 20
     max_pending_turns: int = 5
     max_pending_chars: int = 2000
-    prompt_tokens: int = 1024
+    # Router prompt budget: derives from the window ratio (1/16 of
+    # MAX_CONTEXT_TOKENS — 1,024 at 16,384). A mission may override
+    # it; the validator below keeps prompt_tokens >= 256.
+    prompt_tokens: int = ROUTER_PROMPT_TOKENS
     # Session history in the router prompt: the last N turns, rendered
     # compactly (user message + outcome), capped at this many tokens.
     # 0 turns / 0 tokens = no history for the router (the deep agent
     # keeps its own, larger history budget).
     history_turns: int = 3
-    history_tokens: int = 300
+    # ~30% of the prompt budget (307 at 1,024 — sấp sỉ, +7 so với 300
+    # cũ); derives from the window ratio like prompt_tokens.
+    history_tokens: int = ROUTER_HISTORY_TOKENS
     route_timeout_seconds: int = 3
     # Router model. null = ``settings.router_llm_model`` (env
     # ROUTER_LLM_MODEL) when set, else the mission agent's model.

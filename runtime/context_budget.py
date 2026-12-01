@@ -65,6 +65,13 @@ Enforcement (best-effort where noted, never crash a run):
 - Tool results: ``tool_budget.max_result_tokens`` defaults to the
   window-ratio share (``TOOL_RESULT_SHARE`` ≈ 36.6%, 6,000 tokens at
   16,384); a mission may override it in YAML, 0 disables the budget.
+- Router caps: ``ROUTE_INSTRUCTION_TOKENS`` (per-call route prompt),
+  ``ROUTER_PROMPT_TOKENS`` / ``ROUTER_HISTORY_TOKENS`` (fast-router
+  prompt + its history slice) are also window shares (1/8, 1/16, ~30%
+  of the prompt budget). Skill maps and per-agent ``session_history``
+  accept the same shares as strings in YAML (``"3/32"``, ``"0.30"``,
+  ``"30%"`` — resolved by ``share_string_to_tokens``); plain ints
+  stay absolute token counts.
 - Output reserve: passed as ``max_tokens`` when the chat model is
   built (``runtime/llm_factory.py``) — one response can never eat more
   than the reserve.
@@ -105,9 +112,10 @@ TOOL_DEFINITIONS_SHARE = Fraction(1, 16)  # 6.25%
 SKILLS_SHARE = Fraction(1, 16)  # 6.25%
 # Flow router: the per-route human message (catalog + instructions). The
 # catalog is compiled from the skill map, not the full SKILL body.
-# NOT part of the window table above — it is a per-call cap, and the
-# flow router is the known weak point, so it stays at 2,048.
-ROUTE_INSTRUCTION_TOKENS = 2_048
+# NOT part of the window table above — it is a per-call cap — but it is
+# still sized as a share of the window (tran 2026-12-01: every token
+# value follows the window when the model changes), so it scales.
+ROUTE_INSTRUCTION_SHARE = Fraction(1, 8)  # 12.5%
 RETRIEVAL_SHARE = Fraction(1, 4)  # 25%
 EXECUTION_INPUT_SHARE = Fraction(1, 8)  # 12.5%
 HISTORY_SHARE = Fraction(1, 4)  # 25%
@@ -127,11 +135,43 @@ TOOL_RESULT_SHARE = Fraction(375, 1024)
 # the whole prompt exceeds this share of the window (80% — 13,107
 # tokens at 16,384).
 TOTAL_TRIM_SHARE = Fraction(4, 5)
+# Fast pre-worker router prompt (runtime/router/): the per-call prompt
+# budget (catalog + instructions + history) and the history slice of it.
+# The prompt budget is 1/16 of the window (1,024 at 16,384); history is
+# ~30% of the prompt budget (307 at 1,024 — sấp sỉ, +7 so với 300 cũ,
+# tran 2026-12-01: tính sấp sỉ được, bù trừ thoải mái).
+ROUTER_PROMPT_SHARE = Fraction(1, 16)  # 6.25%
+ROUTER_HISTORY_SHARE_OF_PROMPT = Fraction(3, 10)  # ~30%
 
 
 def _share_tokens(share: Fraction) -> int:
     """Tokens for one share of the window (exact at power-of-two windows)."""
     return round(share * MAX_CONTEXT_TOKENS)
+
+
+def share_string_to_tokens(text: str) -> int | None:
+    """Resolve a share string to tokens of the window; None if unparseable.
+
+    Accepted forms (all shares of ``MAX_CONTEXT_TOKENS``): ``"3/32"``
+    (fraction), ``"0.30"`` (decimal), ``"30%"`` (percent). The share
+    must be within 0..1 — anything else (unparseable, negative, above
+    the window) returns None so callers can warn (skill maps) or raise
+    (seed validation). Plain ints stay absolute token counts and never
+    go through this helper.
+    """
+    if not isinstance(text, str):
+        return None
+    s = text.strip()
+    try:
+        if s.endswith("%"):
+            share = Fraction(s[:-1].strip()) / 100
+        else:
+            share = Fraction(s)
+    except (ValueError, ZeroDivisionError):
+        return None
+    if share < 0 or share > 1:
+        return None
+    return _share_tokens(share)
 
 
 SYSTEM_PROMPT_TOKENS = _share_tokens(SYSTEM_PROMPT_SHARE)  # 512
@@ -146,6 +186,11 @@ LIVE_TURNS_TOKENS = _share_tokens(LIVE_TURNS_SHARE)  # 1,536
 OUTPUT_RESERVE_TOKENS = _share_tokens(OUTPUT_RESERVE_SHARE)  # 2,560
 KV_CACHE_TOKENS_PER_AGENT = _share_tokens(KV_CACHE_SHARE)  # 1,024
 TOTAL_TRIM_TOKENS = _share_tokens(TOTAL_TRIM_SHARE)  # 13,107
+ROUTE_INSTRUCTION_TOKENS = _share_tokens(ROUTE_INSTRUCTION_SHARE)  # 2,048
+ROUTER_PROMPT_TOKENS = _share_tokens(ROUTER_PROMPT_SHARE)  # 1,024
+ROUTER_HISTORY_TOKENS = round(
+    ROUTER_HISTORY_SHARE_OF_PROMPT * ROUTER_PROMPT_TOKENS
+)  # 307
 
 # Prompt side: everything except the output reserve and the KV cache
 # reserve. 512 + 1,024 + 1,024 + 4,096 + 2,048 + 4,096 = 12,800.

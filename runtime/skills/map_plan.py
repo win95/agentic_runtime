@@ -36,6 +36,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 
+from runtime.context_budget import share_string_to_tokens
 from runtime.write_pipeline_runner import WritePipeline, parse_pipelines
 
 logger = logging.getLogger(__name__)
@@ -82,6 +83,8 @@ class MapNode:
     # when this node is the flow's ENTRY node. None = the run's whole
     # history budget (default); 0 = no history. Map data, so a flow that
     # never needs earlier turns does not pay for them on every call.
+    # A plain int is an absolute token count; a string ("3/32", "0.30",
+    # "30%") is a share of the context window, resolved at load time.
     history_tokens: int | None = None
 
 
@@ -100,7 +103,9 @@ class SkillMap:
     reply_tools: list[str] = field(default_factory=list)
     # Token budget for the session history the ROUTER sees next to the
     # flow catalog. None = the router's default budget; 0 = the router
-    # decides from the catalog + the execution input alone.
+    # decides from the catalog + the execution input alone. Same value
+    # forms as MapNode.history_tokens (int absolute, or a window-share
+    # string like "3/32").
     route_history_tokens: int | None = None
 
     @property
@@ -115,15 +120,52 @@ class SkillMap:
 
 
 def _parse_token_budget(value, skill_name: str, what: str) -> int | None:
-    """A non-negative integer token budget, or None (unset / invalid)."""
+    """A token budget: non-negative int, window-share string, or None.
+
+    A plain int is an absolute token count (0 = no history). A string
+    ("3/32", "0.30", "30%") is a share of the context window, resolved
+    against MAX_CONTEXT_TOKENS at load time. None (unset) or an invalid
+    value logs a warning and returns None — never raises, so a bad map
+    entry degrades to the default instead of breaking the skill.
+    """
     if value is None:
         return None
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+    if isinstance(value, bool):
         logger.warning(
-            "Skill %s: %s must be a non-negative integer; ignoring", skill_name, what
+            "Skill %s: %s must be a non-negative integer or a window "
+            "share like '3/32'; ignoring",
+            skill_name,
+            what,
         )
         return None
-    return value
+    if isinstance(value, int):
+        if value < 0:
+            logger.warning(
+                "Skill %s: %s must be a non-negative integer or a window "
+                "share like '3/32'; ignoring",
+                skill_name,
+                what,
+            )
+            return None
+        return value
+    if isinstance(value, str):
+        resolved = share_string_to_tokens(value)
+        if resolved is None:
+            logger.warning(
+                "Skill %s: %s must be a non-negative integer or a window "
+                "share like '3/32'; ignoring",
+                skill_name,
+                what,
+            )
+            return None
+        return resolved
+    logger.warning(
+        "Skill %s: %s must be a non-negative integer or a window "
+        "share like '3/32'; ignoring",
+        skill_name,
+        what,
+    )
+    return None
 
 
 def parse_skill_map(

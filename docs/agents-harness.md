@@ -117,7 +117,7 @@ Docker images copy `seeds/` and `skills/` at build time — rebuild the image
 | `router.model` | Fast pre-worker router model (null → `ROUTER_LLM_MODEL` → agent model). Classifies every chat turn; no keyword/regex routing |
 | `router.canned_replies` | `{key: text}` fast answers the router model picks by `reply_key`; `{skill_list}` expands from the catalog |
 | `router.fallback_decision` | `execute` (default) or `hold` when the router model gives no usable decision |
-| `router.history_turns` / `router.history_tokens` | Router-only session history: the last N turns (default 3), one compact line each (user message → status: answer), capped at this many tokens (default 300, below `prompt_tokens`). The deep agent keeps its own history budget |
+| `router.history_turns` / `router.history_tokens` | Router-only session history: the last N turns (default 3), one compact line each (user message → status: answer), capped at this many tokens (default ~307 — 30% of `prompt_tokens`; both derive from the window ratio). The deep agent keeps its own history budget |
 | `loops[].preserve_input_keys` | Loop `input` keys whose stored Schedule value wins on re-seed (like `enabled`); the YAML value seeds a fresh row only |
 | `guest_output.register_reply_tools` | Register `reply_to_guest` / booking confirmation tools (seed-time only) |
 | `guest_output.capability` | Registry capability for those synthetic tools |

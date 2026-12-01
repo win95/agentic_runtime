@@ -88,7 +88,11 @@ global.
 
 1. The agent YAML declares it (`session_history: {max_turns, max_tokens}`
    in `seeds/agents/<agent>.yaml`; `max_turns >= 1`, `max_tokens >= 256`,
-   anything else fails the seed loudly with a clear error).
+   anything else fails the seed loudly with a clear error). `max_tokens`
+   also accepts a window-share string (`"1/4"` = the whole history
+   slice, `"0.25"`, `"25%"`): the share resolves against
+   `MAX_CONTEXT_TOKENS` at parse time, so it scales when the model
+   changes; the stored value stays a plain int.
 2. Seeding stores it on the `agents.session_history` column (migration
    0006) and pins it into the `AgentVersion` snapshot — a limit change
    creates a new version on re-seed, and activating an older version

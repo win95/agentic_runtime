@@ -54,7 +54,10 @@ map:
       tools: [lark_calendar_freebusy, lark_reply_message]
       terminal: true
     - id: answer
-      history_tokens: 1500
+      # Window share (resolves at load time): "3/32" = 1,536 tokens at
+      # 16k (sấp sỉ 1500 cũ, +36; = 3/8 of the history slice). Plain
+      # ints stay absolute token counts.
+      history_tokens: "3/32"
       goal: "Trả lời đúng thread bằng lark_reply_message (message_id của tin user gửi, reply_in_thread true). Trả lời ngắn; câu hỏi mơ hồ thì hỏi lại 1 câu rồi dừng. Không @all."
       tools: [lark_reply_message]
       terminal: true

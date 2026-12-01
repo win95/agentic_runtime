@@ -97,7 +97,9 @@ harness:
     hold_seconds: 20
     max_pending_turns: 5
     max_pending_chars: 2000
-    prompt_tokens: 1024
+    # prompt_tokens / history_tokens derive from the window ratio
+    # (1/16 of MAX_CONTEXT_TOKENS and ~30% of that — 1,024 / 307 at
+    # 16k); not pinned here so they scale when the model changes.
     route_timeout_seconds: 3
     # AR-19 (2026-11-30): no keyword/regex routing. Every chat turn is
     # classified by one call on this small, fast model (the deep agent

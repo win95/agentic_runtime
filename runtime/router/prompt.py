@@ -20,7 +20,12 @@ import re
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from runtime.context_budget import estimate_tokens, trim_text_to_token_budget
+from runtime.context_budget import (
+    ROUTER_HISTORY_TOKENS,
+    ROUTER_PROMPT_TOKENS,
+    estimate_tokens,
+    trim_text_to_token_budget,
+)
 from runtime.router.catalog import (
     catalog_flow_ids,
     catalog_skill_for_flow,
@@ -353,12 +358,15 @@ def build_router_instruction(
     chat_type: str | None,
     history_block: str = "",
     pending_turns: list[dict] | None = None,
-    max_tokens: int = 1024,
+    # Defaults derive from the window ratio (ROUTER_PROMPT_TOKENS /
+    # ROUTER_HISTORY_TOKENS); the only caller (understand.py) passes
+    # the resolved config values explicitly.
+    max_tokens: int = ROUTER_PROMPT_TOKENS,
     reply_keys: list[str] | None = None,
     canned_replies: dict[str, str] | None = None,
     history_turns: list[dict] | None = None,
     history_max_turns: int = 3,
-    history_max_tokens: int = 300,
+    history_max_tokens: int = ROUTER_HISTORY_TOKENS,
 ) -> list:
     """System + human prompt for the routing decision.
 

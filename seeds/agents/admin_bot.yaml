@@ -44,10 +44,11 @@ system_prompt: >-
   passage.
 temperature: 0.0
 # Per-agent session-history limits (docs/sessions.md): the conversational
-# admin agent keeps the global caps (10 turns / 4,096 tokens) — it
-# needs the context. Changing this creates a new AgentVersion on
-# re-seed (the limits are pinned in the snapshot).
-session_history: {max_turns: 10, max_tokens: 4096}
+# admin agent keeps the global caps (10 turns / the whole history slice)
+# — it needs the context. max_tokens is a window share ("1/4" = 4,096
+# at 16k), so it scales when the model changes. Changing this creates a
+# new AgentVersion on re-seed (the limits are pinned in the snapshot).
+session_history: {max_turns: 10, max_tokens: "1/4"}
 allowed_tools:
   - get_executions
   - get_missions
