@@ -33,6 +33,32 @@ compose `-t` list and has no MCP mapping. In P1 the in-process
 tasklist instead (`lark_list_tasklists` → `lark_list_tasklist_tasks`
 per guid).
 
+## Gating — who controls which tools
+
+Two config domains, split by tool origin (2026-12-01):
+
+- **Self-written tools** (in-process, function-calling: the 6 Lark
+  writes, `lark_upload_image`, `lark_calendar_freebusy`,
+  `lark_sync_tasklist_members`) are managed by YAML: agent
+  `allowed_tools` + mission `tool_budget.tools`. Only writes are
+  gated by `allowed_tools` (reads are read-open); the capability
+  gate applies to all. A YAML name that is not a registered builtin
+  tool fails `make seed` loudly — the YAML never lists MCP tools.
+- **MCP tools** (the 5 above) are managed by the MCP layer: the
+  server exposes them, `LARK_MCP_TOOL_CAPABILITIES` maps each served
+  name to a capability (+ `read_only`, `timeout_seconds`,
+  `requires_approval`, `"as"` rename). A served tool with no mapping
+  is denied by default. `allowed_tools` never gates an MCP tool —
+  the registry (`runtime/tools/registry.py::check`) and the
+  `enforce_layer` hook skip the allowed_tools gate for origin
+  `mcp:<server>`; the mission's `capabilities` still gate them.
+- **Inventory:** every MCP load logs one line per server (served /
+  registered / denied names); `make agent-check` reports the same
+  inventory (mapped vs unmapped) in its MCP pre-flight rows, so a
+  missing mapping surfaces there instead of later as a missing tool
+  at runtime. To block an MCP tool, remove it from the capability
+  map (or from the server's `-t` list) — no YAML or code change.
+
 ## Result shape — P1 shim in the adapter
 
 The official server returns raw Lark API results. The adapter
@@ -86,8 +112,10 @@ A plain `GET /mcp` answers `405 Method Not Allowed` immediately
   add one line to `LARK_MCP_TOOL_CAPABILITIES` in `.env` (served name
   → capability, plus `"as"` if our registry name differs), then
   restart the server only — no worker change, no re-seed. The agent
-  also needs the tool's capability in the mission's `capabilities`
-  and, for a write, in `allowed_tools`.
+  also needs the tool's capability in the mission's `capabilities`.
+  `allowed_tools` is NOT needed for MCP tools (it manages
+  self-written tools only); a write's `read_only` /
+  `requires_approval` come from its capability-map entry.
 - **Credentials:** the server uses the same `LARK_APP_ID` /
   `LARK_APP_SECRET` as worker-lark. Rotate both places together;
   a secret that only matches one side fails tenant-token auth.

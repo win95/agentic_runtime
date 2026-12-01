@@ -6,11 +6,13 @@ Ten handlers ship with the runtime (name -> [(event, handler)]):
   Notification, SubagentStart, SubagentStop. Never changes a run.
 - ``enforce_layer`` (PreToolUse) — the L2 call-time layer gate: a
   tool call is denied when its capability is not in the mission's
-  capabilities, or when it is a write tool (``read_only=False``) not
-  in the agent's pinned allowed_tools. Reads are never denied here —
-  the data scope wrappers own read data, not the tool name. Built-in
-  deepagents tools are skipped (``deny_builtin_tools`` owns them for
-  hotel; fault needs them for its sandbox).
+  capabilities, or when it is a builtin write tool
+  (``read_only=False``, origin "builtin") not in the agent's pinned
+  allowed_tools. MCP-origin tools are never gated by allowed_tools
+  (the server's capability map governs them); reads are never denied
+  here — the data scope wrappers own read data, not the tool name.
+  Built-in deepagents tools are skipped (``deny_builtin_tools`` owns
+  them for hotel; fault needs them for its sandbox).
 - ``block_dangerous_tool_call`` (PreToolUse) — denies tool calls whose
   arguments contain destructive shell/SQL patterns. Our built-in fault
   tools are read-only, so this is defense in depth for MCP tools: they
@@ -186,10 +188,12 @@ def enforce_layer(context: HookContext) -> HookDecision | None:
 
     - unknown tool (not in the registry) -> deny;
     - capability not in the mission's capabilities -> deny;
-    - write tool (``read_only=False``) not in the pinned
-      allowed_tools -> deny (only when a version is active — an empty
-      allowed_tools list means the pre-versioning fallback, where the
-      capability check is the gate);
+    - builtin write tool (``read_only=False``, origin "builtin") not
+      in the pinned allowed_tools -> deny (only when a version is
+      active — an empty allowed_tools list means the pre-versioning
+      fallback, where the capability check is the gate). MCP-origin
+      tools are never gated by allowed_tools: their capability map
+      governs them, and the capability check above still applies;
     - read tools are never denied here: reads build context, and
       their data is scoped by the wrappers, not by tool name.
 
@@ -223,7 +227,12 @@ def enforce_layer(context: HookContext) -> HookDecision | None:
                 "capabilities."
             )
         allowed_tools = context.allowed_tools or []
-        if allowed_tools and not entry.read_only and context.tool_name not in allowed_tools:
+        if (
+            allowed_tools
+            and entry.origin == "builtin"
+            and not entry.read_only
+            and context.tool_name not in allowed_tools
+        ):
             return HookDecision.deny(
                 f"Tool '{context.tool_name}' denied by hook 'enforce_layer': "
                 "write tool not in the agent's pinned allowed_tools."

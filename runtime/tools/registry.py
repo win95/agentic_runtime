@@ -27,6 +27,15 @@ class ToolEntry:
     # a write tool may run unsupervised (not built yet — see
     # docs/prompt-injection-defense.md).
     read_only: bool = True
+    # Origin — who serves this tool, and therefore which config
+    # governs it. "builtin" = a self-written function-calling tool
+    # (in-process, registered on import); the mission/agent YAML
+    # (allowed_tools) manages exactly these. "mcp:<server>" = a tool
+    # served by an MCP server; the YAML never lists it — the server's
+    # <NAME>_MCP_TOOL_CAPABILITIES map governs it (capability,
+    # read_only, timeout, requires_approval), and the mission's
+    # capabilities gate it. See check() below.
+    origin: str = "builtin"
     implementation: str = ""
     timeout_seconds: int = 60
     retry_count: int = 1
@@ -54,7 +63,8 @@ class ToolRegistry:
                  timeout_seconds: int = 60, retry_count: int = 1,
                  read_only: bool = True,
                  destructive_target_args: tuple[str, ...] | str | None = None,
-                 requires_approval: bool = True) -> ToolEntry:
+                 requires_approval: bool = True,
+                 origin: str = "builtin") -> ToolEntry:
         """Register a langchain @tool under a business capability."""
         if isinstance(destructive_target_args, str):
             destructive_target_args = (destructive_target_args,)
@@ -64,6 +74,7 @@ class ToolRegistry:
             capability=capability,
             permission=permission,
             read_only=read_only,
+            origin=origin,
             implementation=f"{tool.__module__}.{tool.name}",
             timeout_seconds=timeout_seconds,
             retry_count=retry_count,
@@ -92,11 +103,18 @@ class ToolRegistry:
         - it exists, and
         - its capability is in the mission's capabilities (when the mission
           declares capabilities), and
-        - for WRITE tools (``read_only=False``), its name is in
-          allowed_tools (when the agent declares any), and
+        - for WRITE tools (``read_only=False``) with origin "builtin",
+          its name is in allowed_tools (when the agent declares any), and
         - its required permission is held (when the context lists any
           permissions at all — an empty permission list means "no
           permission restriction beyond capabilities").
+
+        Split (builtin vs MCP): allowed_tools manages self-written
+        tools ONLY. An MCP-origin tool is never gated by allowed_tools
+        — its capability map (<NAME>_MCP_TOOL_CAPABILITIES) governs
+        it, and the capability gate above still applies. A YAML that
+        lists an MCP tool name is a config error, caught at seed time
+        (seeds/load_missions.py), not here.
 
         Layer 1 (read-open): READ tools are NOT gated by allowed_tools
         — a read tool whose capability matches the mission is listed,
@@ -115,6 +133,7 @@ class ToolRegistry:
         allowed_tools = context.get("allowed_tools")
         if (
             allowed_tools is not None
+            and entry.origin == "builtin"
             and not entry.read_only
             and tool_name not in allowed_tools
         ):

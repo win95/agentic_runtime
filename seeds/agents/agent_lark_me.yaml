@@ -53,18 +53,19 @@ temperature: 0.2
 # multi-turn like the admin bot's, so the same caps (10 turns / 4,096
 # tokens). Changing this creates a new AgentVersion on re-seed.
 session_history: {max_turns: 10, max_tokens: 4096}
+# allowed_tools manages SELF-WRITTEN tools only (in-process,
+# function-calling). The 5 MCP reads (lark_get_group, lark_get_history,
+# lark_list_tasklists, lark_list_tasklist_tasks, lark_get_task) are NOT
+# listed here: they come from the Lark MCP server via
+# LARK_MCP_TOOL_CAPABILITIES, gated by the mission's capabilities.
+# A name that is not a registered builtin tool fails the seed loudly.
 allowed_tools:
   - lark_create_group
   - lark_send_message
   - lark_send_card
-  - lark_get_group
   - lark_upload_image
   - lark_add_members
   - lark_reply_message
-  - lark_get_history
   - lark_update_group
-  - lark_list_tasklists
-  - lark_list_tasklist_tasks
-  - lark_get_task
   - lark_calendar_freebusy
   - lark_sync_tasklist_members

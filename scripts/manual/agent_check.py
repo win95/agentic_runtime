@@ -24,8 +24,11 @@ Before any case runs, a pre-flight MCP health check
 (:func:`check_mcp_servers`) probes every CONFIGURED MCP server once
 (a single tool-list load, no LLM call): a down server is reported
 with the capabilities that would be missing, named, so a later run
-never fails cryptically on a missing tool. A server whose URL is not
-configured is skipped, not an error.
+never fails cryptically on a missing tool. A server that answers also
+reports its inventory — which served tools are mapped (registered)
+and which are unmapped (denied by default) — so a missing capability
+mapping surfaces here. A server whose URL is not configured is
+skipped, not an error.
 
 Verdict per case (see :func:`decide_verdict`):
 - PASS — status SUCCEEDED and no known environmental limitation showed.
@@ -228,7 +231,10 @@ def check_mcp_servers() -> tuple[list[dict], list[str]]:
     instead of a later run failing cryptically on a missing tool. A
     server that answers but does not serve some mapped tool is
     PARTIAL: only the capabilities of the absent tools are reported
-    missing. A server that serves every mapped tool is PASS.
+    missing. A server that serves every mapped tool is PASS. In both
+    reachable cases the row also notes the inventory: served tools
+    with no capability mapping are unmapped (denied by default) and
+    are listed by name, so a missing mapping surfaces here.
     """
     from runtime.tools import mcp_adapter
 
@@ -277,6 +283,14 @@ def check_mcp_servers() -> tuple[list[dict], list[str]]:
         served = {t.name for t in tools}
         missing_tools = [name for name in mapping if name not in served]
         missing_caps = sorted({mapping[name].capability for name in missing_tools})
+        # Inventory: served tools with no capability mapping are
+        # denied by default — list them so a missing mapping surfaces.
+        unmapped = sorted(served - set(mapping))
+        unmapped_note = (
+            f"unmapped (denied by default): {', '.join(unmapped)}"
+            if unmapped
+            else ""
+        )
         if missing_tools:
             detail = ", ".join(
                 f"{name} (capability {mapping[name].capability})"
@@ -294,10 +308,16 @@ def check_mcp_servers() -> tuple[list[dict], list[str]]:
                         f"missing tools: {detail}",
                         f"missing capabilities: {', '.join(missing_caps)}",
                     ],
-                    [],
+                    [unmapped_note] if unmapped_note else [],
                 )
             )
             continue
+        pass_notes = [
+            f"{len(tools)} MCP tool(s) loaded; capabilities: "
+            f"{', '.join(capabilities) if capabilities else 'none mapped'}"
+        ]
+        if unmapped_note:
+            pass_notes.append(unmapped_note)
         results.append(
             _mcp_result(
                 server,
@@ -306,10 +326,7 @@ def check_mcp_servers() -> tuple[list[dict], list[str]]:
                 duration,
                 len(tools),
                 [],
-                [
-                    f"{len(tools)} MCP tool(s) loaded; capabilities: "
-                    f"{', '.join(capabilities) if capabilities else 'none mapped'}"
-                ],
+                pass_notes,
             )
         )
     return results, skipped

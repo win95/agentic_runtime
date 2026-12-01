@@ -31,6 +31,49 @@ BASE = pathlib.Path(__file__).resolve().parent
 _ENV_PLACEHOLDER_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 
 
+def _validate_builtin_tool_names(names, source: str) -> None:
+    """Fail loudly when YAML names a builtin tool that does not exist.
+
+    YAML (agent allowed_tools, mission tool_budget.tools) manages
+    self-written function-calling tools ONLY. A name that is not in
+    the registry — or that names an MCP-served tool — is a config
+    error: the agent would silently run without that tool. MCP tools
+    are governed by the server's <NAME>_MCP_TOOL_CAPABILITIES map,
+    never by YAML, so they must not appear here at all. Importing
+    ``runtime.tools`` registers every builtin tool; MCP tools are
+    never in the registry at seed time (they load at execution time).
+    """
+    wanted = sorted({n for n in (names or []) if (n or "").strip()})
+    if not wanted:
+        return
+    import runtime.tools  # noqa: F401 — registers the builtin tools
+    from runtime.tools.registry import registry
+
+    missing: list[str] = []
+    mcp_named: list[str] = []
+    for name in wanted:
+        entry = registry.get(name)
+        if entry is None:
+            missing.append(name)
+        elif entry.origin != "builtin":
+            mcp_named.append(name)
+    if not missing and not mcp_named:
+        return
+    parts = []
+    if missing:
+        parts.append(f"unknown builtin tool(s): {', '.join(missing)}")
+    if mcp_named:
+        parts.append(
+            "MCP tool(s), governed by the capability map, not by YAML: "
+            f"{', '.join(mcp_named)}"
+        )
+    raise ValueError(
+        f"{source} lists {'; '.join(parts)} — YAML manages "
+        "self-written (function-calling) tools only; remove the name "
+        "or add the tool."
+    )
+
+
 def expand_env_placeholders(value, defaults=None):
     """Recursively expand ${VAR} / ${VAR:-fallback} in seed YAML values.
 
@@ -73,6 +116,12 @@ def load_mission_file(path: pathlib.Path) -> dict:
         data.get("harness"),
         source=str(path),
     )
+    # YAML tool lists name builtin tools only — a missing name fails
+    # the seed loudly (see _validate_builtin_tool_names).
+    _validate_builtin_tool_names(
+        harness_model.tool_budget.tools,
+        source=f"mission {data['mission_id']}",
+    )
     from runtime.harness.validation import validate_output_artifacts_policy
 
     validate_output_artifacts_policy(
@@ -106,6 +155,12 @@ def load_agent_file(path: pathlib.Path) -> dict:
     data = expand_env_placeholders(
         yaml.safe_load(path.read_text(encoding="utf-8")),
         defaults={"LLM_MODEL": settings.llm_model},
+    )
+    # YAML tool lists name builtin tools only — a missing name fails
+    # the seed loudly (see _validate_builtin_tool_names).
+    _validate_builtin_tool_names(
+        data.get("allowed_tools") or [],
+        source=f"agent {data['id']}",
     )
     from runtime.session_history import parse_session_history_config
 
