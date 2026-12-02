@@ -125,7 +125,7 @@ services:
   # does), so nothing here points at the server yet — it only serves
   # direct MCP clients; the P1 switch lives on the main compose.
   # Host port 3003 (the host-run platform already uses 8000).
-  # NOTE: -t lists only the 5 APIs the server serves in tenant-token
+  # NOTE: -t lists the 7 APIs the server serves in tenant-token
   # mode — task.v2.task.list (global task list) is user-token-only
   # upstream and is silently dropped in this mode, so lark_list_tasks
   # has no MCP equivalent; the remind/task flows read per tasklist
@@ -140,7 +140,7 @@ services:
       lark-mcp mcp -a "$LARK_APP_ID" -s "$LARK_APP_SECRET"
       -d https://open.larksuite.com -m streamable --host 0.0.0.0 -p 3000
       --token-mode tenant_access_token -c snake
-      -t task.v2.tasklist.list,task.v2.tasklist.tasks,task.v2.task.get,im.v1.chat.get,im.v1.message.list
+      -t task.v2.tasklist.list,task.v2.tasklist.tasks,task.v2.task.get,im.v1.chat.get,im.v1.message.list,bitable.v1.appTable.list,bitable.v1.appTableRecord.search
     environment:
       # Same values as worker-lark's LARK_APP_ID / LARK_APP_SECRET —
       # the server authenticates as the app (tenant token).

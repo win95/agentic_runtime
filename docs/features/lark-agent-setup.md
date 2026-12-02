@@ -1,0 +1,211 @@
+# Cài đặt Agent Lark (`agent_lark_me`)
+
+## Mục đích
+
+Tài liệu này hướng dẫn cài đặt agent Lark từ đầu tới khi chạy được:
+tạo app Lark, cấu hình scope, chạy các service bằng compose, seed,
+và kiểm tra live. Đọc kèm [lark-agent.md](lark-agent.md) (tính năng),
+[mcp-integration.md](mcp-integration.md) (tool đọc qua MCP) và
+[lark-agent-harness.md](lark-agent-harness.md) (harness vận hành agent).
+
+Quy ước: mọi lệnh chạy từ thư mục gốc của repo `agentic_runtime`
+(nhánh `mcp-lark` cho agent Lark). `.env` là file local, không commit.
+
+## 1. Kiến trúc triển khai
+
+| Service (compose) | Vai trò | Cổng / địa chỉ |
+|---|---|---|
+| `postgres` | DB chính (`agentic_runtime`) + user service (`user_service`) | 5432 |
+| `redis` | Broker Celery (DB 0) + frame dedupe + user-service (DB 2) | 6379 |
+| `api` | API platform (`POST /executions`, router nhanh) | 8000 |
+| `worker-lark` | Worker chạy mission `agent_lark_me_mission` (queue `lark`) | — |
+| `lark-frame` | Nhận tin Lark qua WebSocket, gọi API (dev compose; `FRAME_HEALTH_PORT` 8002) | 8002 |
+| `mcp-tools` | Server MCP chính thức của Lark (`@larksuiteoapi/lark-mcp@0.5.1`), tenant token | host 3003 → container 3000 |
+| `beat` | Chạy lịch loop (nhắc task, đồng bộ membership) | — |
+
+Luồng tin: Lark (WebSocket) → `lark-frame` → `POST /executions`
+(API, `X-API-Key`) → Celery `run_execution` → `worker-lark` →
+mission graph → tool (in-process / MCP) → trả lời trong thread.
+
+`worker-lark` gọi MCP server qua địa chỉ nội bộ
+`http://mcp-tools:3000/mcp` (`LARK_MCP_SERVER_URL` trong compose);
+`lark-frame` gọi API qua `http://host.docker.internal:8000`
+(`PLATFORM_BASE_URL`). Frame và worker **không** dùng `localhost`
+cho nhau trong compose.
+
+## 2. Console Lark — app agent
+
+App agent là app riêng, **không phải** app kết nối của Muse.
+
+- App ID: `cli_ab83a3e21b389e25`. Bot open_id: `ou_e7db7444869d04366eb6f4388e111f72`
+  (frame tự lấy qua `bot/v3/info` lúc khởi động; `LARK_BOT_OPEN_ID`
+  có thể để trống).
+- Bật **Bot capability**; bật event **`im.message.receive_v1`**
+  (Messenger → Receive messages). Chế độ WebSocket
+  (`LARK_TRANSPORT=websocket`) nên **không** cần Event Request URL,
+  Verification Token, Encrypt Key hay Card callback URL — chỉ dùng cho
+  webhook.
+- Sau mỗi lần đổi scope: tạo version mới → **Publish**. Bản test có
+  hiệu lực ngay; bản release cần tenant admin duyệt.
+
+### 2.1. Scope cần có (13 + Base)
+
+| Scope | Dùng cho | Lỗi khi thiếu |
+|---|---|---|
+| `im:message:send_as_bot` | Gửi tin/card với tư cách bot | Bot không gửi được tin nào |
+| `im:message.p2p_msg:readonly` | Nhận DM gửi tới bot | Bot không nhận được DM |
+| `im:message` | Scope bao trùm đọc + gửi DM và group | Tin group có thể bị chặn |
+| `im:message:readonly` | `lark_get_history` (đọc lịch sử chat) | Flow resolve không tóm tắt được lịch sử |
+| `im:message.group_at_msg:readonly` | Nhận event @mention bot trong group | Bot không nhận tin group |
+| `im:chat` | `lark_get_group`, `lark_update_group` | Không đọc/đổi tên group |
+| `im:chat:create` | `lark_create_group` (flow alert) | Không tạo được group sự cố |
+| `im:chat.members:write_only` | `lark_add_members` (flow alert) | Tạo group nhưng không thêm được ai |
+| `task:tasklist:read` | `lark_list_tasklists`, `lark_list_tasklist_tasks` | Đọc task lỗi `99991679` |
+| `task:task:read` | `lark_get_task` (chi tiết 1 task) | Không đọc được nội dung task |
+| `im:resource` | `lark_upload_image` | Không gửi được ảnh |
+| `im:message.group_msg` | Đọc lịch sử group (`lark_get_history` trong group) — **sensitive scope**, có thể cần tenant admin duyệt khi publish | Không đọc được lịch sử group |
+| `calendar:calendar.free_busy:read` | `lark_calendar_freebusy` | Calendar-query lỗi `99991672` |
+| Scope Base (thêm 2026-12-02, tên chính xác cần đối chiếu trong console — nhiều khả năng `bitable:app:readonly`) | `lark_list_base_tables`, `lark_search_base_records` (capability `lark_base`) | Đọc Base lỗi `99991679` |
+
+**Đã xác minh live 2026-12-02:** đọc tasklist (không còn `99991679`),
+đọc lịch free/busy (không còn `99991672`), đọc Base CRM 0.5 TEST
+(18 bảng). Riêng `task:task:read` (chi tiết task) chưa có lần gọi
+live nào — lần đầu agent gọi `lark_get_task` sẽ là bằng chứng.
+
+**Không cần:** `task:task:write`, `task:tasklist:write` (agent chỉ
+đọc task), bất kỳ scope `contact:*` nào (code không gọi endpoint
+contact), `im:chat.members:read` (không có tool đọc thành viên).
+
+### 2.2. Chia sẻ dữ liệu với bot (ngoài console)
+
+Chỉ thêm scope là **chưa đủ** — phải chia sẻ dữ liệu với bot trong
+chính app Lark:
+
+- **Tasklist:** mở từng tasklist cần nhắc trong app Lark Tasks →
+  Share → thêm bot của app `cli_ab83a3e21b389e25` làm collaborator.
+  Tasklist chưa share thì agent thấy `count: 0` (kèm `visibility_note`).
+- **Base:** mở Base → Share → thêm bot làm collaborator. Agent chỉ
+  đọc được Base khi biết `app_token` (lấy từ URL `/base/<app_token>`).
+  **Lark không có API liệt kê tất cả Base** — `GET /bitable/v1/apps`
+  trả 404, server MCP chính thức cũng không có tool list Base. Muốn
+  kiểm tra bot thấy Base nào, gọi `bitable.v1.app.get` /
+  `bitable.v1.appTable.list` với đúng `app_token` đó.
+
+## 3. Biến môi trường (`.env`)
+
+Tạo `.env` từ `.env.example`. Các biến bắt buộc cho agent Lark:
+
+```bash
+# App Lark (agent) — secret KHÔNG commit, KHÔNG gửi qua chat
+LARK_APP_ID=cli_ab83a3e21b389e25
+LARK_APP_SECRET=<app-secret>          # chỉ trong .env local
+LARK_TRANSPORT=websocket
+LARK_ALLOWLIST=ou_5edaa016c1177a86ef2e39425573c594   # open_id người được phục vụ
+# LARK_BOT_OPEN_ID=ou_e7db7444869d04366eb6f4388e111f72  # để trống cũng được (frame tự fetch)
+
+# LLM — agent dùng gemma-4 qua Cloudflare-direct (xem README §7);
+# LLM_PROVIDER=litellm là mặc định khi proxy chạy.
+LLM_PROVIDER=cloudflare
+LLM_MODEL=@cf/google/gemma-4-26b-a4b-it
+LLM_ENABLE_THINKING=false
+CLOUDFLARE_ACCOUNT_ID=37dbf93de9a945e85dedeca4334f216c
+CLOUDFLARE_API_TOKEN=<workers-ai-token>
+
+# MCP — server Lark chính thức; map tool → capability (xem §4)
+LARK_MCP_SERVER_URL=http://mcp-tools:3000/mcp   # trong compose; host chạy tay dùng http://localhost:3003/mcp
+LARK_MCP_TRANSPORT=streamable_http
+LARK_MCP_TOOL_CAPABILITIES={...}   # .env.example đã có đủ 7 tool (xem §4)
+```
+
+`LARK_ALLOWLIST` để trống thì frame từ chối mọi người gửi
+(fail fast). `LARK_VERIFICATION_TOKEN` / `LARK_ENCRYPT_KEY` chỉ dùng
+cho chế độ webhook — ở chế độ WebSocket để trống.
+
+## 4. Tool đọc qua MCP — 7 tool, 3 capability
+
+Server `mcp-tools` phục vụ tool đọc; tool ghi chạy in-process.
+`-t` trong cả hai file compose phải liệt kê đủ 7 tool sau
+(nếu thiếu, tool đó không được serve — agent không bao giờ thấy nó):
+
+| Server tool (MCP) | Tên agent dùng (`"as"`) | Capability | Đọc/ghi |
+|---|---|---|---|
+| `task.v2.tasklist.list` | `lark_list_tasklists` | `lark_tasks` | đọc |
+| `task.v2.tasklist.tasks` | `lark_list_tasklist_tasks` | `lark_tasks` | đọc |
+| `task.v2.task.get` | `lark_get_task` | `lark_tasks` | đọc |
+| `im.v1.chat.get` | `lark_get_group` | `lark_messaging` | đọc |
+| `im.v1.message.list` | `lark_get_history` | `lark_messaging` | đọc |
+| `bitable.v1.appTable.list` | `lark_list_base_tables` | `lark_base` | đọc |
+| `bitable.v1.appTableRecord.search` | `lark_search_base_records` | `lark_base` | đọc |
+
+Ánh xạ nằm trong `LARK_MCP_TOOL_CAPABILITIES` (`.env`): mỗi entry có
+`capability` + `as` + `read_only: true` + `timeout_seconds` +
+`requires_approval: false`. Tool nào không có mapping thì adapter
+**từ chối mặc định** (default deny) — không bao giờ tới tay agent.
+
+Lưu ý: `task.v2.task.list` (danh sách task toàn cục) chỉ chạy với
+user token nên không tồn tại qua MCP; flow đọc theo từng tasklist.
+Server down thì adapter trả danh sách rỗng, run tiếp tục ở chế độ
+degraded (fail-open ở bước load) — xem drill ở §6.
+
+## 5. Seed + khởi động
+
+```bash
+# 1. Seed — YAML → DB (mission, agent, schedule). YAML đổi mà không
+#    seed thì runtime không thấy (runtime chạy từ DB snapshot).
+make seed
+# Chỉ seed riêng agent này (khuyên dùng khi chỉ sửa agent Lark):
+make seed-agent AGENT=agent_lark_me MISSION=agent_lark_me_mission
+# Kiểm tra trước khi seed thật (không chạm DB):
+make seed-dry-run
+
+# 2. Khởi động — compose chính + frame (dev compose)
+docker compose up -d
+docker compose -f docker-compose.dev.yml up -d lark-frame mcp-tools
+# Sau khi đổi code YAML/skill: seed lại rồi RESTART worker-lark
+# (model/config pin vào AgentVersion lúc seed; code đổi cần restart).
+docker compose restart worker-lark
+
+# 3. Kiểm tra service sống
+curl -i http://localhost:3003/mcp    # phải trả 405 = MCP server sống
+curl http://localhost:8002/healthz  # frame sống
+curl http://localhost:8000/health   # API sống
+```
+
+**Loop nhắc task / đồng bộ membership** được seed ở trạng thái
+**DISABLED**; sau đó DB là nguồn sự thật (seed lại giữ `enabled` đã
+lưu). Chỉ bật sau khi đã chạy tay 1 lần và kiểm tra output
+(`PATCH /schedules/{id}`).
+
+## 6. Kiểm tra live
+
+```bash
+make agent-check        # live check: MCP inventory + 1 run task-query; ghi MLflow
+```
+
+Manual test (mỗi test chỉ cần PASS để xác nhận live, không test kỹ):
+
+| Test | Hỏi bot | Kết quả mong đợi |
+|---|---|---|
+| task-query | "liệt kê task của tôi" | Gọi `lark_list_tasklists`; `count: 0` + `visibility_note` nếu chưa share tasklist nào |
+| calendar-query | "ngày mai tôi rảnh lúc nào?" | Gọi `lark_calendar_freebusy`; trả khoảng bận/rảnh (chỉ khoảng thời gian, không tiêu đề) |
+| base-query | "liệt kê các bảng trong Base CRM 0.5 TEST (app_token …)" | Gọi `lark_list_base_tables` rồi `lark_search_base_records`; trả danh sách bảng + số record |
+| Drill server-down | `docker compose stop mcp-tools` → `make agent-check` | Phải báo DOWN + nêu đúng capability thiếu → `docker compose up -d mcp-tools` |
+
+Kết quả đã xác minh trên VM 2026-12-01/02 (log trong
+`~/workspace/native-stack/logs/`): task-query SUCCEEDED (count 0 —
+chưa share tasklist); base-query SUCCEEDED (18 bảng, Deal Management
+0 record — bảng test trống thật); calendar-query SUCCEEDED (ngày
+03/12 không có khung bận — rảnh cả ngày).
+
+## 7. Xử lý sự cố
+
+| Triệu chứng | Nguyên nhân thường gặp | Cách xử |
+|---|---|---|
+| `99991679` khi đọc task/Base | Thiếu scope (`task:tasklist:read` / scope Base) hoặc scope chưa publish | Thêm scope trong console → tạo version → Publish; với Base, kiểm tra đã share Base với bot chưa |
+| `99991672` khi hỏi lịch | Thiếu `calendar:calendar.free_busy:read` | Thêm scope → Publish |
+| `10014` (app secret invalid) | `LARK_APP_SECRET` sai / placeholder | Đặt secret thật trong `.env`, restart service dùng nó |
+| `99992354` khi reply | `message_id` test là giả | Bình thường trong manual test (không có tin thật để reply); bỏ qua |
+| Agent không thấy tool MCP | `-t` trong compose thiếu tool đó, hoặc thiếu mapping trong `LARK_MCP_TOOL_CAPABILITIES` | Bổ sung cả hai chỗ, restart `mcp-tools` + `worker-lark` |
+| Tin gửi 2 lần | Frame `REDIS_URL` / `CELERY_BROKER_URL` không trỏ cùng Redis với API broker | Đặt `CELERY_BROKER_URL` trong compose trỏ cùng server Redis (DB 0) |
+| `make seed` xong agent vẫn chạy config cũ | Model/config pin vào AgentVersion lúc seed; code đổi cần restart | `make seed` rồi `docker compose restart worker-lark` |
+| Đổi `MAX_CONTEXT_TOKENS` mà ngân sách không đổi | Giá trị session-history đã resolve thành số tuyệt đối lúc seed | Seed lại để tính lại các giá trị dẫn xuất |

@@ -21,9 +21,14 @@ tiêu đề / nội dung sự kiện).
 ```
 Live: cần bật scope `calendar:calendar.free_busy:read` cho app Lark,
 sau đó hỏi bot "Hôm nay tôi bận lúc nào?" và kiểm tra trace MLflow.
+**Đã xác minh live 2026-12-02:** scope có hiệu lực, manual test
+SUCCEEDED (111,32s) — agent route đúng `calendar-query`, gọi
+`lark_calendar_freebusy`, ngày 03/12 không có khung bận (rảnh cả ngày).
+Driver test: `~/workspace/native-stack/run_calendar_query.py` (chạy tay,
+không commit — xem [lark-agent-setup.md](lark-agent-setup.md) §6).
 
 ## Quyết định chính
 - Model không tự tính khung giờ: `range` / `start`+`end` được diễn giải
   tất định theo `timezone` (mặc định Asia/Saigon).
-- Trạng thái (2026-11-29): code + unit test xong; **chưa test live** vì
-  chưa bật scope lịch.
+- Trạng thái: code + unit test xong; **đã test live 2026-12-02**
+  (scope có hiệu lực, M4 đóng).
