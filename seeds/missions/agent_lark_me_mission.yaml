@@ -103,11 +103,11 @@ harness:
     # 16k); not pinned here so they scale when the model changes.
     route_timeout_seconds: 3
     # AR-19 (2026-11-30): no keyword/regex routing. Every chat turn is
-    # classified by one call on this small, fast model (the deep agent
-    # keeps its own model). ROUTER_LLM_MODEL only applies when this is
-    # null. granite-4.0-h-micro: Workers AI, function calling, no
-    # reasoning step, ~1.5k neurons per M input tokens (gemma-4: ~9.1k).
-    model: "@cf/meta/llama-3.1-8b-instruct-fp8-fast"
+    # classified by one call on a small, fast model (the deep agent
+    # keeps its own model). No `model:` here on purpose: the router
+    # model follows the provider in .env (ROUTER_LLM_MODEL, else the
+    # agent version's model), so switching LiteLLM / Workers AI /
+    # Bedrock needs no seed edit — a pinned id breaks on every switch.
     # When the model gives no usable decision (error, timeout, invalid
     # output): let the deep agent handle the turn — never drop it.
     fallback_decision: execute

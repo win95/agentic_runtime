@@ -4,6 +4,25 @@
 # EXCEPTION: API_KEY and JWT_SECRET have NO default — compose refuses to
 # start without them, so the platform never runs with auth disabled or
 # with the publicly known dev JWT secret. Put both in your .env.
+# One build for the platform image (api, worker, worker-lark, beat,
+# seed). appuser runs with the host user's uid/gid (APP_UID / APP_GID,
+# default 1000 — the first Linux user) so it can read the bind-mounted
+# ~/.aws below, which the AWS CLI writes mode 600.
+x-app-build: &app-build
+  context: .
+  args:
+    APP_UID: ${APP_UID:-1000}
+    APP_GID: ${APP_GID:-1000}
+# LLM_PROVIDER=bedrock: the host's AWS CLI config + `aws login` session
+# for the services that call the LLM/embeddings (api runs the router).
+# boto3 reads AWS_PROFILE's profile from here; the Bedrock clients pass
+# that profile explicitly, which makes botocore skip the AWS_* env keys
+# (those are MinIO's, for MLflow artifacts). Read-only except the login
+# token cache, which botocore rewrites when it refreshes the session.
+x-aws-config-volumes: &aws-config-volumes
+  - ${HOME}/.aws:/home/appuser/.aws:ro
+  - ${HOME}/.aws/login/cache:/home/appuser/.aws/login/cache
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -133,7 +152,7 @@ services:
       retries: 10
 
   api:
-    build: .
+    build: *app-build
     environment:
       # Required: compose fails fast without it, so the
       # platform never starts with API-key auth disabled.
@@ -170,6 +189,7 @@ services:
       no_proxy: 127.0.0.1,localhost,host.docker.internal
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    volumes: *aws-config-volumes
     env_file:
       - path: .env
         required: false  # optional: create from .env.example to inject secrets
@@ -214,7 +234,7 @@ services:
       retries: 10
 
   worker:
-    build: .
+    build: *app-build
     command: celery -A app.worker.celery_app worker -Q celery --loglevel=info
     environment:
       # Required: compose fails fast without it, so the
@@ -246,6 +266,7 @@ services:
       no_proxy: 127.0.0.1,localhost,host.docker.internal
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    volumes: *aws-config-volumes
     env_file:
       - path: .env
         required: false  # optional: create from .env.example to inject secrets
@@ -274,7 +295,7 @@ services:
   # for this worker. If the map is empty, the adapter denies the MCP
   # tools and the agent has no read tools.
   worker-lark:
-    build: .
+    build: *app-build
     command: celery -A app.worker.celery_app worker -Q lark --loglevel=info
     environment:
       # Required: compose fails fast without it, so the
@@ -320,6 +341,7 @@ services:
       no_proxy: 127.0.0.1,localhost,host.docker.internal
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    volumes: *aws-config-volumes
     env_file:
       - path: .env
         required: false  # optional: create from .env.example to inject secrets
@@ -387,7 +409,7 @@ services:
   # (no volume): losing it is harmless because due checks live in
   # PostgreSQL, and the dispatcher never double-dispatches.
   beat:
-    build: .
+    build: *app-build
     command: celery -A app.worker.celery_app beat --loglevel=info
     environment:
       # Required: compose fails fast without it, so the
@@ -437,7 +459,7 @@ services:
   # docker compose --profile setup run --rm seed
   seed:
     profiles: ["setup"]
-    build: .
+    build: *app-build
     command: python -m seeds.seed_demo_data
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-agentic_runtime}

@@ -164,11 +164,20 @@ def load_agent_file(path: pathlib.Path) -> dict:
     )
     from runtime.session_history import parse_session_history_config
 
+    model = str(data.get("model") or settings.llm_model or "").strip()
+    if not model:
+        # An empty model would become the agent's pinned AgentVersion
+        # and fail every execution ("missing LLM_MODEL") — refuse it
+        # at seed time instead of writing a broken version.
+        raise ValueError(
+            f"agent {data['id']}: model is empty — set LLM_MODEL (or the "
+            "agent YAML's model) before seeding"
+        )
     return {
         "id": data["id"],
         "name": data.get("name", data["id"]),
         "provider": data.get("provider", "openai"),
-        "model": data.get("model") or settings.llm_model,
+        "model": model,
         "system_prompt": data.get("system_prompt", ""),
         "temperature": float(data.get("temperature", 0.0)),
         "allowed_tools": data.get("allowed_tools") or [],
