@@ -27,8 +27,10 @@ resume lẫn schedule (beat → `create_execution` → `dispatch_execution`)
 
 `worker-lark` (`docker-compose.yml`): cùng build `.` và env như worker
 chung, **trừ** `HOTEL_MCP_SERVER_URL`, **cộng** `LARK_APP_ID` /
-`LARK_APP_SECRET` (fail-fast `${...:?}` — worker chạy Lark tools +
-failure notifier nên bắt buộc phải có) và `LARK_MCP_SERVER_URL` (P1:
+`LARK_APP_SECRET` (worker chạy Lark tools + failure notifier nên bắt
+buộc phải có; `LARK_APP_ID` fail-fast `${...:?}`, còn secret là Docker
+secret `lark_app_secret` đọc qua `LARK_APP_SECRET_FILE` — compose không
+interpolate giá trị, xem `runtime/env_secrets.py`) và `LARK_MCP_SERVER_URL` (P1:
 trỏ tới service `mcp-tools` — tool READ của agent đi qua MCP; vận
 hành service đó xem `services/mcp_tools/README.md`). Harness thì không lọc bằng env
 nữa: worker chỉ load harness của mission nó phục vụ, qua
