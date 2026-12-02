@@ -77,6 +77,7 @@ capabilities:
   - lark_tasks
   - lark_calendar
   - lark_sync
+  - lark_base
 
 # Harness: security.user_runnable: false (chỉ admin / API key chạy được
 # mission này — frame gọi bằng service API key; xem D-LARK-10),
@@ -118,7 +119,7 @@ harness:
       # No "nhắc task mỗi sáng" promise: whether the remind loop runs
       # is per-deployment schedule state (enabled via the API), not
       # something this text can know.
-      capabilities: "Tôi có thể: trả lời câu hỏi về task và lịch của bạn, gửi card, nhận báo sự cố (tạo group + thêm người phụ trách)."
+      capabilities: "Tôi có thể: trả lời câu hỏi về task và lịch của bạn, gửi card, nhận báo sự cố (tạo group + thêm người phụ trách), đọc dữ liệu Base (vd liệt kê bảng, đếm record trong Base CRM)."
   security:
     user_runnable: false
   # First harness loop (P1 — loops design doc §3.1/§4): remind users

@@ -8,7 +8,7 @@ map:
   reply_tools: [lark_reply_message, lark_send_message, lark_send_card]
   nodes:
     - id: route
-      goal: "Một lần mỗi lượt — chọn đúng một flow: alert khi user ra lệnh báo sự cố; task-query khi user hỏi trong chat về task/tasklist; calendar-query khi user hỏi trong chat về lịch/rảnh/bận/có họp không; card khi user yêu cầu gửi card/thẻ (thông báo dạng card) cho họ; answer khi user hỏi/chat chung; resolve khi user ra lệnh đã xử lý xong hoặc bấm nút Đã xử lý trên card; task-remind khi input có mode == remind_tasks (lần chạy định kỳ nhắc task, không phải lệnh trong chat); task-sync khi input có mode == sync_membership (lần chạy định kỳ đồng bộ membership tasklist, không phải lệnh trong chat). Không gọi tool ở bước này."
+      goal: "Một lần mỗi lượt — chọn đúng một flow: alert khi user ra lệnh báo sự cố; task-query khi user hỏi trong chat về task/tasklist; calendar-query khi user hỏi trong chat về lịch/rảnh/bận/có họp không; card khi user yêu cầu gửi card/thẻ (thông báo dạng card) cho họ; base-query khi user hỏi trong chat về dữ liệu trong Base (liệt kê bảng, đọc/tìm/đếm record — vd Base CRM); answer khi user hỏi/chat chung; resolve khi user ra lệnh đã xử lý xong hoặc bấm nút Đã xử lý trên card; task-remind khi input có mode == remind_tasks (lần chạy định kỳ nhắc task, không phải lệnh trong chat); task-sync khi input có mode == sync_membership (lần chạy định kỳ đồng bộ membership tasklist, không phải lệnh trong chat). Không gọi tool ở bước này."
       tools: []
       terminal: true
       branches:
@@ -24,6 +24,8 @@ map:
           goto: card
         - when: "user hỏi trong chat về lịch của họ (hôm nay/ngày mai/tuần này rảnh hay bận, có họp không, khung giờ trống) — không phải lần chạy nhắc định kỳ"
           goto: calendar-query
+        - when: "user hỏi trong chat về dữ liệu trong Base (liệt kê bảng, đọc/tìm/đếm record — vd 'các bảng trong Base CRM', 'có bao nhiêu deal')"
+          goto: base-query
         - when: "user hỏi hoặc chat — cần trả lời trong thread"
           goto: answer
         - when: "user ra lệnh đã xử lý xong / bấm nút Đã xử lý — cần retrospective + đổi tên group"
@@ -52,6 +54,11 @@ map:
       history_tokens: 0
       goal: "User hỏi lịch rảnh/bận: gọi lark_calendar_freebusy (range today|tomorrow|this_week|next_7_days|custom; timezone Asia/Saigon trừ khi user nói múi giờ khác — không tự tính ngày). Tool chỉ trả khung bận/rảnh, không có tên sự kiện; nếu user hỏi chi tiết meeting thì trả lời rõ API không cung cấp tiêu đề. Tóm tắt trong thread bằng lark_reply_message. Không @all."
       tools: [lark_calendar_freebusy, lark_reply_message]
+      terminal: true
+    - id: base-query
+      history_tokens: 0
+      goal: "User hỏi trong chat về dữ liệu trong Base: liệt kê bảng bằng lark_list_base_tables (app_token lấy từ tin user — link Base — nếu thiếu thì hỏi lại, không đoán), đọc/tìm record bằng lark_search_base_records (table_id từ kết quả list bảng). Chỉ đọc, không tạo/sửa/xóa. Trả lời tóm tắt trong thread bằng lark_reply_message. Không @all."
+      tools: [lark_list_base_tables, lark_search_base_records, lark_reply_message]
       terminal: true
     - id: answer
       # Window share (resolves at load time): "3/32" = 1,536 tokens at
