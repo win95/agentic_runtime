@@ -43,6 +43,9 @@ class RouterMessage(BaseModel):
     chat_id: str
     chat_type: str | None = None
     root_id: str | None = None
+    # Lark thread shape (frame passes them when the event has them).
+    parent_id: str | None = None
+    thread_id: str | None = None
 
 
 class RouteRequest(BaseModel):
@@ -66,8 +69,10 @@ def _execution_input(req: RouteRequest) -> dict:
         data["sender_id"] = req.sender
     if req.message.message_id:
         data["message_id"] = req.message.message_id
-    if req.message.root_id:
-        data["root_id"] = req.message.root_id
+    for key in ("root_id", "parent_id", "thread_id"):
+        value = getattr(req.message, key, None)
+        if value:
+            data[key] = value
     return data
 
 
@@ -136,6 +141,8 @@ def route(req: RouteRequest, db: Session = Depends(get_db)) -> dict:
         message_id=req.message.message_id,
         chat_type=req.message.chat_type,
         root_id=req.message.root_id,
+        parent_id=req.message.parent_id,
+        thread_id=req.message.thread_id,
         sender=req.sender,
     )
     try:

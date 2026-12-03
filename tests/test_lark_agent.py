@@ -254,3 +254,97 @@ def test_empty_input_is_fail_closed(stub_client):
     tool = obj.scope_tool(entry.tool, "lark-abc")
     out = tool.invoke({"receive_id": "oc_home", "text": "hi"})
     assert "error" in out
+
+
+# --- lark_reply_message idempotency (one reply per input thread) ----------
+
+
+def _count_replies(monkeypatch, *, fail_first=False):
+    sent = []
+
+    def _reply(**kw):
+        sent.append(kw)
+        if fail_first and len(sent) == 1:
+            return {"error": "lark reply_message raised: boom"}
+        return {"message_id": f"om_reply_{len(sent)}", "root_id": "om_root"}
+
+    monkeypatch.setattr(lark_client, "reply_message", _reply)
+    return sent
+
+
+def test_duplicate_reply_in_one_run_is_not_sent_twice(agent, monkeypatch):
+    sent = _count_replies(monkeypatch)
+    reply = _scoped(agent, "lark_reply_message")
+    first = reply.invoke({"message_id": "om_in", "text": "một"})
+    second = reply.invoke({"message_id": "om_in", "text": "hai"})
+    assert len(sent) == 1
+    assert sent[0]["text"] == "một"
+    assert first["message_id"] == "om_reply_1"
+    assert second["duplicate_suppressed"] is True
+    assert second["ok"] is True
+    assert second["message_id"] == "om_reply_1"
+    assert "error" not in second
+
+
+def test_reply_to_input_message_and_thread_root_is_one_thread(agent, monkeypatch):
+    sent = _count_replies(monkeypatch)
+    reply = _scoped(agent, "lark_reply_message")
+    reply.invoke({"message_id": "om_in", "text": "a"})
+    out = reply.invoke({"message_id": "om_root", "text": "b"})
+    assert out["duplicate_suppressed"] is True
+    assert len(sent) == 1
+
+
+def test_parallel_duplicate_replies_send_once(agent, monkeypatch):
+    import threading
+    import time
+
+    sent = []
+
+    def _slow_reply(**kw):
+        time.sleep(0.05)  # widen the race window
+        sent.append(kw)
+        return {"message_id": f"om_reply_{len(sent)}", "root_id": "om_root"}
+
+    monkeypatch.setattr(lark_client, "reply_message", _slow_reply)
+    reply = _scoped(agent, "lark_reply_message")
+    results = []
+
+    def _call(text):
+        results.append(reply.invoke({"message_id": "om_in", "text": text}))
+
+    threads = [threading.Thread(target=_call, args=(f"t{i}",)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(sent) == 1
+    assert sum(1 for r in results if r.get("duplicate_suppressed")) == 3
+    assert sum(1 for r in results if not r.get("duplicate_suppressed")) == 1
+
+
+def test_failed_reply_is_not_recorded_so_a_retry_still_sends(agent, monkeypatch):
+    sent = _count_replies(monkeypatch, fail_first=True)
+    reply = _scoped(agent, "lark_reply_message")
+    out = reply.invoke({"message_id": "om_in", "text": "a"})
+    assert "error" in out
+    out = reply.invoke({"message_id": "om_in", "text": "a"})
+    assert out["message_id"] == "om_reply_2"
+    assert len(sent) == 2
+
+
+def test_dedup_state_is_per_run_instance(monkeypatch):
+    sent = _count_replies(monkeypatch)
+    for _ in range(2):
+        obj = resolve_agent("agent_lark_me", {})
+        obj.execution_input = dict(INPUT)
+        _scoped(obj, "lark_reply_message").invoke({"message_id": "om_in", "text": "x"})
+    assert len(sent) == 2  # a new run may reply again
+
+
+def test_foreign_thread_is_still_refused_after_a_reply(agent, monkeypatch):
+    _count_replies(monkeypatch)
+    reply = _scoped(agent, "lark_reply_message")
+    reply.invoke({"message_id": "om_in", "text": "a"})
+    out = reply.invoke({"message_id": "om_other", "text": "b"})
+    assert "error" in out and "not a thread" in out["error"]

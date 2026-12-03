@@ -17,6 +17,7 @@ RUN pip install --upgrade pip && pip install -r requirements.txt
 # reader (runtime/__init__.py is a bare docstring, no heavy deps).
 COPY runtime/__init__.py ./runtime/__init__.py
 COPY runtime/env_secrets.py ./runtime/env_secrets.py
+COPY runtime/router_budget.py ./runtime/router_budget.py
 COPY services/__init__.py ./services/__init__.py
 COPY services/lark_frame ./services/lark_frame
 

@@ -107,10 +107,20 @@ of every run, inline in the execution result:
 
 ## Setup (after pulling)
 
-1. Start the OpenSandbox server (Docker first):
-   `uvx opensandbox-server init-config ~/.sandbox.toml --example docker`,
-   then `uvx opensandbox-server` (listens on localhost:8080, API key
-   required). Kubernetes later: Helm charts from a checkout of a
+1. Start the OpenSandbox server (Docker first). Create the config once:
+   `uvx opensandbox-server init-config ~/.sandbox.toml --example docker`
+   (set `api_key`; `[docker] network_mode = "bridge"`). Then run the
+   server as the `opensandbox-server` compose service:
+   `docker compose up -d --build opensandbox-server` (publishes
+   :8080, API key required; image pinned to `opensandbox-server==1.2.1`
+   in `services/opensandbox/requirements.txt`). It mounts `~/.sandbox.toml`
+   read-only (override the path with `OPENSANDBOX_CONFIG_FILE`) and the
+   host Docker socket, and `services/opensandbox/entrypoint.py` applies
+   the container-only overrides (`docker.host_ip`,
+   `proxy.resolve_internal=false`, `store.path`) to a temp copy — the
+   file itself is never edited. Running it on the host instead
+   (`uvx opensandbox-server`) still works; stop the container first
+   (same port). Kubernetes later: Helm charts from a checkout of a
    `release-X.Y.Z` tag, ingress gateway required, server is
    single-replica (no general HA).
 2. `pip install -r requirements.txt` (adds `opensandbox==1.2.0`).
@@ -121,7 +131,12 @@ of every run, inline in the execution result:
    in chat or the repo), `SANDBOX_DOMAIN=localhost:8080` (or the
    server's address). If the server runs in Docker and the worker on
    the host, set `SANDBOX_USE_SERVER_PROXY=true`.
-6. **Dockerized worker:** the worker container must reach the sandbox
+6. **Dockerized worker:** compose already overrides, for api / worker /
+   worker-lark / beat, `SANDBOX_DOMAIN=opensandbox-server:8080` and
+   `SANDBOX_USE_SERVER_PROXY=true` (the server sits in another network
+   than the sandboxes, so the SDK must go through its proxy); `.env`
+   keeps the host-run values. For a worker on the host the section below
+   still applies. The worker container must reach the sandbox
    server at `SANDBOX_DOMAIN`. On Docker Desktop that is often
    `host.docker.internal:8080` (not `localhost:8080` inside the
    container). Bind the opensandbox-server to `0.0.0.0` so it accepts

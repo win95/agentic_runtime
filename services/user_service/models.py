@@ -34,6 +34,11 @@ class User(Base):
     role: Mapped[str] = mapped_column(String(32), nullable=False, default="user")
     # False = login refused (admin-disabled); the row is kept for audit.
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # Profile from the Lark contact API (migration 0004). contact_email
+    # is informational — the login identity stays ``email``.
+    display_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    contact_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    profile_synced_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, default=_utcnow, onupdate=_utcnow

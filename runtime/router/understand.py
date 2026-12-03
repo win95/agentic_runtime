@@ -39,6 +39,7 @@ from runtime.router.prompt import (
     parse_router_decision,
     select_decision_tool_spec,
 )
+from runtime.router_budget import FRAME_TIMEOUT_SECONDS
 from runtime.security import sanitize_input_value, validate_execution_input_data
 
 logger = logging.getLogger(__name__)
@@ -47,7 +48,12 @@ LONG_MESSAGE_REPLY = (
     "Tin nhắn của bạn dài quá 500 ký tự — bạn tách thành vài tin ngắn giúp tôi nhé."
 )
 
-_ROUTER_DEADLINE_SECONDS = 4.0
+# Wall-clock bound for the understand/draft nodes. Must not be
+# tighter than the harness cap (1..6), or a legal
+# route_timeout_seconds is clipped (the previous 4.0 value was
+# the old 5s frame budget minus 1s). The frame itself is 7s;
+# the mission timeout is applied separately via min().
+_ROUTER_DEADLINE_SECONDS = FRAME_TIMEOUT_SECONDS
 # A model call's wall-clock is longer than its HTTP timeout: the
 # factory floors ``llm_request_timeout_seconds`` at 1s
 # (``max(1, int(timeout))`` in ``invoke_router_model``), and the

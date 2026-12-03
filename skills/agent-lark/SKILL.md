@@ -4,7 +4,13 @@ description: Bot Lark — hỏi–đáp trong chat đúng thread, cảnh báo s�
 keywords: lark bot chat group alert card retrospective cảnh báo nhóm
 map:
   start: route
-  route_history_tokens: 0
+  # Session history per step (absolute tokens; the session cap is
+  # session_history max_tokens 4096 on agent_lark_me). Chat flows see
+  # 1,536 like `answer` so a follow-up ("Base id: ...") is read with the
+  # question it answers; the router sees 1,024 inside its catalog budget.
+  # Scheduled runs (task-remind / task-sync) and alert-resolve (driven by
+  # card input, not memory) keep a small 512 slice.
+  route_history_tokens: 1024
   reply_tools: [lark_reply_message, lark_send_message, lark_send_card]
   nodes:
     - id: route
@@ -31,55 +37,55 @@ map:
         - when: "user ra lệnh đã xử lý xong / bấm nút Đã xử lý — cần retrospective + đổi tên group"
           goto: alert-resolve
     - id: alert-create
-      history_tokens: 0
+      history_tokens: 1536
       goal: "Tạo group cảnh báo bằng lark_create_group (tên + mô tả vụ việc), rồi thêm người phụ trách bằng lark_add_members (team → open_id trong roster dưới; team không rõ thì hỏi lại, không đoán). Ghi chat_id của group mới — các bước sau dùng nó."
       tools: [lark_create_group, lark_add_members]
     - id: alert-send
-      history_tokens: 0
+      history_tokens: 1536
       goal: "Gửi card cảnh báo vào group mới bằng lark_send_message (msg_type interactive, content là JSON card đã dựng bằng CardKit — không viết tay). Card có nút resolve/assign/escalate, mỗi nút có value {action, chat_id, incident_ref}."
       tools: [lark_send_message]
       requires: [lark_create_group]
       terminal: true
     - id: task-query
-      history_tokens: 0
+      history_tokens: 1536
       goal: "User hỏi trong chat về task/tasklist: đọc tasklists bằng lark_list_tasklists, tasks trong từng tasklist bằng lark_list_tasklist_tasks (guid từ kết quả list tasklists), chi tiết một task bằng lark_get_task nếu cần — chỉ đọc, không gửi DM nhắc. Khi list tasklists trả count=0, relay visibility_note cho user. Trả lời tóm tắt trong thread bằng lark_reply_message (message_id của tin user, reply_in_thread true). Không @all."
       tools: [lark_list_tasklists, lark_list_tasklist_tasks, lark_get_task, lark_reply_message]
       terminal: true
     - id: card
-      history_tokens: 0
+      history_tokens: 1536
       goal: "User yêu cầu một card: gọi lark_send_card MỘT lần với title, body (markdown) và buttons (nếu user đưa link https) — để trống receive_id thì card gửi cho chính người đang chat (DM). Nội dung lấy từ yêu cầu của user, không bịa. Không @all."
       tools: [lark_send_card]
       terminal: true
     - id: calendar-query
-      history_tokens: 0
+      history_tokens: 1536
       goal: "User hỏi lịch rảnh/bận: gọi lark_calendar_freebusy (range today|tomorrow|this_week|next_7_days|custom; timezone Asia/Saigon trừ khi user nói múi giờ khác — không tự tính ngày). Tool chỉ trả khung bận/rảnh, không có tên sự kiện; nếu user hỏi chi tiết meeting thì trả lời rõ API không cung cấp tiêu đề. Tóm tắt trong thread bằng lark_reply_message. Không @all."
       tools: [lark_calendar_freebusy, lark_reply_message]
       terminal: true
     - id: base-query
-      history_tokens: 0
+      history_tokens: 1536
       goal: "User hỏi trong chat về dữ liệu trong Base: liệt kê bảng bằng lark_list_base_tables (app_token lấy từ tin user — link Base — nếu thiếu thì hỏi lại, không đoán), đọc/tìm record bằng lark_search_base_records (table_id từ kết quả list bảng). Chỉ đọc, không tạo/sửa/xóa. Trả lời tóm tắt trong thread bằng lark_reply_message. Không @all."
       tools: [lark_list_base_tables, lark_search_base_records, lark_reply_message]
       terminal: true
     - id: answer
-      # Window share (resolves at load time): "3/32" = 1,536 tokens at
-      # 16k (sấp sỉ 1500 cũ, +36; = 3/8 of the history slice). Plain
-      # ints stay absolute token counts.
-      history_tokens: "3/32"
+      # Absolute 1,536 (sấp sỉ 1500 cũ, +36). Was the window share
+      # "3/32" at the 16k window; at 256k that share would be 24,000,
+      # so it is pinned to the number the chat node was sized for.
+      history_tokens: 1536
       goal: "Trả lời đúng thread bằng lark_reply_message (message_id của tin user gửi, reply_in_thread true). Trả lời ngắn; câu hỏi mơ hồ thì hỏi lại 1 câu rồi dừng. Không @all."
       tools: [lark_reply_message]
       terminal: true
     - id: alert-resolve
-      history_tokens: 0
+      history_tokens: 512
       goal: "Input lấy chat_id + incident_ref từ card action hoặc lệnh trong chat — không dựa vào session memory (người bấm nút không phải người tạo cảnh báo). Đọc history bằng lark_get_history (container chat, page_size 50) → tóm tắt diễn biến + kết luận → gửi tóm tắt vào group bằng lark_send_message → đổi tên group bằng lark_update_group đánh dấu resolved."
       tools: [lark_get_history, lark_send_message, lark_update_group]
       terminal: true
     - id: task-remind
-      history_tokens: 0
+      history_tokens: 512
       goal: "Nhắc task đang làm dở theo input của lần chạy (execution_input — đọc mới mỗi lần chạy, không hard-code): recipients / task_filter / scope, thiếu thì dùng default (xem flow task-remind dưới). Đọc tasklists → lark_list_tasklist_tasks từng tasklist → lọc → gom theo người nhận → một DM mỗi chủ task (hoặc một bản tóm tắt cho đích cố định)."
       tools: [lark_list_tasklists, lark_list_tasklist_tasks, lark_get_task, lark_send_message]
       terminal: true
     - id: task-sync
-      history_tokens: 0
+      history_tokens: 512
       goal: "Đồng bộ membership tasklist theo input của lần chạy (execution_input — scope, thiếu thì dùng default all_tasklists; xem flow task-sync dưới). Đọc tasklists → lark_list_tasklist_tasks từng tasklist (đọc TẤT CẢ task, không lọc completed) → gom member open_id → ghi mỗi tasklist một lần bằng lark_sync_tasklist_members. Không gửi tin nhắn cho ai."
       tools: [lark_list_tasklists, lark_list_tasklist_tasks, lark_sync_tasklist_members]
       terminal: true

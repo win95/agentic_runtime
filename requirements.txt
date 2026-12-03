@@ -94,6 +94,7 @@ langchain-core==1.7.6
 langchain-google-genai==4.4.3
 langchain-mcp-adapters==0.3.2
 langchain-openai==1.7.4
+langchain-aws>=0.2.7
 langchain-protocol==0.0.21
 langgraph==1.2.20
 langgraph-api==0.17.1

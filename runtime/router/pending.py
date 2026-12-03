@@ -113,8 +113,13 @@ def turn_record(
     skill: str | None,
     at: str,
     reply: str | None = None,
+    thread: dict | None = None,
 ) -> dict[str, Any]:
-    """One pending-turn record (§5.2 of the design doc)."""
+    """One pending-turn record (§5.2 of the design doc).
+
+    ``thread`` carries the turn's Lark thread shape (root_id /
+    parent_id / thread_id, non-empty keys only) so a flushed turn is
+    answered in the same thread it was asked in."""
     record: dict[str, Any] = {
         "kind": kind,
         "text": text,
@@ -126,4 +131,6 @@ def turn_record(
     }
     if reply is not None:
         record["reply"] = reply
+    if thread:
+        record["thread"] = dict(thread)
     return record

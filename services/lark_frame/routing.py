@@ -65,6 +65,11 @@ class NormalizedMessage:
     text: str
     mentions: list = field(default_factory=list)  # open_ids mentioned
     msg_type: str = "text"
+    # Thread fields straight from the Lark event (None when absent):
+    # root_id is the thread's first message, parent_id the message
+    # this one replies to, thread_id the topic/thread id (omt_...).
+    parent_id: str | None = None
+    thread_id: str | None = None
 
 
 @dataclass

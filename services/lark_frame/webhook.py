@@ -102,6 +102,12 @@ class FrameConfig:
     mission_id: str = MISSION_ID
 
 
+# Sender profile (Lark contact API) cache: a success is reused for a day,
+# a failure (scope missing, contact range, Lark down) retried hourly.
+CONTACT_CACHE_SECONDS = 24 * 3600.0
+CONTACT_RETRY_SECONDS = 3600.0
+
+
 class FrameState:
     """Shared frame state (thread-safe by construction)."""
 
@@ -113,6 +119,54 @@ class FrameState:
         )
         self.started_at = time.time()
         self.bot_open_id = config.bot_open_id
+        # open_id -> (expires_at, {"name", "email"} | None)
+        self._contacts: dict[str, tuple[float, dict | None]] = {}
+        self._contacts_lock = threading.Lock()
+
+    def sender_profile(self, open_id: str) -> dict:
+        """The sender's Lark name + email, looked up at most once per
+        CONTACT_CACHE_SECONDS (a failure: once per CONTACT_RETRY_SECONDS).
+
+        Graceful: a missing contact scope logs one clear warning and
+        returns {} — the sync then runs exactly as before. Never raises.
+        """
+        if not open_id:
+            return {}
+        now = time.time()
+        with self._contacts_lock:
+            hit = self._contacts.get(open_id)
+            if hit is not None and hit[0] > now:
+                return dict(hit[1] or {})
+        try:
+            contact = platform_io.fetch_lark_contact(
+                self.config.app_id, self.config.app_secret, open_id=open_id
+            )
+        except Exception as exc:  # noqa: BLE001 — never break routing
+            contact = {"error": str(exc)[:200], "permission": False}
+        if "error" in contact:
+            if contact.get("permission"):
+                logger.warning(
+                    "Lark contact lookup refused (code %s): grant the app the "
+                    "scopes %s and include the user in the app's contact "
+                    "range — the user stays without a name/email",
+                    contact.get("code"),
+                    " + ".join(platform_io.CONTACT_SCOPES),
+                )
+            else:
+                logger.warning("Lark contact lookup failed: %s", contact.get("error"))
+            profile, ttl = None, CONTACT_RETRY_SECONDS
+        else:
+            profile = {k: v for k, v in contact.items() if v}
+            if not profile:
+                logger.warning(
+                    "Lark contact lookup returned no name/email (fields not "
+                    "visible to the app — check %s)",
+                    " + ".join(platform_io.CONTACT_SCOPES),
+                )
+            ttl = CONTACT_CACHE_SECONDS
+        with self._contacts_lock:
+            self._contacts[open_id] = (now + ttl, profile)
+        return dict(profile or {})
 
     def log_event(self, **fields) -> None:
         """One structured log line per event (for 'bot im lặng' debug)."""
@@ -219,7 +273,7 @@ def normalize_message_event(event: dict) -> NormalizedMessage | None:
         return None
     return NormalizedMessage(
         message_id=message_id,
-        root_id=message.get("root_id"),
+        root_id=message.get("root_id") or None,
         chat_id=message.get("chat_id"),
         chat_type=message.get("chat_type") or "",
         sender_type=sender.get("sender_type") or "",
@@ -231,6 +285,8 @@ def normalize_message_event(event: dict) -> NormalizedMessage | None:
         text=text,
         mentions=mentions,
         msg_type=message.get("message_type") or "",
+        parent_id=message.get("parent_id") or None,
+        thread_id=message.get("thread_id") or None,
     )
 
 
@@ -248,8 +304,10 @@ def _route_via_router(
         "chat_id": msg.chat_id,
         "chat_type": msg.chat_type,
     }
-    if msg.root_id:
-        message["root_id"] = msg.root_id
+    for key in ("root_id", "parent_id", "thread_id"):
+        value = getattr(msg, key, None)
+        if value:
+            message[key] = value
     sender = {k: v for k, v in (msg.sender_id or {}).items() if v}
     try:
         return platform_io.route_via_router(
@@ -281,12 +339,15 @@ def handle_routed_message(
     cfg = state.config
     open_id = (msg.sender_id or {}).get("open_id") or ""
     union_id = (msg.sender_id or {}).get("union_id") or ""
+    profile = state.sender_profile(open_id)
     try:
         synced = platform_io.sync_user(
             cfg.platform_base_url,
             cfg.platform_api_key,
             open_id=open_id,
             union_id=union_id,
+            display_name=profile.get("name") or "",
+            contact_email=profile.get("email") or "",
         )
         user_id = synced.get("user_id")
     except platform_io.PlatformError as exc:
@@ -294,8 +355,9 @@ def handle_routed_message(
             event_id=msg.message_id, decision="platform_error", error=str(exc)[:200]
         )
         if state.rate_limiter.allow_platform_down_notice(open_id):
-            platform_io.send_lark_text(
-                cfg.app_id, cfg.app_secret, chat_id=msg.chat_id, text=PLATFORM_DOWN_TEXT
+            platform_io.send_or_reply_text(
+                cfg.app_id, cfg.app_secret, chat_id=msg.chat_id,
+                message_id=msg.message_id, text=PLATFORM_DOWN_TEXT
             )
         return 500
     except Exception as exc:  # noqa: BLE001 — the frame must never die here
@@ -309,8 +371,9 @@ def handle_routed_message(
         action = resp.get("action")
         if action == "fast_answer":
             reply = resp.get("reply") or ""
-            if not platform_io.send_lark_text(
-                cfg.app_id, cfg.app_secret, chat_id=msg.chat_id, text=reply
+            if not platform_io.send_or_reply_text(
+                cfg.app_id, cfg.app_secret, chat_id=msg.chat_id,
+                message_id=msg.message_id, text=reply
             ):
                 # The reply never went out — do NOT mark seen; 500 so
                 # Lark retries and the turn is answered again.
@@ -359,8 +422,9 @@ def handle_routed_message(
     elif status in (422, 404):
         # Invalid input / mission gone — re-enqueueing fails the same
         # way. One notice, mark seen, 200.
-        platform_io.send_lark_text(
-            cfg.app_id, cfg.app_secret, chat_id=msg.chat_id, text=ROUTER_ERROR_TEXT
+        platform_io.send_or_reply_text(
+            cfg.app_id, cfg.app_secret, chat_id=msg.chat_id,
+                message_id=msg.message_id, text=ROUTER_ERROR_TEXT
         )
         state.seen.mark(msg.message_id)
         state.log_event(
@@ -394,6 +458,11 @@ def handle_routed_message(
                 "sender_id": msg.sender_id,
                 "message_id": msg.message_id,
                 "root_id": msg.root_id or "",
+                **{
+                    key: value
+                    for key in ("parent_id", "thread_id")
+                    if (value := getattr(msg, key, None))
+                },
             },
             session_id=session_id,
             user_id=user_id,
@@ -403,8 +472,9 @@ def handle_routed_message(
             event_id=msg.message_id, decision="platform_error", error=str(exc)[:200]
         )
         if state.rate_limiter.allow_platform_down_notice(open_id):
-            platform_io.send_lark_text(
-                cfg.app_id, cfg.app_secret, chat_id=msg.chat_id, text=PLATFORM_DOWN_TEXT
+            platform_io.send_or_reply_text(
+                cfg.app_id, cfg.app_secret, chat_id=msg.chat_id,
+                message_id=msg.message_id, text=PLATFORM_DOWN_TEXT
             )
         return 500
     except Exception as exc:  # noqa: BLE001 — the frame must never die here
@@ -432,6 +502,16 @@ def handle_message_event(state: FrameState, event: dict) -> int:
     if msg is None:
         state.log_event(decision="drop", reason="bad_event")
         return 200
+    # Content-free inbound line: ids + thread shape only (no text, no
+    # sender ids), so threading can be checked from the frame log.
+    state.log_event(
+        event_id=msg.message_id,
+        decision="inbound",
+        root_id=msg.root_id or "",
+        parent_id=msg.parent_id or "",
+        thread_id=msg.thread_id or "",
+        chat_type=msg.chat_type or "",
+    )
     if state.seen.contains(msg.message_id):
         state.log_event(event_id=msg.message_id, decision="drop", reason="duplicate")
         return 200
@@ -444,10 +524,11 @@ def handle_message_event(state: FrameState, event: dict) -> int:
     if decision.action == "route":
         return handle_routed_message(state, msg, decision)
     if decision.action == "refuse":
-        platform_io.send_lark_text(
+        platform_io.send_or_reply_text(
             state.config.app_id,
             state.config.app_secret,
             chat_id=msg.chat_id,
+                message_id=msg.message_id,
             text=REFUSAL_TEXT,
         )
         state.log_event(event_id=msg.message_id, decision="refuse", reason=decision.reason)
@@ -455,10 +536,11 @@ def handle_message_event(state: FrameState, event: dict) -> int:
     if decision.action == "rate_limited":
         open_id = (msg.sender_id or {}).get("open_id") or ""
         if state.rate_limiter.allow_rate_notice(open_id):
-            platform_io.send_lark_text(
+            platform_io.send_or_reply_text(
                 state.config.app_id,
                 state.config.app_secret,
                 chat_id=msg.chat_id,
+                message_id=msg.message_id,
                 text=RATE_LIMIT_TEXT,
             )
         state.log_event(event_id=msg.message_id, decision="rate_limited")
@@ -549,8 +631,9 @@ def handle_card_action(state: FrameState, payload: dict) -> None:
         via_card_action=True,
     )
     if decision.action == "refuse":
-        platform_io.send_lark_text(
-            cfg.app_id, cfg.app_secret, chat_id=chat_id, text=REFUSAL_TEXT
+        platform_io.send_or_reply_text(
+            cfg.app_id, cfg.app_secret, chat_id=chat_id,
+                message_id=open_message_id, text=REFUSAL_TEXT
         )
         state.log_event(
             decision="card_refuse", action=action_name, chat_id=chat_id
@@ -558,8 +641,9 @@ def handle_card_action(state: FrameState, payload: dict) -> None:
         return
     if decision.action == "rate_limited":
         if state.rate_limiter.allow_rate_notice(open_id):
-            platform_io.send_lark_text(
-                cfg.app_id, cfg.app_secret, chat_id=chat_id, text=RATE_LIMIT_TEXT
+            platform_io.send_or_reply_text(
+                cfg.app_id, cfg.app_secret, chat_id=chat_id,
+                message_id=open_message_id, text=RATE_LIMIT_TEXT
             )
         state.log_event(
             decision="card_rate_limited", action=action_name, chat_id=chat_id
@@ -573,12 +657,15 @@ def handle_card_action(state: FrameState, payload: dict) -> None:
             reason=decision.reason,
         )
         return
+    profile = state.sender_profile(open_id)
     try:
         synced = platform_io.sync_user(
             cfg.platform_base_url,
             cfg.platform_api_key,
             open_id=open_id,
             union_id=union_id,
+            display_name=profile.get("name") or "",
+            contact_email=profile.get("email") or "",
         )
         user_id = synced.get("user_id")
         if action_name == "resolve":
@@ -615,8 +702,9 @@ def handle_card_action(state: FrameState, payload: dict) -> None:
             chat_id=chat_id, error=str(exc)[:200],
         )
         if state.rate_limiter.allow_platform_down_notice(open_id):
-            platform_io.send_lark_text(
-                cfg.app_id, cfg.app_secret, chat_id=chat_id, text=PLATFORM_DOWN_TEXT
+            platform_io.send_or_reply_text(
+                cfg.app_id, cfg.app_secret, chat_id=chat_id,
+                message_id=open_message_id, text=PLATFORM_DOWN_TEXT
             )
 
 

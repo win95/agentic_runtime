@@ -277,6 +277,10 @@ _MESSAGE_FIELD_RE = re.compile(r'"message"\s*:\s*"((?:[^"\\]|\\.)*)')
 _MODE_FIELD_RE = re.compile(r'"mode"\s*:\s*"([^"]*)"')
 
 
+# A fast/clarify reply rendered under its held turn is clipped to this
+# many characters (the question matters, not the full text).
+PENDING_REPLY_MAX_CHARS = 400
+
 def _clip(text: str, limit: int) -> str:
     text = " ".join(str(text or "").split())
     return text if len(text) <= limit else text[: limit - 1] + "…"
@@ -398,13 +402,22 @@ def build_router_instruction(
     pending_block = ""
     if pending_turns:
         lines = [
-            f"Held turns for this session ({len(pending_turns)}, oldest first):"
+            f"Not-yet-executed turns for this session ({len(pending_turns)}, "
+            "oldest first; 'you replied' is what you already answered — do "
+            "not repeat a question the user has since answered, read the "
+            "current turn together with these):"
         ]
         for turn in pending_turns:
             lines.append(
-                f"- [{turn.get('at') or '?'}] "
+                f"- [{turn.get('at') or '?'}] user: "
                 f"{wrap_data('router_pending_turn', str(turn.get('text') or ''))}"
             )
+            reply = turn.get("reply")
+            if turn.get("kind") == "fast" and isinstance(reply, str) and reply:
+                lines.append(
+                    "  you replied: "
+                    f"{wrap_data('router_pending_reply', _clip(reply, PENDING_REPLY_MAX_CHARS))}"
+                )
         pending_block = "\n".join(lines)
     reply_keys = list(reply_keys or [])
     canned_replies = canned_replies or {}

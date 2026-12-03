@@ -35,6 +35,8 @@ class RouterState(TypedDict, total=False):
     chat_id: str
     chat_type: str | None
     root_id: str | None
+    parent_id: str | None
+    thread_id: str | None
     mode: str | None
     sender: dict
     flush: bool  # True only when the flush task re-invokes the graph
@@ -141,6 +143,8 @@ def initial_state(
     message_id: str | None = None,
     chat_type: str | None = None,
     root_id: str | None = None,
+    parent_id: str | None = None,
+    thread_id: str | None = None,
     mode: str | None = None,
     sender: dict | None = None,
     flush: bool = False,
@@ -156,6 +160,8 @@ def initial_state(
         "chat_id": chat_id,
         "chat_type": chat_type,
         "root_id": root_id,
+        "parent_id": parent_id,
+        "thread_id": thread_id,
         "mode": mode,
         "sender": sender or {},
         "flush": flush,

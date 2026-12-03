@@ -881,7 +881,10 @@ def deep_agent_node(state: MissionState) -> dict:
         # runtime/deep_agent.py::builtin_tools_exclusion.
         middleware = [hook_middleware]
         exclusion = builtin_tools_exclusion(
-            state.get("mission_id"), execution_cfg, harness=_run_harness
+            state.get("mission_id"),
+            execution_cfg,
+            harness=_run_harness,
+            agent=agent_obj,
         )
         if exclusion is not None:
             middleware.append(exclusion)
@@ -996,12 +999,14 @@ def deep_agent_node(state: MissionState) -> dict:
         # prompt reaches every path (free-form, node and flow agents all
         # build from base_prompt_text). Never guest-supplied — it comes
         # from the execution row via run_mission.
+        # The line is readable when the user service has a profile for
+        # the user (Lark sync: name, contact email, role, Lark open_id
+        # — runtime/user_identity.py); otherwise it is the bare id.
         if state.get("user_id"):
+            from runtime.user_identity import identity_line
+
             base_prompt_text = (
-                base_prompt_text
-                + "\n\nCurrent user: "
-                + state["user_id"]
-                + " (the authenticated user talking to you)."
+                base_prompt_text + "\n\n" + identity_line(state["user_id"])
             )
         # Tracing (docs/sessions.md): the execution/session identity rides
         # in the LangSmith config of the agent invoke (free-form) or the

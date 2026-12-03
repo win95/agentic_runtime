@@ -34,6 +34,13 @@ input_schema:
       type: string
     root_id:
       type: string
+    # Lark thread shape of the asker's message (frame → router →
+    # input): parent_id = the message it replies to, thread_id = the
+    # topic/thread id. Reply target stays message_id (in thread).
+    parent_id:
+      type: string
+    thread_id:
+      type: string
     # Scheduled form (harness loop input): mode is one of the two
     # scheduled modes — remind_tasks (nhắc task) or sync_membership
     # (đồng bộ membership tasklist, option A). The other mode fields
@@ -126,10 +133,10 @@ harness:
     hold_seconds: 20
     max_pending_turns: 5
     max_pending_chars: 2000
-    # prompt_tokens / history_tokens derive from the window ratio
-    # (1/16 of MAX_CONTEXT_TOKENS and ~30% of that — 1,024 / 307 at
-    # 16k); not pinned here so they scale when the model changes.
-    route_timeout_seconds: 3
+    # prompt_tokens / history_tokens are the router's FIXED caps
+    # (1,024 / 307 — runtime/context_budget.py); they do not follow
+    # the 256k window, the router must stay small and fast.
+    route_timeout_seconds: 5
     # AR-19 (2026-11-30): no keyword/regex routing. Every chat turn is
     # classified by one call on a small, fast model (the deep agent
     # keeps its own model). No `model:` here on purpose: the router
@@ -227,7 +234,7 @@ harness:
       - lark_sync_tasklist_members
     # max_result_tokens is intentionally omitted: it derives from the
     # window ratio (TOOL_RESULT_SHARE ≈ 36.6% of MAX_CONTEXT_TOKENS —
-    # 6,000 tokens at a 16,384 window). Set it explicitly here only to
+    # 93,750 tokens at the 256,000 window). Set it explicitly here only to
     # override the ratio for this mission; 0 disables the budget.
     max_calls:
       lark_send_message: 5

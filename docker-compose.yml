@@ -130,39 +130,47 @@ services:
       mc mb --ignore-existing local/${MINIO_DOCUMENTS_BUCKET:-documents};
       "
 
-  # Optional: start with `docker compose --profile observability up`.
-  # MLflow 3.x server (GenAI tracing/eval/prompt endpoints need 3.x; the
-  # stock image lacks [genai] extras, so build docker/mlflow/Dockerfile).
-  mlflow:
-    profiles: ["observability"]
+  # MLflow is NOT part of this (main/prod) compose: it lives in
+  # docker-compose.dev.yml (`docker compose -f docker-compose.dev.yml up
+  # -d mlflow`). Same project name and network, so the services below
+  # still reach it as http://mlflow:5000 when it is running; tracing is
+  # best-effort and a run does not fail when the server is down. Its
+  # backend DB (postgres `${POSTGRES_DB}`) and bucket (minio) are this
+  # stack's own, reached through the published ports 5432 / 9000.
+
+  # OpenSandbox lifecycle server (the Deep Agent's per-session sandboxes,
+  # docs/sandbox.md) — replaces the host-run `uvx opensandbox-server`.
+  # Sandboxes are sibling containers created through the host Docker
+  # socket. Config is the user's ~/.sandbox.toml, mounted read-only (api
+  # key, runtime, egress image...); services/opensandbox/entrypoint.py
+  # merges the few container-only overrides (docker.host_ip,
+  # proxy.resolve_internal=false, store.path) into a temp copy, so that
+  # file is never edited. Host port 8080 stays published, so a host-run
+  # worker / the .env SANDBOX_DOMAIN keep working too.
+  opensandbox-server:
     build:
       context: .
-      dockerfile: docker/mlflow/Dockerfile
+      dockerfile: services/opensandbox/Dockerfile
+    # root: the Docker socket is root-equivalent and its gid varies by host.
+    user: root
     environment:
-      MLFLOW_TRACKING_URI: http://mlflow:5000
-      # The containers call the server as http://mlflow:5000, which the
-      # 3.x DNS-rebinding guard rejects unless it is an allowed Host.
-      MLFLOW_SERVER_ALLOWED_HOSTS: ${MLFLOW_SERVER_ALLOWED_HOSTS:-localhost,localhost:*,127.0.0.1,127.0.0.1:*,mlflow:5000}
-      # The artifact root is S3/MinIO: the server needs the MinIO
-      # credentials to upload artifacts, otherwise uploads fail
-      # (previously missing entirely — artifacts silently never landed).
-      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
-      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
-      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
-    command: >
-      mlflow server --host 0.0.0.0 --port 5000
-      --backend-store-uri postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-agentic_runtime}
-      --default-artifact-root s3://${MINIO_BUCKET:-agentic-runtime}
+      OPENSANDBOX_BASE_CONFIG: /etc/opensandbox/sandbox.toml
+      OPENSANDBOX_DOCKER_HOST_IP: host.docker.internal
     ports:
-      - "5000:5000"
-    depends_on:
-      postgres:
-        condition: service_healthy
+      - "8080:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${OPENSANDBOX_CONFIG_FILE:-${HOME}/.sandbox.toml}:/etc/opensandbox/sandbox.toml:ro
+      - opensandbox-data:/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
       interval: 10s
       timeout: 5s
       retries: 10
+      start_period: 15s
 
   api:
     build: *app-build
@@ -196,6 +204,11 @@ services:
       MINIO_PRESIGN_SECURE: ${MINIO_PRESIGN_SECURE:-false}
       MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS: ${MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS:-86400}
       MLFLOW_TRACKING_URI: http://mlflow:5000
+      # Sandbox server = the opensandbox-server service. Overrides
+      # .env's host-run values (a LAN IP / localhost); the server sits in
+      # a different network from the sandboxes, so go through its proxy.
+      SANDBOX_DOMAIN: opensandbox-server:8080
+      SANDBOX_USE_SERVER_PROXY: "true"
       # In-network MinIO for MLflow artifact uploads (boto3); overrides
       # .env's host value (localhost:9000), which is wrong in a container.
       MLFLOW_S3_ENDPOINT_URL: http://minio:9000
@@ -273,6 +286,11 @@ services:
       MINIO_PRESIGN_SECURE: ${MINIO_PRESIGN_SECURE:-false}
       MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS: ${MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS:-86400}
       MLFLOW_TRACKING_URI: http://mlflow:5000
+      # Sandbox server = the opensandbox-server service. Overrides
+      # .env's host-run values (a LAN IP / localhost); the server sits in
+      # a different network from the sandboxes, so go through its proxy.
+      SANDBOX_DOMAIN: opensandbox-server:8080
+      SANDBOX_USE_SERVER_PROXY: "true"
       # In-network MinIO for MLflow artifact uploads (boto3); overrides
       # .env's host value (localhost:9000), which is wrong in a container.
       MLFLOW_S3_ENDPOINT_URL: http://minio:9000
@@ -337,6 +355,11 @@ services:
       MINIO_PRESIGN_SECURE: ${MINIO_PRESIGN_SECURE:-false}
       MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS: ${MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS:-86400}
       MLFLOW_TRACKING_URI: http://mlflow:5000
+      # Sandbox server = the opensandbox-server service. Overrides
+      # .env's host-run values (a LAN IP / localhost); the server sits in
+      # a different network from the sandboxes, so go through its proxy.
+      SANDBOX_DOMAIN: opensandbox-server:8080
+      SANDBOX_USE_SERVER_PROXY: "true"
       # In-network MinIO for MLflow artifact uploads (boto3); overrides
       # .env's host value (localhost:9000), which is wrong in a container.
       MLFLOW_S3_ENDPOINT_URL: http://minio:9000
@@ -463,6 +486,11 @@ services:
       MINIO_PRESIGN_SECURE: ${MINIO_PRESIGN_SECURE:-false}
       MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS: ${MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS:-86400}
       MLFLOW_TRACKING_URI: http://mlflow:5000
+      # Sandbox server = the opensandbox-server service. Overrides
+      # .env's host-run values (a LAN IP / localhost); the server sits in
+      # a different network from the sandboxes, so go through its proxy.
+      SANDBOX_DOMAIN: opensandbox-server:8080
+      SANDBOX_USE_SERVER_PROXY: "true"
       # In-network MinIO for MLflow artifact uploads (boto3); overrides
       # .env's host value (localhost:9000), which is wrong in a container.
       MLFLOW_S3_ENDPOINT_URL: http://minio:9000
@@ -523,6 +551,7 @@ volumes:
   qdrant-data:
   neo4j-data:
   minio-data:
+  opensandbox-data:
 
 secrets:
   # Value of LARK_APP_SECRET from the project .env (compose's own

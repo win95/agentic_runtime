@@ -60,6 +60,8 @@ through the guest ``reply_to_guest`` tool.
 
 from __future__ import annotations
 
+import threading
+
 from runtime.agents.base import BaseAgent
 from runtime.agents.registry import register_agent_class
 
@@ -229,6 +231,15 @@ def _tasks_from_result(result) -> list:
 class LarkAgent(BaseAgent):
     """The Lark bot — one chat per run, groups only it creates."""
 
+    # The Lark bot only calls its lark_* tools (flows hand it the
+    # steps), never the deepagents filesystem/subagent built-ins: 8
+    # tool definitions = ~10.5k chars (~2k input tokens) on every
+    # model call. ``execute`` is sandbox-only and not offered here.
+    hidden_builtin_tools = frozenset({
+        "ls", "read_file", "write_file", "edit_file", "delete",
+        "glob", "grep", "task",
+    })
+
     def __init__(self, agent_id: str, mission: dict, agent_version=None):
         super().__init__(agent_id, mission, agent_version)
         # Per-run scope state (fresh instance per run — nothing here
@@ -238,6 +249,15 @@ class LarkAgent(BaseAgent):
         self._lark_allowed_chats: set[str] = set()
         self._lark_created_chats: set[str] = set()
         self._lark_own_message_ids: set[str] = set()
+        # lark_reply_message idempotency (per run): reply key (the
+        # input thread, or the own message replied to) -> the first
+        # SUCCESSFUL reply result. A model that emits two
+        # reply calls in one turn (parallel tool calls) must not post
+        # twice. The lock serialises the check + send so parallel
+        # calls cannot both pass the check; a failed send is not
+        # recorded, so a retry after an error is still allowed.
+        self._lark_reply_lock = threading.Lock()
+        self._lark_replied: dict[str, dict] = {}
         self._lark_sender_ids: set[str] = set()
         self._lark_input_message_ids: set[str] = set()
         # Remind mode only: user ids this run may DM as task
@@ -641,11 +661,39 @@ class LarkAgent(BaseAgent):
                         f"message_id '{target}' is not a thread this run "
                         "takes part in",
                     )
-                result = tool.invoke(kwargs)
-                if isinstance(result, dict) and "error" not in result:
-                    mid = result.get("message_id")
-                    if isinstance(mid, str) and mid:
-                        self._lark_own_message_ids.add(mid)
+                # Replies to any of this run's input message ids (the
+                # user's message and its thread root) are the same
+                # thread -> one reply key; a reply to one of the bot's
+                # own messages keys on that message.
+                reply_key = (
+                    "input-thread"
+                    if target in self._lark_input_message_ids
+                    else target
+                )
+                with self._lark_reply_lock:
+                    first = self._lark_replied.get(reply_key)
+                    if first is not None:
+                        # Duplicate in the same run: do not send again;
+                        # tell the model the reply is already posted.
+                        return {
+                            "ok": True,
+                            "duplicate_suppressed": True,
+                            "message_id": first.get("message_id"),
+                            "root_id": first.get("root_id"),
+                            "note": (
+                                "A reply to this message was already sent "
+                                "in this run; this one was NOT sent again. "
+                                "Do not call lark_reply_message again."
+                            ),
+                            "stub": False,
+                            "provenance": "lark:reply_message",
+                        }
+                    result = tool.invoke(kwargs)
+                    if isinstance(result, dict) and "error" not in result:
+                        self._lark_replied[reply_key] = result
+                        mid = result.get("message_id")
+                        if isinstance(mid, str) and mid:
+                            self._lark_own_message_ids.add(mid)
                 return result
             if name == "lark_create_group":
                 result = tool.invoke(kwargs)

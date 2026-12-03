@@ -21,6 +21,8 @@
 #     start without it; the main compose creates it via POSTGRES_DB,
 #     but here Postgres is host-run so the DB must exist already)
 #   - Redis on :6379, MinIO on :9000 (mlflow's artifact store)
+#     (when the main compose's postgres / minio containers are up they
+#     already publish exactly these ports)
 #   - repo-root .env with API_KEY, JWT_SECRET, USER_SERVICE_API_KEY,
 #     LARK_APP_ID, LARK_APP_SECRET, LARK_ALLOWLIST
 #   - if the host Postgres uses different credentials, set
@@ -207,12 +209,20 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
-  # MLflow 3.x tracking server (GenAI tracing/eval). Same image as the
-  # main compose's `mlflow` service (profile `observability`), but the
-  # backend + artifact store point at the HOST Postgres (:5432) and
-  # MinIO (:9000) instead of the compose-network services. Do NOT run
-  # it together with the main compose's mlflow — both publish host
-  # port 5000 (and stop any host-run MLflow server on :5000 first).
+  # MLflow 3.x tracking server (GenAI tracing/eval) — the ONLY place
+  # MLflow is defined (it was removed from the main compose together with
+  # its `observability` profile). The backend + artifact store point at
+  # Postgres (:5432) and MinIO (:9000) on the HOST — which is also where
+  # the main compose publishes its own postgres / minio containers, so
+  # the same database and bucket (experiments, traces, artifacts) are
+  # served from either setup. Same compose project name and network as
+  # the main compose, so its api / worker / worker-lark / beat reach this
+  # server as http://mlflow:5000. Start just this (plus its one-shot
+  # minio-setup) with:
+  #   docker compose -f docker-compose.dev.yml up -d mlflow
+  # Never pass --remove-orphans to the main compose's `up`: it would
+  # delete this container (compose sees it as an orphan). Stop any
+  # host-run MLflow server on :5000 first.
   mlflow:
     build:
       context: .

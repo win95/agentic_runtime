@@ -65,9 +65,19 @@ def normalize_channel_message(msg) -> NormalizedMessage | None:
     # The SDK normalizes content into content_text; raw_content_type
     # carries the original Lark msg_type ("text", "image", ...).
     msg_type = getattr(msg, "raw_content_type", "") or "text"
+    # Thread fields come from the raw event, not ``reply_to_message_id``:
+    # the SDK sets ``reply`` only when parent_id != root_id, so a plain
+    # message posted inside a thread (parent == root) would otherwise
+    # arrive with no thread info at all, and a quoted reply would carry
+    # the parent as if it were the root.
+    raw = getattr(msg, "raw", None)
+    raw = raw if isinstance(raw, dict) else {}
+    root_id = raw.get("root_id") or None
+    parent_id = raw.get("parent_id") or getattr(msg, "reply_to_message_id", None) or None
+    thread_id = getattr(conversation, "thread_id", None) or raw.get("thread_id") or None
     return NormalizedMessage(
         message_id=message_id,
-        root_id=getattr(msg, "reply_to_message_id", None) or None,
+        root_id=root_id,
         chat_id=chat_id,
         chat_type=getattr(conversation, "chat_type", "") or "",
         sender_type="app" if getattr(sender, "is_bot", False) else "user",
@@ -75,6 +85,8 @@ def normalize_channel_message(msg) -> NormalizedMessage | None:
         text=getattr(msg, "content_text", "") or "",
         mentions=mentions,
         msg_type=msg_type,
+        parent_id=parent_id,
+        thread_id=thread_id,
     )
 
 
@@ -97,12 +109,16 @@ async def run_channel(state: FrameState) -> None:
     async def on_message(msg) -> None:
         normalized = normalize_channel_message(msg)
         if normalized is None:
+            # No message_id / chat_id — visible, not a silent drop.
+            state.log_event(decision="drop", reason="unnormalized")
             return
         # The message path is sync (urllib) — run it off the loop.
         await asyncio.to_thread(handle_message_event, state, {
             "message": {
                 "message_id": normalized.message_id,
                 "root_id": normalized.root_id,
+                "parent_id": normalized.parent_id,
+                "thread_id": normalized.thread_id,
                 "chat_id": normalized.chat_id,
                 "chat_type": normalized.chat_type,
                 "message_type": normalized.msg_type,

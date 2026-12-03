@@ -29,11 +29,17 @@ from runtime.router.pending import (
     set_exec_marker,
     turn_record,
 )
+from runtime.router_budget import FRAME_TIMEOUT_SECONDS
 from runtime.security import MAX_INPUT_JSON_BYTES, wrap_data
 
 logger = logging.getLogger(__name__)
 
-_ROUTER_DEADLINE_SECONDS = 4.0
+# Wall-clock bound for the understand/draft nodes. Must not be
+# tighter than the harness cap (1..6), or a legal
+# route_timeout_seconds is clipped (the previous 4.0 value was
+# the old 5s frame budget minus 1s). The frame itself is 7s;
+# the mission timeout is applied separately via min().
+_ROUTER_DEADLINE_SECONDS = FRAME_TIMEOUT_SECONDS
 _DRAFT_TIMEOUT_SECONDS = 3.0
 
 
@@ -98,6 +104,7 @@ def fast_answer_node(state: dict, deps) -> dict:
                 skill=state.get("skill_name"),
                 at=_now_iso(),
                 reply=reply,
+                thread=thread_fields(state),
             ),
             client=_redis_client(deps),
         )
@@ -143,10 +150,24 @@ def hold_node(state: dict, deps) -> dict:
             flow_id=state.get("flow_id"),
             skill=state.get("skill_name"),
             at=_now_iso(),
+            thread=thread_fields(state),
         ),
         client=_redis_client(deps),
     )
     return {"pending_count": count}
+
+
+THREAD_KEYS = ("root_id", "parent_id", "thread_id")
+
+
+def thread_fields(source: dict | None) -> dict:
+    """The non-empty Lark thread ids of a state / turn record."""
+    source = source or {}
+    return {
+        key: source[key]
+        for key in THREAD_KEYS
+        if isinstance(source.get(key), str) and source.get(key)
+    }
 
 
 def _prior_turn_entry(turn: dict) -> dict:
@@ -168,6 +189,7 @@ def build_merged_input(
     current_chat_id: str,
     flow_id: str | None,
     priors: list[dict],
+    thread: dict | None = None,
 ) -> dict:
     """Merged execution input (§10.2): current turn in ``message``,
     older turns in ``router_prior_turns``, flow hint when executable."""
@@ -182,8 +204,7 @@ def build_merged_input(
         merged["sender_id"] = sender
     if current_message_id:
         merged["message_id"] = current_message_id
-    if state.get("root_id"):
-        merged["root_id"] = state["root_id"]
+    merged.update(thread_fields(state) if thread is None else thread_fields(thread))
     if priors:
         merged["router_prior_turns"] = [_prior_turn_entry(t) for t in priors]
     catalog = state.get("catalog") or {}
@@ -222,15 +243,23 @@ def execute_node(state: dict, deps) -> dict:
         current_message_id = current.get("message_id")
         current_chat_id = current.get("chat_id") or state.get("chat_id") or ""
         flow_id = current.get("flow_id") or state.get("flow_id")
+        thread = current.get("thread") or {}
     else:
         priors = pending
         current_text = state.get("message_text") or ""
         current_message_id = state.get("message_id")
         current_chat_id = state.get("chat_id") or ""
         flow_id = state.get("flow_id")
+        thread = None
     merged = _fit_merged_input(
         build_merged_input(
-            state, current_text, current_message_id, current_chat_id, flow_id, priors
+            state,
+            current_text,
+            current_message_id,
+            current_chat_id,
+            flow_id,
+            priors,
+            thread=thread,
         )
     )
     marker_claimed = False

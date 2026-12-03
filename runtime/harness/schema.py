@@ -9,6 +9,11 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from runtime.context_budget import ROUTER_HISTORY_TOKENS, ROUTER_PROMPT_TOKENS
 from runtime.harness.validation import validate_deny_message_template
+from runtime.router_budget import (
+    FRAME_TIMEOUT_SECONDS,
+    ROUTE_TIMEOUT_SECONDS_MAX,
+    ROUTE_TIMEOUT_SECONDS_MIN,
+)
 
 
 class SecurityHarness(BaseModel):
@@ -155,9 +160,15 @@ class RouterHarness(BaseModel):
             raise ValueError(
                 "router.history_tokens must be >= 0 and below router.prompt_tokens"
             )
-        if not 1 <= self.route_timeout_seconds <= 4:
+        if not (
+            ROUTE_TIMEOUT_SECONDS_MIN
+            <= self.route_timeout_seconds
+            <= ROUTE_TIMEOUT_SECONDS_MAX
+        ):
             raise ValueError(
-                "router.route_timeout_seconds must be 1..4 (frame budget is 5s)"
+                "router.route_timeout_seconds must be "
+                f"{ROUTE_TIMEOUT_SECONDS_MIN}..{ROUTE_TIMEOUT_SECONDS_MAX} "
+                f"(frame budget is {FRAME_TIMEOUT_SECONDS:g}s)"
             )
         if self.model is not None and not self.model.strip():
             raise ValueError("router.model must be null or a model name")

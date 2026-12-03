@@ -270,6 +270,67 @@ def link_identity_to_user(
     return user
 
 
+@router.patch(
+    "/admin/users/{user_id}/profile",
+    response_model=schemas.UserRead,
+    dependencies=[Depends(require_service_key)],
+)
+def update_user_profile(
+    user_id: str,
+    payload: schemas.UserProfileUpdate,
+    db: Session = Depends(get_db),
+):
+    """Store the profile the platform's Lark sync read from the
+    contact API. Blank strings are stored as NULL; ``None`` fields are
+    left unchanged."""
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    _require_active(user)
+    if payload.display_name is not None:
+        user.display_name = payload.display_name.strip() or None
+    if payload.contact_email is not None:
+        user.contact_email = payload.contact_email.strip().lower() or None
+    user.profile_synced_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+@router.get(
+    "/admin/users/{user_id}/profile",
+    response_model=schemas.UserProfileRead,
+    dependencies=[Depends(require_service_key)],
+)
+def get_user_profile(user_id: str, db: Session = Depends(get_db)):
+    """A user + its linked identities, for the agent's identity line."""
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    _require_active(user)
+    identities = (
+        db.query(UserIdentity)
+        .filter(UserIdentity.user_id == user.id)
+        .order_by(UserIdentity.created_at)
+        .all()
+    )
+    return schemas.UserProfileRead(
+        id=user.id,
+        email=user.email,
+        role=user.role,
+        is_active=user.is_active,
+        created_at=user.created_at,
+        display_name=user.display_name,
+        contact_email=user.contact_email,
+        identities=[
+            schemas.UserIdentityRead(
+                provider=i.provider, external_id=i.external_id, user_id=i.user_id
+            )
+            for i in identities
+        ],
+    )
+
+
 @router.post(
     "/admin/lark/tasklist-memberships",
     response_model=schemas.TasklistMembershipSyncRead,

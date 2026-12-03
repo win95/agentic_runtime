@@ -62,7 +62,7 @@ def get_chat_model():
     (LLM_API_BASE / LLM_API_KEY / LLM_MODEL). Missing config raises a
     clear RuntimeError when the agent is built, never at import time.
     """
-    return build_chat_model()
+    return build_chat_model(role="agent")
 
 
 def allowed_builtin_tool_names(
@@ -97,16 +97,22 @@ def builtin_tools_exclusion(
     execution_config: dict | None = None,
     *,
     harness: MissionHarness | None = None,
+    agent=None,
 ):
-    """_ToolExclusionMiddleware hiding the deepagents built-ins, or None
-    when the mission keeps them.
+    """_ToolExclusionMiddleware hiding deepagents built-ins, or None
+    when nothing is hidden.
 
-    For missions with ``harness.builtin_tools.deny`` (hotel only —
-    fault_analysis needs ``execute`` in its sandbox by design), the
-    9 built-ins are hidden from the model request AND rejected at the
-    call boundary (Part 1, option b). The public alternatives cannot
-    do this per mission: ``HarnessProfile.excluded_tools`` is keyed by
-    model (all our missions share one model), and a custom
+    Two sources, the first wins:
+
+    - ``harness.builtin_tools.deny`` (hotel only — fault_analysis
+      needs ``execute`` in its sandbox by design): all 9 built-ins.
+    - the run's agent class ``hidden_builtin_tools`` (Lark): just the
+      names it declares, so agents that rely on built-ins keep them.
+
+    Hidden tools are removed from the model request AND rejected at
+    the call boundary (Part 1, option b). The public alternatives
+    cannot do this per mission: ``HarnessProfile.excluded_tools`` is
+    keyed by model (all our missions share one model), and a custom
     ``FilesystemMiddleware`` with ``tools=[...]`` must include
     ``read_file`` (it raises otherwise) and never covers the ``task``
     tool, which comes from the subagent middleware. So we use the same
@@ -117,11 +123,15 @@ def builtin_tools_exclusion(
     """
     from runtime.harness.registry import mission_denies_builtin_tools
 
-    if not mission_denies_builtin_tools(mission_id, execution_config, harness=harness):
-        return None
+    if mission_denies_builtin_tools(mission_id, execution_config, harness=harness):
+        excluded = BUILTIN_TOOL_NAMES
+    else:
+        excluded = frozenset(getattr(agent, "hidden_builtin_tools", None) or ())
+        if not excluded:
+            return None
     from deepagents.middleware._tool_exclusion import _ToolExclusionMiddleware
 
-    return _ToolExclusionMiddleware(excluded=BUILTIN_TOOL_NAMES)
+    return _ToolExclusionMiddleware(excluded=excluded)
 
 
 def _subagents_inherit_main_middleware(
@@ -266,7 +276,7 @@ def build_deep_agent(
     from deepagents import create_deep_agent
 
     model = (
-        build_chat_model(model_config)
+        build_chat_model(model_config, role="agent")
         if model_config is not None
         else get_chat_model()
     )

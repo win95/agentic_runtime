@@ -36,6 +36,25 @@ class UserRead(BaseModel):
     role: str
     is_active: bool
     created_at: datetime | None = None
+    display_name: str | None = None
+    contact_email: str | None = None
+
+
+class UserProfileUpdate(BaseModel):
+    """Set a user's profile (Lark contact lookup on sync).
+
+    Service-to-service only (PATCH /admin/users/{user_id}/profile,
+    X-Service-Key). ``None`` leaves a field unchanged.
+    """
+
+    display_name: str | None = Field(default=None, max_length=255)
+    contact_email: str | None = Field(default=None, max_length=255)
+
+
+class UserProfileRead(UserRead):
+    """A user with its linked identities (who is this user_id?)."""
+
+    identities: list["UserIdentityRead"] = Field(default_factory=list)
 
 
 class UserUpdate(BaseModel):
@@ -103,3 +122,6 @@ class TasklistMembershipSyncRead(BaseModel):
     kept: int
     # Members in the new list (added + kept).
     member_count: int
+
+
+UserProfileRead.model_rebuild()

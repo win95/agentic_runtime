@@ -78,7 +78,7 @@ Có **hai lớp routing**, không thay thế nhau:
   (6 ghi, capability `lark_messaging`) + `lark_upload_image`
   + `lark_calendar_freebusy` + `lark_sync_tasklist_members`.
 - **`tool_budget.tools`** (mission, 8 tên tự viết) + `max_result_tokens`:
-  bỏ pin → tự suy ra từ tỉ lệ cửa sổ (~36,6%, 6.000 token ở 16.384);
+  bỏ pin → tự suy ra từ tỉ lệ cửa sổ (~36,6%, 93.750 token ở 256.000);
   `0` = tắt, `> 0` = ghi đè. **MCP tool không nằm trong danh sách
   này** mà vẫn bị tính ngân sách qua `mcp_budget` (xem §5).
 - **Seed là cầu nối YAML → DB**: `make seed` upsert mission/agent/
@@ -114,7 +114,7 @@ map và reset cache `known_tools`).
   Nhờ đó `lark_calendar_freebusy` chỉ đọc lịch của chính người đang
   chat, và nhắc task chỉ DM đúng chủ task đã đọc trong cùng lần chạy.
 - **History**: `route_history_tokens: 0` (router chỉ thấy catalog);
-  flow `answer` giữ `history_tokens: "3/32"` (= 1.536 token ở 16k).
+  flow `answer` giữ `history_tokens: 1536` (số tuyệt đối; share `"3/32"` sẽ thành 24.000 ở cửa sổ 256k).
   Turn bị trim sẽ được encode vào LTM trước khi xóa (chỉ main agent).
 
 ## 5. Tools — tự viết vs MCP (tool split)
@@ -146,36 +146,67 @@ Từ 2026-12-01, cấu hình tool chia hai loại, quản lý khác nhau:
   `visibility_note`, `due` ISO) — không ghi đè shape gốc. Mỗi lần
   gọi chỉ 1 trang; agent tự phân trang bằng `page_token`.
 
-## 6. Ngân sách token — mọi thứ theo tỉ lệ cửa sổ
+## 6. Ngân sách token — cửa sổ 256.000 (Gemma 4 26B A4B)
 
-`MAX_CONTEXT_TOKENS = 16.384`. Mọi ngân sách là **tỉ lệ** của cửa sổ
-(`runtime/context_budget.py` — tỉ lệ là nguồn sự thật, tên hằng cũ
-chỉ giữ giá trị dẫn xuất). Đổi model / đổi cửa sổ thì mọi thứ ăn theo,
-không set cứng.
+`MAX_CONTEXT_TOKENS = 256.000` (catalog Cloudflare của
+`@cf/google/gemma-4-26b-a4b-it`). Hai loại ngân sách trong
+`runtime/context_budget.py`: **tỉ lệ cửa sổ** (đổi cửa sổ thì ăn theo)
+và **trần cố định** (không phình theo cửa sổ vì phình = tốn tiền /
+chậm / nới giới hạn bảo mật). Các số là *trần*, một lượt chat Lark
+thường chỉ dùng ~5–6k token prompt.
 
-| Hạng mục | Tỉ lệ | Ở 16.384 |
+| Hạng mục | Cơ sở | Giá trị |
 |---|---|---|
-| System prompt | 1/32 | 512 |
-| Tool definitions | 1/16 | 1.024 |
-| Skills | 1/16 | 1.024 |
-| Retrieval | 1/4 | 4.096 |
-| Execution input | 1/8 | 2.048 |
-| History | 1/4 | 4.096 (session 2.048 + LTM 512 + live 1.536) |
-| Output reserve | 5/32 | 2.560 |
-| KV cache | 1/16 | 1.024 |
-| **Prompt side** | — | **12.800** |
-| Tool result (`TOOL_RESULT_SHARE`) | 375/1024 (~36,6%) | 6.000 |
-| **Auto-trim (80% cửa sổ đầy)** | 4/5 | **13.107** |
-| Route instruction | 1/8 | 2.048 |
-| Router prompt | 1/16 | 1.024 |
-| Router history (phần của prompt) | 3/10 | 307 |
+| System prompt | 1/32 | 8.000 |
+| Tool definitions | 1/16 | 16.000 |
+| Skills | 1/16 | 16.000 |
+| Retrieval | 1/4 | 64.000 |
+| History (turn của run + session + LTM) | 1/4 | 64.000 |
+| Live turns (danh nghĩa) | 3/32 | 24.000 |
+| KV cache | 1/16 | 16.000 |
+| Tool result (`TOOL_RESULT_SHARE`) | 375/1024 (~36,6%) | 93.750 |
+| **Auto-trim (80% cửa sổ đầy)** | 4/5 | **204.800** |
+| Execution input | cố định | 2.048 (= 8.192 byte, giới hạn abuse) |
+| **Output reserve (`max_tokens`)** | cố định | **8.192** (reasoning + tool call; 5/32 sẽ là 40.000) |
+| Session history (mặc định) / LTM | cố định | 2.048 / 512 |
+| Route instruction | cố định | 2.048 |
+| Router prompt / history | cố định | 1.024 / 307 |
+
+Session history của agent ghim trong YAML bằng **số tuyệt đối**
+(`max_turns: 10, max_tokens: 4096`); chuỗi share `"1/4"` giờ là 64.000.
+
+**Reasoning theo vai trò** (`runtime/llm_factory.py`, luôn gửi tường
+minh `chat_template_kwargs.enable_thinking`): router = tắt (cố định),
+agent chính (kể cả remind/sync) = `AGENT_LLM_ENABLE_THINKING` (mặc
+định bật), mọi lời gọi khác (flow route classifier, retrieval
+expansion) = `LLM_ENABLE_THINKING` (mặc định tắt).
+
+`AGENT_LLM_THINKING_MODE` (`auto` | `always` | `first_turn` | `off`,
+mặc định `auto`) quyết định agent suy luận ở lượt nào của một vòng
+tool. `auto` = bật mọi lượt và để Gemma tự điều chỉnh độ sâu suy
+luận (lượt dễ chỉ ~0–20 token; đo 2026-12-03), đồng thời kẹp
+`max_completion_tokens` ở `AUTO_THINKING_MAX_TOKENS` (2.048) để một
+lượt không runaway hết reserve 8.192. `always` = bật mọi lượt, đủ
+reserve. `first_turn` = bật cho tới khi request đã có kết quả tool
+(`role=tool`), các lượt sau tắt. Cloudflare không có mức
+`reasoning_effort` số cho Gemma, và thêm tool/cờ để agent "xin suy
+luận lượt sau" không sạch hơn `auto` (thêm tool, model có thể quên
+hoặc xin suốt). Trace MLflow chỉ hiện cờ tĩnh (`invocation_params`);
+mỗi lượt có log `llm thinking=<bool> policy=<mode> in_tool_loop=<bool>`.
+
+**Built-in deepagents bị ẩn cho Lark:** `LarkAgent.hidden_builtin_tools`
+(`ls`, `read_file`, `write_file`, `edit_file`, `delete`, `glob`, `grep`,
+`task`) bị `_ToolExclusionMiddleware` ẩn khỏi request model và chặn lúc
+gọi — bớt ~10,5k ký tự (~2k token input) mỗi lượt. Khai báo theo class
+agent (không cần reseed); agent khác mặc định giữ nguyên built-in;
+`harness.builtin_tools.deny` của mission vẫn ẩn cả 9.
 
 **Cơ chế auto-trim:** hook `before_model` chạy trước mỗi lần gọi
-model; khi tổng prompt vượt 80% cửa sổ (13.107 token), trim các turn
+model; khi tổng prompt vượt 80% cửa sổ (204.800 token), trim các turn
 cũ nhất (đã encode vào LTM trước) cho tới khi vừa. Nếu không còn turn
 nào trim được mà tổng vẫn vượt → log cảnh báo, run vẫn tiếp tục
 (trim không bao giờ làm fail run). Log phân biệt trigger nào đang
-siết ("total prompt ~X -> ~Y tokens vs 80% window cap 13107").
+siết ("total prompt ~X -> ~Y tokens vs 80% window cap 204800").
 
 **Lưu ý đã thấy live:** thêm tool làm `tool_definitions` vượt ngân
 sách (1.223/1.024 sau khi thêm 2 tool Base) — chỉ cảnh báo, run vẫn

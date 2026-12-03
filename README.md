@@ -114,7 +114,8 @@ docker compose up -d --build
 - API: http://localhost:8000 — docs tại `/docs`
 - MinIO console: http://localhost:9001
 - Qdrant: http://localhost:6333
-- MLflow (tùy chọn): `docker compose --profile observability up -d`
+- MLflow (nằm trong compose dev, không có trong compose chính): `docker compose -f docker-compose.dev.yml up -d mlflow` — http://localhost:5000
+- OpenSandbox server (sandbox cho Deep Agent): service `opensandbox-server` trong compose chính, :8080 (cần `~/.sandbox.toml`, xem `docs/sandbox.md`)
 
 Compose có healthcheck cho postgres, redis, qdrant, neo4j, minio;
 `api` và `worker` chỉ chạy khi các service hạ tầng đã healthy.
@@ -379,13 +380,13 @@ trả về. Xem tại **http://localhost:5000** → experiment `agentic-runtime`
 (`MLFLOW_TRACING_ENABLED=false`), app vẫn chạy bình thường, chỉ không có
 trace.
 
-**Nâng cấp server lên 3.x:** service `mlflow` trong compose build từ
+**Nâng cấp server lên 3.x:** service `mlflow` trong `docker-compose.dev.yml` build từ
 `docker/mlflow/Dockerfile` (`ghcr.io/mlflow/mlflow:v3.18.0` +
 `mlflow[genai]`). Nếu đang chạy server 2.x, backup rồi chạy một lần trước
 khi start server mới:
 
 ```bash
-docker compose run --rm mlflow mlflow db upgrade postgresql://postgres:postgres@postgres:5432/agentic_runtime
+docker compose -f docker-compose.dev.yml run --rm mlflow mlflow db upgrade postgresql://postgres:postgres@postgres:5432/agentic_runtime
 ```
 
 ### Prompt Registry
@@ -434,8 +435,8 @@ này, kết quả eval cổ điển không bị ảnh hưởng.
 Xem kết quả:
 
 ```bash
-# Cách 1: MLflow qua compose (cần profile observability)
-docker compose --profile observability up -d
+# Cách 1: MLflow qua compose dev
+docker compose -f docker-compose.dev.yml up -d mlflow
 # mở http://localhost:5000 → experiment agentic-runtime-eval
 
 # Cách 2: chạy mlflow ui local (sqlite backend, vì file store đã lỗi thời)
@@ -462,7 +463,7 @@ Xem đầy đủ trong `.env.example`. Các biến quan trọng:
 | `QDRANT_URL` / `QDRANT_COLLECTION` | localhost:6333 / `technical_documents` | RAG retrieval |
 | `NEO4J_URI` / `NEO4J_USERNAME` / `NEO4J_PASSWORD` / `NEO4J_DATABASE` / `GRAPH_DATABASE_BACKEND` | `bolt://localhost:7687` / `neo4j` / `changeme` / `neo4j` / `neo4j` | Knowledge Graph |
 | `MINIO_ENDPOINT` / `MINIO_BUCKET` / `MINIO_REPORTS_BUCKET` | localhost:9000 / `agentic-runtime` / `reports` | Artifacts, reports |
-| `MLFLOW_TRACKING_URI` | `http://localhost:5000` | MLflow server 3.x (compose service `mlflow`, profile `observability`) |
+| `MLFLOW_TRACKING_URI` | `http://localhost:5000` | MLflow server 3.x (compose service `mlflow` trong `docker-compose.dev.yml`) |
 | `MLFLOW_EXPERIMENT` / `MLFLOW_TRACING_ENABLED` | `agentic-runtime` / `true` | Experiment cho trace + eval; `false` = tắt tracing MLflow |
 | `LARK_MCP_SERVER_URL` / `HOTEL_MCP_SERVER_URL` (+ `..._TRANSPORT`) | *(trống)* | URL MCP server theo tên, không hardcode. Trống = server đó không load MCP tools. |
 | `CHECKPOINT_ENABLED` | `false` | Bật checkpoint Postgres cho LangGraph (cần `pip install -e ".[postgres-checkpoint]"`). |
@@ -540,7 +541,7 @@ langgraph.json        Expose mission_graph cho `langgraph dev`
   `postgres-checkpoint`.
 - **MLflow 3.x**: observability chính — tracing (autolog LangGraph),
   Prompt Registry (`fault_investigator`), eval (`agentic-runtime-eval`).
-  Service trong compose ở profile `observability`, build từ
+  Service nằm trong `docker-compose.dev.yml` (không có trong compose chính), build từ
   `docker/mlflow/Dockerfile` (image 3.18.0 + `mlflow[genai]`).
 - **Chưa verify live**: không có Docker daemon và không có LiteLLM endpoint/key
   ở môi trường build này, nên `docker compose up` và một execution LLM thật
@@ -1009,8 +1010,8 @@ credential hay quyền truy cập DB).
   execution result hoặc report store phía host.
 - Image sandbox phải có python3 (file helpers của deepagents chạy
   python trong sandbox); mặc định `python:3.12-slim`.
-- Sau khi pull: chạy server OpenSandbox trước (`uvx
-  opensandbox-server ...`, localhost:8080), rồi `pip install -r
+- Sau khi pull: chạy server OpenSandbox trước (`docker compose up -d
+  opensandbox-server`, localhost:8080; thay cho `uvx opensandbox-server`), rồi `pip install -r
   requirements.txt`, `alembic upgrade head`, `make seed`, set
   `.env`, restart worker + beat.
 - Chi tiết: `docs/sandbox.md`.
