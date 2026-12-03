@@ -154,7 +154,13 @@ def load_agent_file(path: pathlib.Path) -> dict:
     """
     data = expand_env_placeholders(
         yaml.safe_load(path.read_text(encoding="utf-8")),
-        defaults={"LLM_MODEL": settings.llm_model},
+        defaults={
+            "LLM_MODEL": settings.llm_model,
+            # Worker model (agent_lark_worker, 2026-12-03): its own env
+            # var WORKER_LLM_MODEL; unset falls back to the shared model
+            # so a worker seed never fails for a missing variable.
+            "WORKER_LLM_MODEL": settings.llm_model,
+        },
     )
     # YAML tool lists name builtin tools only — a missing name fails
     # the seed loudly (see _validate_builtin_tool_names).

@@ -236,8 +236,23 @@ class HookMiddleware(AgentMiddleware):
         self.tool_budget_max_calls = dict(tool_budget_max_calls or {})
 
     @classmethod
-    def for_subagent(cls, parent: HookMiddleware) -> HookMiddleware:
-        """Tool-enforcement middleware for the general-purpose subagent."""
+    def for_subagent(
+        cls,
+        parent: HookMiddleware,
+        *,
+        extra_capabilities: tuple[str, ...] | list[str] = (),
+        allowed_tools: list[str] | None = None,
+    ) -> HookMiddleware:
+        """Tool-enforcement middleware for a subagent.
+
+        By default it copies the parent's capabilities and allowed
+        tools (the general-purpose subagent). A worker subagent with
+        its own tools passes its own ``allowed_tools`` (from its
+        AgentVersion) and any ``extra_capabilities`` only it may use
+        (e.g. the worker's ``web_research`` for tavily — added here,
+        in code, never to the calling mission, so the calling agent
+        itself never sees tavily).
+        """
         sub_registry = parent.registry.with_only(builtin_subagent_hook_names())
         return cls(
             sub_registry,
@@ -250,8 +265,12 @@ class HookMiddleware(AgentMiddleware):
             evidence_count=0,
             max_continues=0,
             session_id=parent.session_id,
-            allowed_tools=list(parent.allowed_tools),
-            capabilities=list(parent.capabilities),
+            allowed_tools=(
+                list(allowed_tools)
+                if allowed_tools is not None
+                else list(parent.allowed_tools)
+            ),
+            capabilities=[*parent.capabilities, *extra_capabilities],
             reserved_history_tokens=0,
             history_budget_tokens=HISTORY_TOKENS,
             shared_counters=parent.shared_counters,

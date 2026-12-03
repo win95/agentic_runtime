@@ -156,6 +156,20 @@ class DocumentRow(IngestRow):
     asset_id: str | None = None
     component_id: str | None = None
     building_id: str | None = None
+    # Worker-RAG provenance (B3, D6): which managed document this
+    # chunk came from, so retrieval can link a hit back to its
+    # original + version in the document store, and a re-ingest of a
+    # new version can delete the old version's chunks (see
+    # ``infra.qdrant_client.delete_superseded_chunks``). All optional
+    # — inbox files without them behave exactly as before.
+    # ``id`` is the chunk id (``{source_doc_id}#v{version}#c{n}``);
+    # ``source_doc_id`` is the document_service ``doc_id``.
+    source_doc_id: str | None = None
+    source_version: int | None = None
+    source: str | None = None
+    source_ref: str | None = None
+    chunk_index: int | None = None
+    chunk_count: int | None = None
 
     @field_validator("id")
     @classmethod

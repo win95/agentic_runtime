@@ -159,6 +159,47 @@ def _subagents_inherit_main_middleware(
     return [spec]
 
 
+# Worker subagent (agent_lark_worker, B3 — CompiledSubAgent with its own
+# sandbox backend). The worker is compiled separately and passed to the
+# calling agent as a CompiledSubAgent (deepagents keeps a compiled
+# runnable's own backend — a plain subagent dict would share the
+# caller's backend, which is None for lark_me). The name is what the
+# calling agent uses in the `task` tool (subagent_type="lark-worker").
+WORKER_SUBAGENT_NAME = "lark-worker"
+WORKER_SUBAGENT_DESCRIPTION = (
+    "Generates files (reports, CSVs, data files) by running code in a "
+    "sandbox; searches the web and reads Lark data (read-only) when "
+    "needed. Use when the user asks for a file/document or when a flow "
+    "needs a file produced. Returns a JSON list of the files it "
+    "uploaded to MinIO."
+)
+# Structured output the worker must return (create_deep_agent accepts
+# a JSON-schema dict as response_format): the MinIO locations of the
+# files it produced, plus a short summary. The parent reads this as
+# the `task` ToolMessage content (structured_response is JSON-
+# serialized; otherwise the last AIMessage text is used).
+WORKER_RESPONSE_FORMAT = {
+    "type": "object",
+    "properties": {
+        "files": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "minio_key": {"type": "string"},
+                    "filename": {"type": "string"},
+                    "size": {"type": "integer"},
+                    "url": {"type": "string"},
+                },
+                "required": ["minio_key", "filename"],
+            },
+        },
+        "summary": {"type": "string"},
+    },
+    "required": ["files", "summary"],
+}
+
+
 def build_deep_agent(
     tools: list,
     system_prompt: str | None = None,
@@ -169,6 +210,7 @@ def build_deep_agent(
     interrupt_on=None,
     checkpointer=None,
     response_format=None,
+    extra_subagents: list | None = None,
 ):
     """Create a Deep Agent (compiled LangGraph) over the given tools.
 
@@ -212,6 +254,14 @@ def build_deep_agent(
     module, enforced by ``deep_agent_node`` where the context is
     built — the invoke carries no context object today, so there is
     nothing for the graph to type-check at run time.
+
+    ``extra_subagents`` is a list of additional subagent specs
+    (dicts, e.g. a CompiledSubAgent carrying a pre-compiled runnable)
+    appended after the general-purpose spec from
+    ``_subagents_inherit_main_middleware``. A CompiledSubAgent keeps
+    the backend it was compiled with — that is how the worker
+    (agent_lark_worker) gets its own sandbox while its caller has
+    none. ``None`` (default) keeps the previous behaviour.
     """
     from deepagents import create_deep_agent
 
@@ -221,6 +271,11 @@ def build_deep_agent(
         else get_chat_model()
     )
     subagents = _subagents_inherit_main_middleware(middleware, skills)
+    # Extra subagents (e.g. the worker CompiledSubAgent) ride alongside
+    # the general-purpose spec — a compiled runnable keeps its own
+    # backend, so it must be passed in, not built from a dict spec.
+    if extra_subagents:
+        subagents = [*(subagents or []), *extra_subagents]
     return create_deep_agent(
         model=model,
         tools=tools,

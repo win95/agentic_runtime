@@ -147,6 +147,10 @@ class BaseAgent:
             ("interrupt_on", definition.interrupt_on),
             ("checkpointer", definition.checkpointer),
             ("response_format", definition.response_format),
+            # Worker subagent (agent_lark_worker, B3): a CompiledSubAgent
+            # rides in definition.subagents; forwarded only when a worker
+            # is declared, so missions without one keep the old call shape.
+            ("extra_subagents", definition.subagents),
         ):
             if value is not None:
                 kwargs[key] = value

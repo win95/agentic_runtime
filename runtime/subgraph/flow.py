@@ -845,6 +845,7 @@ def build_flow_subgraph(
     max_steps: int = MAX_FLOW_STEPS,
     max_tool_calls_per_flow: int = MAX_TOOL_CALLS_PER_FLOW,
     pipeline_agent=None,
+    extra_subagents: list | None = None,
 ):
     """Compile a SkillMap into a LangGraph of flow agents + one router.
 
@@ -975,6 +976,10 @@ def build_flow_subgraph(
                 model_config=model_config,
                 middleware=[cap, *(middleware or [])],
                 backend=backend,
+                # Worker subagent (agent_lark_worker, B3): the same
+                # compiled worker rides in every flow agent, so any
+                # flow can delegate file work to it via `task`.
+                extra_subagents=extra_subagents,
             )
         return agent_cache[cache_key]
 

@@ -440,6 +440,34 @@ def run_ingest_batch(self) -> dict:
         db.close()
 
 
+@celery_app.task(bind=True, name="app.worker.tasks.run_lark_worker_ingest", max_retries=0)
+def run_lark_worker_ingest(self) -> dict:
+    """Run one store→Qdrant batch for the worker RAG collection (B3, D6).
+
+    Thin wrapper — the logic lives in
+    ``app.services.lark_ingest_service.run_worker_ingest`` so it is
+    testable without Celery. No retries here: the watermark makes a
+    re-run skip processed files. NOT on the beat schedule yet: the
+    operator triggers it (``scripts/manual/lark_worker_ingest.py``)
+    after uploading / re-ingesting Lark sources, until tran decides
+    it should run on a schedule.
+    """
+    db = SessionLocal()
+    try:
+        from app.services import lark_ingest_service
+
+        summary = lark_ingest_service.run_worker_ingest(db)
+        if summary["failed"]:
+            logger.warning("Worker ingest failed files: %s", summary["failed"])
+        if summary["rows_failed"]:
+            logger.warning(
+                "Worker ingest quarantined %d row(s)", summary["rows_failed"]
+            )
+        return summary
+    finally:
+        db.close()
+
+
 @celery_app.task(name="ontology.projection_drain", max_retries=0)
 def projection_drain() -> dict:
     """Beat task: project pending canonical rows to Neo4j."""

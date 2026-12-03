@@ -93,16 +93,18 @@ def get_maintenance_records(asset_id: str):
     return [clean_text_fields(_jsonable(r)) for r in rows], False
 
 
-def search_documents(query: str, limit: int = 5):
+def search_documents(query: str, limit: int = 5, collection_name: str | None = None):
     """Technical documents via real Qdrant vector search.
 
     Raises RuntimeError when Qdrant or the embedding model is unreachable,
     or when the collection has not been seeded yet. Never returns
-    invented documents.
+    invented documents. ``collection_name`` selects the collection
+    (default ``settings.qdrant_collection``); the worker RAG collection
+    is searched by passing ``settings.qdrant_worker_collection``.
     """
     from infra.qdrant_client import search_documents as qdrant_search
 
-    docs = qdrant_search(query, limit=limit)
+    docs = qdrant_search(query, limit=limit, collection_name=collection_name)
     # Layer 3: document bodies are truncated at the store boundary
     # (content up to 4.000 chars, other text up to 2.000).
     return [clean_text_fields(d) for d in docs], False

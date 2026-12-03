@@ -13,18 +13,46 @@ hỏi lịch bận. Chỉ người trong allowlist mới được phục vụ.
 - **Worker:** service `worker-lark` chạy mission `agent_lark_me_mission`
   (`seeds/missions/agent_lark_me_mission.yaml`, agent
   `seeds/agents/agent_lark_me.yaml`).
+- **Worker sinh file (`agent_lark_worker`):** subagent của `agent_lark_me`
+  (không phải mission riêng, không mở cho user gọi trực tiếp), biên dịch
+  thành CompiledSubAgent với backend sandbox riêng (hướng B3) — `lark_me`
+  giữ `sandbox: false`, chỉ worker dùng sandbox của phiên. Worker nhận
+  yêu cầu + dữ liệu từ agent gọi, tìm web (`tavily_search` /
+  `tavily_extract`), đọc Lark qua MCP (chỉ đọc), chạy code Python trong
+  sandbox, sinh file (HTML/CSV/MD) vào `output/`, rồi upload lên MinIO
+  bằng tool `minio_upload_file` và trả structured JSON
+  `{files: [{minio_key, filename, size, url}], summary}`. Agent gọi dùng
+  nó trong tool `task` với `subagent_type="lark-worker"`.
 - **Chính sách agent:** `runtime/agents/lark.py` (`LarkAgent.scope_tool`)
   — tool Lark chỉ được chạm chat của chính run (chat input + group run
   tự tạo); `open_id` người hỏi được inject, không phải tham số model.
 - **Skill map:** `skills/agent-lark/SKILL.md` — node `route` →
   `task-query`, `card`, `calendar-query`, `base-query`, `answer`, `alert-create` /
-  `alert-send`, `alert-resolve`, `task-remind`, `task-sync`. Chạy bằng flow subgraph
+  `alert-send`, `alert-resolve`, `task-remind`, `task-sync`, `file-send`
+  (gửi file — gọi worker qua `task` trước, worker sinh file + upload
+  MinIO, agent tải bytes từ MinIO rồi gửi). Chạy bằng flow subgraph
   (`harness.flow_subgraph.enabled: true`).
 - **Tool ghi (in-process):** `runtime/tools/lark_tools.py` —
   `lark_create_group`, `lark_send_message`, `lark_send_card`,
   `lark_upload_image`, `lark_add_members`, `lark_reply_message`,
   `lark_update_group` (capability `lark_messaging`).
 - **Tool đọc:** qua MCP (xem [mcp-integration.md](mcp-integration.md)).
+- **Tool upload file của worker:** `minio_upload_file` — worker đọc file
+  trong sandbox của nó rồi upload lên MinIO
+  (`infra.minio_client.upload_bytes`, cùng scheme key với artifact
+  sink), trả về `{object_key, presigned_url, size}`. Tool ghi, gate bởi
+  `allowed_tools` — chỉ worker có, `lark_me` không có (agent gọi tải
+  bytes từ MinIO bằng code trong `lark_send_file`, không cần tool mới).
+- **RAG (worker):** collection Qdrant riêng cho worker —
+  `lark_worker_documents` (`QDRANT_WORKER_COLLECTION`); tài liệu quản lý
+  version bằng `document_service` (Document + DocumentACL:
+  `upload_document` / `upload_new_version` / `get_version`), file gốc
+  lưu trong MinIO (`object_key = doc_id/version/filename`). Nguồn
+  ingest: Lark Base, Lark Docs/wiki, file upload tay — qua document
+  store rồi ingest vào collection `lark_worker_documents`. Khai báo làm source
+  trong `execution.retrieval` của mission `lark_me` (mission đầu tiên
+  dùng `retrieval:`); worker trích nguồn kèm link về tài liệu gốc +
+  version.
 - **Card:** `runtime/integrations/lark_card.py` dựng JSON card từ
   title + markdown + nút link; model không tự viết markup.
 - **Client + thông báo lỗi:** `runtime/integrations/lark_client.py`
@@ -57,7 +85,10 @@ make agent-check                                                       # live ch
 - Base (2026-12-02): capability `lark_base`, flow `base-query`
   (`lark_list_base_tables` + `lark_search_base_records` qua MCP) — đọc
   Base khi biết `app_token`; Lark không có API liệt kê Base.
-- Không sandbox (mission chỉ gọi Lark API).
+- Không sandbox cho `lark_me` (mission chỉ gọi Lark API) — sandbox chỉ
+  thuộc về worker `agent_lark_worker` (một sandbox cho mỗi session,
+  resolve theo `session_id` của phiên `lark_me`); nếu sau này `lark_me`
+  bật sandbox thì sẽ thấy cùng sandbox này.
 - Tối ưu context (nhánh `lark-optimize`): ngân sách lịch sử khai báo
   trong skill map (`history_tokens`, `route_history_tokens: 0` — router
   chỉ thấy catalog); mission chỉ load skill nó khai báo.

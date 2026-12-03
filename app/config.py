@@ -113,6 +113,12 @@ class Settings(BaseSettings):
     qdrant_url: str = "http://localhost:6333"
     qdrant_api_key: str = ""
     qdrant_collection: str = "technical_documents"
+    # Dedicated RAG collection for the agent_lark_worker (B3, D6):
+    # Lark Base / Lark Docs / manually uploaded documents ingested
+    # for the worker live here, never in the technical corpus above.
+    # The lark_me mission declares it as execution.retrieval.collection
+    # (same value — keep the two in sync when renaming).
+    qdrant_worker_collection: str = "lark_worker_documents"
 
     # Neo4j (ontology projection / knowledge graph)
     graph_database_backend: str = "neo4j"

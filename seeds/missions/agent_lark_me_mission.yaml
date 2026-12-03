@@ -71,6 +71,34 @@ execution:
   # turned back off: the mission has no file output, so a sandbox
   # buys nothing.
   sandbox: false
+  # Worker subagent (agent_lark_worker, B3 — 2026-12-03): declared
+  # here under execution, NOT top-level — load_mission_file only
+  # carries the 9 mission keys, and execution rides whole in
+  # execution_config, so this is the only placement that reaches the
+  # Mission Graph. The graph resolves the worker's sandbox backend +
+  # compiles it as a CompiledSubAgent, so any flow can delegate file
+  # work to it via `task` (subagent_type "lark-worker"). lark_me
+  # itself stays sandbox: false — the worker is the only sandbox
+  # user in the run.
+  subagents:
+    - agent_id: agent_lark_worker
+      name: lark-worker
+      sandbox: true
+  # RAG (worker, B3 — 2026-12-03): SessionStart pre-retrieval đọc tài
+  # liệu đã ingest vào collection Qdrant RIÊNG của worker
+  # (lark_worker_documents, QDRANT_WORKER_COLLECTION) rồi đưa vào
+  # context của lark_me — lark_me truyền phần cần thiết cho worker qua
+  # `task`; worker tự truy vấn collection giữa lượt bằng tool
+  # search_worker_documents. Worker KHÔNG bao giờ nhận pre-retrieval
+  # (SessionStart bị loại khỏi subagent registry — xem
+  # runtime/hooks/middleware.py::SUBAGENT_EXCLUDED_HOOK_EVENTS).
+  # sources ["documents"] chạy không cần asset_id (lark không có
+  # asset); hybrid cố tình bỏ — tài liệu worker không có graph link.
+  retrieval:
+    sources: ["documents"]
+    collection: lark_worker_documents
+    doc_limit: 5
+    max_chars: 16384
 
 capabilities:
   - lark_messaging
@@ -210,12 +238,16 @@ harness:
       lark_update_group: 2
       lark_sync_tasklist_members: 50
 
-# Output: tin nhắn Lark đã gửi + hành động đã làm (không có file —
-# lark_me không xuất báo cáo). User lấy qua GET /executions/{id}/result.
+# Output: tin nhắn Lark đã gửi + hành động đã làm + file (worker
+# sinh file qua subagent rồi upload lên MinIO; export cuối lượt gộp
+# file của worker vào result["files"] — xem runtime/mission_graph.py).
+# lark_me không xuất báo cáo. User lấy qua GET /executions/{id}/result.
 output_schema:
   type: object
   properties:
     answer:
       type: string
     actions_taken:
+      type: array
+    files:
       type: array

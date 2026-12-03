@@ -140,6 +140,7 @@ class HybridRetriever:
         w_graph: float = W_GRAPH,
         w_exact: float = W_EXACT,
         w_ppr: float = W_PPR,
+        collection_name: str | None = None,
     ):
         if embeddings is None:
             raise ValueError(
@@ -153,6 +154,10 @@ class HybridRetriever:
             )
         self.embeddings = embeddings
         self.client = client
+        # Qdrant collection the vector arm + payload fetches read
+        # (None = the configured default). The worker RAG collection
+        # is selected here — never by switching the global default.
+        self.collection_name = collection_name
         if adjacency is None:
             if use_live_graph or graph_store is not None:
                 # Live path: the per-query substrate is built from
@@ -331,7 +336,7 @@ class HybridRetriever:
         # that survive (RRF top-30 below, then top-6 in retrieve).
         vector_docs = search_documents(
             question, limit=VECTOR_LIMIT, embeddings=self.embeddings, client=self.client,
-            slim=True,
+            slim=True, collection_name=self.collection_name,
         )
         vec_by_id = {d["doc_id"]: d for d in vector_docs}
         vec_scores = {d["doc_id"]: float(d.get("score", 0.0)) for d in vector_docs}
@@ -776,13 +781,18 @@ def  build_hybrid_retriever(
     graph_store=None,
     embeddings=None,
     w_ppr: float = W_PPR,
+    collection_name: str | None = None,
     **kwargs,
 ):
     """Hybrid retriever over the REAL stores — THE factory.
 
     Real LiteLLM query embeddings + real Qdrant + live Neo4j graph.
     This is the only factory: there is no fake/blurred variant and
-    no demo corpus behind it.
+    no demo corpus behind it. ``collection_name`` selects the Qdrant
+    collection (default ``settings.qdrant_collection``) — pass the
+    worker collection (``settings.qdrant_worker_collection``) to
+    retrieve over the worker's documents instead of the technical
+    corpus.
 
     Reads the embedding model from settings — ``EMBEDDING_MODEL_QUERY``
     falling back to ``EMBEDDING_MODEL`` (``app/config.py``); set
@@ -863,10 +873,17 @@ def  build_hybrid_retriever(
         client=live_client,
         use_live_graph=True,
         graph_store=graph_store,
-        doc_counts=lambda: count_documents_per_node(client=live_client),
-        doc_links=lambda: get_document_links(client=live_client),
-        doc_texts=lambda doc_ids: get_document_payloads(doc_ids, client=live_client),
+        doc_counts=lambda: count_documents_per_node(
+            client=live_client, collection_name=collection_name
+        ),
+        doc_links=lambda: get_document_links(
+            client=live_client, collection_name=collection_name
+        ),
+        doc_texts=lambda doc_ids: get_document_payloads(
+            doc_ids, client=live_client, collection_name=collection_name
+        ),
         w_ppr=w_ppr,
+        collection_name=collection_name,
         **kwargs,
     )
     retriever.__name__ = "hybrid"

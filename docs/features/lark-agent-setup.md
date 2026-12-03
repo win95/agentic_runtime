@@ -145,9 +145,106 @@ Server `mcp-tools` phục vụ tool đọc; tool ghi chạy in-process.
 Lưu ý: `task.v2.task.list` (danh sách task toàn cục) chỉ chạy với
 user token nên không tồn tại qua MCP; flow đọc theo từng tasklist.
 Server down thì adapter trả danh sách rỗng, run tiếp tục ở chế độ
-degraded (fail-open ở bước load) — xem drill ở §6.
+degraded (fail-open ở bước load) — xem drill ở §7.
 
-## 5. Seed + khởi động
+## 5. Worker `agent_lark_worker` — prerequisite, seed, ingest đầu tiên
+
+Worker sinh file là subagent của `agent_lark_me` — không có mission
+riêng, không mở cho user gọi trực tiếp. Nó chỉ chạy khi `lark_me` giao
+việc qua tool `task` (`subagent_type="lark-worker"`). Muốn worker làm
+được việc, cần đủ 4 điều kiện sau (thiếu cái nào thì worker báo rõ
+lỗi đó, không gửi file giả):
+
+### 5.1. Sandbox đang chạy (giống analytis)
+
+- Server OpenSandbox đang chạy trước (xem
+  [sandbox.md](../sandbox.md)).
+- `.env`: `SANDBOX_ENABLED=true` + `SANDBOX_API_KEY` đã set (server
+  từ chối khởi động nếu thiếu key). `SANDBOX_ENABLED=false` (mặc định)
+  thì worker fallback về in-memory backend — viết được file trong
+  state nhưng không `execute` được, nên việc sinh file sẽ fail rõ ràng.
+- Worker dùng sandbox riêng của nó (một sandbox cho mỗi session,
+  resolve theo `session_id` của phiên `lark_me`); `lark_me` vẫn
+  `sandbox: false` nên không bao giờ chạm vào sandbox đó.
+
+### 5.2. MinIO đã cấu hình trong env API/worker
+
+- `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`, bucket
+  (`MINIO_BUCKET`) phải set trong env của tiến trình API/worker — cùng
+  MinIO platform đã dùng cho artifact sink, không cần MinIO mới.
+  `infra.minio_client` raise "MinIO not configured" nếu thiếu key.
+- MinIO bắt buộc cho worker vì hai chiều: worker upload file sinh ra
+  bằng tool `minio_upload_file`; agent gọi tải bytes từ MinIO về để
+  gửi qua `lark_send_file`. MinIO chết thì worker báo rõ không upload
+  được (fallback sandbox backend hoặc báo lỗi), không gửi file giả.
+
+### 5.3. Qdrant đang chạy + collection riêng cho worker
+
+- Qdrant chạy ở `QDRANT_URL` (mặc định `http://localhost:6333` theo
+  `app/config.py`); collection Qdrant riêng cho worker —
+  `lark_worker_documents` (`QDRANT_WORKER_COLLECTION`, mặc định trong
+  code nên không set env vẫn chạy) — đã tạo (1024-dim, embedding
+  `@cf/qwen/qwen3-embedding-0.6b`). Chưa có collection / chưa ingest
+  thì RAG trả rỗng, worker vẫn chạy được với search + MCP + sinh file.
+- Lưu ý: Qdrant chưa bao giờ được seed live — lần seed đầu tiên làm
+  trên máy tran.
+
+### 5.4. Biến model riêng của worker (không bắt buộc)
+
+```bash
+# WORKER_LLM_MODEL / WORKER_LLM_TEMPERATURE — model + temperature riêng
+# cho agent_lark_worker. Để trống thì fallback về LLM_MODEL chung /
+# temperature 0.0 (seed loader truyền LLM_MODEL làm default).
+WORKER_LLM_MODEL=
+WORKER_LLM_TEMPERATURE=
+```
+
+### 5.5. Seed worker
+
+```bash
+make seed-agent AGENT=agent_lark_worker   # tạo AgentVersion cho worker
+make seed                                  # mission lark_me với khai báo subagents: + retrieval:
+docker compose restart worker-lark
+```
+
+Worker không có mission YAML — chỉ seed agent, rồi seed lại mission
+`lark_me` (khai báo `subagents:` + `retrieval:`) và restart
+worker-lark như §6.
+
+### 5.6. Ingest tài liệu đầu tiên (RAG)
+
+Tài liệu vào document store trước (quản lý version + file gốc trong
+MinIO), rồi ingest vào collection `lark_worker_documents` qua
+`ingest/sources.py::DocumentStoreSource` (đọc từ document store —
+cầu nối upload→RAG; file upload qua document store được batch ingest
+tự nhận, không cần bỏ tay vào inbox). Ba nguồn v1:
+
+- **File upload tay:** upload qua `document_service`
+  (`upload_document` / `upload_new_version`), rồi chạy batch ingest
+  cho worker (lệnh dưới).
+- **Lark Base:** đọc records qua Lark API (`runtime/integrations/
+  lark_knowledge.py`) → đưa vào document store. Base nào muốn ingest
+  thì share với bot như Base CRM đã làm (bot chỉ thấy cái được share).
+- **Lark Docs/wiki:** đọc qua Lark Docs API → đưa vào document store.
+
+Lệnh ingest (chạy trong môi trường có DB + Qdrant + Lark creds):
+
+```bash
+# Chỉ chạy batch store -> Qdrant (sau khi đã upload tài liệu tay):
+.venv/bin/python scripts/manual/lark_worker_ingest.py --ingest-only
+# Ingest 1 Base rồi chạy batch:
+.venv/bin/python scripts/manual/lark_worker_ingest.py --base <app_token>
+# Ingest Docs/wiki rồi chạy batch:
+.venv/bin/python scripts/manual/lark_worker_ingest.py --doc <document_id> --wiki-space <space_id>
+```
+
+Batch có watermark (tài liệu không đổi thì bỏ qua, version mới thì
+ingest lại); `--force` chạy lại tất cả, `--dry-run` chỉ kiểm tra.
+Task Celery `app.worker.tasks.run_lark_worker_ingest` chạy cùng batch
+nhưng **chưa lên lịch beat** — operator tự trigger cho tới khi tran
+quyết lịch.
+
+## 6. Seed + khởi động
 
 ```bash
 # 1. Seed — YAML → DB (mission, agent, schedule). YAML đổi mà không
@@ -176,7 +273,7 @@ curl http://localhost:8000/health   # API sống
 lưu). Chỉ bật sau khi đã chạy tay 1 lần và kiểm tra output
 (`PATCH /schedules/{id}`).
 
-## 6. Kiểm tra live
+## 7. Kiểm tra live
 
 ```bash
 make agent-check        # live check: MCP inventory + 1 run task-query; ghi MLflow
@@ -189,6 +286,7 @@ Manual test (mỗi test chỉ cần PASS để xác nhận live, không test k�
 | task-query | "liệt kê task của tôi" | Gọi `lark_list_tasklists`; `count: 0` + `visibility_note` nếu chưa share tasklist nào |
 | calendar-query | "ngày mai tôi rảnh lúc nào?" | Gọi `lark_calendar_freebusy`; trả khoảng bận/rảnh (chỉ khoảng thời gian, không tiêu đề) |
 | base-query | "liệt kê các bảng trong Base CRM 0.5 TEST (app_token …)" | Gọi `lark_list_base_tables` rồi `lark_search_base_records`; trả danh sách bảng + số record |
+| file-send (worker) | "gửi tôi file CSV …" (vd file thống kê đơn giản) | `lark_me` giao worker qua `task` (`lark-worker`); worker sinh file, upload lên MinIO (kiểm tra object key có trong MinIO); bot gửi file đính kèm, tên + dung lượng đúng, bấm mở/tải được; file cũng có trong execution result (`result["files"]`) |
 | Drill server-down | `docker compose stop mcp-tools` → `make agent-check` | Phải báo DOWN + nêu đúng capability thiếu → `docker compose up -d mcp-tools` |
 
 Kết quả đã xác minh trên VM 2026-12-01/02 (log trong
@@ -197,7 +295,7 @@ chưa share tasklist); base-query SUCCEEDED (18 bảng, Deal Management
 0 record — bảng test trống thật); calendar-query SUCCEEDED (ngày
 03/12 không có khung bận — rảnh cả ngày).
 
-## 7. Xử lý sự cố
+## 8. Xử lý sự cố
 
 | Triệu chứng | Nguyên nhân thường gặp | Cách xử |
 |---|---|---|

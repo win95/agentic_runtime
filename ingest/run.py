@@ -103,12 +103,52 @@ def _quarantine(db, run: IngestRun, source: str, failures: list[dict]) -> None:
         db.commit()
 
 
+def _delete_superseded_chunks(collection_name: str | None, rows) -> None:
+    """Drop older-version chunks for the documents just ingested.
+
+    Worker-RAG rows carry ``source_doc_id`` / ``source_version`` (see
+    ``ingest/schemas.py::DocumentRow``): a new version's chunks are
+    new points, so the old version's points must be removed or
+    retrieval would keep returning stale text. Best-effort by design:
+    a Qdrant failure here only logs a warning — the new version is
+    already upserted, and the next batch re-tries the delete (the
+    file's watermark is SUCCEEDED, so re-run with ``--force``).
+    Rows without provenance (plain inbox files) are untouched.
+    """
+    from infra.qdrant_client import delete_superseded_chunks
+
+    versions: dict[str, int] = {}
+    for row in rows:
+        doc_id = getattr(row, "source_doc_id", None)
+        version = getattr(row, "source_version", None)
+        if doc_id and version is not None:
+            versions[doc_id] = int(version)
+    for doc_id, version in versions.items():
+        try:
+            removed = delete_superseded_chunks(
+                source_doc_id=doc_id, keep_version=version,
+                collection_name=collection_name,
+            )
+        except Exception as exc:  # noqa: BLE001 — stale chunks, not a dead batch
+            logger.warning(
+                "Ingest: could not delete superseded chunks for %s: %s", doc_id, exc
+            )
+        else:
+            if removed:
+                logger.info(
+                    "Ingest: deleted %d superseded chunk(s) for %s (kept v%d)",
+                    removed, doc_id, version,
+                )
+
+
 def process_file(db, name: str, content: bytes, *, force: bool = False,
-                 dry_run: bool = False) -> dict:
+                 dry_run: bool = False, collection_name: str | None = None) -> dict:
     """Process one inbox file. Returns its summary dict.
 
     Dry-run validates only (parse + schema) and never touches the DB —
     not even the watermark check — so it works with no store at all.
+    ``collection_name`` selects the Qdrant collection for ``documents``
+    rows (default ``settings.qdrant_collection``).
     """
     started_at = _utcnow()
     result = {"source": name, "status": IngestRunStatus.SKIPPED, "rows_ok": 0, "rows_failed": 0}
@@ -180,6 +220,8 @@ def process_file(db, name: str, content: bytes, *, force: bool = False,
         # Same session/transaction as the batch; the file name is the
         # per-file trace id and each row gets a stable event id.
         ok, load_failures = loader(db, valid, source=name)
+    elif row_type == "documents":
+        ok, load_failures = loader(valid, collection_name=collection_name)
     else:
         ok, load_failures = loader(valid)
     failures.extend(load_failures)
@@ -198,6 +240,9 @@ def process_file(db, name: str, content: bytes, *, force: bool = False,
             db, documented_by_relations(valid), source=name
         )
         failures.extend(rel_failures)
+        # Worker RAG: a new version's chunks are new points — drop
+        # the old version's chunks so retrieval only sees the latest.
+        _delete_superseded_chunks(collection_name, valid)
 
     status = IngestRunStatus.SUCCEEDED if not failures else IngestRunStatus.PARTIAL
     run = _record_run(db, source=name, status=status, rows_ok=ok,
@@ -210,8 +255,13 @@ def process_file(db, name: str, content: bytes, *, force: bool = False,
 
 
 def run_batch(*, source=None, db=None, force: bool = False,
-              dry_run: bool = False) -> dict:
-    """Process every file in the inbox. Returns a batch summary."""
+              dry_run: bool = False, collection_name: str | None = None) -> dict:
+    """Process every file in the inbox. Returns a batch summary.
+
+    ``collection_name`` selects the Qdrant collection for ``documents``
+    rows (default ``settings.qdrant_collection``) — the worker RAG
+    batch passes ``settings.qdrant_worker_collection``.
+    """
     if source is None:
         source = LocalDirSource(settings.ingest_inbox_dir)
     own_db = db is None
@@ -219,7 +269,8 @@ def run_batch(*, source=None, db=None, force: bool = False,
         db = SessionLocal()
     try:
         files = source.list_files()
-        results = [process_file(db, name, content, force=force, dry_run=dry_run)
+        results = [process_file(db, name, content, force=force, dry_run=dry_run,
+                                collection_name=collection_name)
                    for name, content in files]
         summary = {
             "files": len(files),
