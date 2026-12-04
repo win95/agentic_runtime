@@ -39,6 +39,8 @@ from dataclasses import dataclass, field
 from runtime.context_budget import share_string_to_tokens
 from runtime.write_pipeline_runner import WritePipeline, parse_pipelines
 
+from runtime.builtin_tools import BUILTIN_TOOL_NAMES
+
 logger = logging.getLogger(__name__)
 
 
@@ -240,7 +242,13 @@ def parse_skill_map(
                 )
                 continue
             tool = tool.strip()
-            if known_tools is not None and tool not in known_tools:
+            # deepagents built-ins (task, ...) are not registry tools:
+            # listing one on a node makes it available in that flow.
+            if (
+                known_tools is not None
+                and tool not in known_tools
+                and tool not in BUILTIN_TOOL_NAMES
+            ):
                 logger.warning(
                     "Skill %s: node %r names unknown tool %r; dropping it",
                     skill_name, node_id, tool,

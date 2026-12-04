@@ -28,10 +28,7 @@ logger = logging.getLogger(__name__)
 # (sandbox backends only — dropped at assembly for the default
 # StateBackend) + `task` (the general-purpose subagent). Same set the
 # hook denies (runtime/hooks/builtin.py::_BUILTIN_FILE_TOOLS).
-BUILTIN_TOOL_NAMES = frozenset({
-    "ls", "read_file", "write_file", "edit_file", "delete",
-    "glob", "grep", "task", "execute",
-})
+from runtime.builtin_tools import BUILTIN_TOOL_NAMES  # noqa: E402 — re-exported
 
 DEFAULT_SYSTEM_PROMPT = (
     "You are an autonomous investigation agent. Plan the investigation, "
@@ -131,7 +128,14 @@ def builtin_tools_exclusion(
             return None
     from deepagents.middleware._tool_exclusion import _ToolExclusionMiddleware
 
-    return _ToolExclusionMiddleware(excluded=excluded)
+    middleware = _ToolExclusionMiddleware(excluded=excluded)
+    # Only the agent-class default may be relaxed per flow (a node that
+    # lists a hidden built-in, e.g. `task`, gets it back in that flow);
+    # a harness deny (hotel) is a policy and never relaxed.
+    middleware.agent_class_default = not mission_denies_builtin_tools(
+        mission_id, execution_config, harness=harness
+    )
+    return middleware
 
 
 def _subagents_inherit_main_middleware(

@@ -1062,8 +1062,16 @@ def deep_agent_node(state: MissionState) -> dict:
             from runtime.subgraph.common import tools_for_node
             from runtime.subgraph.flow import derive_flows
 
+            from runtime.builtin_tools import BUILTIN_TOOL_NAMES
+
+            # Built-ins a node lists (task) come from middleware, not
+            # the tool list — not looked up here.
             flow_tools_texts = [
-                _tools_prompt_text(tools_for_node(tools, flow.tools))
+                _tools_prompt_text(
+                    tools_for_node(
+                        tools, [t for t in flow.tools if t not in BUILTIN_TOOL_NAMES]
+                    )
+                )
                 for flow in derive_flows(mapped_skills[0].map)
             ]
             if flow_tools_texts:

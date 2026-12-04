@@ -29,6 +29,7 @@ from __future__ import annotations
 import logging
 import re
 
+from runtime.builtin_tools import BUILTIN_TOOL_NAMES
 from runtime.skills.loader import select_skills
 from runtime.subgraph.flow import derive_flows
 
@@ -92,7 +93,12 @@ def build_router_catalog(
                 )
                 continue
             if allowed is not None:
-                missing = [t for t in (flow.tools or []) if t not in allowed]
+                # Built-ins (task, ...) are not registry tools: the run's
+                # enforce_layer gate skips them too; the middleware owns them.
+                missing = [
+                    t for t in (flow.tools or [])
+                    if t not in allowed and t not in BUILTIN_TOOL_NAMES
+                ]
                 if missing:
                     logger.warning(
                         "Router catalog: dropping flow %r (skill %s): "

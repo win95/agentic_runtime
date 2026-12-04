@@ -14,7 +14,7 @@ map:
   reply_tools: [lark_reply_message, lark_send_message, lark_send_card]
   nodes:
     - id: route
-      goal: "Một lần mỗi lượt — chọn đúng một flow: alert khi user ra lệnh báo sự cố; task-query khi user hỏi trong chat về task/tasklist; calendar-query khi user hỏi trong chat về lịch/rảnh/bận/có họp không; card khi user yêu cầu gửi card/thẻ (thông báo dạng card) cho họ; base-query khi user hỏi trong chat về dữ liệu trong Base (liệt kê bảng, đọc/tìm/đếm record — vd Base CRM); answer khi user hỏi/chat chung; resolve khi user ra lệnh đã xử lý xong hoặc bấm nút Đã xử lý trên card; task-remind khi input có mode == remind_tasks (lần chạy định kỳ nhắc task, không phải lệnh trong chat); task-sync khi input có mode == sync_membership (lần chạy định kỳ đồng bộ membership tasklist, không phải lệnh trong chat). Không gọi tool ở bước này."
+      goal: "Một lần mỗi lượt — chọn đúng một flow: alert khi user ra lệnh báo sự cố; task-query khi user hỏi trong chat về task/tasklist; calendar-query khi user hỏi trong chat về lịch/rảnh/bận/có họp không; card khi user yêu cầu gửi card/thẻ (thông báo dạng card) cho họ; base-query khi user hỏi trong chat về dữ liệu trong Base (liệt kê bảng, đọc/tìm/đếm record — vd Base CRM); file khi user yêu cầu tạo/xuất một file hoặc báo cáo (CSV, HTML, Markdown) để tải về; answer khi user hỏi/chat chung; resolve khi user ra lệnh đã xử lý xong hoặc bấm nút Đã xử lý trên card; task-remind khi input có mode == remind_tasks (lần chạy định kỳ nhắc task, không phải lệnh trong chat); task-sync khi input có mode == sync_membership (lần chạy định kỳ đồng bộ membership tasklist, không phải lệnh trong chat). Không gọi tool ở bước này."
       tools: []
       terminal: true
       branches:
@@ -24,14 +24,16 @@ map:
           goto: task-sync
         - when: "user ra lệnh báo sự cố (vd 'báo sự cố ... cho <team>')"
           goto: alert-create
-        - when: "user hỏi trong chat về task hoặc tasklist của họ (liệt kê, trạng thái, chi tiết) — không phải lần chạy nhắc định kỳ"
+        - when: "user hỏi về task/tasklist của họ (liệt kê, trạng thái, chi tiết)"
           goto: task-query
-        - when: "user yêu cầu gửi card / thẻ tương tác (vd 'gửi cho tôi một card ...') — không phải báo sự cố"
+        - when: "user xin gửi card / thẻ tương tác — không phải báo sự cố"
           goto: card
-        - when: "user hỏi trong chat về lịch của họ (hôm nay/ngày mai/tuần này rảnh hay bận, có họp không, khung giờ trống) — không phải lần chạy nhắc định kỳ"
+        - when: "user hỏi về lịch của họ (rảnh/bận, họp, khung giờ trống)"
           goto: calendar-query
-        - when: "user hỏi trong chat về dữ liệu trong Base (liệt kê bảng, đọc/tìm/đếm record — vd 'các bảng trong Base CRM', 'có bao nhiêu deal')"
+        - when: "user hỏi về dữ liệu Base (bảng, đọc/tìm/đếm record, vd Base CRM)"
           goto: base-query
+        - when: "user xin tạo/xuất file hoặc báo cáo (CSV/HTML/MD)"
+          goto: file
         - when: "user hỏi hoặc chat — cần trả lời trong thread"
           goto: answer
         - when: "user ra lệnh đã xử lý xong / bấm nút Đã xử lý — cần retrospective + đổi tên group"
@@ -73,6 +75,13 @@ map:
       history_tokens: 1536
       goal: "Trả lời đúng thread bằng lark_reply_message (message_id của tin user gửi, reply_in_thread true). Trả lời ngắn; câu hỏi mơ hồ thì hỏi lại 1 câu rồi dừng. Không @all."
       tools: [lark_reply_message]
+      terminal: true
+    - id: file
+      # Same slice as the chat flows: the file request often refers to
+      # what was said earlier ("xuất danh sách đó ra CSV").
+      history_tokens: 1536
+      goal: "User yêu cầu một file/báo cáo: giao việc cho worker bằng task(subagent_type=\"lark-worker\") MỘT lần — description ghi rõ loại file (.csv/.html/.md), nội dung/cột cần có và dữ liệu user đã đưa (không bịa số liệu thật; dữ liệu mẫu chỉ khi user xin mẫu). Worker tự sinh file trong sandbox, upload MinIO và trả JSON {files:[{minio_key, filename, size, url}], summary}. Sau đó trả lời user trong thread bằng lark_reply_message (message_id của tin user, reply_in_thread true): tên file, dung lượng và link url của từng file trong files; nếu files rỗng thì nói rõ chưa tạo được file và lý do từ summary. Không @all."
+      tools: [task, lark_reply_message]
       terminal: true
     - id: alert-resolve
       history_tokens: 512

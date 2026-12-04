@@ -95,6 +95,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.graph import END, START, StateGraph
 from typing_extensions import TypedDict
 
+from runtime.builtin_tools import BUILTIN_TOOL_NAMES
 from runtime.context_budget import (
     ROUTE_INSTRUCTION_TOKENS,
     estimate_tokens,
@@ -690,6 +691,35 @@ def classify_route_choice(
     return declared, [], True
 
 
+
+def flow_builtin_exclusion(middleware: list, unhide: frozenset[str]) -> list:
+    """The run's middleware with ``unhide`` removed from the agent-class
+    built-in exclusion, for one flow.
+
+    An agent class may hide deepagents built-ins by default (LarkAgent
+    hides ``task`` and the filesystem tools to keep every model call
+    small). A map node that lists one (``tools: [task, ...]``) needs it
+    in that flow only, so the exclusion is narrowed here; every other
+    flow keeps the original middleware. A harness deny (not marked
+    ``agent_class_default``) is policy and is never narrowed.
+    """
+    if not unhide:
+        return list(middleware)
+    out: list = []
+    for m in middleware:
+        excluded = getattr(m, "_excluded", None)
+        if getattr(m, "agent_class_default", False) and isinstance(excluded, frozenset):
+            remaining = excluded - unhide
+            if not remaining:
+                continue
+            narrowed = type(m)(excluded=remaining)
+            narrowed.agent_class_default = True
+            out.append(narrowed)
+            continue
+        out.append(m)
+    return out
+
+
 def use_flow_subgraph(
     mission_id: str | None,
     mapped_skills,
@@ -910,9 +940,15 @@ def build_flow_subgraph(
             # agents answer in free text — see the prompt + the answer
             # extraction in _run_flow below.
             reply_tool = pipeline_agent.guest_reply_tool()
+            # deepagents built-ins named on a node (e.g. `task`) come
+            # from middleware, not the tool list — they are unhidden
+            # for this flow below instead of looked up here.
+            flow_builtins = frozenset(node_tools) & BUILTIN_TOOL_NAMES
             flow_tools = (
                 [reply_tool] if reply_tool is not None else []
-            ) + tools_for_node(tools, node_tools)
+            ) + tools_for_node(
+                tools, [t for t in node_tools if t not in flow_builtins]
+            )
             for pipe in pipelines:
                 if pipe.confirm_node in {n.id for n in flow.nodes}:
                     if session_id:
@@ -974,7 +1010,10 @@ def build_flow_subgraph(
                 ),
                 skills=skills,
                 model_config=model_config,
-                middleware=[cap, *(middleware or [])],
+                middleware=[
+                    cap,
+                    *flow_builtin_exclusion(middleware or [], flow_builtins),
+                ],
                 backend=backend,
                 # Worker subagent (agent_lark_worker, B3): the same
                 # compiled worker rides in every flow agent, so any
