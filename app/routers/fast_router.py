@@ -184,6 +184,23 @@ def route(req: RouteRequest, db: Session = Depends(get_db)) -> dict:
         (time.monotonic() - started) * 1000,
     )
     if decision in ("fast_answer", "clarify"):
+        try:
+            # P1 (2026-12-04): record the turn in session history so the
+            # next turn's router and agent can see it. Best-effort —
+            # the helper never raises, and this guard is a second layer
+            # so a history write can never break a reply.
+            execution_service.record_fast_answer_turn(
+                db,
+                mission=mission,
+                session_id=req.session_id,
+                user_id=req.user_id,
+                message_id=req.message.message_id,
+                message_text=req.message.text,
+                reply=final.get("reply") or "",
+                chat_id=req.message.chat_id,
+            )
+        except Exception as exc:  # noqa: BLE001 — history is best-effort
+            logger.warning("Could not record fast_answer turn: %s", exc)
         return {"action": "fast_answer", "reply": final.get("reply") or ""}
     if decision == "hold":
         return {
