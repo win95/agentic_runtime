@@ -64,6 +64,13 @@ class BaseAgent:
     # default is empty — no quote/policy grounding — and only a
     # subclass that declares its sources (HotelAgent) gets it.
     grounding_config: GroundingConfig = GroundingConfig()
+    # deepagents built-in tool names this agent never uses and that
+    # are hidden from its model (and rejected at the call boundary).
+    # Default empty = every built-in stays visible, so agents that
+    # rely on them (e.g. fault_analysis's sandbox ``execute``) are
+    # unchanged. Per agent CLASS, not per mission harness: it needs
+    # no reseed, and ``builtin_tools.deny`` (hotel) still hides all.
+    hidden_builtin_tools: frozenset[str] = frozenset()
 
     def __init__(self, agent_id: str, mission: dict, agent_version: Any = None):
         self.agent_id = agent_id
@@ -147,6 +154,10 @@ class BaseAgent:
             ("interrupt_on", definition.interrupt_on),
             ("checkpointer", definition.checkpointer),
             ("response_format", definition.response_format),
+            # Worker subagent (agent_lark_worker, B3): a CompiledSubAgent
+            # rides in definition.subagents; forwarded only when a worker
+            # is declared, so missions without one keep the old call shape.
+            ("extra_subagents", definition.subagents),
         ):
             if value is not None:
                 kwargs[key] = value

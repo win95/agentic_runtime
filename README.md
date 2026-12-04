@@ -114,7 +114,8 @@ docker compose up -d --build
 - API: http://localhost:8000 — docs tại `/docs`
 - MinIO console: http://localhost:9001
 - Qdrant: http://localhost:6333
-- MLflow (tùy chọn): `docker compose --profile observability up -d`
+- MLflow (nằm trong compose dev, không có trong compose chính): `docker compose -f docker-compose.dev.yml up -d mlflow` — http://localhost:5000
+- OpenSandbox server (sandbox cho Deep Agent): service `opensandbox-server` trong compose chính, :8080 (cần `~/.sandbox.toml`, xem `docs/sandbox.md`)
 
 Compose có healthcheck cho postgres, redis, qdrant, neo4j, minio;
 `api` và `worker` chỉ chạy khi các service hạ tầng đã healthy.
@@ -379,13 +380,13 @@ trả về. Xem tại **http://localhost:5000** → experiment `agentic-runtime`
 (`MLFLOW_TRACING_ENABLED=false`), app vẫn chạy bình thường, chỉ không có
 trace.
 
-**Nâng cấp server lên 3.x:** service `mlflow` trong compose build từ
+**Nâng cấp server lên 3.x:** service `mlflow` trong `docker-compose.dev.yml` build từ
 `docker/mlflow/Dockerfile` (`ghcr.io/mlflow/mlflow:v3.18.0` +
 `mlflow[genai]`). Nếu đang chạy server 2.x, backup rồi chạy một lần trước
 khi start server mới:
 
 ```bash
-docker compose run --rm mlflow mlflow db upgrade postgresql://postgres:postgres@postgres:5432/agentic_runtime
+docker compose -f docker-compose.dev.yml run --rm mlflow mlflow db upgrade postgresql://postgres:postgres@postgres:5432/agentic_runtime
 ```
 
 ### Prompt Registry
@@ -434,8 +435,8 @@ này, kết quả eval cổ điển không bị ảnh hưởng.
 Xem kết quả:
 
 ```bash
-# Cách 1: MLflow qua compose (cần profile observability)
-docker compose --profile observability up -d
+# Cách 1: MLflow qua compose dev
+docker compose -f docker-compose.dev.yml up -d mlflow
 # mở http://localhost:5000 → experiment agentic-runtime-eval
 
 # Cách 2: chạy mlflow ui local (sqlite backend, vì file store đã lỗi thời)
@@ -462,9 +463,9 @@ Xem đầy đủ trong `.env.example`. Các biến quan trọng:
 | `QDRANT_URL` / `QDRANT_COLLECTION` | localhost:6333 / `technical_documents` | RAG retrieval |
 | `NEO4J_URI` / `NEO4J_USERNAME` / `NEO4J_PASSWORD` / `NEO4J_DATABASE` / `GRAPH_DATABASE_BACKEND` | `bolt://localhost:7687` / `neo4j` / `changeme` / `neo4j` / `neo4j` | Knowledge Graph |
 | `MINIO_ENDPOINT` / `MINIO_BUCKET` / `MINIO_REPORTS_BUCKET` | localhost:9000 / `agentic-runtime` / `reports` | Artifacts, reports |
-| `MLFLOW_TRACKING_URI` | `http://localhost:5000` | MLflow server 3.x (compose service `mlflow`, profile `observability`) |
+| `MLFLOW_TRACKING_URI` | `http://localhost:5000` | MLflow server 3.x (compose service `mlflow` trong `docker-compose.dev.yml`) |
 | `MLFLOW_EXPERIMENT` / `MLFLOW_TRACING_ENABLED` | `agentic-runtime` / `true` | Experiment cho trace + eval; `false` = tắt tracing MLflow |
-| `MCP_SERVER_URL` / `MCP_TRANSPORT` | *(trống)* | URL MCP server generic, không hardcode. Trống = không load MCP tools. |
+| `LARK_MCP_SERVER_URL` / `HOTEL_MCP_SERVER_URL` (+ `..._TRANSPORT`) | *(trống)* | URL MCP server theo tên, không hardcode. Trống = server đó không load MCP tools. |
 | `CHECKPOINT_ENABLED` | `false` | Bật checkpoint Postgres cho LangGraph (cần `pip install -e ".[postgres-checkpoint]"`). |
 | `EXECUTION_TIMEOUT_SECONDS` | `3600` | Timeout task Celery |
 
@@ -540,7 +541,7 @@ langgraph.json        Expose mission_graph cho `langgraph dev`
   `postgres-checkpoint`.
 - **MLflow 3.x**: observability chính — tracing (autolog LangGraph),
   Prompt Registry (`fault_investigator`), eval (`agentic-runtime-eval`).
-  Service trong compose ở profile `observability`, build từ
+  Service nằm trong `docker-compose.dev.yml` (không có trong compose chính), build từ
   `docker/mlflow/Dockerfile` (image 3.18.0 + `mlflow[genai]`).
 - **Chưa verify live**: không có Docker daemon và không có LiteLLM endpoint/key
   ở môi trường build này, nên `docker compose up` và một execution LLM thật
@@ -717,7 +718,7 @@ còn lại, và giới hạn thiệt hại.
   nguồn (`postgres:fault_history`, `qdrant:technical_documents`, ...).
 - **Lớp 4 — Least privilege** (`runtime/tools/registry.py`,
   `runtime/tools/mcp_adapter.py`): tool MCP phải map capability trong
-  `MCP_TOOL_CAPABILITIES` (JSON) mới được đăng ký — không map là bị từ
+  `<NAME>_MCP_TOOL_CAPABILITIES` (JSON) của server đó mới được đăng ký — không map là bị từ
   chối mặc định; mọi tool (built-in + MCP) đều qua `registry.check()`.
   Registry gắn nhãn `read_only` (6 tool fault + 6 tool admin đọc là
   `True`; 5 tool admin ghi là `False`, chỉ hiện với mission khai
@@ -1009,8 +1010,8 @@ credential hay quyền truy cập DB).
   execution result hoặc report store phía host.
 - Image sandbox phải có python3 (file helpers của deepagents chạy
   python trong sandbox); mặc định `python:3.12-slim`.
-- Sau khi pull: chạy server OpenSandbox trước (`uvx
-  opensandbox-server ...`, localhost:8080), rồi `pip install -r
+- Sau khi pull: chạy server OpenSandbox trước (`docker compose up -d
+  opensandbox-server`, localhost:8080; thay cho `uvx opensandbox-server`), rồi `pip install -r
   requirements.txt`, `alembic upgrade head`, `make seed`, set
   `.env`, restart worker + beat.
 - Chi tiết: `docs/sandbox.md`.
@@ -1032,12 +1033,12 @@ map 20 node (đặt phòng → xác nhận trong chat → tạo booking; giao vi
 - **Tool là hợp đồng MCP:** 17 tên tool trong `allowed_tools` (PMS,
   task, tài liệu, thanh toán) là những gì MCP server phải expose; khi connect, map
   từng tool sang capability `hotel_reception` trong
-  `MCP_TOOL_CAPABILITIES`. Adapter hiện chỉ load một server
-  (`MCP_SERVER_URL`).
+  `HOTEL_MCP_TOOL_CAPABILITIES`. Adapter load từng server đã cấu hình
+  (`HOTEL_MCP_SERVER_URL`, `LARK_MCP_SERVER_URL`).
 - **Chưa có:** MCP server thật, chạy live với LLM
   thật, eval cases. Mock server: `scripts/mock_hotel_mcp_server.py`
   (chạy `python -m scripts.mock_hotel_mcp_server`, rồi set
-  `MCP_SERVER_URL` + `MCP_TOOL_CAPABILITIES` trong `.env` — xem
+  `HOTEL_MCP_SERVER_URL` + `HOTEL_MCP_TOOL_CAPABILITIES` trong `.env` — xem
   `docs/hotel-reception.md`).
   Chi tiết: `docs/hotel-reception.md`.
 
@@ -1108,9 +1109,6 @@ chỉ mới verify preflight fail-fast trong VM.
 
 - Chi tiết: `docs/hybrid-retrieval.md` (thiết kế as-built Phases
   0–5, toàn bộ locked decisions, checklist live-verification) và
-  các doc theo phase `docs/hybrid-retrieval-phase0.md`,
-  `docs/hybrid-retrieval-phase1.md`,
-  `docs/hybrid-retrieval-phase2.md`,
-  `docs/hybrid-retrieval-phase3.md`,
-  `docs/hybrid-retrieval-phase4.md`,
-  `docs/hybrid-retrieval-phase5.md`.
+  bản tóm tắt `docs/features/hybrid-retrieval.md`. Các doc theo
+  phase (phase0–5) đã gộp vào đó và xóa khỏi repo ngày 2026-11-29;
+  bản gốc xem bằng `git show 48093a4:docs/hybrid-retrieval-phase<N>.md`.

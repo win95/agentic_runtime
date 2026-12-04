@@ -15,8 +15,9 @@ Static checks (no execution, DB + seeds only):
 - live ``agents`` row matches the active ``AgentVersion`` — catches a
   row edited without creating a version;
 - tool-manifest drift: live registry SHA-256 vs the version's pinned one;
-- every ``allowed_tools`` entry exists in the registry (the gate can
-  only pass tools that exist);
+- every ``allowed_tools`` entry exists in the registry — in-process
+  or mapped on a configured MCP server (the gate can only pass tools
+  that exist);
 - mission-declared skills exist on disk and ``select_skills`` returns
   exactly them;
 - mission-declared hooks resolve to built-in handlers;
@@ -141,6 +142,25 @@ def _version_dict(version) -> dict:
     }
 
 
+def _mcp_mapped_tool_names() -> list[str]:
+    """Tool names the MCP capability maps register, without a server.
+
+    MCP tools only join the registry when a run loads them
+    (mission_graph), so the static check would report every MCP-served
+    allowed_tools entry as missing (P1). The maps in settings declare
+    which names exist: the renamed name ("as") when present, else the
+    served name. No server connection — the check stays offline; a map
+    entry that is wrong fails at the live run instead.
+    """
+    from runtime.tools import mcp_adapter
+
+    names: list[str] = []
+    for server in mcp_adapter._MCP_SERVERS:
+        for served, mapping in mcp_adapter._capability_map(server).items():
+            names.append(mapping.rename or served)
+    return names
+
+
 def load_config(mission_id: str) -> dict | None:
     """Mission + live agent row + active version + live tool digest."""
     from app import models
@@ -164,13 +184,17 @@ def load_config(mission_id: str) -> dict | None:
         # Importing the built-in tool modules registers them; do it
         # before listing so the registry names are complete.
         _, live_digest = agent_version_service.compute_tool_manifest()
+        registry_tools = [entry.name for entry in registry.list()]
+        # MCP tools are not in the in-process registry; count the names
+        # their capability maps declare (see _mcp_mapped_tool_names).
+        registry_tools.extend(_mcp_mapped_tool_names())
         return {
             "mission": mission_dict,
             "agent_id": agent_id,
             "agent": _agent_dict(agent) if agent is not None else None,
             "version": _version_dict(version) if version is not None else None,
             "live_manifest_sha256": live_digest,
-            "registry_tools": [entry.name for entry in registry.list()],
+            "registry_tools": registry_tools,
         }
     finally:
         db.close()

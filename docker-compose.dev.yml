@@ -21,6 +21,8 @@
 #     start without it; the main compose creates it via POSTGRES_DB,
 #     but here Postgres is host-run so the DB must exist already)
 #   - Redis on :6379, MinIO on :9000 (mlflow's artifact store)
+#     (when the main compose's postgres / minio containers are up they
+#     already publish exactly these ports)
 #   - repo-root .env with API_KEY, JWT_SECRET, USER_SERVICE_API_KEY,
 #     LARK_APP_ID, LARK_APP_SECRET, LARK_ALLOWLIST
 #   - if the host Postgres uses different credentials, set
@@ -45,6 +47,20 @@
 # publish host port 8001. Code changes: user-service reloads live
 # (volume mount + --reload); the frame needs a restart
 # (`docker compose -f docker-compose.dev.yml restart lark-frame`).
+# LARK_APP_SECRET is a Docker secret, never an environment value:
+# `env_file: .env` inlines every .env variable into each service, so
+# every service that reads .env blanks LARK_APP_SECRET (the value would
+# otherwise show in `docker compose config` / `docker inspect`), and the
+# consumers read it from /run/secrets/lark_app_secret through
+# LARK_APP_SECRET_FILE (runtime/env_secrets.py; mcp-tools: its command).
+# The secret's source is the same .env variable (top-level `secrets:`),
+# so .env stays the single place to set or rotate it.
+x-no-lark-app-secret: &no-lark-app-secret
+  LARK_APP_SECRET: ""
+x-lark-app-secret-file: &lark-app-secret-file
+  LARK_APP_SECRET: ""
+  LARK_APP_SECRET_FILE: /run/secrets/lark_app_secret
+
 services:
   user-service:
     build:
@@ -55,6 +71,7 @@ services:
     # this file (cwd is /app, so services/user_service/.env is never read).
     command: uvicorn services.user_service.main:app --host 0.0.0.0 --port 8001 --reload
     environment:
+      <<: *no-lark-app-secret
       # Host Postgres, reached through the host gateway — the container
       # cannot see the host's localhost.
       USER_SERVICE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@host.docker.internal:5432/user_service
@@ -83,9 +100,9 @@ services:
       context: .
       dockerfile: services/lark_frame/Dockerfile
     environment:
+      <<: *lark-app-secret-file
       LARK_TRANSPORT: websocket
       LARK_APP_ID: ${LARK_APP_ID:?LARK_APP_ID must be set in .env}
-      LARK_APP_SECRET: ${LARK_APP_SECRET:?LARK_APP_SECRET must be set in .env}
       # The platform runs on the host, not in this compose network.
       PLATFORM_BASE_URL: http://host.docker.internal:8000
       # The frame's service key is the platform's API_KEY (D-LARK-10).
@@ -93,7 +110,15 @@ services:
       # Empty allowlist refuses every sender — fail fast instead.
       LARK_ALLOWLIST: ${LARK_ALLOWLIST:?LARK_ALLOWLIST must be set in .env}
       REDIS_URL: redis://host.docker.internal:6379/2
+      # Router dedupe marker (router:exec:{message_id}) lives in the API
+      # broker's Redis DB 0. Set the broker URL explicitly for the frame:
+      # .env's CELERY_BROKER_URL (localhost:6379/0) is the host value and
+      # is unreachable from this container, which made the frame's
+      # duplicate-run check silently fail open. Same server as REDIS_URL.
+      CELERY_BROKER_URL: redis://host.docker.internal:6379/0
       FRAME_HEALTH_PORT: 8002
+    secrets:
+      - lark_app_secret
     env_file:
       - path: .env
         required: false
@@ -110,6 +135,62 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+
+  # MCP tools server — the OFFICIAL Lark MCP
+  # server (@larksuiteoapi/lark-mcp@0.5.1, MIT, Beta). NOT custom code:
+  # the image only installs the pinned official package at build time
+  # (services/mcp_tools/Dockerfile); the command below is the official
+  # CLI. This dev compose has no worker-lark (the host-run platform
+  # does), so nothing here points at the server yet — it only serves
+  # direct MCP clients; the P1 switch lives on the main compose.
+  # Host port 3003 (the host-run platform already uses 8000).
+  # NOTE: -t lists the 7 APIs the server serves in tenant-token
+  # mode — task.v2.task.list (global task list) is user-token-only
+  # upstream and is silently dropped in this mode, so lark_list_tasks
+  # has no MCP equivalent; the remind/task flows read per tasklist
+  # instead (lark_list_tasks deleted in P1).
+  mcp-tools:
+    build:
+      context: .
+      dockerfile: services/mcp_tools/Dockerfile
+    # The app secret never reaches compose: it arrives as the
+    # lark_app_secret Docker secret (see x-lark-app-secret-file), and
+    # the container shell maps it and env_file's LARK_APP_ID to
+    # APP_ID / APP_SECRET, which lark-mcp reads itself
+    # (dist/utils/constants.js OAPI_MCP_ENV_ARGS) — so the secret is in
+    # neither `docker compose config`, `docker inspect` nor the process
+    # argv. Fails fast when either is unset or empty.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        : "$${LARK_APP_ID:?LARK_APP_ID must be set in .env}"
+        && APP_SECRET="$$(cat "$${LARK_APP_SECRET_FILE:?LARK_APP_SECRET_FILE must be set}")"
+        && : "$${APP_SECRET:?the lark_app_secret secret is empty - set LARK_APP_SECRET in .env}"
+        && export APP_ID="$$LARK_APP_ID" APP_SECRET
+        && exec lark-mcp mcp
+        -d https://open.larksuite.com -m streamable --host 0.0.0.0 -p 3000
+        --token-mode tenant_access_token -c snake
+        -t task.v2.tasklist.list,task.v2.tasklist.tasks,task.v2.task.get,im.v1.chat.get,im.v1.message.list,bitable.v1.appTable.list,bitable.v1.appTableRecord.search
+    environment:
+      <<: *lark-app-secret-file
+    secrets:
+      - lark_app_secret
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      - "3003:3000"
+    restart: unless-stopped
+    healthcheck:
+      # No HTTP health endpoint on the MCP port: a plain GET /mcp
+      # answers 405 "Method not allowed" immediately (verified live
+      # against 0.5.1) — that proves the server is up and bound, and
+      # creates no session.
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/mcp').then(r=>process.exit(r.status===405?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
 
   # Creates the mlflow artifact bucket on the HOST MinIO once, before
   # mlflow starts (same pattern as the main compose's minio-setup, but
@@ -128,12 +209,20 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
-  # MLflow 3.x tracking server (GenAI tracing/eval). Same image as the
-  # main compose's `mlflow` service (profile `observability`), but the
-  # backend + artifact store point at the HOST Postgres (:5432) and
-  # MinIO (:9000) instead of the compose-network services. Do NOT run
-  # it together with the main compose's mlflow — both publish host
-  # port 5000 (and stop any host-run MLflow server on :5000 first).
+  # MLflow 3.x tracking server (GenAI tracing/eval) — the ONLY place
+  # MLflow is defined (it was removed from the main compose together with
+  # its `observability` profile). The backend + artifact store point at
+  # Postgres (:5432) and MinIO (:9000) on the HOST — which is also where
+  # the main compose publishes its own postgres / minio containers, so
+  # the same database and bucket (experiments, traces, artifacts) are
+  # served from either setup. Same compose project name and network as
+  # the main compose, so its api / worker / worker-lark / beat reach this
+  # server as http://mlflow:5000. Start just this (plus its one-shot
+  # minio-setup) with:
+  #   docker compose -f docker-compose.dev.yml up -d mlflow
+  # Never pass --remove-orphans to the main compose's `up`: it would
+  # delete this container (compose sees it as an orphan). Stop any
+  # host-run MLflow server on :5000 first.
   mlflow:
     build:
       context: .
@@ -162,3 +251,10 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+
+secrets:
+  # Value of LARK_APP_SECRET from the project .env (compose's own
+  # interpolation environment); compose copies it into each consumer as
+  # /run/secrets/lark_app_secret. Nothing is written to the host disk.
+  lark_app_secret:
+    environment: LARK_APP_SECRET

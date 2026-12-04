@@ -1,0 +1,265 @@
+{
+ "captured_at": "2026-11-29T21:36:23+07:00",
+ "servers": {
+  "lark": {
+   "capability_map": {
+    "task_v2_tasklist_list": {
+     "capability": "lark_tasks",
+     "as": "lark_list_tasklists",
+     "read_only": true,
+     "timeout_seconds": 30,
+     "requires_approval": false
+    },
+    "task_v2_tasklist_tasks": {
+     "capability": "lark_tasks",
+     "as": "lark_list_tasklist_tasks",
+     "read_only": true,
+     "timeout_seconds": 60,
+     "requires_approval": false
+    },
+    "task_v2_task_get": {
+     "capability": "lark_tasks",
+     "as": "lark_get_task",
+     "read_only": true,
+     "timeout_seconds": 30,
+     "requires_approval": false
+    },
+    "im_v1_chat_get": {
+     "capability": "lark_messaging",
+     "as": "lark_get_group",
+     "read_only": true,
+     "timeout_seconds": 30,
+     "requires_approval": false
+    },
+    "im_v1_message_list": {
+     "capability": "lark_messaging",
+     "as": "lark_get_history",
+     "read_only": true,
+     "timeout_seconds": 60,
+     "requires_approval": false
+    }
+   },
+   "tools": {
+    "im_v1_chat_get": {
+     "description": "[Feishu/Lark]-Group Chat-Group management-Obtain group information-Obtains basic information such as group name, description, profile photo, and owner ID",
+     "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+       "params": {
+        "type": "object",
+        "properties": {
+         "user_id_type": {
+          "type": "string",
+          "enum": [
+           "open_id",
+           "union_id",
+           "user_id"
+          ],
+          "description": "User ID type"
+         }
+        }
+       },
+       "path": {
+        "type": "object",
+        "properties": {
+         "chat_id": {
+          "type": "string",
+          "description": "Group ID. How to obtain it:- [Create a group], and get the chat_id of the group from the returned result.- Call the [Get the list of groups where the user or bot is] interface to query the chat_id of the group where the user or bot is.- Call the [Search the list of groups visible to the user or bot] to search for the chat_id of the group where the user or bot is and the group that is open to the user or bot"
+         }
+        },
+        "required": [
+         "chat_id"
+        ]
+       },
+       "useUAT": {
+        "type": "boolean",
+        "description": "Use user access token, otherwise use tenant access token"
+       }
+      },
+      "required": [
+       "path"
+      ]
+     }
+    },
+    "im_v1_message_list": {
+     "description": "[Feishu/Lark]-Messaging-Message management-Get chat history-Obtains chat history (chat records) of chats (including private chats and group chats)",
+     "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+       "params": {
+        "type": "object",
+        "properties": {
+         "container_id_type": {
+          "type": "string",
+          "description": "Container type.**Optional values**:- `chat`: includes single chat (p2p) and group chat (group)- `thread`: thread**Note**: For thread messages in **normal conversation groups**, only the root message of the thread can be obtained through the `chat` container type. You can obtain all messages in the thread reply by specifying the container type as `thread`"
+         },
+         "container_id": {
+          "type": "string",
+          "description": "Container ID. The ID type is the same as the value of container_id_type.- For how to obtain the ID of a group chat or a single chat, see [Group ID Description].- For how to obtain the topic ID, see the **How ​​to obtain thread_id** section of [Topic Overview]"
+         },
+         "start_time": {
+          "type": "string",
+          "description": "The start time of the historical information to be queried, in seconds.**Notice**: The `thread` container type does not currently support obtaining messages within a specified time range"
+         },
+         "end_time": {
+          "type": "string",
+          "description": "The end time of the historical information to be queried, in seconds.**Notice**: The `thread` container type does not currently support obtaining messages within a specified time range"
+         },
+         "sort_type": {
+          "type": "string",
+          "enum": [
+           "ByCreateTimeAsc",
+           "ByCreateTimeDesc"
+          ],
+          "description": "Message sorting method.**Notice**: When using `page_token` for paging requests, the sorting method (`sort_type`) is the same as the first request, and changing the sorting method midway is not supported. Options:ByCreateTimeAsc(Sort by message creation time ascending),ByCreateTimeDesc(Sort by message creation time descending)"
+         },
+         "page_size": {
+          "type": "number",
+          "description": "The page size is the number of data items returned in a single request"
+         },
+         "page_token": {
+          "type": "string",
+          "description": "Page identifier. It is not filled in the first request, indicating traversal from the beginning; when there will be more groups, the new page_token will be returned at the same time, and the next traversal can use the page_token to get more groups"
+         }
+        },
+        "required": [
+         "container_id_type",
+         "container_id"
+        ]
+       }
+      },
+      "required": [
+       "params"
+      ]
+     }
+    },
+    "task_v2_task_get": {
+     "description": "[Feishu/Lark]-Tasks-Task-Get Task Details-This api is used to obtain task details, including task summary, description, time, members and other information",
+     "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+       "params": {
+        "type": "object",
+        "properties": {
+         "user_id_type": {
+          "type": "string",
+          "description": "User ID type"
+         }
+        }
+       },
+       "path": {
+        "type": "object",
+        "properties": {
+         "task_guid": {
+          "type": "string",
+          "description": "GUID of task to get"
+         }
+        },
+        "required": [
+         "task_guid"
+        ]
+       },
+       "useUAT": {
+        "type": "boolean",
+        "description": "Use user access token, otherwise use tenant access token"
+       }
+      },
+      "required": [
+       "path"
+      ]
+     }
+    },
+    "task_v2_tasklist_list": {
+     "description": "[Feishu/Lark]-Tasks-Tasklist-List Tasklists-List all the tasklists the calling identity has read permission",
+     "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+       "params": {
+        "type": "object",
+        "properties": {
+         "page_size": {
+          "type": "number",
+          "description": "Number of tasklist returned in one page"
+         },
+         "page_token": {
+          "type": "string",
+          "description": "Page identifier. It is not filled in the first request, indicating traversal from the beginning when there will be more groups, the new page_token will be returned at the same time, and the next traversal can use the page_token to get more groups"
+         },
+         "user_id_type": {
+          "type": "string",
+          "description": "User ID type"
+         }
+        }
+       },
+       "useUAT": {
+        "type": "boolean",
+        "description": "Use user access token, otherwise use tenant access token"
+       }
+      }
+     }
+    },
+    "task_v2_tasklist_tasks": {
+     "description": "[Feishu/Lark]-Tasks-Tasklist-Get Tasks of Tasklist-Gets the summary of tasks belonging to a tasklist. This API supports pagination. Tasks in the tasklist are returned in the \"custom\" order.This API supports simple filtering by task completion status or task creation time range",
+     "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+       "params": {
+        "type": "object",
+        "properties": {
+         "page_size": {
+          "type": "number",
+          "description": "The number of tasks in one page"
+         },
+         "page_token": {
+          "type": "string",
+          "description": "Page identifier. It is not filled in the first request, indicating traversal from the beginning when there will be more groups, the new page_token will be returned at the same time, and the next traversal can use the page_token to get more groups"
+         },
+         "completed": {
+          "type": "boolean",
+          "description": "Only return tasks with a specific completion status. Filling in \"true\" means returning completed tasks; \"false\" means returning only uncompleted tasks; not filling in means not filtering by completion status"
+         },
+         "created_from": {
+          "type": "string",
+          "description": "Task creation start timestamp (ms), inclusive. Default is the timestamp of the first created task int the tasklist"
+         },
+         "created_to": {
+          "type": "string",
+          "description": "Task end start timestamp (ms), inclusive. Default is the timestamp of the last created task int the tasklist"
+         },
+         "user_id_type": {
+          "type": "string",
+          "description": "User ID type"
+         }
+        }
+       },
+       "path": {
+        "type": "object",
+        "properties": {
+         "tasklist_guid": {
+          "type": "string",
+          "description": "GUID of the tasklist"
+         }
+        },
+        "required": [
+         "tasklist_guid"
+        ]
+       },
+       "useUAT": {
+        "type": "boolean",
+        "description": "Use user access token, otherwise use tenant access token"
+       }
+      },
+      "required": [
+       "path"
+      ]
+     }
+    }
+   }
+  }
+ }
+}

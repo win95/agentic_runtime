@@ -19,8 +19,27 @@ def test_notify_sends_reply_in_thread(monkeypatch):
         },
         status="FAILED",
     )
-    assert calls["message_id"] == "om_root"
+    # The asker's own message is the reply target (reply_in_thread keeps
+    # the notice in the thread that message is in).
+    assert calls["message_id"] == "om_in"
+    assert calls["reply_in_thread"] is True
     assert "lỗi" in calls["text"]
+
+
+def test_notify_falls_back_to_root_without_message_id(monkeypatch):
+    calls: dict = {}
+    monkeypatch.setattr(
+        lark_client,
+        "reply_message",
+        lambda **kw: calls.update(kw) or {"message_id": "om_n"},
+    )
+    lark_notify.notify_lark_execution_failed(
+        mission_id="agent_lark_me_mission",
+        execution_input={"chat_id": "oc_1", "root_id": "om_root"},
+        status="FAILED",
+        lark_failure_notice=True,
+    )
+    assert calls["message_id"] == "om_root"
 
 
 def test_notify_falls_back_to_send_without_thread(monkeypatch):

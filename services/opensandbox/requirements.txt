@@ -1,0 +1,8 @@
+# Pinned for services/opensandbox/Dockerfile (OpenSandbox lifecycle server).
+# 1.2.1 is the version `uvx opensandbox-server` last resolved on the dev
+# machine (uv cache); the platform's SDK client is opensandbox==1.2.0
+# (requirements.txt) and talks to it through the server proxy.
+opensandbox-server==1.2.1
+# entrypoint.py merges the mounted ~/.sandbox.toml with container-only
+# overrides and writes the result as TOML.
+tomli-w==1.2.0

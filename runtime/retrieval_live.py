@@ -55,20 +55,32 @@ logger = logging.getLogger(__name__)
 # app/worker/tasks.py::run_execution), so a long-running worker
 # never grows without bound. A missing/empty execution_id builds
 # a fresh retriever (unchanged behaviour for direct callers).
-_EXECUTION_RETRIEVERS: dict[str, object] = {}
+_EXECUTION_RETRIEVERS: dict[tuple[str, str], object] = {}
 _EXECUTION_RETRIEVERS_LOCK = threading.Lock()
 _MAX_EXECUTION_RETRIEVERS = settings.retrieval_max_execution_retrievers
 
 
-def get_execution_retriever(execution_id: str | None):
-    """The stashed retriever for one execution, building it on first use."""
+def get_execution_retriever(execution_id: str | None, collection_name: str | None = None):
+    """The stashed retriever for one execution, building it on first use.
+
+    Stashed per (execution_id, collection): two collections in one
+    execution get two retrievers (the worker collection's substrate
+    cache must never serve the technical corpus, or vice versa).
+    The collection is only passed to the factory when set, so the
+    default call shape stays unchanged for existing callers.
+    """
     if not execution_id:
-        return build_hybrid_retriever()
+        return build_hybrid_retriever(
+            **({"collection_name": collection_name} if collection_name else {})
+        )
+    key = (execution_id, collection_name or settings.qdrant_collection)
     with _EXECUTION_RETRIEVERS_LOCK:
-        retriever = _EXECUTION_RETRIEVERS.get(execution_id)
+        retriever = _EXECUTION_RETRIEVERS.get(key)
         if retriever is None:
-            retriever = build_hybrid_retriever()
-            _EXECUTION_RETRIEVERS[execution_id] = retriever
+            retriever = build_hybrid_retriever(
+                **({"collection_name": collection_name} if collection_name else {})
+            )
+            _EXECUTION_RETRIEVERS[key] = retriever
             while len(_EXECUTION_RETRIEVERS) > _MAX_EXECUTION_RETRIEVERS:
                 _EXECUTION_RETRIEVERS.pop(next(iter(_EXECUTION_RETRIEVERS)))
         return retriever
@@ -82,19 +94,29 @@ def get_stashed_execution_retriever(execution_id: str | None):
     documents section already built — when nothing is stashed
     it falls back to Neo4j instead of building a retriever
     (which would touch Qdrant) just to look for an expansion.
+    The default collection's retriever is preferred; any stashed
+    retriever for the execution will do (the expansion is graph
+    data, not collection data).
     """
     if not execution_id:
         return None
     with _EXECUTION_RETRIEVERS_LOCK:
-        return _EXECUTION_RETRIEVERS.get(execution_id)
+        default_key = (execution_id, settings.qdrant_collection)
+        if default_key in _EXECUTION_RETRIEVERS:
+            return _EXECUTION_RETRIEVERS[default_key]
+        for (eid, _collection), retriever in _EXECUTION_RETRIEVERS.items():
+            if eid == execution_id:
+                return retriever
+    return None
 
 
 def drop_execution_retriever(execution_id: str | None) -> None:
-    """Drop the stashed retriever for a finished execution (B2)."""
+    """Drop the stashed retriever(s) for a finished execution (B2)."""
     if not execution_id:
         return
     with _EXECUTION_RETRIEVERS_LOCK:
-        _EXECUTION_RETRIEVERS.pop(execution_id, None)
+        for key in [k for k in _EXECUTION_RETRIEVERS if k[0] == execution_id]:
+            _EXECUTION_RETRIEVERS.pop(key, None)
 
 
 def triples_from_expansion(expansion: dict, doc_links: dict) -> list[dict]:
@@ -133,6 +155,7 @@ def hybrid_documents(
     query_plan: bool = False,
     retriever=None,
     execution_id: str | None = None,
+    collection_name: str | None = None,
 ) -> dict:
     """One hybrid retrieval + payload fetch. Returns ``{"docs",
     "ranked", "trace", "plan", "triples"}``.
@@ -145,9 +168,14 @@ def hybrid_documents(
     B2: when ``retriever`` is not given and ``execution_id`` is,
     the execution's stashed retriever is reused (built on first
     use); without an execution_id a fresh retriever is built,
-    exactly as before.
+    exactly as before. ``collection_name`` selects the Qdrant
+    collection (default ``settings.qdrant_collection``); when a
+    ``retriever`` is passed explicitly it only affects the payload
+    fetch for ranked ids missing from the retriever's rows.
     """
-    live_retriever = retriever or get_execution_retriever(execution_id)
+    live_retriever = retriever or get_execution_retriever(
+        execution_id, collection_name=collection_name
+    )
     plan = None
     expansion: dict = {"nodes": {}, "truncated": False, "nodes_returned": 0}
     doc_links: dict = {}
@@ -194,7 +222,11 @@ def hybrid_documents(
         for doc_id in ranked
         if not (by_id.get(doc_id) or {}).get("content")
     ]
-    payloads = get_document_payloads(missing) if missing else {}
+    payloads = (
+        get_document_payloads(missing, collection_name=collection_name)
+        if missing
+        else {}
+    )
     docs = [
         {
             "doc_id": doc_id,

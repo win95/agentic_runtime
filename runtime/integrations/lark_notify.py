@@ -49,11 +49,14 @@ def notify_lark_execution_failed(
             return
         from runtime.integrations import lark_client
 
+        # Reply to the asker's own message (reply_in_thread keeps it in
+        # the thread that message lives in, or opens one); the thread
+        # root is only a fallback for inputs that carry no message_id.
         root_id = (execution_input or {}).get("root_id")
         message_id = (execution_input or {}).get("message_id")
-        target = root_id if isinstance(root_id, str) and root_id else None
-        if target is None and isinstance(message_id, str) and message_id:
-            target = message_id
+        target = message_id if isinstance(message_id, str) and message_id else None
+        if target is None and isinstance(root_id, str) and root_id:
+            target = root_id
         if target is not None:
             result = lark_client.reply_message(
                 message_id=target, text=_FAILURE_TEXT, reply_in_thread=True

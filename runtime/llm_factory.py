@@ -1,9 +1,11 @@
 """LLM + embedding model factory — provider switch (Layer 4/6).
 
-Two providers, both OpenAI-compatible, selected by ``LLM_PROVIDER``:
+Providers are selected by ``LLM_PROVIDER``:
 
 - ``litellm`` (default): the user's LiteLLM proxy. Base URL, key and
   model names come from LLM_API_BASE / LLM_API_KEY / LLM_MODEL.
+- ``bedrock``: Amazon Bedrock Converse + Titan embeddings via
+  ``langchain-aws`` and the boto3 credential chain (``aws login``).
 - ``cloudflare``: Cloudflare Workers AI via its OpenAI-compatible
   /ai/v1 endpoint — no proxy needed. Needs CLOUDFLARE_ACCOUNT_ID
   (not a secret) + CLOUDFLARE_API_TOKEN (a Workers AI API token);
@@ -21,9 +23,13 @@ fallback to a different model.
 
 from __future__ import annotations
 
+import logging
+
 from langchain_openai import ChatOpenAI
 
 from app.config import Settings, settings
+
+logger = logging.getLogger(__name__)
 
 
 def merge_system_messages(messages: list) -> list:
@@ -91,6 +97,53 @@ def _normalize_call_args(args: tuple, kwargs: dict) -> tuple[tuple, dict]:
     return args, kwargs
 
 
+def _bedrock_chat_kwargs(cfg: Settings, *, max_tokens: int) -> dict:
+    kwargs: dict = {
+        "model": cfg.llm_model,
+        "region_name": cfg.aws_region,
+        "temperature": cfg.llm_temperature,
+        "max_tokens": max_tokens,
+    }
+    if cfg.aws_profile:
+        kwargs["credentials_profile_name"] = cfg.aws_profile
+    return kwargs
+
+
+class _SystemFirstChatBedrock:
+    """Lazy factory: subclass ChatBedrockConverse with system-message merge."""
+
+    def __new__(cls, **kwargs):
+        from langchain_aws import ChatBedrockConverse
+
+        class _Merged(ChatBedrockConverse):
+            def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+                return super()._generate(
+                    merge_system_messages(messages),
+                    stop=stop,
+                    run_manager=run_manager,
+                    **kwargs,
+                )
+
+            async def _agenerate(self, messages, stop=None, run_manager=None, **kwargs):
+                return await super()._agenerate(
+                    merge_system_messages(messages),
+                    stop=stop,
+                    run_manager=run_manager,
+                    **kwargs,
+                )
+
+            def _stream(self, *args, **kwargs):
+                args, kwargs = _normalize_call_args(args, kwargs)
+                return super()._stream(*args, **kwargs)
+
+            async def _astream(self, *args, **kwargs):
+                args, kwargs = _normalize_call_args(args, kwargs)
+                async for chunk in super()._astream(*args, **kwargs):
+                    yield chunk
+
+        return _Merged(**kwargs)
+
+
 class _SystemFirstChatOpenAI(ChatOpenAI):
     """ChatOpenAI that merges system messages into one leading message.
 
@@ -100,6 +153,36 @@ class _SystemFirstChatOpenAI(ChatOpenAI):
     every call path is covered — invoke, ainvoke, batch, stream,
     and tool-bound variants (``bind_tools`` wraps this same model).
     """
+
+    # "auto" / "always" / "off" send the thinking switch exactly as
+    # built (static). "first_turn" keeps it on until the first tool
+    # result is in the request, then sends it off.
+    thinking_policy: str = "always"
+
+    def _get_request_payload(self, input_, *, stop=None, **kwargs):
+        payload = super()._get_request_payload(input_, stop=stop, **kwargs)
+        in_tool_loop = any(
+            isinstance(m, dict) and m.get("role") == "tool"
+            for m in payload.get("messages") or []
+        )
+        extra = dict(payload.get("extra_body") or {})
+        kwargs_out = dict(extra.get("chat_template_kwargs") or {})
+        if self.thinking_policy == "first_turn":
+            # Stateless: a role="tool" message means later turns of
+            # this loop. Every new node/run starts with thinking on.
+            kwargs_out["enable_thinking"] = (
+                False if in_tool_loop else bool(kwargs_out.get("enable_thinking", True))
+            )
+            extra["chat_template_kwargs"] = kwargs_out
+            payload["extra_body"] = extra
+        thinking = bool(kwargs_out.get("enable_thinking", False))
+        logger.info(
+            "llm thinking=%s policy=%s in_tool_loop=%s",
+            thinking,
+            self.thinking_policy,
+            in_tool_loop,
+        )
+        return payload
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         return super()._generate(
@@ -131,6 +214,12 @@ def missing_llm_config(cfg: Settings | None = None) -> list[str]:
     """Env var names that are still missing for chat-model use."""
     cfg = cfg or settings
     missing: list[str] = []
+    if cfg.llm_provider == "bedrock":
+        if not cfg.aws_region:
+            missing.append("AWS_REGION")
+        if not cfg.llm_model:
+            missing.append("LLM_MODEL")
+        return missing
     if cfg.llm_provider == "cloudflare":
         # The resolved base URL is non-empty even without an account
         # id, so the id itself must be checked, not the URL.
@@ -152,6 +241,12 @@ def missing_embedding_config(cfg: Settings | None = None) -> list[str]:
     """Env var names that are still missing for embedding use."""
     cfg = cfg or settings
     missing: list[str] = []
+    if cfg.llm_provider == "bedrock":
+        if not cfg.aws_region:
+            missing.append("AWS_REGION")
+        if not cfg.embedding_model:
+            missing.append("EMBEDDING_MODEL")
+        return missing
     if cfg.llm_provider == "cloudflare":
         if not cfg.cloudflare_account_id:
             missing.append("CLOUDFLARE_ACCOUNT_ID")
@@ -172,7 +267,14 @@ def require_llm_config(cfg: Settings | None = None) -> None:
     cfg = cfg or settings
     missing = missing_llm_config(cfg)
     if missing:
-        if cfg.llm_provider == "cloudflare":
+        if cfg.llm_provider == "bedrock":
+            hint = (
+                "LLM_PROVIDER=bedrock needs AWS_REGION, LLM_MODEL "
+                "(Bedrock model or inference profile id), and working "
+                "credentials from `aws login` (optional AWS_PROFILE). "
+                "See docs/bedrock-llm.md and .env.example."
+            )
+        elif cfg.llm_provider == "cloudflare":
             hint = (
                 "LLM_PROVIDER=cloudflare needs CLOUDFLARE_ACCOUNT_ID + "
                 "CLOUDFLARE_API_TOKEN in .env (see .env.example): the "
@@ -194,7 +296,12 @@ def require_embedding_config(cfg: Settings | None = None) -> None:
     cfg = cfg or settings
     missing = missing_embedding_config(cfg)
     if missing:
-        if cfg.llm_provider == "cloudflare":
+        if cfg.llm_provider == "bedrock":
+            hint = (
+                "LLM_PROVIDER=bedrock needs AWS_REGION and EMBEDDING_MODEL "
+                "(e.g. amazon.titan-embed-text-v2:0) plus `aws login`."
+            )
+        elif cfg.llm_provider == "cloudflare":
             hint = (
                 "LLM_PROVIDER=cloudflare needs CLOUDFLARE_ACCOUNT_ID + "
                 "CLOUDFLARE_API_TOKEN in .env (see .env.example); "
@@ -214,7 +321,40 @@ def require_embedding_config(cfg: Settings | None = None) -> None:
         )
 
 
-def build_chat_model(cfg: Settings | None = None):
+def thinking_policy_for_role(cfg: Settings, role: str) -> str:
+    """How reasoning is applied for one role: auto | always | first_turn | off.
+
+    router -> off (not a setting); agent -> ``agent_llm_thinking_mode``
+    unless ``agent_llm_enable_thinking`` is false (then off); every
+    other role -> always/off from ``llm_enable_thinking``. ``auto``
+    leaves thinking on (Gemma self-regulates) and caps output at
+    AUTO_THINKING_MAX_TOKENS — see ``build_chat_model``.
+    """
+    if role == "router":
+        return "off"
+    if role == "agent":
+        if not cfg.agent_llm_enable_thinking:
+            return "off"
+        return cfg.agent_llm_thinking_mode
+    return "always" if cfg.llm_enable_thinking else "off"
+
+
+def thinking_for_role(cfg: Settings, role: str) -> bool:
+    """Whether reasoning is on at the START of a call for one role.
+
+    ``first_turn`` starts on (the first call of a loop thinks);
+    ``_SystemFirstChatOpenAI`` turns it off once a tool result is in
+    the request. See ``thinking_policy_for_role``.
+    """
+    return thinking_policy_for_role(cfg, role) != "off"
+
+
+def build_chat_model(
+    cfg: Settings | None = None,
+    *,
+    max_tokens: int | None = None,
+    role: str = "default",
+):
     """Build the chat model via the selected provider (OpenAI-compatible).
 
     ``max_tokens`` is the context budget's output reserve
@@ -225,28 +365,56 @@ def build_chat_model(cfg: Settings | None = None):
     system message first — Cloudflare Workers AI — accept requests
     the runtime builds with a mid-list system message.
 
-    When ``cfg.llm_enable_thinking`` is true, the model also sends
-    ``chat_template_kwargs`` ``{"enable_thinking": true}`` — the
-    Qwen3 thinking switch, verified live 2026-11-27 against the
-    LiteLLM proxy (the parameter form that backend honors).
+    The model ALWAYS sends ``chat_template_kwargs``
+    ``{"enable_thinking": <bool>}`` (``thinking_for_role``) — the
+    Qwen3 / Gemma 4 switch. It is sent even when off, because Gemma 4
+    on Workers AI thinks by default when the kwarg is omitted.
+    ``role`` picks the value: ``"router"`` is always off, ``"agent"``
+    follows ``cfg.agent_llm_thinking_mode`` (and is forced off when
+    ``cfg.agent_llm_enable_thinking`` is false), anything else follows
+    ``cfg.llm_enable_thinking``.
+
+    ``max_tokens`` overrides the output reserve for this model only
+    (the fast router passes 256 for short routing decisions). None
+    uses AUTO_THINKING_MAX_TOKENS (2,048) when the role's policy is
+    ``auto``, otherwise the full output reserve.
     """
-    from runtime.context_budget import OUTPUT_RESERVE_TOKENS
+    from runtime.context_budget import (
+        AUTO_THINKING_MAX_TOKENS,
+        OUTPUT_RESERVE_TOKENS,
+    )
 
     cfg = cfg or settings
     require_llm_config(cfg)
-    extra: dict = {}
-    if cfg.llm_enable_thinking:
-        extra["model_kwargs"] = {
-            "chat_template_kwargs": {"enable_thinking": True}
+    policy = thinking_policy_for_role(cfg, role)
+    if max_tokens is not None:
+        out_tokens = max_tokens
+    elif policy == "auto":
+        out_tokens = AUTO_THINKING_MAX_TOKENS
+    else:
+        out_tokens = OUTPUT_RESERVE_TOKENS
+    if cfg.llm_provider == "bedrock":
+        kwargs = _bedrock_chat_kwargs(cfg, max_tokens=out_tokens)
+        return _SystemFirstChatBedrock(**kwargs)
+    # ``extra_body`` (merged into the JSON body by the openai client),
+    # NOT ``model_kwargs``: the client rejects an unknown top-level
+    # ``chat_template_kwargs`` keyword with a TypeError.
+    extra: dict = {
+        "extra_body": {
+            "chat_template_kwargs": {
+                "enable_thinking": thinking_for_role(cfg, role)
+            }
         }
+    }
     return _SystemFirstChatOpenAI(
         base_url=cfg.resolved_llm_api_base,
         api_key=cfg.resolved_llm_api_key,
         model=cfg.llm_model,
         temperature=cfg.llm_temperature,
-        max_tokens=OUTPUT_RESERVE_TOKENS,
+        max_tokens=out_tokens,
         timeout=cfg.llm_request_timeout_seconds,
         max_retries=cfg.llm_request_max_retries,
+        thinking_policy=policy,
         **extra,
     )
 
@@ -263,6 +431,14 @@ def build_embeddings(cfg: Settings | None = None, *, model: str | None = None):
 
     cfg = cfg or settings
     require_embedding_config(cfg)
+    if cfg.llm_provider == "bedrock":
+        from langchain_aws import BedrockEmbeddings
+
+        model_id = model or cfg.embedding_model
+        kwargs: dict = {"model_id": model_id, "region_name": cfg.aws_region}
+        if cfg.aws_profile:
+            kwargs["credentials_profile_name"] = cfg.aws_profile
+        return BedrockEmbeddings(**kwargs)
     # The LiteLLM proxy serves a custom embedding model: tiktoken cannot
     # load its tokenizer (embedding calls failed with a 422), and the
     # proxy does not expose a context length to check against — both

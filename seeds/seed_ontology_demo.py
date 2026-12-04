@@ -276,8 +276,3 @@ def seed_ontology_demo(*, trace_id: str = "seed-ontology-demo") -> dict:
     finally:
         db.close()
 
-
-def seed_falkor_demo() -> dict:
-    """Backward-compatible name used by seed_demo_data."""
-    result = seed_ontology_demo()
-    return {"relations": result["relations"]}

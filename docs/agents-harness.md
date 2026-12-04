@@ -114,6 +114,11 @@ Docker images copy `seeds/` and `skills/` at build time — rebuild the image
 | `builtin_tools.deny` | Hide/deny deepagents built-ins (hotel) |
 | `builtin_tools.deny_message_template` | Hook message (`{tool_name}` placeholder only) when deny is true |
 | `flow_subgraph.enabled` | Use the structured flow router when skills are mapped |
+| `router.model` | Fast pre-worker router model (null → `ROUTER_LLM_MODEL` → agent model). Classifies every chat turn; no keyword/regex routing |
+| `router.canned_replies` | `{key: text}` fast answers the router model picks by `reply_key`; `{skill_list}` expands from the catalog |
+| `router.fallback_decision` | `execute` (default) or `hold` when the router model gives no usable decision |
+| `router.history_turns` / `router.history_tokens` | Router-only session history: the last N turns (default 3), one compact line each (user message → status: answer), capped at this many tokens (default ~307 — 30% of `prompt_tokens`; both derive from the window ratio). The deep agent keeps its own history budget |
+| `loops[].preserve_input_keys` | Loop `input` keys whose stored Schedule value wins on re-seed (like `enabled`); the YAML value seeds a fresh row only |
 | `guest_output.register_reply_tools` | Register `reply_to_guest` / booking confirmation tools (seed-time only) |
 | `guest_output.capability` | Registry capability for those synthetic tools |
 | `notifications.notify_admin_actions` | SUCCEEDED runs of this mission notify Slack when output has a non-empty `actions_taken` (admin actions; failures notify for every mission) |
@@ -126,7 +131,7 @@ Docker images copy `seeds/` and `skills/` at build time — rebuild the image
 | `sandbox.command_timeout_max_seconds` | Ceiling for model-requested timeouts (default `600`); must be ≥ `command_timeout_seconds` |
 | `tool_calls.sequential` | Tool names that must not run in parallel within one model turn; later parallel calls get a deferral `ToolMessage` (enforced in middleware, not via model bind) |
 | `tool_budget.tools` | Tool names subject to the shared execution result budget |
-| `tool_budget.max_result_tokens` | Max estimated tokens of tool results charged per execution (main + subagents) |
+| `tool_budget.max_result_tokens` | Max estimated tokens of tool results charged per execution (main + subagents). Omitted = derive from the window ratio (~36.6% of the window, 6,000 at 16,384); `0` disables the budget; a value overrides the ratio |
 | `tool_budget.max_calls` | Per-tool call caps for the execution (e.g. `tavily_search: 4`) |
 
 Agent fallback prompt (no AgentVersion): the agent class declares it
@@ -139,7 +144,7 @@ There is no `system_prompt_fallback` Literal anymore.
 1. `make new-agent NAME=my_agent` — agent + mission + `skills/.../SKILL.md`
 2. Edit the new YAML: `allowed_tools`, objective, harness overrides if needed
 3. `make seed-agent AGENT=my_agent MISSION=my_agent_mission`
-4. Optional: map MCP tools in `.env` `MCP_TOOL_CAPABILITIES`
+4. Optional: map MCP tools per server in `.env` (`<NAME>_MCP_TOOL_CAPABILITIES`)
 5. `python scripts/manual/agent_config_check.py --static-only --mission …`
    (harness + seed/DB drift, no live LLM)
 
@@ -157,5 +162,5 @@ edits across Python, YAML, env, and docs).
 |---------|----------|
 | Capability subgraph (`fault_analysis` only) | `runtime/mission_graph.py` |
 | Admin Slack notifications | `runtime/notifications/slack.py` |
-| Tool → capability registration (fault/admin/MCP) | `runtime/tools/*`, `MCP_TOOL_CAPABILITIES` |
+| Tool → capability registration (fault/admin/MCP) | `runtime/tools/*`, `<NAME>_MCP_TOOL_CAPABILITIES` |
 | Manual / eval script mission constants | `scripts/manual/*.py`, etc. |

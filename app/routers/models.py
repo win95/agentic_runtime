@@ -23,18 +23,24 @@ router = APIRouter(
 
 def _provider_label() -> str:
     """Provider name as configured (never hardcoded to one provider)."""
+    if settings.llm_provider == "bedrock":
+        return f"amazon-bedrock ({settings.aws_region or 'unset'})"
     if settings.llm_provider == "cloudflare":
         return "cloudflare (openai-compatible)"
     return "litellm (openai-compatible)"
 
 
 def _chat_note() -> str:
+    if settings.llm_provider == "bedrock":
+        return "Chat model via Bedrock Converse / LLM_MODEL."
     if settings.llm_provider == "cloudflare":
         return "Chat model, via Cloudflare Workers AI / LLM_MODEL."
     return "Chat model, via LLM_API_BASE / LLM_MODEL."
 
 
 def _embedding_note() -> str:
+    if settings.llm_provider == "bedrock":
+        return "Embedding model via Bedrock / EMBEDDING_MODEL."
     if settings.llm_provider == "cloudflare":
         return "Embedding model, via Cloudflare Workers AI / EMBEDDING_MODEL."
     return "Embedding model, via EMBEDDING_MODEL."

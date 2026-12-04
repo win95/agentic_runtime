@@ -114,6 +114,16 @@ def _effective_tool_budget_max_calls(
     return merged
 
 
+def _tools_prompt_text(tools: list) -> str:
+    """Text a model would be shown for these tools (name, description, args)."""
+    return "".join(
+        getattr(t, "name", "")
+        + (getattr(t, "description", "") or "")
+        + json.dumps(getattr(t, "args", {}) or {}, default=str)
+        for t in tools
+    )
+
+
 # --- Nodes ---
 def understand_mission(state: MissionState) -> dict:
     """Validate the execution input and sketch the plan from the mission."""
@@ -251,6 +261,187 @@ def _ungated_version_note(agent_id: str, resolution_failed: bool) -> str:
         f"No active AgentVersion for agent '{agent_id}' — running "
         "without the pinned allowed_tools gate (pre-versioning fallback)."
     )
+
+
+def _build_worker_subagent(mission, state, context, hook_middleware, registry):
+    """Compile the declared worker subagent (agent_lark_worker, B3).
+
+    Reads ``mission["execution"]["subagents"]`` — the first entry with
+    an ``agent_id`` is the worker. Best-effort and never raising: any
+    failure returns ``(None, None, None, note)`` and the run proceeds
+    without the worker (the calling agent just cannot delegate file
+    work). Returns ``(worker, backend, export_started_at, note)``
+    where ``worker`` is the CompiledSubAgent dict (``{"name",
+    "description", "runnable"}``) for the ``task`` tool, ``backend``
+    is the worker's session sandbox backend (None on the in-memory
+    fallback), and ``export_started_at`` is the export clock for that
+    backend (None when there is no backend).
+    """
+    from runtime.deep_agent import (
+        WORKER_RESPONSE_FORMAT,
+        WORKER_SUBAGENT_DESCRIPTION,
+        WORKER_SUBAGENT_NAME,
+        build_deep_agent,
+    )
+    from runtime.hooks.middleware import HookMiddleware
+
+    subs = (mission.get("execution") or {}).get("subagents") or []
+    decl = next(
+        (s for s in subs if isinstance(s, dict) and s.get("agent_id")),
+        None,
+    )
+    if decl is None:
+        return None, None, None, None
+    worker_agent_id = str(decl["agent_id"])
+    worker_name = str(decl.get("name") or WORKER_SUBAGENT_NAME)
+    session_id = state.get("session_id") or ""
+    execution_id = state.get("execution_id") or ""
+
+    # 1. The worker's pinned version (prompt / model / temperature /
+    # allowed_tools). Without an active version there is no worker —
+    # the operator seeds it with `make seed-agent AGENT=<id>`.
+    worker_version, _, _ = _resolve_agent_version(worker_agent_id)
+    if worker_version is None:
+        return (
+            None,
+            None,
+            None,
+            f"Worker '{worker_agent_id}' has no active AgentVersion — "
+            "run make seed-agent AGENT=agent_lark_worker.",
+        )
+
+    # 2. The worker's session sandbox backend (same session as the
+    # caller; one sandbox per session — resolve_session_sandbox
+    # re-attaches by id). Best-effort: a missing server or a disabled
+    # switch falls back to the in-memory backend and the worker runs
+    # without `execute` (its minio_upload_file then reports clearly).
+    worker_backend = None
+    worker_export_started_at: float | None = None
+    if decl.get("sandbox") is True and session_id:
+        try:
+            from app.core.db import SessionLocal
+            from app.services import sandbox_service
+
+            _sdb = SessionLocal()
+            try:
+                worker_backend = sandbox_service.resolve_session_sandbox(
+                    _sdb,
+                    session_id=session_id,
+                    agent_id=worker_agent_id,
+                    mission_id=state.get("mission_id") or "",
+                    execution_config=mission.get("execution") or {},
+                )
+            finally:
+                _sdb.close()
+        except Exception as exc:  # noqa: BLE001 — sandbox never breaks a run
+            logger.warning("Worker sandbox backend unavailable: %s", exc)
+            worker_backend = None
+        if worker_backend is not None:
+            worker_export_started_at = time.time()
+            begin = getattr(worker_backend, "begin_run_export", None)
+            if callable(begin):
+                begin(worker_export_started_at)
+
+    # 3. The worker's tools: the registry filtered by a worker
+    # context — the caller's capabilities plus the worker-only ones
+    # (web_research for tavily, minio for minio_upload_file,
+    # worker_rag for search_worker_documents), and the worker
+    # version's allowed_tools (which gates its write tools). Lark
+    # write tools are excluded: they are not in the worker's
+    # allowed_tools, so the registry check drops them.
+    worker_context = dict(context)
+    worker_context["capabilities"] = list(
+        dict.fromkeys(
+            [
+                *(context.get("capabilities") or []),
+                "web_research",
+                "minio",
+                "worker_rag",
+            ]
+        )
+    )
+    worker_context["allowed_tools"] = list(worker_version.allowed_tools or [])
+    try:
+        worker_tools = registry.get_langchain_tools(worker_context)
+    except Exception as exc:  # noqa: BLE001 — worker never breaks a run
+        logger.warning("Worker tools could not be built: %s", exc)
+        return (
+            None,
+            worker_backend,
+            worker_export_started_at,
+            f"Worker '{worker_agent_id}' tools could not be built ({exc}) — "
+            "running without the worker.",
+        )
+
+    # 4. Bind minio_upload_file to the worker backend (per-run, so the
+    # tool can download the file it uploads). Without a backend the
+    # tool stays unbound and reports clearly when called.
+    if worker_backend is not None:
+        try:
+            from runtime.tools.minio_tools import bind_minio_upload_backend
+
+            bound_tools = []
+            for tool in worker_tools:
+                if getattr(tool, "name", None) == "minio_upload_file":
+                    tool = bind_minio_upload_backend(
+                        tool,
+                        worker_backend,
+                        agent_id=worker_agent_id,
+                        session_id=session_id or None,
+                        execution_id=execution_id,
+                    )
+                bound_tools.append(tool)
+            worker_tools = bound_tools
+        except Exception as exc:  # noqa: BLE001 — worker never breaks a run
+            logger.warning("Could not bind minio_upload_file: %s", exc)
+
+    # 5. The worker's hook middleware (subagent mode, sharing the
+    # caller's counters) + model config + compiled runnable. The
+    # worker has no SkillsMiddleware and no GP subagent of its own:
+    # its behaviour is fully specified by its version prompt, and its
+    # backend is separate from the caller's, so the caller's skill
+    # files would not be visible to it anyway.
+    worker_hook = HookMiddleware.for_subagent(
+        hook_middleware,
+        extra_capabilities=("web_research", "minio", "worker_rag"),
+        allowed_tools=list(worker_version.allowed_tools or []),
+    )
+    worker_model_cfg = settings.model_copy(
+        update={
+            "llm_model": worker_version.model,
+            "llm_temperature": worker_version.temperature,
+        }
+    )
+    try:
+        runnable = build_deep_agent(
+            tools=worker_tools,
+            system_prompt=worker_version.prompt_text,
+            skills=None,
+            model_config=worker_model_cfg,
+            middleware=[worker_hook],
+            backend=worker_backend,
+            response_format=WORKER_RESPONSE_FORMAT,
+        )
+    except Exception as exc:  # noqa: BLE001 — worker never breaks a run
+        logger.warning("Worker agent could not be built: %s", exc)
+        return (
+            None,
+            worker_backend,
+            worker_export_started_at,
+            f"Worker '{worker_agent_id}' could not be built ({exc}) — "
+            "running without the worker.",
+        )
+    worker = {
+        "name": worker_name,
+        "description": WORKER_SUBAGENT_DESCRIPTION,
+        "runnable": runnable,
+    }
+    note = f"Worker '{worker_name}' ready" + (
+        f" (sandbox backend: {worker_backend.id})"
+        if worker_backend is not None
+        else " (in-memory file backend)"
+    )
+    return worker, worker_backend, worker_export_started_at, note
 
 
 def _load_agent_session_limits(agent_id: str) -> dict | None:
@@ -425,7 +616,7 @@ def deep_agent_node(state: MissionState) -> dict:
         # Missions that never use MCP skip the round-trip entirely, so
         # a dead MCP server logs nothing on their runs.
         if mission_uses_mcp_tools(mission.get("capabilities")):
-            load_mcp_tools()
+            load_mcp_tools(mission.get("capabilities"))
         tools = registry.get_langchain_tools(context)
         # Middleware: one handler instance per run, carrying this run's
         # execution context — it logs token usage + tool calls to the DB
@@ -625,6 +816,7 @@ def deep_agent_node(state: MissionState) -> dict:
         # effective_history_tokens) minus those (a fresh session
         # with no history keeps the full slice for its own turns).
         from runtime.context_budget import (
+            default_max_result_tokens,
             effective_history_tokens,
             estimate_tokens,
         )
@@ -656,7 +848,13 @@ def deep_agent_node(state: MissionState) -> dict:
             ),
             sequential_tool_names=frozenset(_run_harness.tool_calls.sequential),
             tool_budget_tools=frozenset(_run_harness.tool_budget.tools),
-            tool_budget_max_result_tokens=_run_harness.tool_budget.max_result_tokens,
+            # None = derive from the window ratio (TOOL_RESULT_SHARE);
+            # an explicit YAML value overrides, 0 disables the budget.
+            tool_budget_max_result_tokens=(
+                _run_harness.tool_budget.max_result_tokens
+                if _run_harness.tool_budget.max_result_tokens is not None
+                else default_max_result_tokens()
+            ),
             tool_budget_max_calls=_effective_tool_budget_max_calls(
                 _run_harness,
                 input_data,
@@ -683,7 +881,10 @@ def deep_agent_node(state: MissionState) -> dict:
         # runtime/deep_agent.py::builtin_tools_exclusion.
         middleware = [hook_middleware]
         exclusion = builtin_tools_exclusion(
-            state.get("mission_id"), execution_cfg, harness=_run_harness
+            state.get("mission_id"),
+            execution_cfg,
+            harness=_run_harness,
+            agent=agent_obj,
         )
         if exclusion is not None:
             middleware.append(exclusion)
@@ -751,6 +952,16 @@ def deep_agent_node(state: MissionState) -> dict:
         if use_flow:
             flow_hook_middleware.sandbox_backend = hook_middleware.sandbox_backend
             flow_hook_middleware.export_run_started_at = export_run_started_at
+        # Worker subagent (agent_lark_worker, B3): compiled once per
+        # run from the mission's execution.subagents declaration, with
+        # its own sandbox backend. Best-effort — a missing worker
+        # version/backend never breaks the run (the helper returns
+        # None + a note). The compiled runnable is shared by every
+        # flow agent below (via extra_subagents) and by the free-form
+        # branch (via definition.subagents).
+        worker_subagent, worker_backend, worker_export_started_at, worker_note = (
+            _build_worker_subagent(mission, state, context, hook_middleware, registry)
+        )
         # The fixed prefix measured against the system-prompt budget —
         # set in each branch below, BEFORE the history block is
         # appended (history is charged to the history bucket, not here).
@@ -788,12 +999,14 @@ def deep_agent_node(state: MissionState) -> dict:
         # prompt reaches every path (free-form, node and flow agents all
         # build from base_prompt_text). Never guest-supplied — it comes
         # from the execution row via run_mission.
+        # The line is readable when the user service has a profile for
+        # the user (Lark sync: name, contact email, role, Lark open_id
+        # — runtime/user_identity.py); otherwise it is the bare id.
         if state.get("user_id"):
+            from runtime.user_identity import identity_line
+
             base_prompt_text = (
-                base_prompt_text
-                + "\n\nCurrent user: "
-                + state["user_id"]
-                + " (the authenticated user talking to you)."
+                base_prompt_text + "\n\n" + identity_line(state["user_id"])
             )
         # Tracing (docs/sessions.md): the execution/session identity rides
         # in the LangSmith config of the agent invoke (free-form) or the
@@ -823,12 +1036,7 @@ def deep_agent_node(state: MissionState) -> dict:
         # shared and each branch only sets its prompt + runs the check.
         from runtime.context_budget import check_prefix_budgets
 
-        tools_text = "".join(
-            getattr(t, "name", "")
-            + (getattr(t, "description", "") or "")
-            + json.dumps(getattr(t, "args", {}) or {}, default=str)
-            for t in tools
-        )
+        tools_text = _tools_prompt_text(tools)
         skills_text = "".join(s.raw for s in (selected_skills or []))
         if use_flow:
             # Direction C: compile the first mapped skill's map into
@@ -844,6 +1052,33 @@ def deep_agent_node(state: MissionState) -> dict:
             from runtime.subgraph.flow import build_flow_subgraph, run_flow_subgraph
 
             prompt_for_budget = base_prompt_text
+            # A flow agent is handed only its flow's declared tools and
+            # the skills' name + description (progressive disclosure —
+            # the SKILL.md body is not in the prompt), and the router
+            # is handed no tools but its select_flow spec. Charging the
+            # whole registry and every SKILL.md body flagged an
+            # overrun no LLM call ever carried; measure what the
+            # largest flow actually receives.
+            from runtime.subgraph.common import tools_for_node
+            from runtime.subgraph.flow import derive_flows
+
+            from runtime.builtin_tools import BUILTIN_TOOL_NAMES
+
+            # Built-ins a node lists (task) come from middleware, not
+            # the tool list — not looked up here.
+            flow_tools_texts = [
+                _tools_prompt_text(
+                    tools_for_node(
+                        tools, [t for t in flow.tools if t not in BUILTIN_TOOL_NAMES]
+                    )
+                )
+                for flow in derive_flows(mapped_skills[0].map)
+            ]
+            if flow_tools_texts:
+                tools_text = max(flow_tools_texts, key=len)
+            skills_text = "".join(
+                f"{s.name}{s.description}" for s in (selected_skills or [])
+            )
             prefix_overruns = check_prefix_budgets(prompt_for_budget, tools_text, skills_text)
             for overrun in prefix_overruns:
                 logger.warning("Context budget overrun: %s", overrun)
@@ -860,6 +1095,10 @@ def deep_agent_node(state: MissionState) -> dict:
                 callbacks=[handler],
                 trace_metadata=trace_metadata,
                 trace_tags=trace_tags,
+                # Worker subagent (B3): the same compiled worker rides
+                # in every flow agent, so any flow can delegate file
+                # work to it via `task`.
+                extra_subagents=[worker_subagent] if worker_subagent else None,
                 # Prerequisites recorded in prior turns of this session
                 # still count: load_session_history reports them as
                 # prior_actions, and the flow cap seeds its satisfied
@@ -904,6 +1143,9 @@ def deep_agent_node(state: MissionState) -> dict:
                 model_config=version_cfg if agent_version is not None else None,
                 middleware=middleware,
                 backend=sandbox_backend,
+                # Worker subagent (B3): forwarded to build_deep_agent
+                # as extra_subagents by compile() (only when set).
+                subagents=[worker_subagent] if worker_subagent else None,
             )
             # Fixed prefix (see the shared computation above):
             # prompt_for_budget was set by whichever branch ran.
@@ -1030,6 +1272,10 @@ def deep_agent_node(state: MissionState) -> dict:
         # the in-memory backend because no sandbox was available.
         if sandbox_note:
             notes.append(sandbox_note)
+        # Worker subagent (B3): one line saying whether the worker
+        # was available and which backend it ran on (or why not).
+        if worker_note:
+            notes.append(worker_note)
         # Option B session history: one line saying how many prior
         # turns the agent was shown (the turns themselves are in the
         # system prompt, not in the result). Counts are the turns
@@ -1117,6 +1363,26 @@ def deep_agent_node(state: MissionState) -> dict:
                 sandbox_backend,
                 run_started_at=export_run_started_at,
             )
+            # Worker subagent (B3): the worker's own sandbox may hold
+            # files the calling agent never wrote (its output/ is a
+            # different backend). Export those too and merge, so the
+            # worker's files land in result["files"] like the
+            # caller's — deduped by sandbox path.
+            if worker_backend is not None:
+                worker_exported, worker_export_notes = export_output_files(
+                    worker_backend,
+                    run_started_at=worker_export_started_at,
+                )
+                seen_paths = {e.get("path") for e in exported if isinstance(e, dict)}
+                exported = [
+                    *exported,
+                    *(
+                        e
+                        for e in worker_exported
+                        if not (isinstance(e, dict) and e.get("path") in seen_paths)
+                    ),
+                ]
+                export_notes = [*export_notes, *worker_export_notes]
             result["files"] = exported
             notes.extend(export_notes)
             warnings = build_export_result_warnings(exported, export_notes)

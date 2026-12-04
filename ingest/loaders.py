@@ -74,7 +74,8 @@ def load_sensor_readings(db, rows: list[SensorRow]) -> tuple[int, list[dict]]:
 
 
 def load_documents(
-    rows: list[DocumentRow], embeddings=None, *, allow_demo_links: bool = False
+    rows: list[DocumentRow], embeddings=None, *, allow_demo_links: bool = False,
+    collection_name: str | None = None,
 ) -> tuple[int, list[dict]]:
     """Embed + upsert documents into Qdrant (file-level: all or nothing).
 
@@ -83,6 +84,9 @@ def load_documents(
     (``runtime.retrieval_linking``); the demo table is consulted only
     when ``allow_demo_links`` is true (demo/seed sources) — real
     ingest never inherits demo links. An explicit row value always wins.
+    ``collection_name`` selects the collection (default
+    ``settings.qdrant_collection``) — the worker RAG collection is
+    ingested by passing ``settings.qdrant_worker_collection``.
     """
     from infra.qdrant_client import ensure_collection, probe_dimension, upsert_documents
     from runtime.retrieval_linking import with_document_links
@@ -93,8 +97,8 @@ def load_documents(
     ]
     try:
         dim = probe_dimension(embeddings)
-        ensure_collection(dim)
-        result = upsert_documents(docs, embeddings)
+        ensure_collection(dim, collection_name=collection_name)
+        result = upsert_documents(docs, embeddings, collection_name=collection_name)
     except Exception as exc:  # noqa: BLE001 — file-level failure
         return 0, [{"row": d, "error": str(exc)} for d in docs]
     ok = result.get("upserted", 0) + result.get("skipped", 0)

@@ -13,7 +13,9 @@ through /auth/register.
 
 from __future__ import annotations
 
+import logging
 import secrets
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy.exc import IntegrityError
@@ -23,7 +25,9 @@ from services.user_service import schemas
 from services.user_service.auth import hash_password
 from services.user_service.db import get_db
 from services.user_service.dependencies import require_admin, require_service_key
-from services.user_service.models import User, UserIdentity
+from services.user_service.models import TasklistMembership, User, UserIdentity
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["admin"])
 
@@ -264,3 +268,162 @@ def link_identity_to_user(
         return user
     db.refresh(user)
     return user
+
+
+@router.patch(
+    "/admin/users/{user_id}/profile",
+    response_model=schemas.UserRead,
+    dependencies=[Depends(require_service_key)],
+)
+def update_user_profile(
+    user_id: str,
+    payload: schemas.UserProfileUpdate,
+    db: Session = Depends(get_db),
+):
+    """Store the profile the platform's Lark sync read from the
+    contact API. Blank strings are stored as NULL; ``None`` fields are
+    left unchanged."""
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    _require_active(user)
+    if payload.display_name is not None:
+        user.display_name = payload.display_name.strip() or None
+    if payload.contact_email is not None:
+        user.contact_email = payload.contact_email.strip().lower() or None
+    user.profile_synced_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+@router.get(
+    "/admin/users/{user_id}/profile",
+    response_model=schemas.UserProfileRead,
+    dependencies=[Depends(require_service_key)],
+)
+def get_user_profile(user_id: str, db: Session = Depends(get_db)):
+    """A user + its linked identities, for the agent's identity line."""
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    _require_active(user)
+    identities = (
+        db.query(UserIdentity)
+        .filter(UserIdentity.user_id == user.id)
+        .order_by(UserIdentity.created_at)
+        .all()
+    )
+    return schemas.UserProfileRead(
+        id=user.id,
+        email=user.email,
+        role=user.role,
+        is_active=user.is_active,
+        created_at=user.created_at,
+        display_name=user.display_name,
+        contact_email=user.contact_email,
+        identities=[
+            schemas.UserIdentityRead(
+                provider=i.provider, external_id=i.external_id, user_id=i.user_id
+            )
+            for i in identities
+        ],
+    )
+
+
+@router.post(
+    "/admin/lark/tasklist-memberships",
+    response_model=schemas.TasklistMembershipSyncRead,
+    dependencies=[Depends(require_service_key)],
+)
+def sync_tasklist_memberships(
+    payload: schemas.TasklistMembershipSync,
+    db: Session = Depends(get_db),
+):
+    """Replace the synced member set of one Lark tasklist (option A).
+
+    Called by agent_lark_me's sync loop (``mode == sync_membership``)
+    once per tasklist, with the member open_ids the run harvested
+    from that tasklist's tasks. Replace-set, idempotent: a second
+    sync with the same list adds and removes nothing (``kept`` counts
+    the members still listed, whose ``last_seen_at`` is refreshed).
+    Members are Lark open_ids only — the endpoint stores no link to
+    a platform user (option B, not built). The sync is per-tasklist:
+    it never touches another tasklist's rows.
+
+    A replace to EMPTY is refused (409) when members are already
+    stored for the tasklist: a successful-but-empty read is
+    indistinguishable from a truly empty tasklist, so a non-empty →
+    empty transition on one read must never wipe stored members
+    (round-2 #5). An empty replace is allowed only when nothing is
+    stored (a no-op). If a tasklist really became empty, clear it
+    out of band (direct DB delete) — the sync cannot prove it.
+    """
+    tasklist_guid = payload.tasklist_guid.strip()
+    if not tasklist_guid:
+        raise HTTPException(
+            status_code=422, detail="tasklist_guid must not be empty"
+        )
+    wanted: list[str] = []
+    seen: set[str] = set()
+    for member_id in payload.member_open_ids:
+        member_id = str(member_id).strip()
+        if not member_id or member_id in seen:
+            continue
+        seen.add(member_id)
+        wanted.append(member_id)
+    wanted_set = set(wanted)
+    # Naive UTC, like the model's _utcnow default (models.py).
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    existing_rows = (
+        db.query(TasklistMembership)
+        .filter(TasklistMembership.tasklist_guid == tasklist_guid)
+        .all()
+    )
+    existing_ids = {row.member_open_id for row in existing_rows}
+    if not wanted_set and existing_ids:
+        # Fail-closed, checked here (not in the caller) so the
+        # decision is atomic with the rows it protects: no
+        # read-then-write race between a check and this replace.
+        logger.warning(
+            "Refusing empty replace for tasklist %s: %d member(s) "
+            "stored — a single empty read cannot prove the tasklist "
+            "is empty",
+            tasklist_guid,
+            len(existing_ids),
+        )
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"refusing empty replace for tasklist '{tasklist_guid}': "
+                f"{len(existing_ids)} member(s) stored — a single "
+                "empty read cannot prove the tasklist is empty"
+            ),
+        )
+    to_add = wanted_set - existing_ids
+    to_remove = existing_ids - wanted_set
+    kept = existing_ids & wanted_set
+    if to_remove:
+        db.query(TasklistMembership).filter(
+            TasklistMembership.tasklist_guid == tasklist_guid,
+            TasklistMembership.member_open_id.in_(sorted(to_remove)),
+        ).delete(synchronize_session=False)
+    for member_id in sorted(to_add):
+        db.add(
+            TasklistMembership(
+                tasklist_guid=tasklist_guid,
+                member_open_id=member_id,
+                last_seen_at=now,
+            )
+        )
+    for row in existing_rows:
+        if row.member_open_id in kept:
+            row.last_seen_at = now
+    db.commit()
+    return schemas.TasklistMembershipSyncRead(
+        tasklist_guid=tasklist_guid,
+        added=len(to_add),
+        removed=len(to_remove),
+        kept=len(kept),
+        member_count=len(wanted_set),
+    )

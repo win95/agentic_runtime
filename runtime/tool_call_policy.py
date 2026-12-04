@@ -154,9 +154,18 @@ def apply_tool_result_budget(
     budget_tools: frozenset[str],
     max_result_tokens: int,
     max_calls: dict[str, int],
+    is_mcp: bool = False,
 ) -> ToolMessage:
-    """Truncate result content and charge the shared execution budget."""
-    if tool_name not in budget_tools or not tool_budget_enabled(
+    """Truncate result content and charge the shared execution budget.
+
+    ``is_mcp`` marks an MCP-origin tool: it is charged into the same
+    pool (mcp_budget) even though it is not listed in ``budget_tools``
+    — the gate keys on the tool's registry origin, not on the YAML
+    list. Enforcement (block/truncate) uses the common total vs
+    max_result_tokens; ``shared_counters.mcp_budget_tokens_used``
+    tracks the MCP share for audit.
+    """
+    if (tool_name not in budget_tools and not is_mcp) or not tool_budget_enabled(
         budget_tools=budget_tools,
         max_result_tokens=max_result_tokens,
         max_calls=max_calls,
@@ -168,6 +177,7 @@ def apply_tool_result_budget(
     before_tokens = estimate_tokens(text)
     exhausted_msg: ToolMessage | None = None
     remaining_after = 0
+    mcp_after = 0
     charged = 0
     with shared_counters._lock:
         if max_result_tokens > 0:
@@ -179,10 +189,13 @@ def apply_tool_result_budget(
                         shared_counters.tool_budget_calls[tool_name] = used - 1
                 logger.info(
                     "Tool budget blocked %s on result charge: no tokens remaining "
-                    "(budget=%d, used=%d)",
+                    "(budget=%d, used=%d%s)",
                     tool_name,
                     max_result_tokens,
                     shared_counters.tool_budget_tokens_used,
+                    f", mcp_budget={shared_counters.mcp_budget_tokens_used}"
+                    if is_mcp
+                    else "",
                 )
                 exhausted_msg = ToolMessage(
                     content=BUDGET_EXHAUSTED_TEMPLATE.format(
@@ -194,11 +207,14 @@ def apply_tool_result_budget(
             elif estimate_tokens(text) > remaining:
                 text = truncate_text_to_token_budget(text, remaining)
                 logger.info(
-                    "Tool budget truncated %s: ~%d -> ~%d tokens (%d remaining before charge)",
+                    "Tool budget truncated %s: ~%d -> ~%d tokens (%d remaining before charge%s)",
                     tool_name,
                     before_tokens,
                     estimate_tokens(text),
                     remaining,
+                    f"; mcp_budget ~{shared_counters.mcp_budget_tokens_used}"
+                    if is_mcp
+                    else "",
                 )
         if exhausted_msg is not None:
             return exhausted_msg
@@ -209,9 +225,12 @@ def apply_tool_result_budget(
         charged = estimate_tokens(text)
         if max_result_tokens > 0:
             shared_counters.tool_budget_tokens_used += charged
+            if is_mcp:
+                shared_counters.mcp_budget_tokens_used += charged
             remaining_after = max(
                 0, max_result_tokens - shared_counters.tool_budget_tokens_used
             )
+            mcp_after = shared_counters.mcp_budget_tokens_used
     if text != original:
         return ToolMessage(
             content=text,
@@ -220,10 +239,11 @@ def apply_tool_result_budget(
         )
     if max_result_tokens > 0:
         logger.info(
-            "Tool budget charged %s: ~%d tokens (~%d remaining)",
+            "Tool budget charged %s: ~%d tokens (~%d remaining%s)",
             tool_name,
             charged,
             remaining_after,
+            f"; mcp_budget ~{mcp_after}" if is_mcp else "",
         )
     return message
 

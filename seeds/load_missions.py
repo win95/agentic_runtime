@@ -31,6 +31,49 @@ BASE = pathlib.Path(__file__).resolve().parent
 _ENV_PLACEHOLDER_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 
 
+def _validate_builtin_tool_names(names, source: str) -> None:
+    """Fail loudly when YAML names a builtin tool that does not exist.
+
+    YAML (agent allowed_tools, mission tool_budget.tools) manages
+    self-written function-calling tools ONLY. A name that is not in
+    the registry — or that names an MCP-served tool — is a config
+    error: the agent would silently run without that tool. MCP tools
+    are governed by the server's <NAME>_MCP_TOOL_CAPABILITIES map,
+    never by YAML, so they must not appear here at all. Importing
+    ``runtime.tools`` registers every builtin tool; MCP tools are
+    never in the registry at seed time (they load at execution time).
+    """
+    wanted = sorted({n for n in (names or []) if (n or "").strip()})
+    if not wanted:
+        return
+    import runtime.tools  # noqa: F401 — registers the builtin tools
+    from runtime.tools.registry import registry
+
+    missing: list[str] = []
+    mcp_named: list[str] = []
+    for name in wanted:
+        entry = registry.get(name)
+        if entry is None:
+            missing.append(name)
+        elif entry.origin != "builtin":
+            mcp_named.append(name)
+    if not missing and not mcp_named:
+        return
+    parts = []
+    if missing:
+        parts.append(f"unknown builtin tool(s): {', '.join(missing)}")
+    if mcp_named:
+        parts.append(
+            "MCP tool(s), governed by the capability map, not by YAML: "
+            f"{', '.join(mcp_named)}"
+        )
+    raise ValueError(
+        f"{source} lists {'; '.join(parts)} — YAML manages "
+        "self-written (function-calling) tools only; remove the name "
+        "or add the tool."
+    )
+
+
 def expand_env_placeholders(value, defaults=None):
     """Recursively expand ${VAR} / ${VAR:-fallback} in seed YAML values.
 
@@ -73,6 +116,12 @@ def load_mission_file(path: pathlib.Path) -> dict:
         data.get("harness"),
         source=str(path),
     )
+    # YAML tool lists name builtin tools only — a missing name fails
+    # the seed loudly (see _validate_builtin_tool_names).
+    _validate_builtin_tool_names(
+        harness_model.tool_budget.tools,
+        source=f"mission {data['mission_id']}",
+    )
     from runtime.harness.validation import validate_output_artifacts_policy
 
     validate_output_artifacts_policy(
@@ -105,15 +154,36 @@ def load_agent_file(path: pathlib.Path) -> dict:
     """
     data = expand_env_placeholders(
         yaml.safe_load(path.read_text(encoding="utf-8")),
-        defaults={"LLM_MODEL": settings.llm_model},
+        defaults={
+            "LLM_MODEL": settings.llm_model,
+            # Worker model (agent_lark_worker, 2026-12-03): its own env
+            # var WORKER_LLM_MODEL; unset falls back to the shared model
+            # so a worker seed never fails for a missing variable.
+            "WORKER_LLM_MODEL": settings.llm_model,
+        },
+    )
+    # YAML tool lists name builtin tools only — a missing name fails
+    # the seed loudly (see _validate_builtin_tool_names).
+    _validate_builtin_tool_names(
+        data.get("allowed_tools") or [],
+        source=f"agent {data['id']}",
     )
     from runtime.session_history import parse_session_history_config
 
+    model = str(data.get("model") or settings.llm_model or "").strip()
+    if not model:
+        # An empty model would become the agent's pinned AgentVersion
+        # and fail every execution ("missing LLM_MODEL") — refuse it
+        # at seed time instead of writing a broken version.
+        raise ValueError(
+            f"agent {data['id']}: model is empty — set LLM_MODEL (or the "
+            "agent YAML's model) before seeding"
+        )
     return {
         "id": data["id"],
         "name": data.get("name", data["id"]),
         "provider": data.get("provider", "openai"),
-        "model": data.get("model") or settings.llm_model,
+        "model": model,
         "system_prompt": data.get("system_prompt", ""),
         "temperature": float(data.get("temperature", 0.0)),
         "allowed_tools": data.get("allowed_tools") or [],
@@ -184,6 +254,25 @@ def _collect_loop_ids() -> set[str]:
     return ids
 
 
+def _merge_preserved_input(loop, existing) -> dict:
+    """Loop input with the stored values of ``preserve_input_keys``.
+
+    The YAML input is the initial default; for every key the loop
+    lists in ``preserve_input_keys`` the stored row's value wins when
+    the row exists and has that key (same rule as ``enabled``), so a
+    choice made via the schedules API survives a re-seed. Keys not
+    listed always come from the YAML.
+    """
+    merged = dict(loop.input)
+    stored = (existing.input_data if existing is not None else None) or {}
+    if not isinstance(stored, dict):
+        return merged
+    for key in loop.preserve_input_keys:
+        if key in stored:
+            merged[key] = stored[key]
+    return merged
+
+
 def seed_mission_loops(
     db,
     mission_row,
@@ -226,18 +315,26 @@ def seed_mission_loops(
                     "in seeds/schedules/*.yaml (shared id namespace)"
                 )
             schedule_service.validate_cron(loop.cron)
+            existing = schedule_service.get_schedule(db, loop.id)
+            # Preserve only from this mission's own row; a collision
+            # with another mission's row fails just below.
+            own = existing if (
+                existing is not None and existing.mission_id == mission_row.id
+            ) else None
+            loop_input = _merge_preserved_input(loop, own)
             # Same validator create_execution uses, on the sanitized
             # input exactly as create_execution sees it — a loop whose
             # input would fail must fail the seed, not every beat tick.
+            # It runs on the MERGED input: a preserved stored value
+            # that no longer validates fails the seed loudly.
             problems = execution_service.validate_execution_input(
-                mission_row, sanitize_input_value(loop.input)
+                mission_row, sanitize_input_value(loop_input)
             )
             if problems:
                 raise ValueError(
                     f"loop {loop.id!r} input fails mission input "
                     f"validation: {problems}"
                 )
-            existing = schedule_service.get_schedule(db, loop.id)
             if existing is not None and existing.mission_id != mission_row.id:
                 raise ValueError(
                     f"loop id {loop.id!r} collides with existing schedule "
@@ -271,7 +368,7 @@ def seed_mission_loops(
                 "id": loop.id,
                 "mission_id": mission_row.id,
                 "cron": loop.cron,
-                "input_data": loop.input,
+                "input_data": loop_input,
                 "enabled": loop.enabled,
                 "tenant": "default",
                 "source": "loop",

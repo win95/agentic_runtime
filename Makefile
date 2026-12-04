@@ -1,4 +1,4 @@
-.PHONY: install install-requirements run-api run-worker run-beat migrate migrate-users run-user-service seed-admin test lint docker-up docker-down seed seed-dry-run seed-edge new-agent seed-agent ingest ingest-dry-run demo eval eval-real eval-genai eval-genai-real langgraph-dev gen-synthetic-data eval-tool-use eval-retrieval train-embedding train-llm mlflow-report agent-check eval-retrieval-live
+.PHONY: install install-requirements run-api run-worker run-beat migrate migrate-users run-user-service seed-admin test lint docker-up docker-down seed seed-dry-run seed-edge new-agent seed-agent ingest ingest-dry-run demo eval eval-adversarial eval-real eval-record eval-genai eval-genai-real langgraph-dev gen-synthetic-data eval-tool-use eval-retrieval train-embedding train-llm mlflow-report agent-check eval-retrieval-live
 
 # Prefer the project venv when it exists (this checkout), else system python.
 # Absolute when the venv exists: migrate-users cds into
@@ -100,39 +100,55 @@ ingest-dry-run:
 demo:
 	$(PYTHON) scripts/smoke_e2e.py
 
-# MLflow eval, mock LLM (no key/proxy needed).
+# Mission eval (scripts/eval_mission.py) on the eval set
+# scripts/eval_sets/<MISSION>.json — Lark tools are fixtures, never the
+# real API. Optional: MISSION=<id> GOLDEN_SET=<file> CASES="a b"
+# TRACKING_URI=<mlflow uri>.
+EVAL_ARGS = $(if $(MISSION),--mission $(MISSION)) $(if $(GOLDEN_SET),--golden-set $(GOLDEN_SET)) $(foreach c,$(CASES),--case $(c)) $(if $(TRACKING_URI),--tracking-uri $(TRACKING_URI))
+
+# Replay the recorded LLM tapes (no key/proxy needed), log to MLflow.
 eval:
-	$(PYTHON) scripts/eval_mission.py --mock-llm
+	$(PYTHON) scripts/eval_mission.py --mock-llm $(EVAL_ARGS)
 
-# Adversarial eval (Layer 6 prompt-injection cases, mock mode, no MLflow).
+# Prompt-injection checks (replay, no MLflow).
 eval-adversarial:
-	$(PYTHON) scripts/eval_mission.py --mock-llm --adversarial
+	$(PYTHON) scripts/eval_mission.py --mock-llm --adversarial $(EVAL_ARGS)
 
-# MLflow eval with the real LiteLLM model (needs the 4 LiteLLM vars).
+# Same cases with the real configured LLM (LLM_PROVIDER/LLM_MODEL).
 eval-real:
-	$(PYTHON) scripts/eval_mission.py --real
+	$(PYTHON) scripts/eval_mission.py --real $(EVAL_ARGS)
 
-# GenAI eval: classic eval + mlflow.genai.evaluate with a judge routed
-# through the LiteLLM proxy (needs LLM_API_BASE/LLM_API_KEY; predictions
-# still use the mock LLM unless --real is passed).
+# Real LLM + (re)write the tapes that `make eval` replays. Re-record
+# after a mission/skill/prompt change (replay then reports a mismatch).
+eval-record:
+	$(PYTHON) scripts/eval_mission.py --real --record $(EVAL_ARGS)
+
+# GenAI eval: classic eval + mlflow.genai.evaluate with an LLM judge
+# (one judge call per case — use CASES="..." for a subset).
+# Predictions are replayed unless eval-genai-real.
 eval-genai:
-	$(PYTHON) scripts/eval_mission.py --mock-llm --genai
+	$(PYTHON) scripts/eval_mission.py --mock-llm --genai $(EVAL_ARGS)
 
-# GenAI eval with real predictions (needs the 4 LiteLLM vars).
 eval-genai-real:
-	$(PYTHON) scripts/eval_mission.py --real --genai
+	$(PYTHON) scripts/eval_mission.py --real --genai $(EVAL_ARGS)
 
 # On-demand live-agent check (real LLM, MLflow experiment `agent-check`).
 # Runs ONLY when invoked — no cron, hook, CI or other target calls it.
 #   make agent-check [MISSIONS=system_admin] [TRACKING_URI=sqlite:////tmp/mlruns-agent-check/mlflow.db]
 # See docs/agent-check-pipeline.md.
+# Host-run check: the MCP server is reached through its published port
+# (docker-compose mcp-tools: 3003:3000), not the in-network address that
+# worker-lark uses. An explicit LARK_MCP_SERVER_URL in .env still wins.
+AGENT_CHECK_LARK_MCP_URL ?= http://localhost:3003/mcp
 agent-check:
-	$(PYTHON) scripts/manual/agent_check.py $(if $(MISSIONS),--missions $(MISSIONS)) $(if $(TRACKING_URI),--tracking-uri $(TRACKING_URI))
+	$(PYTHON) scripts/manual/agent_check.py --mcp-url lark=$(AGENT_CHECK_LARK_MCP_URL) $(if $(MISSIONS),--missions $(MISSIONS)) $(if $(TRACKING_URI),--tracking-uri $(TRACKING_URI))
 
-# Rebuild the MLflow report for the manual hotel runs (read-only; needs
-# the MLflow server only). Outputs under reports/ (git-ignored).
+# Rebuild the MLflow trace report for one agent's sessions (read-only;
+# needs the MLflow server only). Default agent_lark_me / session prefix
+# lark-; AGENT=<id> SESSION_PREFIX=<prefix> for another agent. Outputs
+# under reports/ (git-ignored).
 mlflow-report:
-	$(PYTHON) scripts/manual/mlflow_report.py
+	$(PYTHON) scripts/manual/mlflow_report.py $(if $(AGENT),--agent $(AGENT)) $(if $(SESSION_PREFIX),--session-prefix $(SESSION_PREFIX))
 
 # LangGraph dev server (Studio + traces) — http://localhost:8123
 langgraph-dev:
@@ -147,10 +163,14 @@ langgraph-dev:
 gen-synthetic-data:
 	$(PYTHON) -m training.common.synthetic --out-dir training/data
 
-eval-tool-use:
+# The synthetic data is generated on demand (training/data/ is ignored).
+training/data/synthetic_tool_use.jsonl training/data/synthetic_embedding.jsonl:
+	$(MAKE) gen-synthetic-data
+
+eval-tool-use: training/data/synthetic_tool_use.jsonl
 	$(PYTHON) -m training.llm.eval_tool_use --data training/data/synthetic_tool_use.jsonl --mock-predictions --no-mlflow
 
-eval-retrieval:
+eval-retrieval: training/data/synthetic_embedding.jsonl
 	@test -n "$(MODEL)" || (echo "Usage: make eval-retrieval MODEL=<model> [BASELINE=<model>]" && exit 2)
 	$(PYTHON) -m training.embedding.eval_retrieval --data training/data/synthetic_embedding.jsonl --model $(MODEL) $(if $(BASELINE),--baseline-model $(BASELINE)) --no-mlflow
 
@@ -161,9 +181,10 @@ eval-retrieval:
 # 3). The PASS/FAIL verdict uses the Phase 1 exit criterion but is
 # INFORMATIONAL live — exit code is 0 once the eval completes, even
 # on a FAIL. No grid search (live grid re-runs are the user's call).
-# Pass TRACKING_URI=<mlflow uri> to log to MLflow.
+# Pass TRACKING_URI=<mlflow uri> to log to MLflow, GOLDEN_SET=<file>
+# for another golden set.
 eval-retrieval-live:
-	$(PYTHON) -m scripts.eval_retrieval_live $(if $(TRACKING_URI),--tracking-uri $(TRACKING_URI))
+	$(PYTHON) -m scripts.eval_retrieval_live $(if $(TRACKING_URI),--tracking-uri $(TRACKING_URI)) $(if $(GOLDEN_SET),--golden-set $(GOLDEN_SET))
 
 train-embedding:
 	$(PYTHON) -m training.embedding.train --config training/configs/embedding.yaml

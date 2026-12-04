@@ -95,6 +95,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.graph import END, START, StateGraph
 from typing_extensions import TypedDict
 
+from runtime.builtin_tools import BUILTIN_TOOL_NAMES
 from runtime.context_budget import (
     ROUTE_INSTRUCTION_TOKENS,
     estimate_tokens,
@@ -213,6 +214,11 @@ class Flow:
     nodes: list = field(default_factory=list)
     resume_gated: bool = False
     tool_requires: dict[str, frozenset[str]] = field(default_factory=dict)
+
+    @property
+    def history_tokens(self) -> int | None:
+        """Session-history budget the entry node declares (None = default)."""
+        return self.nodes[0].history_tokens if self.nodes else None
 
     @property
     def ends_turn(self) -> bool:
@@ -501,8 +507,13 @@ def build_route_instruction(
     when_by_entry: dict[str, str],
     *,
     max_tokens: int = ROUTE_INSTRUCTION_TOKENS,
+    history_tokens: int | None = None,
 ) -> str:
     """Human prompt for the route model (catalog budget enforced).
+
+    ``history_tokens`` (from the skill map's ``route_history_tokens``)
+    caps the session history shown to the router; 0 shows none, so the
+    router decides from the flow catalog and the execution input only.
 
     The flow catalog (ids + branch ``when`` text) is sized first; session
     history is trimmed to fit whatever remains so routing stays stable when
@@ -551,6 +562,11 @@ def build_route_instruction(
     tokens_no_history = estimate_tokens(assembled_no_history)
 
     history_block = (state.get("history_block") or "").strip()
+    if history_tokens is not None:
+        if history_tokens <= 0:
+            history_block = ""
+        else:
+            history_block = trim_text_to_token_budget(history_block, history_tokens)
     history_intro = "Session history (prior turns):\n"
     intro_tokens = estimate_tokens(history_intro)
     history_token_budget = max(0, max_tokens - tokens_no_history - intro_tokens)
@@ -673,6 +689,35 @@ def classify_route_choice(
                 False,
             )
     return declared, [], True
+
+
+
+def flow_builtin_exclusion(middleware: list, unhide: frozenset[str]) -> list:
+    """The run's middleware with ``unhide`` removed from the agent-class
+    built-in exclusion, for one flow.
+
+    An agent class may hide deepagents built-ins by default (LarkAgent
+    hides ``task`` and the filesystem tools to keep every model call
+    small). A map node that lists one (``tools: [task, ...]``) needs it
+    in that flow only, so the exclusion is narrowed here; every other
+    flow keeps the original middleware. A harness deny (not marked
+    ``agent_class_default``) is policy and is never narrowed.
+    """
+    if not unhide:
+        return list(middleware)
+    out: list = []
+    for m in middleware:
+        excluded = getattr(m, "_excluded", None)
+        if getattr(m, "agent_class_default", False) and isinstance(excluded, frozenset):
+            remaining = excluded - unhide
+            if not remaining:
+                continue
+            narrowed = type(m)(excluded=remaining)
+            narrowed.agent_class_default = True
+            out.append(narrowed)
+            continue
+        out.append(m)
+    return out
 
 
 def use_flow_subgraph(
@@ -808,6 +853,7 @@ class FlowState(TypedDict, total=False):
     flow_answers: list[str]
     execution_id: str
     turn_complete: bool
+    router_flow_used: str | None  # fast-router hint accepted on the first route
 
 
 def build_flow_subgraph(
@@ -829,6 +875,7 @@ def build_flow_subgraph(
     max_steps: int = MAX_FLOW_STEPS,
     max_tool_calls_per_flow: int = MAX_TOOL_CALLS_PER_FLOW,
     pipeline_agent=None,
+    extra_subagents: list | None = None,
 ):
     """Compile a SkillMap into a LangGraph of flow agents + one router.
 
@@ -893,9 +940,15 @@ def build_flow_subgraph(
             # agents answer in free text — see the prompt + the answer
             # extraction in _run_flow below.
             reply_tool = pipeline_agent.guest_reply_tool()
+            # deepagents built-ins named on a node (e.g. `task`) come
+            # from middleware, not the tool list — they are unhidden
+            # for this flow below instead of looked up here.
+            flow_builtins = frozenset(node_tools) & BUILTIN_TOOL_NAMES
             flow_tools = (
                 [reply_tool] if reply_tool is not None else []
-            ) + tools_for_node(tools, node_tools)
+            ) + tools_for_node(
+                tools, [t for t in node_tools if t not in flow_builtins]
+            )
             for pipe in pipelines:
                 if pipe.confirm_node in {n.id for n in flow.nodes}:
                     if session_id:
@@ -957,8 +1010,15 @@ def build_flow_subgraph(
                 ),
                 skills=skills,
                 model_config=model_config,
-                middleware=[cap, *(middleware or [])],
+                middleware=[
+                    cap,
+                    *flow_builtin_exclusion(middleware or [], flow_builtins),
+                ],
                 backend=backend,
+                # Worker subagent (agent_lark_worker, B3): the same
+                # compiled worker rides in every flow agent, so any
+                # flow can delegate file work to it via `task`.
+                extra_subagents=extra_subagents,
             )
         return agent_cache[cache_key]
 
@@ -1015,6 +1075,12 @@ def build_flow_subgraph(
             f"Execution input:\n{wrap_data('execution_input', input_json)}",
         ]
         history_block = state.get("history_block") or ""
+        if history_block and flow.history_tokens is not None:
+            history_block = (
+                trim_text_to_token_budget(history_block, flow.history_tokens)
+                if flow.history_tokens > 0
+                else ""
+            )
         if history_block:
             parts.append(f"Session history (prior turns):\n{history_block}")
         return "\n\n".join(parts)
@@ -1034,16 +1100,56 @@ def build_flow_subgraph(
             steps = int(state.get("steps") or 0) + 1
             eligible_ids = set(eligible_flow_ids(flows, state))
             route_flows = [f for f in flows if f.id in eligible_ids]
+            errors = list(state.get("errors") or [])
+            answer = state.get("answer") or ""
+            # Fast-router hint (§10.3 of the router design doc): on the
+            # FIRST route only, a hint the pre-worker router set in the
+            # execution input is validated with the same classifier the
+            # model route uses — a valid hint skips the route model
+            # call entirely. A stale/unknown hint is recorded and the
+            # model re-routes (the hint is a suggestion, not a command).
+            if steps == 1:
+                hint = (state.get("input_data") or {}).get("router_flow")
+                if hint:
+                    route_next, reasons, ok = classify_route_choice(
+                        hint,
+                        state,
+                        by_id,
+                        max_steps=max_steps,
+                        steps=steps,
+                        at_route=True,
+                    )
+                    if ok and route_next != "END":
+                        return {
+                            "messages": list(state.get("messages") or []),
+                            "current": "route",
+                            "visited": list(state.get("visited") or []),
+                            "declared_flow": hint,
+                            "route_next": route_next,
+                            "steps": steps,
+                            "errors": errors,
+                            "answer": answer,
+                            "router_flow_used": hint,
+                        }
+                    append_unique_errors(
+                        errors,
+                        [
+                            "Router hint "
+                            f"'{hint}' rejected: "
+                            f"{reasons[0] if reasons else 'invalid'}"
+                        ],
+                    )
             messages = list(state.get("messages") or []) + [
                 HumanMessage(
                     content=build_route_instruction(
-                        state, route_flows, when_by_entry
+                        state,
+                        route_flows,
+                        when_by_entry,
+                        history_tokens=skill_map.route_history_tokens,
                     )
                 )
             ]
             config = _config()
-            errors = list(state.get("errors") or [])
-            answer = state.get("answer") or ""
             _, new_messages, declared, route_next, reasons, ok = _route_attempt(
                 messages, config, state, steps
             )

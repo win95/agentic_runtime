@@ -26,6 +26,7 @@ from __future__ import annotations
 import logging
 import pathlib
 import re
+from collections.abc import Iterable
 
 import yaml
 
@@ -145,8 +146,18 @@ def _known_tool_names() -> set[str] | None:
     return _KNOWN_TOOLS_CACHE
 
 
-def _parse_skill_file(path: pathlib.Path) -> Skill | None:
-    """Parse one ``SKILL.md``; None (with a warning) when unusable."""
+def _parse_skill_file(
+    path: pathlib.Path,
+    only: frozenset[str] | None = None,
+    validate_tools: bool = True,
+) -> Skill | None:
+    """Parse one ``SKILL.md``; None (with a warning) when unusable.
+
+    ``only`` limits parsing to the named skills: a skill outside it is
+    dropped right after its frontmatter ``name`` is read, BEFORE its map
+    is parsed and tool-validated — so a run never warns about the maps
+    of skills it did not select.
+    """
     try:
         raw = path.read_text(encoding="utf-8")
     except OSError as exc:
@@ -169,17 +180,32 @@ def _parse_skill_file(path: pathlib.Path) -> Skill | None:
     if not name or not description:
         logger.warning("Skipping skill %s: missing required 'name'/'description'", path)
         return None
+    if only is not None and name not in only:
+        return None
     return Skill(
         name=name,
         description=description,
         keywords=_parse_keywords(frontmatter.get("keywords")),
         raw=raw,
-        map=parse_skill_map(frontmatter, name, known_tools=_known_tool_names()),
+        map=parse_skill_map(
+            frontmatter,
+            name,
+            known_tools=_known_tool_names() if validate_tools else None,
+        ),
     )
 
 
-def load_skills(skills_dir: pathlib.Path | None = None) -> list[Skill]:
+def load_skills(
+    skills_dir: pathlib.Path | None = None,
+    only: Iterable[str] | None = None,
+    validate_tools: bool = True,
+) -> list[Skill]:
     """Load every ``*/SKILL.md`` under ``skills_dir`` (sorted by name).
+
+    ``only`` restricts loading (and map validation) to the named skills.
+    ``validate_tools=False`` skips the registry check of map tool names —
+    for callers that read other map data (e.g. write preconditions) and
+    must not warn about tools of skills the run never uses.
 
     Invalid files are skipped with a warning, never raised — a broken
     skill must not fail a run. A missing directory loads as zero skills.
@@ -188,9 +214,10 @@ def load_skills(skills_dir: pathlib.Path | None = None) -> list[Skill]:
     if not directory.is_dir():
         logger.debug("Skills directory %s not found; no skills loaded", directory)
         return []
+    wanted = frozenset(str(n) for n in only) if only is not None else None
     skills: list[Skill] = []
     for path in sorted(directory.glob("*/SKILL.md")):
-        skill = _parse_skill_file(path)
+        skill = _parse_skill_file(path, wanted, validate_tools)
         if skill is not None:
             skills.append(skill)
     skills.sort(key=lambda s: s.name)
@@ -224,9 +251,15 @@ def select_skills(
     break by score, then name. Selection is logged at debug level with
     the per-skill scores so it is explainable without an LLM call.
     """
-    available = skills if skills is not None else load_skills()
-    by_name = {skill.name: skill for skill in available}
     declared = mission.get("skills") or (mission.get("execution") or {}).get("skills") or []
+    # A mission that declares its skills loads (and validates) only
+    # those; keyword matching needs the whole catalog.
+    available = (
+        skills
+        if skills is not None
+        else load_skills(only=[str(n) for n in declared] if declared else None)
+    )
+    by_name = {skill.name: skill for skill in available}
     if declared:
         selected: list[Skill] = []
         for name in declared:

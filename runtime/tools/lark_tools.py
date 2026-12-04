@@ -7,22 +7,26 @@ importing this module never fails when the SDK or the credentials are
 missing — the agent gets a structured error dict instead, per the
 codebase's tool-failure pattern.
 
-Capability: ``lark_messaging``. Write tools are NOT read-only; the two
-reads (``lark_get_group``, ``lark_get_history``) are. ``lark_update_group``
-renames a group, so it carries ``destructive_target_args=("chat_id",)``
-— the guard hook still checks the target (input chat or a group this
-run created) — but NOT human approval (``requires_approval=False``):
-a Lark user has no way to approve on the platform, and the guard +
-agent scope are the authorization (P1-2). ``lark_create_group`` and
-``lark_add_members`` carry no destructive target args, so they were
-never approval-gated in the first place.
+Capability: ``lark_messaging``. These are the 7 WRITE tools only —
+they are NOT read-only. The 2 reads (``lark_get_group``,
+``lark_get_history``) are served by the official Lark MCP server
+(P1) and registered under the same names by
+``runtime/tools/mcp_adapter.py`` — they no longer live here.
+``lark_update_group`` renames a group, so it carries
+``destructive_target_args=("chat_id",)`` — the guard hook still
+checks the target (input chat or a group this run created) — but NOT
+human approval (``requires_approval=False``): a Lark user has no way
+to approve on the platform, and the guard + agent scope are the
+authorization (P1-2). ``lark_create_group`` and ``lark_add_members``
+carry no destructive target args, so they were never approval-gated
+in the first place.
 """
 
 from __future__ import annotations
 
 from langchain_core.tools import tool
 
-from runtime.integrations import lark_client
+from runtime.integrations import lark_card, lark_client
 from runtime.tools.registry import registry
 
 _MAX_TEXT_CHARS = 4000
@@ -89,16 +93,41 @@ def lark_send_message(
 
 
 @tool
-def lark_get_group(chat_id: str) -> dict:
-    """Read a Lark group's info (name, description, owner).
+def lark_send_card(
+    title: str,
+    body: str,
+    receive_id: str = "",
+    receive_id_type: str = "open_id",
+    template: str = "blue",
+    buttons: list[dict] | None = None,
+) -> dict:
+    """Send a Lark interactive card built from structured fields.
 
-    Read-only. Use before renaming a group to confirm it exists and
-    is the group this run created.
+    ``title`` is the card header, ``body`` is markdown (lark_md),
+    ``template`` the header colour (blue, green, orange, red, ...),
+    ``buttons`` up to 4 link buttons ``{"text", "url": "https://..."}``.
+    Leave ``receive_id`` empty to send to the person this run is
+    talking to (their open_id); a chat_id / open_id outside this run's
+    scope is refused. Returns {"message_id", "chat_id", "root_id"}.
     """
-    result = lark_client.get_group(chat_id=chat_id)
+    card_json, problem = lark_card.build_card(title, body, template, buttons)
+    if problem:
+        return {
+            "error": problem,
+            "tool": "lark_send_card",
+            "stub": False,
+            "provenance": "lark:send_card",
+        }
+    result = lark_client.send_message(
+        receive_id=receive_id,
+        receive_id_type=receive_id_type,
+        msg_type="interactive",
+        text=card_json,
+    )
     if "error" in result:
-        return _err("lark_get_group", result)
-    return {**result, "stub": False, "provenance": "lark:get_group"}
+        return {**result, "tool": "lark_send_card", "stub": False,
+                "provenance": "lark:send_card"}
+    return {**result, "stub": False, "provenance": "lark:send_card"}
 
 
 @tool
@@ -179,74 +208,6 @@ def lark_reply_message(
 
 
 @tool
-def lark_get_history(
-    chat_id: str,
-    limit: int = 100,
-    start_time: int | None = None,
-    end_time: int | None = None,
-) -> dict:
-    """Read a Lark chat's message history (paginated, capped).
-
-    Read-only. ``limit`` defaults to 100 and is capped at 100
-    (D-LARK-20) — the client follows page_token until the limit is met
-    or the history ends. Returns {"messages": [...], "count": n,
-    "truncated": bool}; each message is {message_id, sender_id,
-    create_time, message_type, content} (text only — other types are
-    named, never invented). Use for the post-incident retrospective
-    and for the first-sync backfill (limit=50, sender-filtered).
-
-    Token guard (D-LARK-20): the tool keeps only the newest messages
-    that fit ~4,000 tokens (oldest dropped first) and notes it —
-    a 100-message history of long texts must not blow the run's
-    context budget. The skill only summarizes what the tool returns.
-    """
-    result = lark_client.list_messages(
-        chat_id=chat_id, limit=limit, start_time=start_time, end_time=end_time
-    )
-    if "error" in result:
-        return _err("lark_get_history", result)
-    messages = result.get("messages") or []
-    kept, token_truncated = _truncate_to_token_budget(messages)
-    out = {
-        **result,
-        "messages": kept,
-        "count": len(kept),
-        "truncated": bool(result.get("truncated")) or token_truncated,
-        "stub": False,
-        "provenance": "lark:get_history",
-    }
-    if token_truncated:
-        out["note"] = (
-            "history truncated to fit the ~4000-token tool budget "
-            "(oldest messages dropped first)"
-        )
-    return out
-
-
-_TOKEN_BUDGET = 4000
-
-
-def _truncate_to_token_budget(messages: list[dict]) -> tuple[list[dict], bool]:
-    """Keep the newest messages that fit ~4,000 tokens (oldest first).
-
-    Messages arrive oldest-first (fetched ByCreateTimeDesc, then
-    reversed). Token cost is a rough ~4 chars/token + 10/message
-    for the fields. At least the newest message is always kept,
-    even if it alone exceeds the budget.
-    """
-    kept: list[dict] = []
-    used = 0
-    for msg in reversed(messages):
-        cost = len(msg.get("content") or "") // 4 + 10
-        if kept and used + cost > _TOKEN_BUDGET:
-            break
-        kept.append(msg)
-        used += cost
-    kept.reverse()
-    return kept, len(kept) < len(messages)
-
-
-@tool
 def lark_update_group(
     chat_id: str,
     name: str | None = None,
@@ -266,12 +227,13 @@ def lark_update_group(
     return {**result, "stub": False, "provenance": "lark:update_group"}
 
 
-# Register the 8 tools under the lark_messaging capability.
-# Reads are read-only; writes are not. update_group carries its
-# destructive target so the guard hook checks it — but no human
-# approval (requires_approval=False): the operator is a Lark user
-# who cannot approve on the platform, and the guard + LarkAgent
-# scope already authorize the call (P1-2).
+# Register the 6 write tools under the lark_messaging capability.
+# The 2 reads (lark_get_group, lark_get_history) are MCP-served now
+# (P1) — registered by mcp_adapter under the same names, not here.
+# update_group carries its destructive target so the guard hook
+# checks it — but no human approval (requires_approval=False): the
+# operator is a Lark user who cannot approve on the platform, and
+# the guard + LarkAgent scope already authorize the call (P1-2).
 registry.register(
     lark_create_group, capability="lark_messaging", permission="lark:write",
     timeout_seconds=60, read_only=False,
@@ -281,8 +243,8 @@ registry.register(
     timeout_seconds=60, read_only=False,
 )
 registry.register(
-    lark_get_group, capability="lark_messaging", permission="lark:read",
-    timeout_seconds=30, read_only=True,
+    lark_send_card, capability="lark_messaging", permission="lark:write",
+    timeout_seconds=60, read_only=False,
 )
 registry.register(
     lark_upload_image, capability="lark_messaging", permission="lark:write",
@@ -295,10 +257,6 @@ registry.register(
 registry.register(
     lark_reply_message, capability="lark_messaging", permission="lark:write",
     timeout_seconds=60, read_only=False,
-)
-registry.register(
-    lark_get_history, capability="lark_messaging", permission="lark:read",
-    timeout_seconds=60, read_only=True,
 )
 registry.register(
     lark_update_group, capability="lark_messaging", permission="lark:write",

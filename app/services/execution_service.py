@@ -7,9 +7,12 @@ lifecycle). The worker (app/worker/tasks.py) does the actual run.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from app import models
@@ -19,6 +22,8 @@ from runtime.security import (
     sanitize_input_value,
     validate_execution_input_data,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def new_execution_id() -> str:
@@ -151,6 +156,107 @@ def create_execution(
         db.commit()
         raise
     return execution, []
+
+
+def record_fast_answer_turn(
+    db: Session,
+    *,
+    mission: models.Mission,
+    session_id: str,
+    user_id: str | None,
+    message_id: str | None,
+    message_text: str,
+    reply: str,
+    chat_id: str | None = None,
+) -> str | None:
+    """Record one router fast_answer/clarify turn as a terminal Execution.
+
+    Session history is built only from terminal Execution rows
+    (``session_service.load_session_history``), so a turn the router
+    answers directly would otherwise be invisible to the next turn's
+    router and agent. This writes it as a SUCCEEDED execution whose
+    result is ``{"answer": <reply>}``, so ``summarize_turn`` picks it
+    up like any other turn. No dispatch, no Celery task — the turn is
+    already answered; this is only the history record.
+
+    Best-effort and fail-open: any failure is logged and swallowed and
+    the function returns None — a history write must never break a
+    reply. The row id is deterministic (``fast-<message_id>``) so a
+    Lark retry of the same message upserts the same row instead of
+    duplicating the turn. With no message_id the id falls back to a
+    uuid (retry idempotency is then lost, but there is no retry key
+    either). A blank reply is not a turn and is skipped.
+    """
+    if not (reply or "").strip():
+        # A fast_answer with no reply text is not a turn worth
+        # remembering (e.g. an empty clarify); skip silently.
+        return None
+    try:
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        message_id = (message_id or "").strip()
+        execution_id = (
+            f"fast-{message_id}" if message_id else f"fast-{uuid.uuid4().hex[:12]}"
+        )
+        input_data: dict = {"message": message_text, "mode": "fast_answer"}
+        if message_id:
+            input_data["message_id"] = message_id
+        if chat_id:
+            input_data["chat_id"] = chat_id
+        # One upsert dialect per backend (Postgres live, SQLite in
+        # tests); both spell ON CONFLICT DO UPDATE the same way.
+        dialect_insert = (
+            pg_insert
+            if db.get_bind().dialect.name == "postgresql"
+            else sqlite_insert
+        )
+        db.execute(
+            dialect_insert(models.Execution)
+            .values(
+                id=execution_id,
+                mission_id=mission.id,
+                mission_version=mission.version,
+                agent_id=mission.agent_id,
+                session_id=session_id,
+                user_id=user_id,
+                input=input_data,
+                status="SUCCEEDED",
+                started_at=now,
+                finished_at=now,
+            )
+            .on_conflict_do_update(
+                index_elements=["id"],
+                set_={
+                    "input": input_data,
+                    "status": "SUCCEEDED",
+                    "error": None,
+                    "started_at": now,
+                    "finished_at": now,
+                    "updated_at": now,
+                },
+            )
+        )
+        db.execute(
+            dialect_insert(models.ExecutionResult)
+            .values(
+                id=f"res_{uuid.uuid4().hex[:12]}",
+                execution_id=execution_id,
+                output={"answer": reply},
+                evidence=[],
+            )
+            .on_conflict_do_update(
+                index_elements=["execution_id"],
+                set_={"output": {"answer": reply}, "evidence": []},
+            )
+        )
+        db.commit()
+        return execution_id
+    except Exception as exc:  # noqa: BLE001 — best-effort history, never raise
+        logger.warning("Could not record fast_answer turn: %s", exc)
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001 — rollback itself is best-effort
+            pass
+        return None
 
 
 def get_execution(db: Session, execution_id: str) -> models.Execution | None:

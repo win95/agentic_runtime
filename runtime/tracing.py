@@ -73,6 +73,106 @@ def build_run_tags(
 
 
 @contextlib.contextmanager
+def mlflow_router_trace(
+    session_id: str, mission_id: str
+) -> Iterator[object | None]:
+    """One MLflow trace per router turn (all three decisions).
+
+    The router runs before any execution exists, so there is no
+    execution run to link to — instead this opens an explicit
+    ``router.route`` span and attaches the session to the TRACE
+    itself (``mlflow.update_current_trace(session_id=...)``, stored
+    as ``mlflow.trace.session``). Verified against MLflow 3.18.0
+    with a sqlite tracking store: one trace per turn, the autolog
+    LangGraph spans nest under the explicit span, and fast_answer
+    turns (no model call at all) still get a trace carrying
+    session_id + mission_id + decision. The caller records the
+    decision with ``set_router_trace_result`` before the context
+    exits. Best-effort like ``mlflow_execution_run``: tracing off
+    or any failure yields None and never breaks the route. Traces
+    export asynchronously (a few seconds later) — a short-lived
+    probe process may exit before the batch lands; a long-lived API
+    / worker process exports normally.
+    """
+    if not is_mlflow_tracing_enabled():
+        yield None
+        return
+    try:
+        import mlflow
+    except Exception as exc:  # noqa: BLE001 — tracing must never break the app
+        logger.warning("MLflow unavailable (%s); router turn untraced.", exc)
+        yield None
+        return
+    span_cm = None
+    try:
+        span_cm = mlflow.start_span(
+            name="router.route",
+            attributes={
+                "component": "router",
+                "mission_id": mission_id,
+                "session_id": session_id,
+            },
+        )
+        span = span_cm.__enter__()
+        try:
+            mlflow.update_current_trace(
+                session_id=session_id, tags={"mission_id": mission_id}
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not tag router trace (%s).", exc)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not start router trace (%s).", exc)
+        yield None
+        return
+    try:
+        yield span
+    finally:
+        # End the span by hand (same reason as mlflow_execution_run).
+        try:
+            span_cm.__exit__(None, None, None)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not end router trace (%s).", exc)
+
+
+def set_router_trace_result(
+    span: object | None,
+    *,
+    decision: str,
+    flow_id: str | None = None,
+    execution_id: str | None = None,
+    ms: float | None = None,
+) -> None:
+    """Record the router decision on a live router trace.
+
+    Must be called while the span from ``mlflow_router_trace`` is
+    still open (before its context exits) — the trace tags are
+    written via ``update_current_trace``, which only affects the
+    active trace. Best-effort: a dead span or a tracing failure is
+    ignored. ``span`` may be None (tracing off) — then a no-op.
+    """
+    if span is None:
+        return
+    try:
+        span.set_attribute("decision", decision)
+        if flow_id:
+            span.set_attribute("flow_id", flow_id)
+        if execution_id:
+            span.set_attribute("execution_id", execution_id)
+        if ms is not None:
+            span.set_attribute("duration_ms", round(float(ms), 1))
+        tags = {"decision": decision}
+        if flow_id:
+            tags["flow_id"] = flow_id
+        if execution_id:
+            tags["execution_id"] = execution_id
+        import mlflow
+
+        mlflow.update_current_trace(tags=tags)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not record router trace result (%s).", exc)
+
+
+@contextlib.contextmanager
 def mlflow_execution_run(
     execution_id: str,
     mission_id: str,

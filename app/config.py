@@ -55,19 +55,51 @@ class Settings(BaseSettings):
     # (e.g. gpt-4o-mini). The proxy routes by this name.
     llm_model: str = "gpt-4o-mini"
     llm_temperature: float = 0.2
-    # Reasoning (thinking) toggle for Qwen3-style chat models served
-    # behind the proxy. When true, the factory sends
-    # chat_template_kwargs {"enable_thinking": true} with every chat
-    # call. Verified live 2026-11-27 against the LiteLLM proxy:
-    # qwen3-8b thinks by default and this is the parameter form the
-    # backend actually honors — extra_body.enable_thinking and
-    # reasoning_effort are silently ignored there. Off by default:
-    # no extra parameter is sent, so other providers/models behave
-    # exactly as before.
+    # Reasoning (thinking) per role. The factory ALWAYS sends
+    # chat_template_kwargs {"enable_thinking": <bool>} explicitly: some
+    # models (Gemma 4 on Workers AI) think by default when the kwarg is
+    # omitted, so "off" must be sent, not left unsent. Verified live
+    # 2026-11-27 (qwen3-8b on LiteLLM) and 2026-12-03 (Gemma 4 and
+    # Llama 4 Scout on Workers AI — Scout ignores the kwarg).
+    #   - router (fast pre-worker classifier): always off, not a setting.
+    #   - agent (deep agent, incl. scheduled remind/sync runs):
+    #     AGENT_LLM_ENABLE_THINKING, default on.
+    #   - every other model call (flow route classifier, retrieval
+    #     query expansion, probes): LLM_ENABLE_THINKING, default off.
     llm_enable_thinking: bool = False
+    agent_llm_enable_thinking: bool = True
+    # How the agent's reasoning is spread over a tool loop (only
+    # applies while agent_llm_enable_thinking is true):
+    #   auto        thinking on every call (default). Gemma
+    #               self-regulates depth (~0-20 tokens on easy
+    #               turns, 150-400 on harder ones). Output is
+    #               capped at AUTO_THINKING_MAX_TOKENS (2,048)
+    #               so a runaway thought cannot eat the 8,192
+    #               reserve (~50 s vs ~200 s at 40 tok/s).
+    #   always      thinking on every call, full output reserve.
+    #   first_turn  thinking on until the first tool result
+    #               arrives, off after that (each later think
+    #               cost 150-700 tokens ≈ 4-20 s, measured
+    #               2026-12-03).
+    #   off         thinking off for every agent call.
+    agent_llm_thinking_mode: Literal["auto", "always", "first_turn", "off"] = "auto"
+    # Fast router model (pre-worker classification of chat turns).
+    # Empty = no global override: a mission's harness.router.model wins
+    # when set, else the router falls back to the mission agent's
+    # model. Set ROUTER_LLM_MODEL to point every router at one small,
+    # fast model without touching the deep agent's LLM_MODEL.
+    router_llm_model: str = ""
+
+    # --- AWS Bedrock (LLM_PROVIDER=bedrock) ---
+    # Region and optional CLI profile for boto3 credential chain.
+    # LLM_MODEL / EMBEDDING_MODEL are Bedrock model or inference profile IDs
+    # (e.g. amazon.nova-micro-v1:0, amazon.titan-embed-text-v2:0).
+    aws_region: str = ""
+    aws_profile: str = ""
 
     # --- LLM provider switch ---
     # "litellm" (default): the user's LiteLLM proxy above.
+    # "bedrock": Amazon Bedrock Converse API via langchain-aws (no proxy).
     # "cloudflare": Cloudflare Workers AI via its OpenAI-compatible
     # /ai/v1 endpoint — no proxy needed. Needs CLOUDFLARE_ACCOUNT_ID
     # (not a secret, it appears in dashboard URLs) +
@@ -107,6 +139,12 @@ class Settings(BaseSettings):
     qdrant_url: str = "http://localhost:6333"
     qdrant_api_key: str = ""
     qdrant_collection: str = "technical_documents"
+    # Dedicated RAG collection for the agent_lark_worker (B3, D6):
+    # Lark Base / Lark Docs / manually uploaded documents ingested
+    # for the worker live here, never in the technical corpus above.
+    # The lark_me mission declares it as execution.retrieval.collection
+    # (same value — keep the two in sync when renaming).
+    qdrant_worker_collection: str = "lark_worker_documents"
 
     # Neo4j (ontology projection / knowledge graph)
     graph_database_backend: str = "neo4j"
@@ -141,16 +179,23 @@ class Settings(BaseSettings):
     mlflow_experiment: str = "agentic-runtime"
     mlflow_tracing_enabled: bool = True
 
-    # MCP — generic server URL, configured by env only. Empty = no MCP tools.
-    mcp_server_url: str = ""
-    mcp_transport: str = "streamable_http"
+    # MCP — one server per name, configured by env only. Each server
+    # has its own URL/transport/capability map; empty URL = that
+    # server is off. Lark server (official @larksuiteoapi/lark-mcp,
+    # mcp-tools service) and hotel server (mock/real PMS).
+    lark_mcp_server_url: str = ""
+    lark_mcp_transport: str = "streamable_http"
+    hotel_mcp_server_url: str = ""
+    hotel_mcp_transport: str = "streamable_http"
     # Layer 4: which capability each MCP tool belongs to, as a JSON
-    # object {"tool_name": "capability"}. An MCP tool with no mapping
-    # here is DENIED (never handed to an agent) — MCP tool descriptions
-    # are untrusted prompt content, so unknown tools are not trusted.
-    # MCP tools are treated as writes (read_only=False) because their
-    # side effects are unknown to this codebase.
-    mcp_tool_capabilities: str = ""
+    # object {"tool_name": "capability"}, one map per server. An MCP
+    # tool with no mapping in its server's map is DENIED (never handed
+    # to an agent) — MCP tool descriptions are untrusted prompt
+    # content, so unknown tools are not trusted. MCP tools are
+    # treated as writes (read_only=False) because their side effects
+    # are unknown to this codebase.
+    lark_mcp_tool_capabilities: str = ""
+    hotel_mcp_tool_capabilities: str = ""
 
     # --- Slack notifications (Incoming Webhook, #agent-activity) ---
     # Webhook URL for the workspace's Incoming Webhook app. Empty =
@@ -287,6 +332,8 @@ class Settings(BaseSettings):
     @property
     def resolved_llm_api_base(self) -> str:
         """Chat base URL for the selected provider."""
+        if self.llm_provider == "bedrock":
+            return ""
         if self.llm_provider == "cloudflare":
             return self.cloudflare_api_base
         return self.llm_api_base
@@ -294,6 +341,8 @@ class Settings(BaseSettings):
     @property
     def resolved_llm_api_key(self) -> str:
         """Chat API key for the selected provider."""
+        if self.llm_provider == "bedrock":
+            return ""
         if self.llm_provider == "cloudflare":
             return self.cloudflare_api_token
         return self.llm_api_key

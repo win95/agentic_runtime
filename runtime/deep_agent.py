@@ -28,10 +28,7 @@ logger = logging.getLogger(__name__)
 # (sandbox backends only — dropped at assembly for the default
 # StateBackend) + `task` (the general-purpose subagent). Same set the
 # hook denies (runtime/hooks/builtin.py::_BUILTIN_FILE_TOOLS).
-BUILTIN_TOOL_NAMES = frozenset({
-    "ls", "read_file", "write_file", "edit_file", "delete",
-    "glob", "grep", "task", "execute",
-})
+from runtime.builtin_tools import BUILTIN_TOOL_NAMES  # noqa: E402 — re-exported
 
 DEFAULT_SYSTEM_PROMPT = (
     "You are an autonomous investigation agent. Plan the investigation, "
@@ -62,7 +59,7 @@ def get_chat_model():
     (LLM_API_BASE / LLM_API_KEY / LLM_MODEL). Missing config raises a
     clear RuntimeError when the agent is built, never at import time.
     """
-    return build_chat_model()
+    return build_chat_model(role="agent")
 
 
 def allowed_builtin_tool_names(
@@ -97,16 +94,22 @@ def builtin_tools_exclusion(
     execution_config: dict | None = None,
     *,
     harness: MissionHarness | None = None,
+    agent=None,
 ):
-    """_ToolExclusionMiddleware hiding the deepagents built-ins, or None
-    when the mission keeps them.
+    """_ToolExclusionMiddleware hiding deepagents built-ins, or None
+    when nothing is hidden.
 
-    For missions with ``harness.builtin_tools.deny`` (hotel only —
-    fault_analysis needs ``execute`` in its sandbox by design), the
-    9 built-ins are hidden from the model request AND rejected at the
-    call boundary (Part 1, option b). The public alternatives cannot
-    do this per mission: ``HarnessProfile.excluded_tools`` is keyed by
-    model (all our missions share one model), and a custom
+    Two sources, the first wins:
+
+    - ``harness.builtin_tools.deny`` (hotel only — fault_analysis
+      needs ``execute`` in its sandbox by design): all 9 built-ins.
+    - the run's agent class ``hidden_builtin_tools`` (Lark): just the
+      names it declares, so agents that rely on built-ins keep them.
+
+    Hidden tools are removed from the model request AND rejected at
+    the call boundary (Part 1, option b). The public alternatives
+    cannot do this per mission: ``HarnessProfile.excluded_tools`` is
+    keyed by model (all our missions share one model), and a custom
     ``FilesystemMiddleware`` with ``tools=[...]`` must include
     ``read_file`` (it raises otherwise) and never covers the ``task``
     tool, which comes from the subagent middleware. So we use the same
@@ -117,11 +120,22 @@ def builtin_tools_exclusion(
     """
     from runtime.harness.registry import mission_denies_builtin_tools
 
-    if not mission_denies_builtin_tools(mission_id, execution_config, harness=harness):
-        return None
+    if mission_denies_builtin_tools(mission_id, execution_config, harness=harness):
+        excluded = BUILTIN_TOOL_NAMES
+    else:
+        excluded = frozenset(getattr(agent, "hidden_builtin_tools", None) or ())
+        if not excluded:
+            return None
     from deepagents.middleware._tool_exclusion import _ToolExclusionMiddleware
 
-    return _ToolExclusionMiddleware(excluded=BUILTIN_TOOL_NAMES)
+    middleware = _ToolExclusionMiddleware(excluded=excluded)
+    # Only the agent-class default may be relaxed per flow (a node that
+    # lists a hidden built-in, e.g. `task`, gets it back in that flow);
+    # a harness deny (hotel) is a policy and never relaxed.
+    middleware.agent_class_default = not mission_denies_builtin_tools(
+        mission_id, execution_config, harness=harness
+    )
+    return middleware
 
 
 def _subagents_inherit_main_middleware(
@@ -159,6 +173,47 @@ def _subagents_inherit_main_middleware(
     return [spec]
 
 
+# Worker subagent (agent_lark_worker, B3 — CompiledSubAgent with its own
+# sandbox backend). The worker is compiled separately and passed to the
+# calling agent as a CompiledSubAgent (deepagents keeps a compiled
+# runnable's own backend — a plain subagent dict would share the
+# caller's backend, which is None for lark_me). The name is what the
+# calling agent uses in the `task` tool (subagent_type="lark-worker").
+WORKER_SUBAGENT_NAME = "lark-worker"
+WORKER_SUBAGENT_DESCRIPTION = (
+    "Generates files (reports, CSVs, data files) by running code in a "
+    "sandbox; searches the web and reads Lark data (read-only) when "
+    "needed. Use when the user asks for a file/document or when a flow "
+    "needs a file produced. Returns a JSON list of the files it "
+    "uploaded to MinIO."
+)
+# Structured output the worker must return (create_deep_agent accepts
+# a JSON-schema dict as response_format): the MinIO locations of the
+# files it produced, plus a short summary. The parent reads this as
+# the `task` ToolMessage content (structured_response is JSON-
+# serialized; otherwise the last AIMessage text is used).
+WORKER_RESPONSE_FORMAT = {
+    "type": "object",
+    "properties": {
+        "files": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "minio_key": {"type": "string"},
+                    "filename": {"type": "string"},
+                    "size": {"type": "integer"},
+                    "url": {"type": "string"},
+                },
+                "required": ["minio_key", "filename"],
+            },
+        },
+        "summary": {"type": "string"},
+    },
+    "required": ["files", "summary"],
+}
+
+
 def build_deep_agent(
     tools: list,
     system_prompt: str | None = None,
@@ -169,6 +224,7 @@ def build_deep_agent(
     interrupt_on=None,
     checkpointer=None,
     response_format=None,
+    extra_subagents: list | None = None,
 ):
     """Create a Deep Agent (compiled LangGraph) over the given tools.
 
@@ -212,15 +268,28 @@ def build_deep_agent(
     module, enforced by ``deep_agent_node`` where the context is
     built — the invoke carries no context object today, so there is
     nothing for the graph to type-check at run time.
+
+    ``extra_subagents`` is a list of additional subagent specs
+    (dicts, e.g. a CompiledSubAgent carrying a pre-compiled runnable)
+    appended after the general-purpose spec from
+    ``_subagents_inherit_main_middleware``. A CompiledSubAgent keeps
+    the backend it was compiled with — that is how the worker
+    (agent_lark_worker) gets its own sandbox while its caller has
+    none. ``None`` (default) keeps the previous behaviour.
     """
     from deepagents import create_deep_agent
 
     model = (
-        build_chat_model(model_config)
+        build_chat_model(model_config, role="agent")
         if model_config is not None
         else get_chat_model()
     )
     subagents = _subagents_inherit_main_middleware(middleware, skills)
+    # Extra subagents (e.g. the worker CompiledSubAgent) ride alongside
+    # the general-purpose spec — a compiled runnable keeps its own
+    # backend, so it must be passed in, not built from a dict spec.
+    if extra_subagents:
+        subagents = [*(subagents or []), *extra_subagents]
     return create_deep_agent(
         model=model,
         tools=tools,

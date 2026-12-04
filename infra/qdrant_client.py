@@ -270,6 +270,61 @@ def upsert_documents(
     return {"upserted": len(points), "skipped": len(docs) - len(points)}
 
 
+def delete_superseded_chunks(
+    *,
+    source_doc_id: str,
+    keep_version: int,
+    client=None,
+    collection_name: str | None = None,
+) -> int:
+    """Delete chunks of one document whose version is not ``keep_version``.
+
+    Versioned re-ingest (see ``ingest/sources.py::DocumentStoreSource``)
+    writes a new version's chunks under new point ids and leaves the old
+    version's points behind — this removes them, so retrieval only ever
+    sees the latest version while MinIO keeps every version. Returns the
+    number of points deleted. A document with no older chunks deletes
+    nothing; a Qdrant failure raises (the caller decides whether that
+    fails the batch — ``ingest/run.py`` logs it and continues).
+    """
+    from qdrant_client.http import models as qm
+
+    client = _live_client(client)
+    name = collection_name or settings.qdrant_collection
+    stale: list = []
+    offset = None
+    while True:
+        points, offset = client.scroll(
+            collection_name=name,
+            scroll_filter=qm.Filter(
+                must=[
+                    qm.FieldCondition(
+                        key="source_doc_id",
+                        match=qm.MatchValue(value=source_doc_id),
+                    )
+                ]
+            ),
+            limit=100,
+            offset=offset,
+            with_payload=["source_doc_id", "source_version"],
+        )
+        for point in points:
+            payload = dict(getattr(point, "payload", {}) or {})
+            if payload.get("source_version") != keep_version:
+                stale.append(point.id)
+        if offset is None:
+            break
+    if not stale:
+        return 0
+    client.delete(
+        collection_name=name,
+        points_selector=qm.PointIdsList(points=stale),
+        wait=True,
+    )
+    invalidate_qdrant_substrate_cache(name)
+    return len(stale)
+
+
 # Ops values live in app/config.py; the names below are aliases so
 # existing imports keep working.
 _PAYLOAD_BATCH_SIZE = settings.qdrant_payload_batch_size
@@ -577,11 +632,17 @@ def search_documents(
     client=None,
     *,
     slim: bool = False,
+    collection_name: str | None = None,
 ) -> list[dict]:
-    """Vector search over the technical-documents collection.
+    """Vector search over the documents collection.
 
     Raises RuntimeError when Qdrant or the embedding model is unreachable,
     or when the collection does not exist yet (index real documents first).
+
+    ``collection_name`` selects the collection (default
+    ``settings.qdrant_collection``) — the worker RAG collection
+    (``settings.qdrant_worker_collection``) is searched by passing it
+    here, never by switching the global default.
 
     B14: ``slim=True`` fetches only ``doc_id`` + ``node_ids`` (+ short
     ``title``) — no ``content``. The hybrid path uses it: the vector
@@ -595,9 +656,10 @@ def search_documents(
     client = client or get_client()
     if client is None:
         raise RuntimeError("Qdrant not configured (QDRANT_URL empty)")
-    if get_collection_dim(client) is None:
+    name = collection_name or settings.qdrant_collection
+    if get_collection_dim(client, name) is None:
         raise RuntimeError(
-            f"Qdrant collection {settings.qdrant_collection!r} does not exist yet. "
+            f"Qdrant collection {name!r} does not exist yet. "
             "Index real documents into it first (see README §3)."
         )
     # B4: the question embedding goes through the shared B13
@@ -616,7 +678,7 @@ def search_documents(
         vector = cached_embed_query(embeddings, query_text)
     try:
         response = client.query_points(
-            collection_name=settings.qdrant_collection,
+            collection_name=name,
             query=vector,
             limit=limit,
             with_payload=["doc_id", "node_ids", "title"] if slim else True,

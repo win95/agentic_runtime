@@ -34,15 +34,24 @@ input_schema:
       type: string
     root_id:
       type: string
-    # Scheduled form (harness loop input): mode is the constant that
-    # marks a run as a task reminder. The other mode fields are
-    # optional — the skill reads them from the input each run and
+    # Lark thread shape of the asker's message (frame → router →
+    # input): parent_id = the message it replies to, thread_id = the
+    # topic/thread id. Reply target stays message_id (in thread).
+    parent_id:
+      type: string
+    thread_id:
+      type: string
+    # Scheduled form (harness loop input): mode is one of the two
+    # scheduled modes — remind_tasks (nhắc task) or sync_membership
+    # (đồng bộ membership tasklist, option A). The other mode fields
+    # are optional — the skill reads them from the input each run and
     # falls back to its defaults when absent. recipients may be the
     # string "task_assignees" or a {type: fixed_user|fixed_chat, ...}
-    # object (see the loops design doc §3.5).
+    # object (see the loops design doc §3.5). A sync run sends no
+    # message — recipients = none.
     mode:
       type: string
-      const: remind_tasks
+      enum: [remind_tasks, sync_membership]
     recipients:
       type: [string, object]
     task_filter:
@@ -69,10 +78,41 @@ execution:
   # turned back off: the mission has no file output, so a sandbox
   # buys nothing.
   sandbox: false
+  # Worker subagent (agent_lark_worker, B3 — 2026-12-03): declared
+  # here under execution, NOT top-level — load_mission_file only
+  # carries the 9 mission keys, and execution rides whole in
+  # execution_config, so this is the only placement that reaches the
+  # Mission Graph. The graph resolves the worker's sandbox backend +
+  # compiles it as a CompiledSubAgent, so any flow can delegate file
+  # work to it via `task` (subagent_type "lark-worker"). lark_me
+  # itself stays sandbox: false — the worker is the only sandbox
+  # user in the run.
+  subagents:
+    - agent_id: agent_lark_worker
+      name: lark-worker
+      sandbox: true
+  # RAG (worker, B3 — 2026-12-03): SessionStart pre-retrieval đọc tài
+  # liệu đã ingest vào collection Qdrant RIÊNG của worker
+  # (lark_worker_documents, QDRANT_WORKER_COLLECTION) rồi đưa vào
+  # context của lark_me — lark_me truyền phần cần thiết cho worker qua
+  # `task`; worker tự truy vấn collection giữa lượt bằng tool
+  # search_worker_documents. Worker KHÔNG bao giờ nhận pre-retrieval
+  # (SessionStart bị loại khỏi subagent registry — xem
+  # runtime/hooks/middleware.py::SUBAGENT_EXCLUDED_HOOK_EVENTS).
+  # sources ["documents"] chạy không cần asset_id (lark không có
+  # asset); hybrid cố tình bỏ — tài liệu worker không có graph link.
+  retrieval:
+    sources: ["documents"]
+    collection: lark_worker_documents
+    doc_limit: 5
+    max_chars: 16384
 
 capabilities:
   - lark_messaging
   - lark_tasks
+  - lark_calendar
+  - lark_sync
+  - lark_base
 
 # Harness: security.user_runnable: false (chỉ admin / API key chạy được
 # mission này — frame gọi bằng service API key; xem D-LARK-10),
@@ -83,26 +123,79 @@ capabilities:
 harness:
   flow_subgraph:
     enabled: true
+  # Fast pre-worker router (design doc fast-router-harness-design-detail-
+  # 2026-11-29 §8.3): answers simple turns without opening an execution
+  # and merges multi-turn requests into one execution. Opt-in here;
+  # kill switch is enabled: false + re-seed (the frame then enqueues
+  # directly, as before).
+  router:
+    enabled: true
+    hold_seconds: 20
+    max_pending_turns: 5
+    max_pending_chars: 2000
+    # prompt_tokens / history_tokens are the router's FIXED caps
+    # (1,024 / 307 — runtime/context_budget.py); they do not follow
+    # the 256k window, the router must stay small and fast.
+    route_timeout_seconds: 5
+    # AR-19 (2026-11-30): no keyword/regex routing. Every chat turn is
+    # classified by one call on a small, fast model (the deep agent
+    # keeps its own model). No `model:` here on purpose: the router
+    # model follows the provider in .env (ROUTER_LLM_MODEL, else the
+    # agent version's model), so switching LiteLLM / Workers AI /
+    # Bedrock needs no seed edit — a pinned id breaks on every switch.
+    # When the model gives no usable decision (error, timeout, invalid
+    # output): let the deep agent handle the turn — never drop it.
+    fallback_decision: execute
+    # Canned fast answers the model picks by key (reply_key). The text
+    # stays here so the capability list never promises what the
+    # mission cannot do; {skill_list} expands from the skill catalog.
+    canned_replies:
+      greeting: "Chào bạn, tôi có thể giúp gì? Tôi trả lời câu hỏi về task, lịch, gửi card, hoặc nhận báo sự cố."
+      # No "nhắc task mỗi sáng" promise: whether the remind loop runs
+      # is per-deployment schedule state (enabled via the API), not
+      # something this text can know.
+      capabilities: "Tôi có thể: trả lời câu hỏi về task và lịch của bạn, gửi card, nhận báo sự cố (tạo group + thêm người phụ trách), đọc dữ liệu Base (vd liệt kê bảng, đếm record trong Base CRM)."
   security:
     user_runnable: false
   # First harness loop (P1 — loops design doc §3.1/§4): remind users
-  # of their unfinished tasks each weekday morning. Seeded DISABLED —
-  # enable via the API only after a manual run with this exact input
-  # has been checked. Seed never deletes: removing this loop from the
-  # YAML does NOT delete its Schedule row — disable/delete it via the
-  # schedules API instead.
+  # of their unfinished tasks each weekday morning. A FRESH row is
+  # created disabled; after that the stored row is the source of
+  # truth: re-seed keeps its `enabled` value and every key listed in
+  # `preserve_input_keys` (set via the schedules API). Enable only
+  # after a manual run with this exact input has been checked. Seed
+  # never deletes: removing this loop from the YAML does NOT delete
+  # its Schedule row — disable/delete it via the schedules API.
   loops:
     - id: loop_lark_me_remind_weekday
       cron: "0 2 * * 1-5"
       input:
         mode: remind_tasks
+        # Initial default for a fresh row only. Who gets reminded is
+        # an operator choice (PATCH /schedules/{id}); the seed keeps
+        # the stored value (preserve_input_keys below).
         recipients: task_assignees
         task_filter:
           status: todo
           due: overdue_or_today
         scope: all_tasklists
+      preserve_input_keys: [recipients]
       enabled: false
       description: "Nhắc task đang làm dở mỗi sáng"
+    # Second harness loop (option A — sync membership, 2026-11-29):
+    # sync tasklist ↔ member (open_id only) into the user service
+    # every weekday morning, right after the remind loop. A fresh row
+    # is created disabled; re-seed keeps the stored `enabled` value.
+    # Enable only after a manual run with this exact input has been
+    # checked. The run sends no message. Seed never deletes: removing
+    # this loop from the YAML does NOT delete its Schedule row —
+    # disable/delete it via the schedules API.
+    - id: loop_lark_me_sync_membership
+      cron: "5 2 * * 1-5"
+      input:
+        mode: sync_membership
+        scope: all_tasklists
+      enabled: false
+      description: "Đồng bộ membership tasklist vào user service mỗi sáng"
   # Guest chat OFF (tran 2026-11-28): /guest/chat no longer routes
   # here — it was a stopgap after the hotel disable, not a product
   # decision. With no mission exposing public chat, /guest/chat
@@ -119,32 +212,49 @@ harness:
   tool_budget:
     tools:
       - lark_send_message
+      - lark_send_card
       - lark_reply_message
       - lark_create_group
       - lark_add_members
       - lark_update_group
-      # P2 task reminder (2026-11-28): read-only Task API tools. Their
-      # results count toward max_result_tokens, but no max_calls cap —
-      # reads are uncapped in max_calls today (see the build notes,
-      # §3.7 open question on the 5-send cap for team-sized runs).
-      - lark_list_tasklists
-      - lark_list_tasklist_tasks
-      - lark_list_tasks
-      - lark_get_task
-    max_result_tokens: 6000
+      # Self-written tools only (see the split): the read-only Task API
+      # tools (lark_list_tasklists, lark_list_tasklist_tasks,
+      # lark_get_task) come from the Lark MCP server via
+      # LARK_MCP_TOOL_CAPABILITIES, not from this list. Their results
+      # still count toward max_result_tokens, as mcp_budget: MCP-origin
+      # tools are charged into the same pool (the gate keys on the
+      # tool's registry origin, not on this list) and truncated/blocked
+      # like listed tools. Reads are uncapped in max_calls today (see
+      # the build notes, §3.7 open question on the 5-send cap for
+      # team-sized runs).
+      - lark_calendar_freebusy
+      # Option A sync (2026-11-29): one write per tasklist in a
+      # sync_membership run. The call cap below bounds a runaway
+      # run; one call per tasklist is the normal shape.
+      - lark_sync_tasklist_members
+    # max_result_tokens is intentionally omitted: it derives from the
+    # window ratio (TOOL_RESULT_SHARE ≈ 36.6% of MAX_CONTEXT_TOKENS —
+    # 93,750 tokens at the 256,000 window). Set it explicitly here only to
+    # override the ratio for this mission; 0 disables the budget.
     max_calls:
       lark_send_message: 5
+      lark_send_card: 2
       lark_reply_message: 3
       lark_create_group: 2
       lark_add_members: 3
       lark_update_group: 2
+      lark_sync_tasklist_members: 50
 
-# Output: tin nhắn Lark đã gửi + hành động đã làm (không có file —
-# lark_me không xuất báo cáo). User lấy qua GET /executions/{id}/result.
+# Output: tin nhắn Lark đã gửi + hành động đã làm + file (worker
+# sinh file qua subagent rồi upload lên MinIO; export cuối lượt gộp
+# file của worker vào result["files"] — xem runtime/mission_graph.py).
+# lark_me không xuất báo cáo. User lấy qua GET /executions/{id}/result.
 output_schema:
   type: object
   properties:
     answer:
       type: string
     actions_taken:
+      type: array
+    files:
       type: array

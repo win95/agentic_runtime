@@ -26,19 +26,24 @@ resume lẫn schedule (beat → `create_execution` → `dispatch_execution`)
 đều đi qua đó.
 
 `worker-lark` (`docker-compose.yml`): cùng build `.` và env như worker
-chung, **trừ** `MCP_SERVER_URL`, **cộng** `LARK_APP_ID` /
-`LARK_APP_SECRET` (fail-fast `${...:?}` — worker chạy Lark tools +
-failure notifier nên bắt buộc phải có). Harness thì không lọc bằng env
+chung, **trừ** `HOTEL_MCP_SERVER_URL`, **cộng** `LARK_APP_ID` /
+`LARK_APP_SECRET` (worker chạy Lark tools + failure notifier nên bắt
+buộc phải có; `LARK_APP_ID` fail-fast `${...:?}`, còn secret là Docker
+secret `lark_app_secret` đọc qua `LARK_APP_SECRET_FILE` — compose không
+interpolate giá trị, xem `runtime/env_secrets.py`) và `LARK_MCP_SERVER_URL` (P1:
+trỏ tới service `mcp-tools` — tool READ của agent đi qua MCP; vận
+hành service đó xem `services/mcp_tools/README.md`). Harness thì không lọc bằng env
 nữa: worker chỉ load harness của mission nó phục vụ, qua
 `load_mission_harness(mission_id)` (per-mission lazy load trong
 `runtime/harness/registry.py`), nên lỗi harness của mission khác không
 còn flood log của nó.
 
-Lưu ý về `env_file`: mọi service đều đọc `.env` qua `env_file`, nên nếu
-`.env` thật có set `MCP_SERVER_URL` / `MCP_TOOL_CAPABILITIES` thì
-worker-lark vẫn nhìn thấy chúng — vô hại, vì gate MCP trong
-`mission_graph.py` chặn không gọi `load_mcp_tools()` với mission không
-dùng MCP. Đừng cố chặn ở tầng env_file.
+Lưu ý về `env_file`: mọi service đều đọc `.env` qua `env_file` — map
+`LARK_MCP_TOOL_CAPABILITIES` (live default trong `.env.example`) phải
+có trong `.env` thật, nếu không adapter từ chối hết tool MCP và agent
+mất tool đọc. URL thì worker-lark set tường minh trong compose nên
+thắng giá trị `.env`. Còn `HOTEL_MCP_*` thì vô hại với worker-lark, vì gate chặn
+(mission lark không match capability hotel). Đừng cố chặn ở tầng env_file.
 
 Vẫn dùng chung: harness (schema + loader code), Postgres / Redis /
 Qdrant / Neo4j / MinIO, API, beat. Worker-lark vẫn cần đủ env store chung
@@ -51,6 +56,17 @@ vì code graph chung chạm tới chúng; chỉ tách kết nối MCP + key Lark
    env riêng của agent đó). Worker mới tự load harness của mission nó
    qua `load_mission_harness`, không cần cấu hình lọc gì thêm.
 3. Deploy + kiểm tra log riêng của worker mới trước khi coi là xong.
+
+## Lark app scopes (`worker-lark`)
+
+Ngoài IM/group scopes, mission `agent_lark_me_mission` dùng:
+
+| Capability | Tool | Lark scope (ít nhất một) |
+|---|---|---|
+| `lark_tasks` | `lark_list_*` / `lark_get_task` | `task:tasklist:read`, `task:task:read` |
+| `lark_calendar` | `lark_calendar_freebusy` | `calendar:calendar.free_busy:read` hoặc `calendar:calendar:readonly` |
+
+Free/busy chỉ trả khung bận/rảnh — không có tiêu đề sự kiện.
 
 ## Lệnh ops
 

@@ -36,7 +36,10 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 
+from runtime.context_budget import share_string_to_tokens
 from runtime.write_pipeline_runner import WritePipeline, parse_pipelines
+
+from runtime.builtin_tools import BUILTIN_TOOL_NAMES
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +81,13 @@ class MapNode:
     terminal: bool = False
     resume: bool = False
     requires: list[str] = field(default_factory=list)
+    # Token budget for the session-history block a flow shows its agent
+    # when this node is the flow's ENTRY node. None = the run's whole
+    # history budget (default); 0 = no history. Map data, so a flow that
+    # never needs earlier turns does not pay for them on every call.
+    # A plain int is an absolute token count; a string ("3/32", "0.30",
+    # "30%") is a share of the context window, resolved at load time.
+    history_tokens: int | None = None
 
 
 @dataclass
@@ -93,6 +103,12 @@ class SkillMap:
     # data — the flow compiler ends the turn after a terminal flow when
     # one succeeds, instead of re-running the router).
     reply_tools: list[str] = field(default_factory=list)
+    # Token budget for the session history the ROUTER sees next to the
+    # flow catalog. None = the router's default budget; 0 = the router
+    # decides from the catalog + the execution input alone. Same value
+    # forms as MapNode.history_tokens (int absolute, or a window-share
+    # string like "3/32").
+    route_history_tokens: int | None = None
 
     @property
     def node_ids(self) -> list[str]:
@@ -103,6 +119,55 @@ class SkillMap:
             if node.id == node_id:
                 return node
         return None
+
+
+def _parse_token_budget(value, skill_name: str, what: str) -> int | None:
+    """A token budget: non-negative int, window-share string, or None.
+
+    A plain int is an absolute token count (0 = no history). A string
+    ("3/32", "0.30", "30%") is a share of the context window, resolved
+    against MAX_CONTEXT_TOKENS at load time. None (unset) or an invalid
+    value logs a warning and returns None — never raises, so a bad map
+    entry degrades to the default instead of breaking the skill.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        logger.warning(
+            "Skill %s: %s must be a non-negative integer or a window "
+            "share like '3/32'; ignoring",
+            skill_name,
+            what,
+        )
+        return None
+    if isinstance(value, int):
+        if value < 0:
+            logger.warning(
+                "Skill %s: %s must be a non-negative integer or a window "
+                "share like '3/32'; ignoring",
+                skill_name,
+                what,
+            )
+            return None
+        return value
+    if isinstance(value, str):
+        resolved = share_string_to_tokens(value)
+        if resolved is None:
+            logger.warning(
+                "Skill %s: %s must be a non-negative integer or a window "
+                "share like '3/32'; ignoring",
+                skill_name,
+                what,
+            )
+            return None
+        return resolved
+    logger.warning(
+        "Skill %s: %s must be a non-negative integer or a window "
+        "share like '3/32'; ignoring",
+        skill_name,
+        what,
+    )
+    return None
 
 
 def parse_skill_map(
@@ -128,7 +193,10 @@ def parse_skill_map(
         logger.warning("Skill %s: 'map' must be a mapping; ignoring", skill_name)
         return None
     for key in raw:
-        if key not in {"start", "nodes", "reply_tools", "pipelines", "write_preconditions"}:
+        if key not in {
+            "start", "nodes", "reply_tools", "pipelines",
+            "write_preconditions", "route_history_tokens",
+        }:
             logger.debug("Skill %s: ignoring unknown map key %r", skill_name, key)
     nodes_raw = raw.get("nodes")
     if not isinstance(nodes_raw, list) or not nodes_raw:
@@ -174,7 +242,13 @@ def parse_skill_map(
                 )
                 continue
             tool = tool.strip()
-            if known_tools is not None and tool not in known_tools:
+            # deepagents built-ins (task, ...) are not registry tools:
+            # listing one on a node makes it available in that flow.
+            if (
+                known_tools is not None
+                and tool not in known_tools
+                and tool not in BUILTIN_TOOL_NAMES
+            ):
                 logger.warning(
                     "Skill %s: node %r names unknown tool %r; dropping it",
                     skill_name, node_id, tool,
@@ -240,10 +314,13 @@ def parse_skill_map(
                 continue
             if tool not in requires:
                 requires.append(tool)
+        history_tokens = _parse_token_budget(
+            entry.get("history_tokens"), skill_name, f"node {node_id!r} history_tokens"
+        )
         nodes.append(
             MapNode(id=node_id, goal=goal, tools=tools, branches=branches,
                     stop_when=stop_when, terminal=terminal, resume=resume,
-                    requires=requires)
+                    requires=requires, history_tokens=history_tokens)
         )
     if not nodes:
         logger.warning("Skill %s: map has no usable nodes; ignoring", skill_name)
@@ -300,6 +377,9 @@ def parse_skill_map(
         pipelines=pipelines,
         write_preconditions=write_preconditions,
         reply_tools=reply_tools,
+        route_history_tokens=_parse_token_budget(
+            raw.get("route_history_tokens"), skill_name, "map route_history_tokens"
+        ),
     )
 
 
@@ -338,24 +418,32 @@ def compute_plan_trace(skill_map: SkillMap, called_tools: list[str]) -> dict:
     """Trace a run against a map, deterministically from tool calls.
 
     ``called_tools`` is the run's tool-call sequence (in call order, may
-    repeat). A node counts as visited when any of its tools was called;
-    a tool claimed by two nodes counts for the first node in map order.
-    Deviations are tools that belong to no node of this map. Failed
-    calls still count — the agent attempted the node.
+    repeat). A node counts as visited only when a tool it alone owns
+    was called; a tool claimed by two or more nodes (e.g. the task
+    reads shared by task-query and task-sync) proves nothing about
+    which node ran, so it is reported under ``shared_tools`` and does
+    not create a visit. Deviations are tools that belong to no node
+    of this map. Failed calls still count — the agent attempted the
+    node.
     """
     ordered = list(dict.fromkeys(called_tools))
-    tool_to_node: dict[str, str] = {}
+    tool_claims: dict[str, list[str]] = {}
     for node in skill_map.nodes:
         for tool in node.tools:
-            tool_to_node.setdefault(tool, node.id)
+            tool_claims.setdefault(tool, []).append(node.id)
     visited: list[str] = []
     tools_by_node: dict[str, list[str]] = {}
+    shared_tools: list[str] = []
     deviations: list[dict] = []
     for tool in ordered:
-        node_id = tool_to_node.get(tool)
-        if node_id is None:
+        claimants = tool_claims.get(tool)
+        if claimants is None:
             deviations.append({"tool": tool})
             continue
+        if len(claimants) > 1:
+            shared_tools.append(tool)
+            continue
+        node_id = claimants[0]
         if node_id not in visited:
             visited.append(node_id)
         tools_by_node.setdefault(node_id, []).append(tool)
@@ -363,6 +451,7 @@ def compute_plan_trace(skill_map: SkillMap, called_tools: list[str]) -> dict:
     return {
         "visited": visited,
         "tools_by_node": tools_by_node,
+        "shared_tools": shared_tools,
         "skipped": skipped,
         "deviations": deviations,
     }
@@ -374,6 +463,11 @@ def plan_trace_note(skill_name: str, trace: dict) -> str:
     visited = trace.get("visited") or []
     if visited:
         parts.append("visited " + " -> ".join(str(v) for v in visited))
+    shared = trace.get("shared_tools") or []
+    if shared:
+        parts.append(
+            "shared tools (no node proven): " + ", ".join(str(t) for t in shared)
+        )
     skipped = trace.get("skipped") or []
     if skipped:
         parts.append("skipped " + ", ".join(str(s) for s in skipped))

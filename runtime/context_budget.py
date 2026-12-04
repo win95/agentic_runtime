@@ -1,69 +1,101 @@
-"""Context window budget — Phương án A (16,384 tokens).
+"""Context window budget — 256,000-token window (Gemma 4 26B A4B).
 
 One source of truth for how the window is split (approved 2026-11-10;
 revised 2026-11-15: retrieval and skills up, history down, plus a
 long-term-memory block carved out of history; halved 2026-11-27 to
-fit the qwen3-8b window — 16,384 input tokens on the LiteLLM proxy).
+fit the qwen3-8b window; raised 2026-12-03 to the 256,000-token window
+of ``@cf/google/gemma-4-26b-a4b-it`` — Workers AI catalog).
+
+Two kinds of budget live here:
+
+* **Window shares** (system prompt, tool definitions, skills,
+  retrieval, history, live turns, tool results, total trim, KV
+  reserve) — exact fractions of ``MAX_CONTEXT_TOKENS``. Changing the
+  window rescales them.
+* **Fixed caps** that deliberately do NOT follow the window, because a
+  bigger window must not make them cost more or weaken a limit:
+
+  - ``OUTPUT_RESERVE_TOKENS`` = 8,192 — the response ``max_tokens``
+    (reasoning + the tool-call payload). 5/32 of 256k would be 40,000,
+    which only raises the worst-case cost/latency of one runaway call
+    ($0.30 per M output tokens, ~40 tokens/s). 8,192 leaves ~30x the
+    ~260 reasoning tokens a simple tool-calling turn spends.
+  - the fast-router caps ``ROUTER_PROMPT_TOKENS`` (1,024),
+    ``ROUTER_HISTORY_TOKENS`` (307) and the flow route prompt
+    ``ROUTE_INSTRUCTION_TOKENS`` (2,048): the router must stay small
+    and fast (5s budget); a bigger window gives it nothing.
+  - ``EXECUTION_INPUT_TOKENS`` (2,048 = the 8,192-byte input cap in
+    ``runtime/security.py``): an abuse/injection limit, not a context
+    share.
+  - ``SESSION_HISTORY_TOKENS`` (2,048) and ``LTM_TOKENS`` (512): the
+    prior-turn blocks injected into every prompt. Agents pin their
+    own numbers (``session_history`` in the agent YAML); an
+    unpinned default must not silently grow 16x.
 
 ========================  =========  ======
-Component                 Tokens     Share
+Component                 Tokens     Basis
 ========================  =========  ======
-System prompt             512        3%
-Tool definitions          1,024      6%
-Skills                    1,024      6%
-Retrieved context         4,096      25%
-Execution input           2,048      13%
-Conversation + tool out   4,096      25%
-Output reserve            2,560      16%
-KV cache / agent          1,024      6%
-------------------------  ---------  ------
-TOTAL                     16,384     100%
+System prompt             8,000      1/32 share
+Tool definitions          16,000     1/16 share
+Skills                    16,000     1/16 share
+Retrieved context         64,000     1/4 share
+Execution input           2,048      fixed
+Conversation + tool out   64,000     1/4 share
+Output reserve            8,192      fixed
+KV cache / agent          16,000     1/16 share
 ========================  =========  ======
 
-The history slice (4,096) is shared three ways: the session-history
-block (2,048 — prior turns, ``runtime/session_history.py``), the
-long-term-memory block (512 — keyword-retrieved trimmed turns,
-``runtime/long_term_memory.py``), and the current run's own
-conversation + tool output (1,536 nominal). The trim enforces the
-slice dynamically: ``HookMiddleware.before_model`` trims turns to
-``HISTORY_TOKENS`` minus the history/LTM blocks actually rendered
-for the run (``reserved_history_tokens``), so a fresh session with no
-history keeps the full 4,096 for its own turns.
+(The table is the budget CAPS; a run only spends what its content
+needs — a typical Lark turn is ~5-6k prompt tokens.)
+
+Every share-based value derives from its share of
+``MAX_CONTEXT_TOKENS`` (exact fractions), so changing the window
+rescales those rows instead of leaving hardcoded numbers behind.
+
+The history slice (64,000) is shared three ways: the session-history
+block (``runtime/session_history.py``), the long-term-memory block
+(``runtime/long_term_memory.py``), and the current run's own
+conversation + tool output. The trim enforces the slice dynamically:
+``HookMiddleware.before_model`` trims turns to ``HISTORY_TOKENS``
+minus the history/LTM blocks actually rendered for the run
+(``reserved_history_tokens``).
 
 Enforcement (best-effort where noted, never crash a run):
 
 - System prompt / tools / skills: measured at build time in
   ``deep_agent_node``; an overrun logs a warning and is noted on the
-  execution — the run still proceeds (these are pinned config, failing
-  the run would hide the real work).
+  execution — the run still proceeds.
 - Retrieved context: ``retrieval_max_chars()`` derives the hook's char
-  cap from RETRIEVAL_TOKENS (4,096 tok x 4 chars). The mission YAML
-  may still override ``max_chars`` per mission.
-- Execution input: already capped upstream at 8,192 bytes
-  (``MAX_INPUT_JSON_BYTES``) = 2,048 tokens — this table just names
-  that cap as the input bucket.
+  cap from RETRIEVAL_TOKENS (x 4 chars). The mission YAML may still
+  override ``max_chars`` per mission.
+- Execution input: capped upstream at ``MAX_INPUT_JSON_BYTES``
+  (``EXECUTION_INPUT_TOKENS`` x 4 chars) = 8,192 bytes.
 - History: ``HookMiddleware.before_model`` trims the oldest complete
   turns (AIMessage + its ToolMessages) until the turn total fits the
-  effective history budget. System/human messages are never removed
-  and are not counted against the history bucket (they have their own
-  buckets). A trimmed turn is NOT lost: it is encoded into
-  long-term memory first (``runtime/long_term_memory.py``), so a
-  later execution can retrieve it by keyword.
+  effective history budget. A trimmed turn is NOT lost: it is encoded
+  into long-term memory first (``runtime/long_term_memory.py``).
+- Total window: the same hook also trims when the WHOLE prompt exceeds
+  80% of the window (``TOTAL_TRIM_TOKENS`` = 204,800).
+- Tool results: ``tool_budget.max_result_tokens`` defaults to the
+  window-ratio share (``TOOL_RESULT_SHARE`` ≈ 36.6%, 93,750 tokens);
+  a mission may override it in YAML, 0 disables the budget.
+- Router caps are fixed (see above); skill maps and per-agent
+  ``session_history`` accept window shares as strings in YAML
+  (``"3/32"``, ``"0.30"``, ``"30%"`` — resolved by
+  ``share_string_to_tokens`` AGAINST THE 256k WINDOW, so ``"1/4"`` is
+  64,000 now); plain ints stay absolute token counts and are what
+  seeds should use for anything that must not scale.
 - Output reserve: passed as ``max_tokens`` when the chat model is
-  built (``runtime/llm_factory.py``) — one response can never eat more
-  than the reserve.
-- KV cache: a standalone reserve per agent. The prompt side
-  (system + tools + skills + retrieval + input + history) must fit in
-  ``PROMPT_SIDE_TOKENS`` = 12,800; the reserve itself is never spent
-  by trimming.
+  built (``runtime/llm_factory.py``).
+- KV cache: a standalone reserve per agent, never spent by trimming.
 
-Token counting is an ESTIMATE (``ceil(chars / 4)``): the LiteLLM proxy
-serves a custom model with no local tokenizer to count against
-(tiktoken is disabled for the same reason in ``llm_factory``), so
-budgets are enforced on the estimate. Vietnamese text tokenizes
-denser than English, so the estimate is optimistic for Vietnamese
-tool output — the trim loop re-checks before every model call, which
-bounds the error to one turn.
+Token counting is an ESTIMATE (``ceil(chars / 4)``): the proxy serves
+a custom model with no local tokenizer to count against (tiktoken is
+disabled for the same reason in ``llm_factory``), so budgets are
+enforced on the estimate. Vietnamese text tokenizes denser than
+English, so the estimate is optimistic for Vietnamese tool output —
+the trim loop re-checks before every model call, which bounds the
+error to one turn.
 """
 
 from __future__ import annotations
@@ -75,27 +107,104 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from runtime.harness.schema import MissionHarness
 
-MAX_CONTEXT_TOKENS = 16_384
-SYSTEM_PROMPT_TOKENS = 512
-TOOL_DEFINITIONS_TOKENS = 1_024
-SKILLS_TOKENS = 1_024
-# Flow router: the per-route human message (catalog + instructions). The
-# catalog is compiled from the skill map, not the full SKILL body.
-# NOT part of the window table above — it is a per-call cap, and the
-# flow router is the known weak point, so it stays at 2,048.
-ROUTE_INSTRUCTION_TOKENS = 2_048
-RETRIEVAL_TOKENS = 4_096
+from fractions import Fraction
+
+MAX_CONTEXT_TOKENS = 256_000
+
+# Shares of the window — the source of truth. Every component budget
+# below derives from its share, so changing MAX_CONTEXT_TOKENS
+# rescales every SHARE row (the fixed caps below do not follow it).
+# Shares are exact fractions; at 256,000 each resolves to a whole
+# number of tokens.
+SYSTEM_PROMPT_SHARE = Fraction(1, 32)  # 3.125%
+TOOL_DEFINITIONS_SHARE = Fraction(1, 16)  # 6.25%
+SKILLS_SHARE = Fraction(1, 16)  # 6.25%
+RETRIEVAL_SHARE = Fraction(1, 4)  # 25%
+# EXECUTION_INPUT / ROUTE_INSTRUCTION / ROUTER_* / OUTPUT_RESERVE /
+# SESSION_HISTORY / LTM are FIXED caps below, not window shares.
+HISTORY_SHARE = Fraction(1, 4)  # 25%
+# The session-history and long-term-memory blocks are carved out of
+# the history slice, not added on top of it (their own caps are fixed
+# at 2,048 / 512 — see below); the rest of the slice is the run's live
+# turns (``LIVE_TURNS_SHARE``, the nominal budget for one run's own
+# conversation + tool output).
+LIVE_TURNS_SHARE = Fraction(3, 32)  # 9.375%
+KV_CACHE_SHARE = Fraction(1, 16)  # 6.25%
+# Tool results (tool_budget.max_result_tokens): the share of the window
+# a run may spend on tool results before they are truncated/blocked.
+# 375/1024 ≈ 36.6% — 93,750 tokens at a 256,000 window.
+TOOL_RESULT_SHARE = Fraction(375, 1024)
+# Total-window auto-trim: before_model trims the oldest turns whenever
+# the whole prompt exceeds this share of the window (80% — 204,800
+# tokens at 256,000).
+TOTAL_TRIM_SHARE = Fraction(4, 5)
+# Fast pre-worker router prompt (runtime/router/): the per-call prompt
+# budget (catalog + instructions + history) is a FIXED 1,024 tokens —
+# the router must stay small and fast whatever the window; history is
+# ~30% of it (307 — sấp sỉ, +7 so với 300 cũ, tran 2026-12-01).
+ROUTER_HISTORY_SHARE_OF_PROMPT = Fraction(3, 10)  # ~30%
+
+
+def _share_tokens(share: Fraction) -> int:
+    """Tokens for one share of the window (exact at power-of-two windows)."""
+    return round(share * MAX_CONTEXT_TOKENS)
+
+
+def share_string_to_tokens(text: str) -> int | None:
+    """Resolve a share string to tokens of the window; None if unparseable.
+
+    Accepted forms (all shares of ``MAX_CONTEXT_TOKENS``): ``"3/32"``
+    (fraction), ``"0.30"`` (decimal), ``"30%"`` (percent). The share
+    must be within 0..1 — anything else (unparseable, negative, above
+    the window) returns None so callers can warn (skill maps) or raise
+    (seed validation). Plain ints stay absolute token counts and never
+    go through this helper.
+    """
+    if not isinstance(text, str):
+        return None
+    s = text.strip()
+    try:
+        if s.endswith("%"):
+            share = Fraction(s[:-1].strip()) / 100
+        else:
+            share = Fraction(s)
+    except (ValueError, ZeroDivisionError):
+        return None
+    if share < 0 or share > 1:
+        return None
+    return _share_tokens(share)
+
+
+SYSTEM_PROMPT_TOKENS = _share_tokens(SYSTEM_PROMPT_SHARE)  # 8,000
+TOOL_DEFINITIONS_TOKENS = _share_tokens(TOOL_DEFINITIONS_SHARE)  # 16,000
+SKILLS_TOKENS = _share_tokens(SKILLS_SHARE)  # 16,000
+RETRIEVAL_TOKENS = _share_tokens(RETRIEVAL_SHARE)  # 64,000
+# Fixed caps (not window shares) — see the module docstring.
 EXECUTION_INPUT_TOKENS = 2_048
-HISTORY_TOKENS = 4_096
-# The long-term-memory block (keyword-retrieved trimmed turns) is
-# carved out of the history slice, not added on top of it:
-# 4,096 = 2,048 session history + 512 LTM + 1,536 live turns.
+HISTORY_TOKENS = _share_tokens(HISTORY_SHARE)  # 64,000
+SESSION_HISTORY_TOKENS = 2_048
 LTM_TOKENS = 512
-OUTPUT_RESERVE_TOKENS = 2_560
-KV_CACHE_TOKENS_PER_AGENT = 1_024
+LIVE_TURNS_TOKENS = _share_tokens(LIVE_TURNS_SHARE)  # 24,000
+OUTPUT_RESERVE_TOKENS = 8_192
+# Cap used when AGENT_LLM_THINKING_MODE=auto. Typical useful
+# thoughts were 100-400 tokens (max successful-path ~490);
+# the 864-1,110 token runaways were failed-reply retries.
+# 2,048 leaves ~4x headroom for a long recap+tool call, and
+# caps a worse runaway at ~50 s (40 tok/s) instead of the
+# 8,192 reserve (~200 s, past the 120 s LLM timeout). 1,024
+# would clip those retries mid-thought and risk a missing
+# tool call (finish_reason=length).
+AUTO_THINKING_MAX_TOKENS = 2_048
+KV_CACHE_TOKENS_PER_AGENT = _share_tokens(KV_CACHE_SHARE)  # 16,000
+TOTAL_TRIM_TOKENS = _share_tokens(TOTAL_TRIM_SHARE)  # 204,800
+ROUTE_INSTRUCTION_TOKENS = 2_048
+ROUTER_PROMPT_TOKENS = 1_024
+ROUTER_HISTORY_TOKENS = round(
+    ROUTER_HISTORY_SHARE_OF_PROMPT * ROUTER_PROMPT_TOKENS
+)  # 307
 
 # Prompt side: everything except the output reserve and the KV cache
-# reserve. 512 + 1,024 + 1,024 + 4,096 + 2,048 + 4,096 = 12,800.
+# reserve. 8,000 + 16,000 + 16,000 + 64,000 + 2,048 + 64,000 = 170,048.
 PROMPT_SIDE_TOKENS = (
     SYSTEM_PROMPT_TOKENS
     + TOOL_DEFINITIONS_TOKENS
@@ -163,6 +272,16 @@ def estimate_tokens(text) -> int:
 def retrieval_max_chars() -> int:
     """Char cap for the retrieval_context hook block, from its token budget."""
     return RETRIEVAL_TOKENS * CHARS_PER_TOKEN
+
+
+def default_max_result_tokens() -> int:
+    """Default tool-result budget for a run: the window-ratio share.
+
+    Used when a mission does not set ``tool_budget.max_result_tokens``
+    (None in the harness); an explicit YAML value overrides it and 0
+    disables the budget.
+    """
+    return _share_tokens(TOOL_RESULT_SHARE)
 
 
 def _message_text(message) -> str:

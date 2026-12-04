@@ -1,8 +1,9 @@
 """Phase 5 live retrieval eval — golden set against the REAL stores.
 
 Unlike the Phase 0–4 evals (fake BoW / code-blurred setups, no live
-servers), this script runs the golden set (scripts/
-golden_set_fault_analysis.json, 36 cases) against the real Qdrant
+servers), this script runs the golden set (archive/agents/fault_investigator/
+scripts/golden_set_fault_analysis.json, 36 cases — ``--golden-set``
+for another) against the real Qdrant
 collection + the real Neo4j graph, with the real LiteLLM query
 embeddings. It reports the same aggregate + sibling-confusion tables
 as the Phase 1 eval (``runtime/retrieval_harness.format_results_table``)
@@ -15,6 +16,10 @@ Preflight, fail fast (exit code 2), in order:
         the fix names ``EMBEDDING_MODEL`` in ``.env``;
   (ii)  Qdrant reachable AND the collection exists AND holds >= 1
         point — the fix names Qdrant and the seed step;
+  (ii-b) the embedding endpoint answers HTTP at all (any status —
+        a 401/404 still proves it is up) — the fix names the endpoint
+        (scheme://host only, never a key or account path) and
+        EMBEDDING_API_BASE;
   (iii) Neo4j reachable — BUT this one does NOT hard-fail: a missing
         graph is a legitimate live state (guardrail 3), so the run
         degrades to a vector-only live run with a clear warning and
@@ -40,6 +45,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -52,6 +58,7 @@ from runtime.retrieval_harness import (  # noqa: E402
 from runtime.retrieval_hybrid import build_hybrid_retriever  # noqa: E402
 
 PREFLIGHT_EXIT_CODE = 2
+EMBEDDING_PROBE_TIMEOUT_SECONDS = 5.0
 
 
 class LivePreflightError(RuntimeError):
@@ -85,6 +92,40 @@ def _count_points(client, collection_name: str) -> int:
         if offset is None:
             break
     return total
+
+
+def _endpoint_label(url: str) -> str:
+    """``scheme://host[:port]`` of a URL — never its path (which may
+    carry an account id) or credentials."""
+    parts = urlsplit(url or "")
+    host = parts.hostname or "?"
+    port = f":{parts.port}" if parts.port else ""
+    return f"{parts.scheme or 'http'}://{host}{port}"
+
+
+def probe_embedding_endpoint(base_url: str | None = None,
+                             timeout: float = EMBEDDING_PROBE_TIMEOUT_SECONDS) -> None:
+    """Raise ``LivePreflightError`` when the embedding endpoint does not
+    answer HTTP. Any HTTP status counts as reachable (no auth is sent,
+    so a 401/404 is expected); only a transport failure (refused,
+    DNS, timeout) fails. No embedding call is made."""
+    import httpx
+
+    base = (base_url if base_url is not None else settings.resolved_embedding_api_base) or ""
+    label = _endpoint_label(base)
+    if not base.strip():
+        raise LivePreflightError(
+            "Embedding endpoint is not configured (EMBEDDING_API_BASE / provider base "
+            "URL is empty). Set EMBEDDING_API_BASE in .env."
+        )
+    try:
+        httpx.get(base.rstrip("/") + "/models", timeout=timeout)
+    except httpx.TransportError as exc:
+        raise LivePreflightError(
+            f"Embedding endpoint unreachable at {label} ({type(exc).__name__}). "
+            "Start the embedding server (e.g. the LiteLLM proxy) or point "
+            "EMBEDDING_API_BASE in .env at a reachable endpoint; no retrieval ran."
+        ) from exc
 
 
 def _probe_graph(store) -> tuple[bool, int | None]:
@@ -176,6 +217,10 @@ def preflight_live_stores(*, client=None, graph_store=None) -> dict:
             "or `make ingest` (real technical documents)."
         )
 
+    # (ii-b) Embedding endpoint answers — every query embeds through it,
+    # so a dead endpoint would crash the first retrieval mid-run.
+    probe_embedding_endpoint()
+
     # (iii) Neo4j reachable — degrade to vector-only, never hard-fail.
     store = graph_store
     if store is None:
@@ -263,6 +308,12 @@ def main() -> int:
     parser.add_argument("--golden-set", default=None,
                         help="Path to the golden set JSON.")
     args = parser.parse_args()
+    # Artifact-store credentials (AWS_*, MLFLOW_S3_ENDPOINT_URL) are read
+    # by boto3 from the process env, not from settings; the caller's env
+    # wins and nothing is printed.
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
 
     try:
         inventory = preflight_live_stores()
@@ -277,7 +328,12 @@ def main() -> int:
               "re-run for the full hybrid numbers.")
         print()
 
-    golden = load_golden_set(args.golden_set)
+    try:
+        golden = load_golden_set(args.golden_set)
+    except FileNotFoundError as exc:
+        print(f"PREFLIGHT FAILED: golden set not found: {exc.filename} "
+              "(pass --golden-set / GOLDEN_SET=<file>)")
+        return PREFLIGHT_EXIT_CODE
     cases = golden["cases"]
     version = golden.get("version", "unknown")
     params = {

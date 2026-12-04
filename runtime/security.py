@@ -24,8 +24,12 @@ import re
 import unicodedata
 from datetime import date
 
+from runtime.context_budget import CHARS_PER_TOKEN, EXECUTION_INPUT_TOKENS
+
 # --- Layer 1 limits ---
-MAX_INPUT_JSON_BYTES = 8192
+# The input byte cap derives from the window's input share (the input
+# bucket in tokens x chars per token), so it rescales with the window.
+MAX_INPUT_JSON_BYTES = EXECUTION_INPUT_TOKENS * CHARS_PER_TOKEN  # 8,192
 MAX_STRING_FIELD_CHARS = 500
 ASSET_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 # Session ids (docs/sessions.md) use the same allowlist shape as
@@ -85,7 +89,8 @@ def validate_execution_input_data(mission: dict, input_data: dict) -> list[str]:
     per-field string length, then the per-field rules the mission's
     ``input_schema.properties`` declares — ``pattern`` (regex, e.g.
     the fault mission's ``asset_id`` allowlist), ``const`` (a present
-    field must equal the declared value), and ``format: date``
+    field must equal the declared value), ``enum`` (a present field
+    must be one of the declared values), and ``format: date``
     (valid date; ordering when both ``start_date`` and ``end_date``
     are declared date fields). A field with no declared rule is only
     length-checked: the validator names no field of its own. Callers
@@ -133,6 +138,9 @@ def validate_execution_input_data(mission: dict, input_data: dict) -> list[str]:
         prop = properties.get(key) or {}
         if "const" in prop and value != prop["const"]:
             problems.append(f"field '{key}' must be {prop['const']!r}")
+        enum_values = prop.get("enum")
+        if isinstance(enum_values, list) and value not in enum_values:
+            problems.append(f"field '{key}' must be one of {enum_values!r}")
         if not isinstance(value, str):
             continue
         if len(value) > MAX_STRING_FIELD_CHARS:

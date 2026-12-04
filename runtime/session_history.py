@@ -27,7 +27,10 @@ Per-agent limits (2026-11-11): the caps above are the GLOBAL
 defaults. Each agent may declare its own ``session_history`` block
 (YAML ``session_history: {max_turns, max_tokens}`` → Agent row →
 AgentVersion snapshot), resolved by ``resolve_session_limits`` with
-precedence pinned version > live agent row > globals. The renderer
+precedence pinned version > live agent row > globals. ``max_tokens``
+accepts a window-share string (``"1/4"`` = the whole history slice)
+as well as an absolute int; the share resolves at parse time and
+the stored value stays an int. The renderer
 takes the resolved ``SessionHistoryLimits``; only the turn + token
 caps vary per agent, the per-turn field caps stay global. The header
 of the rendered block names the limit that was applied, so the agent
@@ -53,14 +56,20 @@ import json
 import logging
 from dataclasses import dataclass
 
-from runtime.context_budget import estimate_tokens
+from runtime.context_budget import (
+    SESSION_HISTORY_TOKENS,
+    estimate_tokens,
+    share_string_to_tokens,
+)
 from runtime.security import truncate_text
 
 logger = logging.getLogger(__name__)
 
 # --- Caps ---
+# SESSION_HISTORY_TOKENS derives from the window share in
+# runtime/context_budget.py (1/8 of MAX_CONTEXT_TOKENS); it lives
+# there, not here, so the history sub-split has one source of truth.
 MAX_SESSION_TURNS = 10
-SESSION_HISTORY_TOKENS = 2_048
 MAX_TURN_INPUT_CHARS = 1_000
 MAX_TURN_ANSWER_CHARS = 1_500
 MAX_TURN_CAUSES = 5
@@ -97,6 +106,13 @@ def parse_session_history_config(value, *, source: str = "session_history") -> d
     A missing key fills from the globals, so a partial block is
     fine. Anything else raises ValueError — seed/load time rejects
     bad values loudly instead of silently capping wrong.
+
+    ``max_tokens`` accepts a window-share string (``"1/4"``, ``"0.25"``,
+    ``"25%"``) as well as an absolute int: the share resolves against
+    the current ``MAX_CONTEXT_TOKENS`` at parse time and the stored
+    value stays a plain int (the AgentVersion snapshot pins it at
+    seed; re-seed re-derives it after a window change). ``max_turns``
+    is a turn count and stays an int.
     """
     if value is None:
         return None
@@ -116,6 +132,14 @@ def parse_session_history_config(value, *, source: str = "session_history") -> d
         if raw is None:
             out[key] = getattr(DEFAULT_LIMITS, key)
             continue
+        if key == "max_tokens" and isinstance(raw, str):
+            resolved = share_string_to_tokens(raw)
+            if resolved is None:
+                raise ValueError(
+                    f"{source}: session_history.max_tokens share {raw!r} "
+                    "must be like '1/4' (a share of the context window)"
+                )
+            raw = resolved
         if isinstance(raw, bool) or not isinstance(raw, int):
             raise ValueError(
                 f"{source}: session_history.{key} must be an integer, "

@@ -130,6 +130,11 @@ class LarkUserSyncCreate(BaseModel):
     # Email for a new user. Omitted -> the synthetic address
     # lark-<open_id>@lark.local (D-LARK-12 default).
     email: str | None = None
+    # Profile the frame read from the Lark contact API (scopes
+    # contact:user.base:readonly / contact:user.email:readonly).
+    # Stored on the user (not the login email); omitted = unknown.
+    display_name: str | None = Field(default=None, max_length=255)
+    contact_email: str | None = Field(default=None, max_length=255)
 
 
 class LarkUserSyncRead(BaseModel):
@@ -137,6 +142,10 @@ class LarkUserSyncRead(BaseModel):
     email: str
     # False when the identity was already linked (idempotent re-sync).
     created: bool
+    # Profile from the Lark contact API (None until the app has the
+    # contact scopes and the lookup succeeded once).
+    display_name: str | None = None
+    contact_email: str | None = None
 
 
 class ExecutionResumeRequest(BaseModel):

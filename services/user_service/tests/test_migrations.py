@@ -33,7 +33,7 @@ def test_user_service_migrations_upgrade_head(tmp_path, monkeypatch):
         version = conn.execute(
             "SELECT version_num FROM alembic_version_user_service"
         ).fetchall()
-        assert version == [("0002",)]
+        assert version == [("0004",)]
         tables = {
             row[0]
             for row in conn.execute(
@@ -43,14 +43,22 @@ def test_user_service_migrations_upgrade_head(tmp_path, monkeypatch):
         assert {
             "users",
             "user_identities",
+            "tasklist_memberships",
             "alembic_version_user_service",
         } <= tables
         cols = [row[1] for row in conn.execute("PRAGMA table_info(users)")]
         assert {"id", "email", "password_hash", "role", "is_active"} <= set(cols)
+        assert {"display_name", "contact_email", "profile_synced_at"} <= set(cols)
         id_cols = [
             row[1] for row in conn.execute("PRAGMA table_info(user_identities)")
         ]
         assert {"id", "provider", "external_id", "user_id"} <= set(id_cols)
+        member_cols = [
+            row[1] for row in conn.execute("PRAGMA table_info(tasklist_memberships)")
+        ]
+        assert {"tasklist_guid", "member_open_id", "last_seen_at"} <= set(
+            member_cols
+        )
     finally:
         conn.close()
 
