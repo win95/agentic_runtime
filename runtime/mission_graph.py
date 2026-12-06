@@ -15,6 +15,7 @@ directly — a Deep Agent is not required for fixed workflows.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import copy
 import json
@@ -125,7 +126,7 @@ def _tools_prompt_text(tools: list) -> str:
 
 
 # --- Nodes ---
-def understand_mission(state: MissionState) -> dict:
+async def understand_mission(state: MissionState) -> dict:
     """Validate the execution input and sketch the plan from the mission."""
     mission = state.get("mission") or {}
     input_data = state.get("input") or {}
@@ -149,7 +150,7 @@ def understand_mission(state: MissionState) -> dict:
     }
 
 
-def capability_node(state: MissionState) -> dict:
+async def capability_node(state: MissionState) -> dict:
     """Run the mission's Capability Graphs (deterministic subgraphs).
 
     Each named capability maps to a reusable LangGraph subgraph. Unknown
@@ -184,7 +185,7 @@ def capability_node(state: MissionState) -> dict:
             assert builder is not None  # canonical name implies a builder
             subgraph = builder()
             before = len(state.get("evidence") or [])
-            out = subgraph.invoke(dict(state))
+            out = await subgraph.ainvoke(dict(state))
             after_evidence = out.get("evidence") or []
             new_evidence.extend(after_evidence[before:])
             if out.get("result"):
@@ -470,12 +471,18 @@ def _load_agent_session_limits(agent_id: str) -> dict | None:
         return None
 
 
-def deep_agent_node(state: MissionState) -> dict:
+async def deep_agent_node(state: MissionState) -> dict:
     """Run the autonomous Deep Agent (Layer 4) with permission-filtered tools.
 
     If no LLM is configured (or the deep-agents package/model fails), the
     error is recorded in state and validation decides the outcome — the
     graph never crashes on a missing model.
+
+    Phase B note: the node itself is async, but several calls inside it
+    are still sync I/O (agent-version / sandbox / session-history / LTM
+    DB reads, ``hook_registry.dispatch``, ``export_output_files``) —
+    deferred to Phase D, listed in the phase log (§7.5 risk: each one
+    blocks the event loop while it runs).
     """
     mission = state.get("mission") or {}
     input_data = state.get("input") or {}
@@ -506,7 +513,7 @@ def deep_agent_node(state: MissionState) -> dict:
         from runtime.deep_agent import (
             build_deep_agent,
             builtin_tools_exclusion,
-            run_deep_agent,
+            run_deep_agent_async,
         )
         from runtime.hooks import (
             HookContext,
@@ -516,7 +523,7 @@ def deep_agent_node(state: MissionState) -> dict:
             select_hooks,
         )
         from runtime.middleware import TokenAuditCallbackHandler
-        from runtime.tools.mcp_adapter import load_mcp_tools, mission_uses_mcp_tools
+        from runtime.tools.mcp_adapter import load_mcp_tools_async, mission_uses_mcp_tools
         from runtime.tools.registry import registry
 
         # Hooks: one registry per run (built-ins, narrowed to the
@@ -616,7 +623,7 @@ def deep_agent_node(state: MissionState) -> dict:
         # Missions that never use MCP skip the round-trip entirely, so
         # a dead MCP server logs nothing on their runs.
         if mission_uses_mcp_tools(mission.get("capabilities")):
-            load_mcp_tools(mission.get("capabilities"))
+            await load_mcp_tools_async(mission.get("capabilities"))
         tools = registry.get_langchain_tools(context)
         # Middleware: one handler instance per run, carrying this run's
         # execution context — it logs token usage + tool calls to the DB
@@ -1049,7 +1056,7 @@ def deep_agent_node(state: MissionState) -> dict:
             # so this is a conservative upper bound for the per-flow
             # prompts. History/LTM/retrieval are charged to their own
             # buckets, not this check.
-            from runtime.subgraph.flow import build_flow_subgraph, run_flow_subgraph
+            from runtime.subgraph.flow import build_flow_subgraph, run_flow_subgraph_async
 
             prompt_for_budget = base_prompt_text
             # A flow agent is handed only its flow's declared tools and
@@ -1059,10 +1066,9 @@ def deep_agent_node(state: MissionState) -> dict:
             # whole registry and every SKILL.md body flagged an
             # overrun no LLM call ever carried; measure what the
             # largest flow actually receives.
+            from runtime.builtin_tools import BUILTIN_TOOL_NAMES
             from runtime.subgraph.common import tools_for_node
             from runtime.subgraph.flow import derive_flows
-
-            from runtime.builtin_tools import BUILTIN_TOOL_NAMES
 
             # Built-ins a node lists (task) come from middleware, not
             # the tool list — not looked up here.
@@ -1108,7 +1114,7 @@ def deep_agent_node(state: MissionState) -> dict:
                     (state.get("session_history") or {}).get("prior_actions") or ()
                 ),
             )
-            outcome = run_flow_subgraph(
+            outcome = await run_flow_subgraph_async(
                 subgraph,
                 mission,
                 input_data,
@@ -1164,10 +1170,12 @@ def deep_agent_node(state: MissionState) -> dict:
             # strips at least one kwarg, so the loop always terminates.
             # Resume kwargs are never stripped: dropping a resume decision
             # would re-run the agent instead of resuming it.
-            def _invoke_agent(_agent, _kwargs):
+            async def _invoke_agent(_agent, _kwargs):
                 while True:
                     try:
-                        return run_deep_agent(_agent, mission, input_data, **_kwargs)
+                        return await run_deep_agent_async(
+                            _agent, mission, input_data, **_kwargs
+                        )
                     except TypeError as exc:
                         msg = str(exc)
                         if "unexpected keyword argument 'skill_maps'" in msg:
@@ -1188,7 +1196,7 @@ def deep_agent_node(state: MissionState) -> dict:
                 definition.response_format = response_format
             if interrupt_cfg is None:
                 agent = agent_obj.compile(definition, build_fn=build_deep_agent)
-                outcome = _invoke_agent(agent, run_kwargs)
+                outcome = await _invoke_agent(agent, run_kwargs)
             else:
                 # Human-in-the-loop (docs/interrupt.md): the agent is
                 # built with a checkpointer and a stable thread id; a
@@ -1227,7 +1235,7 @@ def deep_agent_node(state: MissionState) -> dict:
                         }
                     definition.checkpointer = agent_cp
                     agent = agent_obj.compile(definition, build_fn=build_deep_agent)
-                    outcome = _invoke_agent(agent, run_kwargs)
+                    outcome = await _invoke_agent(agent, run_kwargs)
                 pauses = 0
                 while outcome.get("interrupted"):
                     pauses += 1
@@ -1240,6 +1248,10 @@ def deep_agent_node(state: MissionState) -> dict:
                             ]
                         }
                     payload = interrupt_payload(outcome.get("interrupt_requests") or [])
+                    # Sync interrupt() in an async node: langgraph 1.2.20
+                    # has no ainterrupt — interrupt() raises GraphInterrupt
+                    # (or returns the resume value) via contextvars, with
+                    # no await involved, so it works as-is here.
                     decision = graph_interrupt(payload)
                     if decision not in ALLOWED_DECISIONS:
                         return {
@@ -1263,7 +1275,7 @@ def deep_agent_node(state: MissionState) -> dict:
                         resume_kwargs = dict(run_kwargs)
                         resume_kwargs["resume_decision"] = decision
                         resume_kwargs["resume_request_count"] = len(payload["requests"])
-                        outcome = _invoke_agent(agent, resume_kwargs)
+                        outcome = await _invoke_agent(agent, resume_kwargs)
         notes = [f"Deep agent: {outcome.get('summary', '')}"] if outcome.get("summary") else []
         if version_note and version_note not in (state.get("notes") or []):
             notes.append(version_note)
@@ -1619,8 +1631,12 @@ def build_export_result_warnings(
     return None
 
 
-def validate_results(state: MissionState) -> dict:
+async def validate_results(state: MissionState) -> dict:
     """Check evidence, output schema and success criteria.
+
+    Phase B note: pure computation except the guest-scope DB read
+    (``get_bound_guest_id``) — sync, deferred to Phase D (see the
+    phase log).
 
     Layer 5 (prompt-injection defense) adds three checks that FLAG but
     never fail a run — flags live in result["validation_flags"] and mark
@@ -1884,7 +1900,19 @@ def _mission_checkpointer(for_interrupt: bool):
             yield checkpointer
 
 
-def run_mission(
+async def _graph_ainvoke(graph, graph_input, *, config: dict):
+    """Invoke a mission graph, async when it has ``ainvoke``.
+
+    Real CompiledGraphs always have ``ainvoke``; a sync-only test
+    double (``_FakeGraph`` with only ``invoke``) runs off-loop.
+    """
+    ainvoke = getattr(graph, "ainvoke", None)
+    if ainvoke is not None:
+        return await ainvoke(graph_input, config=config)
+    return await asyncio.to_thread(graph.invoke, graph_input, config)
+
+
+async def run_mission_async(
     mission: dict,
     input_data: dict,
     execution_id: str,
@@ -1894,6 +1922,12 @@ def run_mission(
     resume_decision: str | None = None,
 ) -> dict:
     """Run one execution through the Mission Graph and return final state.
+
+    Async core (Phase B): the graph runs via ``graph.ainvoke`` and the
+    four nodes are async. The sync :func:`run_mission` wrapper below
+    exists for the 33 non-worker callers (seeds/scripts/lark_frame —
+    R8); only the Celery worker calls this directly (via
+    ``asyncio.run``).
 
     Reuses the module-level compiled `mission_graph` unless a Postgres
     checkpointer is enabled (then a graph is built with it).
@@ -2012,7 +2046,16 @@ def run_mission(
             if checkpointer:
                 config["configurable"] = {"thread_id": execution_id}
                 try:
-                    snapshot = checkpointer.get_tuple(config)
+                    # Async read when the saver has it (InMemorySaver
+                    # and AsyncPostgresSaver do); the sync PostgresSaver
+                    # has no aget_tuple — Phase G owns the async
+                    # checkpointer, so the sync read stays behind this
+                    # guard (checkpointer is OFF in practice).
+                    aget_tuple = getattr(checkpointer, "aget_tuple", None)
+                    if aget_tuple is not None:
+                        snapshot = await aget_tuple(config)
+                    else:
+                        snapshot = checkpointer.get_tuple(config)
                     resume = snapshot is not None and snapshot.checkpoint is not None
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("Could not read checkpoint for %s: %s", execution_id, exc)
@@ -2027,12 +2070,12 @@ def run_mission(
                     )
                 from langgraph.types import Command
 
-                final_state = graph.invoke(
-                    Command(resume=resume_decision), config=config
+                final_state = await _graph_ainvoke(
+                    graph, Command(resume=resume_decision), config=config
                 )
             else:
                 graph_input = None if resume else initial_state
-                final_state = graph.invoke(graph_input, config=config)
+                final_state = await _graph_ainvoke(graph, graph_input, config=config)
             # A pause on interrupt_on surfaces as __interrupt__ in the
             # returned state (updates made before interrupt() are NOT
             # preserved — verified empirically). Translate it into the
@@ -2046,3 +2089,30 @@ def run_mission(
                     "interrupt": interrupt_payload(requests),
                 }
     return dict(final_state)
+
+
+def run_mission(
+    mission: dict,
+    input_data: dict,
+    execution_id: str,
+    session_history: dict | None = None,
+    session_id: str | None = None,
+    user_id: str | None = None,
+    resume_decision: str | None = None,
+) -> dict:
+    """Sync wrapper over :func:`run_mission_async` (same signature,
+    same return) for the non-worker callers — seeds, scripts,
+    lark_frame, evals, tests (R8). Must not be called from a running
+    event loop (``asyncio.run``). The Celery worker calls
+    ``run_mission_async`` directly via ``asyncio.run``."""
+    return asyncio.run(
+        run_mission_async(
+            mission,
+            input_data,
+            execution_id,
+            session_history=session_history,
+            session_id=session_id,
+            user_id=user_id,
+            resume_decision=resume_decision,
+        )
+    )

@@ -85,6 +85,8 @@ subgraph path, and free-form missions run without a gate.
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
 import logging
 import re
@@ -106,8 +108,8 @@ from runtime.guest_output import GUEST_REPLY_TOOL_NAME, extract_flow_guest_reply
 from runtime.guest_result import apply_guest_result_to_state
 from runtime.llm_factory import build_chat_model
 from runtime.observability_resilience import (
+    ainvoke_with_observability_fallback,
     filter_observability_errors,
-    invoke_with_observability_fallback,
 )
 from runtime.security import wrap_data
 from runtime.session_write_pending import get_pending
@@ -420,6 +422,18 @@ def append_unique_errors(errors: list[str], lines: list[str]) -> None:
         if line not in seen:
             errors.append(line)
             seen.add(line)
+
+
+async def _maybe_await(value):
+    """Await a test-seam result when it is awaitable, else return it.
+
+    The ``route_invoker`` / ``flow_executor`` seams predate the async
+    spine and are sync callables in tests; an async seam is also
+    accepted. The production paths never go through here.
+    """
+    if inspect.isawaitable(value):
+        return await value
+    return value
 
 
 def parse_route_tool_call(message, allowed: frozenset[str]) -> str | None:
@@ -1026,14 +1040,14 @@ def build_flow_subgraph(
         eligible = eligible_flow_ids(flows, state)
         return route_tool_spec(eligible), _allowed_route_ids(eligible)
 
-    def _invoke_route(
+    async def _invoke_route(
         messages: list,
         config: dict,
         *,
         route_tool: dict,
     ) -> AIMessage:
         if route_invoker is not None:
-            return route_invoker(messages, route_tool, config)
+            return await _maybe_await(route_invoker(messages, route_tool, config))
         nonlocal route_base_model
         if route_base_model is None:
             route_base_model = build_chat_model(model_config)
@@ -1042,16 +1056,16 @@ def build_flow_subgraph(
             tool_choice=ROUTE_TOOL_NAME,
         )
         if config:
-            reply = bound.invoke(messages, config=config)
+            reply = await bound.ainvoke(messages, config=config)
         else:
-            reply = bound.invoke(messages)
+            reply = await bound.ainvoke(messages)
         if not isinstance(reply, AIMessage):
             reply = AIMessage(content=last_text([reply]))
         return reply
 
-    def _route_attempt(messages: list, config: dict, state: dict, steps: int):
+    async def _route_attempt(messages: list, config: dict, state: dict, steps: int):
         route_tool, allowed_ids = _route_tool_and_allowed(state)
-        reply = _invoke_route(messages, config, route_tool=route_tool)
+        reply = await _invoke_route(messages, config, route_tool=route_tool)
         new_messages = messages + [reply]
         reply_text = last_text(new_messages)
         declared = parse_route_declaration(reply, allowed_ids, reply_text=reply_text)
@@ -1096,7 +1110,7 @@ def build_flow_subgraph(
         return config
 
     def make_route_fn():
-        def _run_route(state: dict) -> dict:
+        async def _run_route(state: dict) -> dict:
             steps = int(state.get("steps") or 0) + 1
             eligible_ids = set(eligible_flow_ids(flows, state))
             route_flows = [f for f in flows if f.id in eligible_ids]
@@ -1150,7 +1164,7 @@ def build_flow_subgraph(
                 )
             ]
             config = _config()
-            _, new_messages, declared, route_next, reasons, ok = _route_attempt(
+            _, new_messages, declared, route_next, reasons, ok = await _route_attempt(
                 messages, config, state, steps
             )
             if not ok:
@@ -1161,8 +1175,10 @@ def build_flow_subgraph(
                     reprompt_messages = new_messages + [
                         HumanMessage(content=ROUTE_REPROMPT)
                     ]
-                    _, new_messages, declared, route_next, reasons2, ok2 = _route_attempt(
-                        reprompt_messages, config, state, steps
+                    _, new_messages, declared, route_next, reasons2, ok2 = (
+                        await _route_attempt(
+                            reprompt_messages, config, state, steps
+                        )
                     )
                     if not ok2:
                         append_unique_errors(errors, reasons2)
@@ -1183,7 +1199,7 @@ def build_flow_subgraph(
         return _run_route
 
     def make_flow_fn(flow: Flow):
-        def _run_flow(state: dict) -> dict:
+        async def _run_flow(state: dict) -> dict:
             steps = int(state.get("steps") or 0) + 1
             # Context isolation (v5 review, point 3): the flow agent
             # must NOT see the router's instruction or its FLOW:
@@ -1250,7 +1266,7 @@ def build_flow_subgraph(
                         "turn_complete": False,
                     }
             if flow_executor is not None:
-                new_messages = flow_executor(flow, state, isolated)
+                new_messages = await _maybe_await(flow_executor(flow, state, isolated))
             else:
                 agent = flow_agent(flow, session_id=session_id)
                 cap_cache[flow.id].reset()
@@ -1260,12 +1276,12 @@ def build_flow_subgraph(
                 cap = cap_cache[flow.id]
                 try:
                     if config:
-                        result = invoke_with_observability_fallback(
-                            agent.invoke, payload, config=config
+                        result = await ainvoke_with_observability_fallback(
+                            agent.ainvoke, payload, config=config
                         )
                     else:
-                        result = invoke_with_observability_fallback(
-                            agent.invoke, payload
+                        result = await ainvoke_with_observability_fallback(
+                            agent.ainvoke, payload
                         )
                     new_messages = result.get("messages") or []
                 except GuestReplyCompleteError:
@@ -1393,7 +1409,7 @@ def build_flow_subgraph(
     return graph.compile()
 
 
-def run_flow_subgraph(
+async def run_flow_subgraph_async(
     compiled,
     mission: dict,
     input_data: dict,
@@ -1406,7 +1422,10 @@ def run_flow_subgraph(
     session_id: str | None = None,
     execution_id: str | None = None,
 ) -> dict:
-    """Invoke a compiled flow subgraph for one mission input.
+    """Async twin of :func:`run_flow_subgraph` — same signature, same
+    outcome shape, via ``compiled.ainvoke``. The mission graph's async
+    deep-agent node calls this; the sync twin below is a thin wrapper
+    for tests and other sync callers.
 
     Returns the same outcome shape as ``run_deep_agent`` (see
     ``outcome_from_messages``), with the flow answer as the summary
@@ -1449,9 +1468,16 @@ def run_flow_subgraph(
         config["metadata"] = trace_metadata
     if trace_tags:
         config["tags"] = trace_tags
-    result = invoke_with_observability_fallback(
-        compiled.invoke, initial, config=config if config else None
-    )
+    ainvoke = getattr(compiled, "ainvoke", None)
+    if ainvoke is not None:
+        result = await ainvoke_with_observability_fallback(
+            ainvoke, initial, config=config if config else None
+        )
+    else:
+        # Sync-only compiled graph (test double): run invoke off-loop.
+        result = await asyncio.to_thread(
+            compiled.invoke, initial, config if config else None
+        )
     flow_messages = result.get("flow_messages") or []
     outcome = outcome_from_messages(flow_messages, skill_maps=skill_maps)
     # The answer channel, not the message list: the summary is the
@@ -1506,3 +1532,37 @@ def run_flow_subgraph(
         outcome.update(new_result)
         outcome["evidence"] = new_evidence
     return outcome
+
+
+def run_flow_subgraph(
+    compiled,
+    mission: dict,
+    input_data: dict,
+    session_history: dict | None = None,
+    history_block: str = "",
+    callbacks=None,
+    skill_maps: list[SkillMap] | None = None,
+    trace_metadata: dict | None = None,
+    trace_tags: list[str] | None = None,
+    session_id: str | None = None,
+    execution_id: str | None = None,
+) -> dict:
+    """Sync wrapper over :func:`run_flow_subgraph_async` (same
+    signature, same outcome shape) for sync callers — tests and any
+    code outside the async mission graph. Must not be called from a
+    running event loop (``asyncio.run``)."""
+    return asyncio.run(
+        run_flow_subgraph_async(
+            compiled,
+            mission,
+            input_data,
+            session_history=session_history,
+            history_block=history_block,
+            callbacks=callbacks,
+            skill_maps=skill_maps,
+            trace_metadata=trace_metadata,
+            trace_tags=trace_tags,
+            session_id=session_id,
+            execution_id=execution_id,
+        )
+    )

@@ -323,6 +323,17 @@ class HookMiddleware(AgentMiddleware):
             return {"messages": [SystemMessage(content=extra)]}
         return None
 
+    async def abefore_agent(self, state, runtime):  # noqa: ARG002 - runtime unused
+        """Async twin of :meth:`before_agent`.
+
+        The body is pure sync computation (registry dispatch + record),
+        so it delegates to the sync twin — exactly what LangChain's
+        ``RunnableCallable`` sync fallback did under ``ainvoke`` before
+        this variant existed. Without an async variant, the base
+        ``abefore_agent`` is a no-op and SessionStart would be skipped.
+        """
+        return self.before_agent(state, runtime)
+
     # -- Context budget: trim history before each model call ----------
     def before_model(self, state, runtime):  # noqa: ARG002 - runtime unused
         try:
@@ -412,6 +423,12 @@ class HookMiddleware(AgentMiddleware):
         except Exception as exc:  # noqa: BLE001 — trimming never breaks a run
             logger.debug("Context budget trim failed (non-fatal): %s", exc)
             return None
+
+    async def abefore_model(self, state, runtime):  # noqa: ARG002 - runtime unused
+        """Async twin of :meth:`before_model` — delegates to the sync
+        twin (pure sync computation: budget math + trim; the LTM encode
+        inside it is a sync DB write, deferred to Phase D)."""
+        return self.before_model(state, runtime)
 
     # -- Pre/PostToolUse + PostToolUseFailure --------------------------
     def wrap_tool_call(self, request, handler):
@@ -560,6 +577,159 @@ class HookMiddleware(AgentMiddleware):
             )
         return result
 
+    async def awrap_tool_call(self, request, handler):
+        """Async twin of :meth:`wrap_tool_call` (R6 — REQUIRED under
+        ``ainvoke``: the langchain base ``awrap_tool_call`` raises
+        ``NotImplementedError`` for sync-only middleware, verified
+        empirically 2026-12-06).
+
+        Same logic as the sync twin; only the handler invocation is
+        awaited. The ``threading.Lock`` is held only around the sync
+        budget check — NEVER across an ``await`` (see the ``with``
+        block below, which contains no await).
+        """
+        from runtime.tool_call_policy import (
+            BUDGET_EXHAUSTED_TEMPLATE,
+            apply_tool_result_budget,
+            budget_token_block_reason,
+            sequential_defer_message,
+            tool_budget_enabled,
+        )
+        from runtime.tools.registry import registry as tool_registry
+
+        tool_call = request.tool_call or {}
+        tool_name = str(tool_call.get("name") or "")
+        tool_input = dict(tool_call.get("args") or {})
+        tool_call_id = str(tool_call.get("id") or "")
+
+        is_mcp = tool_registry.is_mcp_tool(tool_name)
+
+        deferred = sequential_defer_message(
+            request,
+            tool_name=tool_name,
+            tool_call_id=tool_call_id,
+            sequential_tools=self.sequential_tool_names,
+        )
+        if deferred is not None:
+            return deferred
+
+        cap_reserved = False
+        if (tool_name in self.tool_budget_tools or is_mcp) and tool_budget_enabled(
+            budget_tools=self.tool_budget_tools,
+            max_result_tokens=self.tool_budget_max_result_tokens,
+            max_calls=self.tool_budget_max_calls,
+        ):
+            # Lock held only around the sync budget check — no await
+            # inside (R7: threading.Lock stays; see module docstring).
+            with self.shared_counters._lock:
+                reason = budget_token_block_reason(
+                    self.shared_counters,
+                    max_result_tokens=self.tool_budget_max_result_tokens,
+                )
+            if reason:
+                logger.info("Tool budget blocked %s before run: %s", tool_name, reason)
+                return ToolMessage(
+                    content=BUDGET_EXHAUSTED_TEMPLATE.format(
+                        tool_name=tool_name, reason=reason
+                    ),
+                    tool_call_id=tool_call_id,
+                    status="error",
+                )
+            cap = self.tool_budget_max_calls.get(tool_name)
+            if not self.shared_counters.reserve_budget_call(tool_name, cap):
+                logger.info(
+                    "Tool budget blocked %s before run: call cap %s reached",
+                    tool_name,
+                    cap,
+                )
+                return ToolMessage(
+                    content=BUDGET_EXHAUSTED_TEMPLATE.format(
+                        tool_name=tool_name,
+                        reason=f"call cap {cap} reached for {tool_name}",
+                    ),
+                    tool_call_id=tool_call_id,
+                    status="error",
+                )
+            cap_reserved = cap is not None
+
+        pre = self._base_context()
+        pre.tool_name = tool_name
+        pre.tool_input = tool_input
+        decisions = self.registry.dispatch(HookEvent.PRE_TOOL_USE, pre)
+        self._record(HookEvent.PRE_TOOL_USE, decisions, tool=tool_name)
+        for decision in decisions:
+            if decision.action == "deny":
+                logger.info("Hook denied tool call %s: %s", tool_name, decision.message)
+                return ToolMessage(
+                    content=f"Hook denied tool call '{tool_name}': {decision.message}",
+                    tool_call_id=tool_call_id,
+                    status="error",
+                )
+
+        try:
+            result = await handler(request)
+        except Exception as exc:  # noqa: BLE001 — tool errors are evidence
+            if cap_reserved:
+                self.shared_counters.release_budget_call(tool_name)
+            self.shared_counters.increment_tool_calls()
+            if not self.subagent_mode:
+                self.tool_calls_made += 1
+            failure = self._base_context()
+            failure.tool_name = tool_name
+            failure.tool_input = tool_input
+            failure.error = str(exc)
+            fail_decisions = self.registry.dispatch(
+                HookEvent.POST_TOOL_USE_FAILURE, failure
+            )
+            self._record(
+                HookEvent.POST_TOOL_USE_FAILURE, fail_decisions, tool=tool_name
+            )
+            feedback = "\n\n".join(
+                d.message for d in fail_decisions if d.action == "feedback" and d.message
+            )
+            content = f"Tool '{tool_name}' failed: {exc}"
+            if feedback:
+                content += f"\n\n{feedback}"
+            return ToolMessage(content=content, tool_call_id=tool_call_id, status="error")
+
+        self.shared_counters.increment_tool_calls()
+        if not self.subagent_mode:
+            self.tool_calls_made += 1
+        result_content = result.content if isinstance(result, ToolMessage) else ""
+        is_error = isinstance(result, ToolMessage) and result.status == "error"
+        post_event = (
+            HookEvent.POST_TOOL_USE_FAILURE if is_error else HookEvent.POST_TOOL_USE
+        )
+        post = self._base_context()
+        post.tool_name = tool_name
+        post.tool_input = tool_input
+        post.tool_response = result_content if isinstance(result_content, str) else ""
+        post.error = post.tool_response if is_error else ""
+        post_decisions = self.registry.dispatch(post_event, post)
+        self._record(post_event, post_decisions, tool=tool_name)
+        feedback = "\n\n".join(
+            d.message for d in post_decisions if d.action == "feedback" and d.message
+        )
+        if isinstance(result, ToolMessage):
+            result = apply_tool_result_budget(
+                result,
+                shared_counters=self.shared_counters,
+                tool_name=tool_name,
+                budget_tools=self.tool_budget_tools,
+                max_result_tokens=self.tool_budget_max_result_tokens,
+                max_calls=self.tool_budget_max_calls,
+                is_mcp=is_mcp,
+            )
+        if feedback and isinstance(result, ToolMessage) and isinstance(
+            result.content, str
+        ):
+            return ToolMessage(
+                content=f"{result.content}\n\n{feedback}",
+                tool_call_id=result.tool_call_id,
+                status=result.status,
+            )
+        return result
+
     def _output_files_stop_status(self) -> str:
         """present | missing | skipped | unknown (check failed, fail-open)."""
         if not self.output_files_required:
@@ -623,6 +793,14 @@ class HookMiddleware(AgentMiddleware):
                 }
         return None
 
+    @hook_config(can_jump_to=["model"])
+    async def aafter_model(self, state, runtime):  # noqa: ARG002 - runtime unused
+        """Async twin of :meth:`after_model` — delegates to the sync
+        twin (pure sync computation). The ``can_jump_to`` config must
+        be on the async method too: langchain reads it off the
+        overridden variant for the async graph."""
+        return self.after_model(state, runtime)
+
     # -- SessionEnd (agent run) -----------------------------------------
     def after_agent(self, state, runtime):  # noqa: ARG002 - unused
         if self.subagent_mode:
@@ -632,3 +810,8 @@ class HookMiddleware(AgentMiddleware):
         decisions = self.registry.dispatch(HookEvent.SESSION_END, context)
         self._record(HookEvent.SESSION_END, decisions)
         return None
+
+    async def aafter_agent(self, state, runtime):  # noqa: ARG002 - unused
+        """Async twin of :meth:`after_agent` — delegates to the sync
+        twin (pure sync computation: registry dispatch + record)."""
+        return self.after_agent(state, runtime)

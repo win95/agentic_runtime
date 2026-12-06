@@ -26,6 +26,7 @@ uses. No NEW ``infra`` imports were added in Phase 6.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from datetime import datetime, timezone
@@ -138,17 +139,24 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
         # Imported here so the worker process (not the API process) pays the
         # LangGraph import cost.
         from infra.langsmith_setup import setup_langsmith
-        from runtime.mission_graph import run_mission
+        from runtime.mission_graph import run_mission_async
 
         setup_langsmith()  # tracing for the worker process (no-op without key)
-        final_state = run_mission(
-            mission_dict,
-            execution.input or {},
-            execution_id,
-            session_history=session_history,
-            session_id=execution.session_id,
-            user_id=execution.user_id,
-            resume_decision=resume_decision,
+        # Phase B (R1a): the Celery task stays sync — Celery has no
+        # native async tasks — and drives the async runtime with
+        # asyncio.run. The worker thread has no running event loop, so
+        # this is safe. db.commit() above and db.refresh() below stay
+        # sync on the worker's sync session, untouched.
+        final_state = asyncio.run(
+            run_mission_async(
+                mission_dict,
+                execution.input or {},
+                execution_id,
+                session_history=session_history,
+                session_id=execution.session_id,
+                user_id=execution.user_id,
+                resume_decision=resume_decision,
+            )
         )
 
         # A cancellation that arrived mid-run wins over the graph result.

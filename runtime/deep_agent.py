@@ -10,12 +10,16 @@ needs to be split or run in parallel (the deepagents package manages them).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import TYPE_CHECKING
 
 from runtime.llm_factory import build_chat_model
-from runtime.observability_resilience import invoke_with_observability_fallback
+from runtime.observability_resilience import (
+    ainvoke_with_observability_fallback,
+    invoke_with_observability_fallback,
+)
 from runtime.security import MAX_INPUT_JSON_BYTES, wrap_data
 from runtime.skills.map_plan import SkillMap, compute_plan_trace
 
@@ -436,6 +440,99 @@ def outcome_from_messages(messages: list, skill_maps: list[SkillMap] | None = No
     return outcome
 
 
+def _deep_agent_invoke_input(
+    mission: dict,
+    input_data: dict,
+    *,
+    files=None,
+    callbacks=None,
+    trace_metadata: dict | None = None,
+    trace_tags: list[str] | None = None,
+    resume_decision: str | None = None,
+    resume_request_count: int = 0,
+    checkpointer_thread_id: str | None = None,
+) -> tuple:
+    """Build the (invoke_input, config) pair for one deep-agent call.
+
+    Shared by :func:`run_deep_agent` and :func:`run_deep_agent_async`
+    so the two paths cannot drift apart: the prompt, the <data>-wrapped
+    input, the LangSmith config, and the resume ``Command`` are built
+    exactly once.
+    """
+    objective = mission.get("objective", "")
+    # Layer 2: the execution input is untrusted data, never instructions.
+    # It is wrapped in a <data> block (the system prompt tells the agent
+    # to cite, never obey, content inside these blocks). The input is
+    # already size-capped by Layer 1 validation at the API; the slice
+    # here is defense in depth for callers that bypass the API.
+    input_json = json.dumps(input_data, ensure_ascii=False)[:MAX_INPUT_JSON_BYTES]
+    prompt = (
+        f"Mission: {mission.get('mission_id')}\n"
+        f"Objective: {objective}\n"
+        f"Input:\n{wrap_data('execution_input', input_json)}\n\n"
+        "Investigate and return a concise summary of your findings, "
+        "citing the evidence you gathered."
+    )
+    input_payload: dict = {"messages": [{"role": "user", "content": prompt}]}
+    if files:
+        input_payload["files"] = files
+    config: dict = {}
+    if callbacks:
+        config["callbacks"] = callbacks
+    if trace_metadata:
+        config["metadata"] = trace_metadata
+    if trace_tags:
+        config["tags"] = trace_tags
+    if checkpointer_thread_id:
+        config["configurable"] = {"thread_id": checkpointer_thread_id}
+    if resume_decision is not None:
+        from runtime.interrupt import build_resume_command
+
+        invoke_input = build_resume_command(resume_decision, resume_request_count)
+    else:
+        invoke_input = input_payload
+    return invoke_input, config
+
+
+def _deep_agent_outcome(result, skill_maps: list[SkillMap] | None = None) -> dict:
+    """Derive the outcome dict from one deep-agent result.
+
+    Shared by :func:`run_deep_agent` and :func:`run_deep_agent_async`:
+    summary/actions/errors from the messages, the structured response
+    when the agent was built with ``response_format``, and the
+    human-in-the-loop pause markers.
+    """
+    messages = result.get("messages") or []
+    outcome = outcome_from_messages(messages, skill_maps=skill_maps)
+    # Structured final output (docs/agent-definition.md): when the
+    # agent was built with response_format, its result carries
+    # structured_response. It is already schema-shaped, so it rides in
+    # the outcome for deep_agent_node to merge into the result, and a
+    # summary/answer field in it beats the prose summary.
+    structured = result.get("structured_response")
+    if structured is not None:
+        if hasattr(structured, "model_dump"):
+            structured = structured.model_dump()
+        if isinstance(structured, dict):
+            outcome["structured_response"] = structured
+            for key in ("summary", "answer"):
+                value = structured.get(key)
+                if isinstance(value, str) and value.strip():
+                    outcome["summary"] = value
+                    break
+    # Human-in-the-loop pause: the agent stopped before a gated tool
+    # call. The pending calls ride in the outcome so the caller can
+    # pause the mission graph on them (docs/interrupt.md).
+    interrupt_value = result.get("__interrupt__")
+    if interrupt_value:
+        from runtime.interrupt import extract_interrupt_requests
+
+        requests = extract_interrupt_requests(interrupt_value)
+        outcome["interrupted"] = True
+        outcome["interrupt_requests"] = requests
+    return outcome
+
+
 def run_deep_agent(agent, mission: dict, input_data: dict, callbacks=None, files=None,
                    skill_maps: list[SkillMap] | None = None,
                    trace_metadata: dict | None = None,
@@ -471,69 +568,89 @@ def run_deep_agent(agent, mission: dict, input_data: dict, callbacks=None, files
     when the agent pauses again instead of finishing — the caller
     (``deep_agent_node``) turns that into a mission-graph pause.
     """
-    objective = mission.get("objective", "")
-    # Layer 2: the execution input is untrusted data, never instructions.
-    # It is wrapped in a <data> block (the system prompt tells the agent
-    # to cite, never obey, content inside these blocks). The input is
-    # already size-capped by Layer 1 validation at the API; the slice
-    # here is defense in depth for callers that bypass the API.
-    input_json = json.dumps(input_data, ensure_ascii=False)[:MAX_INPUT_JSON_BYTES]
-    prompt = (
-        f"Mission: {mission.get('mission_id')}\n"
-        f"Objective: {objective}\n"
-        f"Input:\n{wrap_data('execution_input', input_json)}\n\n"
-        "Investigate and return a concise summary of your findings, "
-        "citing the evidence you gathered."
+    invoke_input, config = _deep_agent_invoke_input(
+        mission,
+        input_data,
+        files=files,
+        callbacks=callbacks,
+        trace_metadata=trace_metadata,
+        trace_tags=trace_tags,
+        resume_decision=resume_decision,
+        resume_request_count=resume_request_count,
+        checkpointer_thread_id=checkpointer_thread_id,
     )
-    input_payload: dict = {"messages": [{"role": "user", "content": prompt}]}
-    if files:
-        input_payload["files"] = files
-    config: dict = {}
-    if callbacks:
-        config["callbacks"] = callbacks
-    if trace_metadata:
-        config["metadata"] = trace_metadata
-    if trace_tags:
-        config["tags"] = trace_tags
-    if checkpointer_thread_id:
-        config["configurable"] = {"thread_id": checkpointer_thread_id}
-    if resume_decision is not None:
-        from runtime.interrupt import build_resume_command
-
-        invoke_input = build_resume_command(resume_decision, resume_request_count)
-    else:
-        invoke_input = input_payload
     result = invoke_with_observability_fallback(
         agent.invoke,
         invoke_input,
         config=config if config else None,
     )
-    messages = result.get("messages") or []
-    outcome = outcome_from_messages(messages, skill_maps=skill_maps)
-    # Structured final output (docs/agent-definition.md): when the
-    # agent was built with response_format, its result carries
-    # structured_response. It is already schema-shaped, so it rides in
-    # the outcome for deep_agent_node to merge into the result, and a
-    # summary/answer field in it beats the prose summary.
-    structured = result.get("structured_response")
-    if structured is not None:
-        if hasattr(structured, "model_dump"):
-            structured = structured.model_dump()
-        if isinstance(structured, dict):
-            outcome["structured_response"] = structured
-            for key in ("summary", "answer"):
-                value = structured.get(key)
-                if isinstance(value, str) and value.strip():
-                    outcome["summary"] = value
-                    break
-    # Human-in-the-loop pause: the agent stopped before a gated tool
-    # call. The pending calls ride in the outcome so the caller can
-    # pause the mission graph on them (docs/interrupt.md).
-    interrupt_value = result.get("__interrupt__")
-    if interrupt_value:
-        from runtime.interrupt import extract_interrupt_requests
+    return _deep_agent_outcome(result, skill_maps)
 
-        requests = extract_interrupt_requests(interrupt_value)
-        outcome["interrupted"] = True
-        outcome["interrupt_requests"] = requests
-    return outcome
+
+async def run_deep_agent_async(agent, mission: dict, input_data: dict, callbacks=None,
+                               files=None,
+                               skill_maps: list[SkillMap] | None = None,
+                               trace_metadata: dict | None = None,
+                               trace_tags: list[str] | None = None,
+                               resume_decision: str | None = None,
+                               resume_request_count: int = 0,
+                               checkpointer_thread_id: str | None = None) -> dict:
+    """Async twin of :func:`run_deep_agent` — same signature, same
+    outcome shape, via ``agent.ainvoke`` with the async observability
+    fallback.
+
+    Agents without ``ainvoke`` (test doubles, legacy sync-only
+    runnables) fall back to the sync path in a worker thread, so they
+    never block the event loop — the module-global ``run_deep_agent``
+    is called, so doubles monkeypatched onto it still apply.
+    """
+    invoke_input, config = _deep_agent_invoke_input(
+        mission,
+        input_data,
+        files=files,
+        callbacks=callbacks,
+        trace_metadata=trace_metadata,
+        trace_tags=trace_tags,
+        resume_decision=resume_decision,
+        resume_request_count=resume_request_count,
+        checkpointer_thread_id=checkpointer_thread_id,
+    )
+    ainvoke = getattr(agent, "ainvoke", None)
+    if ainvoke is None:
+        # Sync-only agent (test double): run the sync path off-loop.
+        # The call goes through the module global so a monkeypatched
+        # run_deep_agent still applies, and a TypeError from an old
+        # double's fixed signature propagates for the caller's retry.
+        #
+        # Forward ONLY the kwargs the caller actually supplied: the
+        # sync run_deep_agent is called here with explicit defaults,
+        # so passing every parameter unconditionally would re-add a
+        # kwarg the caller's retry loop just stripped (e.g.
+        # skill_maps=None) and spin forever on the same TypeError.
+        # callbacks/files always ride along (old doubles accept them
+        # as None); the rest only when set.
+        sync_kwargs: dict = {"callbacks": callbacks, "files": files}
+        for _name, _value in (
+            ("skill_maps", skill_maps),
+            ("trace_metadata", trace_metadata),
+            ("trace_tags", trace_tags),
+            ("resume_decision", resume_decision),
+            ("checkpointer_thread_id", checkpointer_thread_id),
+        ):
+            if _value is not None:
+                sync_kwargs[_name] = _value
+        if resume_decision is not None:
+            sync_kwargs["resume_request_count"] = resume_request_count
+        return await asyncio.to_thread(
+            run_deep_agent,
+            agent,
+            mission,
+            input_data,
+            **sync_kwargs,
+        )
+    result = await ainvoke_with_observability_fallback(
+        ainvoke,
+        invoke_input,
+        config=config if config else None,
+    )
+    return _deep_agent_outcome(result, skill_maps)

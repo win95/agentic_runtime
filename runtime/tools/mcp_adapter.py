@@ -561,6 +561,112 @@ async def aload_mcp_tools(server: str) -> list:
     return tools
 
 
+def _register_server_tools(server: str, tools: list, mapping: dict[str, _ToolMapping]):
+    """Register one server's tools in the registry (default deny for
+    unmapped names). Shared by :func:`load_mcp_tools` (sync) and
+    :func:`load_mcp_tools_async` so the two paths cannot drift apart.
+
+    Returns ``(registered, registered_names, denied_names)``.
+    """
+    map_field = _MCP_SERVERS[server][2].upper()
+    registered = []
+    registered_names: list[str] = []
+    denied_names: list[str] = []
+    for tool in tools:
+        entry = mapping.get(tool.name)
+        if entry is None:
+            logger.warning(
+                "Denying MCP tool %s: no capability mapping in "
+                "%s (default deny)",
+                tool.name,
+                map_field,
+            )
+            denied_names.append(tool.name)
+            continue
+        sync_tool = _as_sync_tool(tool, entry.rename)
+        registry.register(
+            sync_tool, capability=entry.capability, permission="mcp",
+            timeout_seconds=entry.timeout_seconds,
+            read_only=entry.read_only,
+            requires_approval=entry.requires_approval,
+            destructive_target_args=entry.destructive_target_args,
+            origin=f"mcp:{server}",
+        )
+        registered.append(sync_tool)
+        registered_names.append(sync_tool.name)
+    return registered, registered_names, denied_names
+
+
+def _log_mcp_inventory(server: str, url: str, tools: list,
+                       registered_names: list[str], denied_names: list[str]) -> None:
+    """One inventory line per server load (loud by design: the YAML
+    never lists MCP tools, so this line is the only place a missing
+    mapping surfaces)."""
+    map_field = _MCP_SERVERS[server][2].upper()
+    if denied_names:
+        logger.warning(
+            "MCP inventory %s (%s): %d served, %d registered %s, "
+            "%d denied (no capability mapping in %s): %s",
+            server, url, len(tools), len(registered_names),
+            registered_names, len(denied_names), map_field,
+            denied_names,
+        )
+    else:
+        logger.info(
+            "MCP inventory %s (%s): %d served, %d registered %s, "
+            "0 denied",
+            server, url, len(tools), len(registered_names),
+            registered_names,
+        )
+
+
+def _reset_skill_tool_cache() -> None:
+    """Drop the skill loader's cached tool set after the registry
+    gained tools (see :func:`load_mcp_tools`)."""
+    try:
+        from runtime.skills.loader import reset_known_tools_cache
+
+        reset_known_tools_cache()
+    except Exception:  # noqa: BLE001 — validation is best-effort
+        logger.debug("Could not reset the skill tool cache")
+
+
+async def load_mcp_tools_async(capabilities: list[str] | None = None) -> list:
+    """Async twin of :func:`load_mcp_tools` — same servers, same
+    capability filter, same registration, but the per-server load is
+    ``await aload_mcp_tools(server)`` instead of ``asyncio.run(...)``.
+
+    The sync ``load_mcp_tools`` cannot run inside the async mission
+    graph: ``asyncio.run`` raises inside a running event loop, and
+    the ``except`` in the sync version would swallow it and silently
+    run the mission with no MCP tools. The async deep-agent node
+    calls this instead.
+    """
+    registered = []
+    for server in _MCP_SERVERS:
+        url, _, _ = _server_config(server)
+        if not url:
+            continue
+        mapping = _capability_map(server)
+        if capabilities is not None and not (
+            {m.capability for m in mapping.values()} & set(capabilities)
+        ):
+            continue
+        try:
+            tools = await aload_mcp_tools(server)
+        except Exception as exc:  # noqa: BLE001 — MCP is best-effort
+            logger.warning("Could not load MCP tools from %s: %s", url, exc)
+            continue
+        server_registered, registered_names, denied_names = _register_server_tools(
+            server, tools, mapping
+        )
+        registered.extend(server_registered)
+        _log_mcp_inventory(server, url, tools, registered_names, denied_names)
+    if registered:
+        _reset_skill_tool_cache()
+    return registered
+
+
 def load_mcp_tools(capabilities: list[str] | None = None) -> list:
     """Load MCP tools and register the mapped ones in the registry.
 
@@ -590,57 +696,15 @@ def load_mcp_tools(capabilities: list[str] | None = None) -> list:
         except Exception as exc:  # noqa: BLE001 — MCP is best-effort
             logger.warning("Could not load MCP tools from %s: %s", url, exc)
             continue
-        map_field = _MCP_SERVERS[server][2].upper()
-        registered_names: list[str] = []
-        denied_names: list[str] = []
-        for tool in tools:
-            entry = mapping.get(tool.name)
-            if entry is None:
-                logger.warning(
-                    "Denying MCP tool %s: no capability mapping in "
-                    "%s (default deny)",
-                    tool.name,
-                    map_field,
-                )
-                denied_names.append(tool.name)
-                continue
-            sync_tool = _as_sync_tool(tool, entry.rename)
-            registry.register(
-                sync_tool, capability=entry.capability, permission="mcp",
-                timeout_seconds=entry.timeout_seconds,
-                read_only=entry.read_only,
-                requires_approval=entry.requires_approval,
-                destructive_target_args=entry.destructive_target_args,
-                origin=f"mcp:{server}",
-            )
-            registered.append(sync_tool)
-            registered_names.append(sync_tool.name)
-        # Inventory, loud by design: the YAML never lists MCP tools,
-        # so this line is the only place a missing mapping surfaces.
-        if denied_names:
-            logger.warning(
-                "MCP inventory %s (%s): %d served, %d registered %s, "
-                "%d denied (no capability mapping in %s): %s",
-                server, url, len(tools), len(registered_names),
-                registered_names, len(denied_names), map_field,
-                denied_names,
-            )
-        else:
-            logger.info(
-                "MCP inventory %s (%s): %d served, %d registered %s, "
-                "0 denied",
-                server, url, len(tools), len(registered_names),
-                registered_names,
-            )
+        server_registered, registered_names, denied_names = _register_server_tools(
+            server, tools, mapping
+        )
+        registered.extend(server_registered)
+        _log_mcp_inventory(server, url, tools, registered_names, denied_names)
     if registered:
         # The registry gained tools after startup: the skill loader's
         # cached tool set is stale — drop it so the next load_skills()
         # re-reads the registry and skill maps keep their MCP tools
         # (otherwise the reception plan trace stays empty).
-        try:
-            from runtime.skills.loader import reset_known_tools_cache
-
-            reset_known_tools_cache()
-        except Exception:  # noqa: BLE001 — validation is best-effort
-            logger.debug("Could not reset the skill tool cache")
+        _reset_skill_tool_cache()
     return registered
