@@ -114,6 +114,20 @@ AsyncSessionLocal = async_sessionmaker(
 )
 
 
+def new_async_engine():
+    """Create a NEW async engine (its own connection pool).
+
+    Same URL treatment as the shared ``async_engine`` (shared-cache
+    SQLite, psycopg -> asyncpg). Used by the sync-compat shim
+    (``app.services._sync_compat``): the shim runs on its own dedicated
+    event-loop thread, so it needs its own engine/pool — sharing the
+    process-wide ``async_engine`` across two loops makes asyncpg bind
+    pooled connections to the loop that created them, and the next
+    call on the other loop fails with a "different loop" error.
+    """
+    return _make_async_engine()
+
+
 def init_db() -> None:
     """Schema is owned by Alembic — do not create tables on Postgres.
 
