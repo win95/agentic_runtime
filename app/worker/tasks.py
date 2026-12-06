@@ -6,6 +6,22 @@
 3. Persists the result and final status.
 4. Retries up to 3 times on transient failure (60s backoff); after the
    last retry the execution is marked FAILED with the error.
+
+D5 documented exception: the worker IS the runtime host — it runs the
+LangGraph mission graph, hooks, reports, notifications and tracing, so
+its ``runtime.*`` imports (events, mission_graph, hooks, report,
+artifacts, harness registry, notifications, lark_notify,
+retrieval_live, router, tracing) are inherent to its job, not
+layering violations. No NEW cross-boundary imports were added in
+Phase 5b (the worker is untouched by this phase).
+
+D5 (infra, Phase 6): the worker also imports ``infra.langsmith_setup``
+/ ``infra.mlflow_setup`` (tracing bootstrap, once per worker process)
+and ``infra.minio_client`` (report upload) — allowed exceptions, not
+ported, for the same reason as the ``runtime.*`` imports: the worker
+is the process entrypoint that owns tracing and artifact upload, and
+``infra/`` is the shared setup/object-store layer every entrypoint
+uses. No NEW ``infra`` imports were added in Phase 6.
 """
 
 from __future__ import annotations
@@ -14,8 +30,9 @@ import logging
 import uuid
 from datetime import datetime, timezone
 
-from app import models
 from app.core.db import SessionLocal
+from app.models.execution import Execution, ExecutionResult
+from app.models.mission import Mission
 from app.services import mission_service
 from app.worker.celery_app import celery_app
 from runtime.events import publish_execution_event
@@ -32,7 +49,7 @@ logger = logging.getLogger(__name__)
 def run_execution(self, execution_id: str, resume_decision: str | None = None) -> dict:
     db = SessionLocal()
     try:
-        execution = db.get(models.Execution, execution_id)
+        execution = db.get(Execution, execution_id)
         if execution is None:
             logger.error("Execution %s not found", execution_id)
             return {"execution_id": execution_id, "status": "FAILED", "error": "not found"}
@@ -57,7 +74,7 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
             execution.finished_at = None
             execution.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
             db.commit()
-            execution = db.get(models.Execution, execution_id)
+            execution = db.get(Execution, execution_id)
             if execution is None:
                 return {"execution_id": execution_id, "status": "FAILED"}
 
@@ -69,7 +86,7 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
             execution.finished_at = None
             execution.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
             db.commit()
-            execution = db.get(models.Execution, execution_id)
+            execution = db.get(Execution, execution_id)
 
         claimed = exec_svc.try_claim_execution(db, execution_id)
         if claimed is None:
@@ -83,7 +100,7 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
         # never raises, so a missing Redis cannot break the claim.
         publish_execution_event(execution.id, "status", status="RUNNING")
 
-        mission = db.get(models.Mission, execution.mission_id)
+        mission = db.get(Mission, execution.mission_id)
         if mission is None:
             raise RuntimeError(f"Mission {execution.mission_id} not found")
         mission_dict = mission_service.mission_to_dict(mission)
@@ -215,7 +232,7 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
             )
 
         db.add(
-            models.ExecutionResult(
+            ExecutionResult(
                 id=f"res_{uuid.uuid4().hex[:12]}",
                 execution_id=execution.id,
                 output=output,
@@ -312,7 +329,7 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
                 exc,
             )
             try:
-                execution = db.get(models.Execution, execution_id)
+                execution = db.get(Execution, execution_id)
                 if (
                     execution is not None
                     and execution.status not in ("CANCELLED", "SUCCEEDED")
@@ -329,7 +346,7 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
             raise self.retry(exc=exc, countdown=60) from exc
         # Retries exhausted — persist FAILED.
         try:
-            execution = db.get(models.Execution, execution_id)
+            execution = db.get(Execution, execution_id)
             if execution is not None and execution.status != "CANCELLED":
                 execution.status = "FAILED"
                 execution.error = str(exc)[:2000]
@@ -574,7 +591,7 @@ def flush_router_pending(
         return {"flushed": False, "reason": "empty"}
     db = SessionLocal()
     try:
-        mission = mission_service.resolve_mission(db, mission_id)
+        mission = mission_service.get_mission(db, mission_id)
         if mission is None:
             logger.warning(
                 "flush_router_pending: mission %s gone; pending left to TTL",

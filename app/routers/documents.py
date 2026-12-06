@@ -8,14 +8,15 @@ not exist — never 403.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
-from sqlalchemy.orm import Session
 
-from app import schemas
-from app.core.db import get_db
+from app.core.exceptions import require_found
 from app.core.security import get_current_user, require_api_key_or_user
-from app.services import document_service
+from app.dependencies import get_document_service
+from app.schemas.document import DocumentGrantCreate, DocumentRead
 
 router = APIRouter(
     prefix="/documents",
@@ -24,8 +25,8 @@ router = APIRouter(
 )
 
 
-def _to_read(row) -> schemas.DocumentRead:
-    return schemas.DocumentRead(
+def _to_read(row) -> DocumentRead:
+    return DocumentRead(
         doc_id=row.doc_id,
         version=row.version,
         title=row.title,
@@ -39,17 +40,16 @@ def _to_read(row) -> schemas.DocumentRead:
     )
 
 
-@router.post("", response_model=schemas.DocumentRead, status_code=201)
+@router.post("", response_model=DocumentRead, status_code=201)
 async def upload_document(
     file: UploadFile = File(...),
     title: str | None = Form(default=None),
     asset_id: str | None = Form(default=None),
-    db: Session = Depends(get_db),
+    svc: SimpleNamespace = Depends(get_document_service),
     user: dict | None = Depends(get_current_user),
 ):
     try:
-        row = document_service.upload_document(
-            db,
+        row = await svc.upload_document(
             owner_user_id=user.get("sub") if user is not None else None,
             title=title or file.filename,
             filename=file.filename,
@@ -62,33 +62,33 @@ async def upload_document(
     return _to_read(row)
 
 
-@router.get("", response_model=list[schemas.DocumentRead])
-def list_documents(
-    db: Session = Depends(get_db),
+@router.get("", response_model=list[DocumentRead])
+async def list_documents(
+    svc: SimpleNamespace = Depends(get_document_service),
     user: dict | None = Depends(get_current_user),
 ):
-    return [_to_read(row) for row in document_service.list_documents(db, user)]
+    return [_to_read(row) for row in await svc.list_documents(user)]
 
 
-@router.get("/{doc_id}", response_model=schemas.DocumentRead)
-def get_document(
+@router.get("/{doc_id}", response_model=DocumentRead)
+async def get_document(
     doc_id: str,
-    db: Session = Depends(get_db),
+    svc: SimpleNamespace = Depends(get_document_service),
     user: dict | None = Depends(get_current_user),
 ):
-    row = document_service.get_document(db, doc_id, user)
-    if row is None:
-        raise HTTPException(status_code=404, detail="Document not found")
+    row = require_found(
+        await svc.get_document(doc_id, user), "Document not found"
+    )
     return _to_read(row)
 
 
 @router.get("/{doc_id}/download")
 async def download_document(
     doc_id: str,
-    db: Session = Depends(get_db),
+    svc: SimpleNamespace = Depends(get_document_service),
     user: dict | None = Depends(get_current_user),
 ):
-    row, data = document_service.download(db, doc_id, user)
+    row, data = await svc.download(doc_id, user)
     if row is None:
         raise HTTPException(status_code=404, detail="Document not found")
     return Response(
@@ -98,18 +98,17 @@ async def download_document(
     )
 
 
-@router.post("/{doc_id}/versions", response_model=schemas.DocumentRead, status_code=201)
+@router.post("/{doc_id}/versions", response_model=DocumentRead, status_code=201)
 async def upload_new_version(
     doc_id: str,
     file: UploadFile = File(...),
     title: str | None = Form(default=None),
     asset_id: str | None = Form(default=None),
-    db: Session = Depends(get_db),
+    svc: SimpleNamespace = Depends(get_document_service),
     user: dict | None = Depends(get_current_user),
 ):
     try:
-        row = document_service.upload_new_version(
-            db,
+        row = await svc.upload_new_version(
             doc_id=doc_id,
             user=user,
             title=title,
@@ -120,20 +119,17 @@ async def upload_new_version(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if row is None:
-        raise HTTPException(status_code=404, detail="Document not found")
-    return _to_read(row)
+    return _to_read(require_found(row, "Document not found"))
 
 
 @router.post("/{doc_id}/grants", status_code=201)
-def grant_access(
+async def grant_access(
     doc_id: str,
-    body: schemas.DocumentGrantCreate,
-    db: Session = Depends(get_db),
+    body: DocumentGrantCreate,
+    svc: SimpleNamespace = Depends(get_document_service),
     user: dict | None = Depends(get_current_user),
 ):
-    ok = document_service.grant_access(
-        db,
+    ok = await svc.grant_access(
         doc_id=doc_id,
         user=user,
         principal_user_id=body.principal_user_id,

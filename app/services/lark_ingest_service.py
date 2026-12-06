@@ -24,6 +24,19 @@ Only service-owned documents enter the worker collection (the
 store source reads with ``user=None``), so a user's private upload
 never leaks into shared RAG. No migration: source identity lives in
 the deterministic filename, not a new column.
+
+Phase 5b: this module STAYS SYNC (no ``_async`` implementations).
+Its chain is sync-only — ``ingest.sources.DocumentStoreSource`` and
+``ingest.run.run_batch`` take a sync ``Session`` — and all its
+callers (the worker, ``scripts/manual/lark_worker_ingest.py``) are
+sync. Its ``document_service`` calls go through that module's sync
+wrappers, so no change was needed here.
+
+D5 documented exception: this module imports
+``runtime.integrations.lark_knowledge`` (Lark Base/Doc reading and
+rendering) — the app -> runtime import is allowed (Lark knowledge
+access lives in ``runtime/``). No NEW cross-boundary imports were
+added in Phase 5b.
 """
 
 from __future__ import annotations
@@ -43,16 +56,9 @@ def _safe(value: str) -> str:
 
 def _find_service_doc_by_filename(db, filename: str):
     """Latest service-owned document row with this filename, or None."""
-    from app import models
+    from app.repositories.document_repository import DocumentRepository
 
-    rows = (
-        db.query(models.Document)
-        .filter(models.Document.filename == filename)
-        .filter(models.Document.owner_user_id.is_(None))
-        .order_by(models.Document.version.desc())
-        .all()
-    )
-    return rows[0] if rows else None
+    return DocumentRepository(db).find_latest_by_filename_service_owned(filename)
 
 
 def _upsert_source_document(

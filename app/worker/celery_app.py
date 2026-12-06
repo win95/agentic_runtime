@@ -3,6 +3,14 @@
 The dispatcher only moves execution ids through Redis. The worker that
 receives a task loads the execution snapshot from PostgreSQL and runs the
 LangGraph Mission Graph (Layer 3).
+
+D5 (infra, Phase 6): this module imports ``infra.langsmith_setup`` /
+``infra.mlflow_setup`` and calls both at import time (tracing
+bootstrap for the worker process). Allowed exception, not ported:
+the Celery app IS a process entrypoint, and ``infra/`` is the
+shared tracing-setup layer every entrypoint (API lifespan, worker,
+langgraph dev server) calls; the setup functions are no-ops without
+keys and never raise. No NEW ``infra`` imports were added in Phase 6.
 """
 
 from __future__ import annotations

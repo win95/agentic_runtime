@@ -19,6 +19,24 @@ Lifecycle:
 The ``client`` parameter is the injectable seam (a
 ``runtime.sandbox.provider.OpenSandboxClient`` in production, a fake
 in tests). When omitted, one is built from settings.
+
+Phase 5b (D1b): the DB implementations are async (``<name>_async``,
+``AsyncSession`` + Phase 5a async repositories); every public function
+keeps its sync name + signature as a sync-compat wrapper around the
+async implementation (see ``app.services.mission_service`` for the
+shim contract). One design change the async conversion forces: the
+recreate callback the backend holds outlives the service call, so it
+cannot close over the call's ``AsyncSession`` (the wrapper closes it
+on return). It instead re-reads the row by ``session_id`` on a fresh
+``AsyncSession`` per invocation — same committed outcome, no dangling
+session.
+
+D5 documented exception: this module imports
+``runtime.harness.registry`` (``effective_harness``) and
+``runtime.sandbox`` (``opensandbox_backend``, ``provider``) — the app
+-> runtime imports are allowed (harness config and the sandbox
+backend live in ``runtime/``). No NEW cross-boundary imports were
+added in Phase 5b.
 """
 
 from __future__ import annotations
@@ -26,10 +44,15 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from app.config import settings as _default_settings
-from app.models import SessionSandbox
+from app.models.session import SessionSandbox
+from app.repositories.async_sandbox_repository import (
+    AsyncSessionSandboxRepository,
+)
+from app.services._sync_compat import run_sync_service
 from runtime.sandbox.opensandbox_backend import OpenSandboxBackend
 
 logger = logging.getLogger(__name__)
@@ -61,15 +84,32 @@ def _command_timeout_seconds(mission_id: str | None, execution_config: dict | No
     return max(1, int(harness.sandbox.command_timeout_seconds or 90))
 
 
+async def _update_recreated_row_async(
+    db: AsyncSession, *, session_id: str, sandbox_id: str
+) -> bool:
+    """Point the session's row at a recreated sandbox (fresh session).
+
+    The recreate callback outlives the service call, so it re-reads
+    the row here instead of closing over the call's session. Returns
+    False when the row is gone (nothing to point at the new sandbox).
+    """
+    row = await AsyncSessionSandboxRepository(db).get(session_id)
+    if row is None:
+        return False
+    row.sandbox_id = sandbox_id
+    row.status = "active"
+    _touch(row)
+    await db.commit()
+    return True
+
+
 def _make_recreate_callback(
-    db: Session,
     *,
     session_id: str,
     agent_id: str | None,
     mission_id: str | None,
     settings,
     client,
-    row: SessionSandbox,
 ):
     def _recreate() -> tuple[object, str] | None:
         try:
@@ -83,10 +123,23 @@ def _make_recreate_callback(
         sandbox_id = _handle_id(handle)
         if not sandbox_id:
             return None
-        row.sandbox_id = sandbox_id
-        row.status = "active"
-        _touch(row)
-        db.commit()
+        try:
+            updated = run_sync_service(
+                _update_recreated_row_async,
+                None,  # no caller session — the row is re-read, not returned
+                session_id=session_id,
+                sandbox_id=sandbox_id,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Could not record recreated sandbox for %s: %s", session_id, exc
+            )
+            return None
+        if not updated:
+            logger.warning(
+                "Could not record recreated sandbox for %s: row gone", session_id
+            )
+            return None
         return handle, sandbox_id
 
     return _recreate
@@ -118,8 +171,8 @@ def _attach_backend(
     return backend
 
 
-def resolve_session_sandbox(
-    db: Session,
+async def resolve_session_sandbox_async(
+    db: AsyncSession,
     *,
     session_id: str,
     agent_id: str | None,
@@ -162,7 +215,7 @@ def resolve_session_sandbox(
     client = client if client is not None else default_client(cfg)
 
     ttl = _sandbox_ttl_seconds(cfg)
-    row = db.get(SessionSandbox, session_id)
+    row = await AsyncSessionSandboxRepository(db).get(session_id)
     if row is not None and row.status == "active":
         try:
             handle = client.connect(row.sandbox_id)
@@ -184,15 +237,13 @@ def resolve_session_sandbox(
                 )
         else:
             _touch(row)
-            db.commit()
+            await db.commit()
             recreate = _make_recreate_callback(
-                db,
                 session_id=session_id,
                 agent_id=agent_id,
                 mission_id=mission_id,
                 settings=cfg,
                 client=client,
-                row=row,
             )
             return _attach_backend(
                 handle,
@@ -221,7 +272,7 @@ def resolve_session_sandbox(
             status="active",
             image=cfg.sandbox_image,
         )
-        db.add(row)
+        AsyncSessionSandboxRepository(db).add(row)
     else:
         row.sandbox_id = sandbox_id
         row.agent_id = agent_id
@@ -229,15 +280,13 @@ def resolve_session_sandbox(
         row.status = "active"
         row.image = cfg.sandbox_image
     _touch(row)
-    db.commit()
+    await db.commit()
     recreate = _make_recreate_callback(
-        db,
         session_id=session_id,
         agent_id=agent_id,
         mission_id=mission_id,
         settings=cfg,
         client=client,
-        row=row,
     )
     return _attach_backend(
         handle,
@@ -248,8 +297,30 @@ def resolve_session_sandbox(
     )
 
 
-def destroy_session_sandbox(
+def resolve_session_sandbox(
     db: Session,
+    *,
+    session_id: str,
+    agent_id: str | None,
+    mission_id: str | None,
+    execution_config: dict | None = None,
+    settings=None,
+    client=None,
+) -> OpenSandboxBackend | None:
+    """Sync-compat wrapper (D1b) — see the module docstring."""
+    return run_sync_service(
+        resolve_session_sandbox_async, db,
+        session_id=session_id,
+        agent_id=agent_id,
+        mission_id=mission_id,
+        execution_config=execution_config,
+        settings=settings,
+        client=client,
+    )
+
+
+async def destroy_session_sandbox_async(
+    db: AsyncSession,
     session_id: str,
     *,
     settings=None,
@@ -263,7 +334,7 @@ def destroy_session_sandbox(
     (the row stays active so the next reap retries).
     """
     cfg = settings if settings is not None else _default_settings
-    row = db.get(SessionSandbox, session_id)
+    row = await AsyncSessionSandboxRepository(db).get(session_id)
     if row is None or row.status != "active":
         return False
     from runtime.sandbox.provider import default_client
@@ -287,12 +358,28 @@ def destroy_session_sandbox(
             return False
     row.status = "destroyed"
     _touch(row)
-    db.commit()
+    await db.commit()
     return True
 
 
-def reap_idle_sandboxes(
+def destroy_session_sandbox(
     db: Session,
+    session_id: str,
+    *,
+    settings=None,
+    client=None,
+) -> bool:
+    """Sync-compat wrapper (D1b) — see the module docstring."""
+    return run_sync_service(
+        destroy_session_sandbox_async, db,
+        session_id,
+        settings=settings,
+        client=client,
+    )
+
+
+async def reap_idle_sandboxes_async(
+    db: AsyncSession,
     *,
     settings=None,
     client=None,
@@ -307,21 +394,26 @@ def reap_idle_sandboxes(
     """
     cfg = settings if settings is not None else _default_settings
     cutoff = _now() - timedelta(seconds=cfg.sandbox_idle_ttl_seconds)
-    rows = (
-        db.query(SessionSandbox)
-        .filter(
-            SessionSandbox.status == "active",
-            SessionSandbox.last_used_at < cutoff,
-        )
-        .all()
-    )
+    rows = await AsyncSessionSandboxRepository(db).list_idle_active(cutoff)
     destroyed = 0
     failed: list[str] = []
     for row in rows:
-        if destroy_session_sandbox(
+        if await destroy_session_sandbox_async(
             db, row.session_id, settings=cfg, client=client
         ):
             destroyed += 1
         else:
             failed.append(row.sandbox_id)
     return {"checked": len(rows), "destroyed": destroyed, "failed": failed}
+
+
+def reap_idle_sandboxes(
+    db: Session,
+    *,
+    settings=None,
+    client=None,
+) -> dict:
+    """Sync-compat wrapper (D1b) — see the module docstring."""
+    return run_sync_service(
+        reap_idle_sandboxes_async, db, settings=settings, client=client
+    )

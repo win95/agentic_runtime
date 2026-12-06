@@ -369,7 +369,7 @@ def dispatch_execution(mission_id: str, input_data: dict | None = None) -> dict:
                 return {"error": "Mission not found", "mission_id": mission_id}
             # Layer 1 returns full problem strings; the tool's contract
             # keeps missing_fields as the plain field names.
-            mission = mission_service.resolve_mission(db, mission_id)
+            mission = mission_service.get_mission(db, mission_id)
             required = ((mission.input_schema or {}).get("required", [])
                         if mission is not None else [])
             missing_fields = [f for f in required if f not in (input_data or {})]

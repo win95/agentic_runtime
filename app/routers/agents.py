@@ -2,86 +2,50 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from types import SimpleNamespace
 
-from app import models, schemas
-from app.core.db import get_db
+from fastapi import APIRouter, Depends
+
+from app.core.exceptions import not_found, raise_mapped, require_found
 from app.core.security import require_api_key
+from app.dependencies import get_agent_service
+from app.schemas.agent import AgentCreate, AgentRead
 
 router = APIRouter(
     prefix="/agents", tags=["agents"], dependencies=[Depends(require_api_key)]
 )
 
 
-@router.post("", response_model=schemas.AgentRead, status_code=201)
-def create_agent(payload: schemas.AgentCreate, db: Session = Depends(get_db)):
-    if db.get(models.Agent, payload.id) is not None:
-        raise HTTPException(
-            status_code=409, detail=f"Agent {payload.id} already exists"
-        )
-    agent = models.Agent(**payload.model_dump())
-    db.add(agent)
+@router.post("", response_model=AgentRead, status_code=201)
+async def create_agent(
+    payload: AgentCreate, svc: SimpleNamespace = Depends(get_agent_service)
+):
     try:
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        raise HTTPException(
-            status_code=409, detail=f"Agent {payload.id} already exists"
-        ) from None
-    db.refresh(agent)
-    return agent
+        return await svc.create_agent(payload.model_dump())
+    except Exception as exc:
+        raise_mapped(exc)
 
 
-@router.get("", response_model=list[schemas.AgentRead])
-def list_agents(db: Session = Depends(get_db)):
-    return db.query(models.Agent).order_by(models.Agent.id).all()
+@router.get("", response_model=list[AgentRead])
+async def list_agents(svc: SimpleNamespace = Depends(get_agent_service)):
+    return await svc.list_agents()
 
 
-@router.get("/{agent_id}", response_model=schemas.AgentRead)
-def get_agent(agent_id: str, db: Session = Depends(get_db)):
-    agent = db.get(models.Agent, agent_id)
-    if agent is None:
-        raise HTTPException(status_code=404, detail="Agent not found")
-    return agent
+@router.get("/{agent_id}", response_model=AgentRead)
+async def get_agent(
+    agent_id: str, svc: SimpleNamespace = Depends(get_agent_service)
+):
+    return require_found(await svc.get_agent(agent_id), "Agent not found")
 
 
 @router.delete("/{agent_id}", status_code=204)
-def delete_agent(agent_id: str, db: Session = Depends(get_db)):
-    agent = db.get(models.Agent, agent_id)
-    if agent is None:
-        raise HTTPException(status_code=404, detail="Agent not found")
-    # Agent versions reference the agent (agent_versions.agent_id FK);
-    # deleting the agent would orphan its version history, so refuse
-    # with 409 — same semantics as mission delete (no cascade).
-    version_count = (
-        db.query(models.AgentVersion)
-        .filter(models.AgentVersion.agent_id == agent_id)
-        .count()
-    )
-    if version_count > 0:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"Agent has {version_count} version(s) "
-                "and cannot be deleted"
-            ),
-        )
-    db.delete(agent)
+async def delete_agent(
+    agent_id: str, svc: SimpleNamespace = Depends(get_agent_service)
+):
     try:
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        count = (
-            db.query(models.AgentVersion)
-            .filter(models.AgentVersion.agent_id == agent_id)
-            .count()
-        )
-        if count > 0:
-            raise HTTPException(
-                status_code=409,
-                detail=f"Agent has {count} version(s) and cannot be deleted",
-            ) from None
-        raise
+        deleted = await svc.delete_agent(agent_id)
+    except Exception as exc:
+        raise_mapped(exc)
+    if not deleted:
+        not_found("Agent not found")
     return None

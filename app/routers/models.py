@@ -12,9 +12,9 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends
 
-from app import schemas
 from app.config import settings
 from app.core.security import require_api_key
+from app.schemas.misc import ModelInfo
 
 router = APIRouter(
     prefix="/models", tags=["models"], dependencies=[Depends(require_api_key)]
@@ -46,17 +46,17 @@ def _embedding_note() -> str:
     return "Embedding model, via EMBEDDING_MODEL."
 
 
-@router.get("", response_model=list[schemas.ModelInfo])
-def list_models():
+@router.get("", response_model=list[ModelInfo])
+async def list_models():
     provider = _provider_label()
     return [
-        schemas.ModelInfo(
+        ModelInfo(
             provider=provider,
             model=settings.llm_model,
             default=True,
             note=_chat_note(),
         ),
-        schemas.ModelInfo(
+        ModelInfo(
             provider=provider,
             model=settings.embedding_model,
             default=False,

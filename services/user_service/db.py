@@ -8,7 +8,7 @@ only (StaticPool, same pattern as the platform).
 from __future__ import annotations
 
 from sqlalchemy import create_engine
-from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from services.user_service.config import settings
@@ -39,10 +39,6 @@ def init_db() -> None:
     Production should use migrations instead of create_all.
     """
     Base.metadata.create_all(bind=engine)
-
-
-def get_session() -> Session:
-    return SessionLocal()
 
 
 def get_db():
