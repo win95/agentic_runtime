@@ -706,7 +706,16 @@ class LarkAgent(BaseAgent):
             # lark_upload_image has no chat target — allowed.
             return tool.invoke(kwargs)
 
-        return tool.model_copy(update={"func": _guarded})
+        # Phase C: clear the coroutine on the copy. A copy that only
+        # replaces ``func`` keeps the wrapped tool's original coroutine
+        # — and ``StructuredTool._arun`` prefers the coroutine, so the
+        # scope guard above would be silently bypassed under ``ainvoke``
+        # (MCP tools carry a coroutine from ``_as_sync_tool``; the
+        # refusal branches and the post-call harvesting would never
+        # run). With no coroutine, langchain runs the sync ``_guarded``
+        # in its threadpool under ``ainvoke`` — the guard applies, and
+        # the sync SDK calls inside it never block the event loop.
+        return tool.model_copy(update={"func": _guarded, "coroutine": None})
 
 
 register_agent_class("agent_lark_me", LarkAgent)
