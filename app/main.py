@@ -17,6 +17,10 @@ lifespan, Celery worker, langgraph dev server) and it itself imports
 ``app.config`` — moving it under ``app/`` or behind an interface
 would touch every entrypoint for no behaviour change. No NEW
 ``infra`` imports were added in Phase 6.
+
+The lifespan also imports ``runtime.tools.mcp_config_check`` (startup
+config-drift check, lazy import) — same documented app -> runtime
+exception: the check reads the runtime tool registry + skill maps.
 """
 
 from __future__ import annotations
@@ -70,6 +74,11 @@ async def lifespan(app: FastAPI):
         logger.info("MLflow tracing enabled (experiment=%s)", settings.mlflow_experiment)
     else:
         logger.info("MLflow tracing disabled.")
+    # Config drift (MCP capability maps vs seeded skills/missions): one
+    # warning at startup; raises only with CONFIG_DRIFT_STRICT=true.
+    from runtime.tools.mcp_config_check import run_startup_config_check
+
+    run_startup_config_check("api")
     yield
 
 
