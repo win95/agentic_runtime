@@ -1,4 +1,4 @@
-"""Tavily web-search tools (Layer 5) — for the agent-analytis agent.
+"""Tavily web-search tools (Layer 5) — for agent_lark_worker web research.
 
 Search and page extraction via the Tavily API — the search provider the
 Deep Agents data-analysis / deep-research / content-builder guides use.

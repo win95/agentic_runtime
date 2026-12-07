@@ -9,7 +9,7 @@
   structured final output. ``True`` reuses the mission's
   ``output_schema``; a dict is an explicit JSON schema. Default off:
   the 3B model is unreliable at emitting a whole JSON object in one
-  call, and the file-output (analytis) and guest-text (hotel) agents
+  call, and the guest-text (hotel) agents
   do not want a structured final message at all.
 """
 

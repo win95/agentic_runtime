@@ -19,7 +19,7 @@ def test_subagent_excludes_output_files_stop_nudge_config():
     parent = HookMiddleware(
         default_registry(),
         execution_id="e1",
-        mission_id="agent_analytis_mission",
+        mission_id="report_mission",
         output_files_required=True,
         sandbox_backend=object(),
         export_run_started_at=1.0,

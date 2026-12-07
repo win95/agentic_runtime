@@ -21,7 +21,7 @@ prose-derived mappings for the mission's required output keys.
 Values (see `runtime/agent_context.py::resolve_response_format`):
 
 - omitted / `false` — off (the default). The 3B model is unreliable
-  at whole-JSON output; analytis file-output and hotel guest-text
+  at whole-JSON output; hotel guest-text
   don't want it.
 - `true` — use the mission's own `output_schema` (must have
   non-empty `properties`, else the mission fails fast at build time).

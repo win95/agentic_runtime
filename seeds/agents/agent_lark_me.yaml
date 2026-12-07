@@ -1,8 +1,7 @@
 # Agent agent_lark_me — bot Lark: hỏi–đáp trong chat + cảnh báo sự cố
 # (tạo group → thêm người phụ trách → gửi card → retrospective → đổi tên).
-# Base kiến trúc từ agent_analytis (plan ke-hoach-agent-lark-me.md) — chỉ
-# lấy khung (BaseAgent, mission YAML, skill map, tool registry), không
-# copy tool/skill/sandbox của analytis. Playbook đầy đủ ở
+# Khung mission + harness theo plan ke-hoach-agent-lark-me.md (BaseAgent,
+# mission YAML, skill map, tool registry). Playbook đầy đủ ở
 # skills/agent-lark/SKILL.md.
 id: agent_lark_me
 name: Agent Lark Me

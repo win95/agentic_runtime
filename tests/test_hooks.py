@@ -136,14 +136,20 @@ def test_deny_builtin_tools_via_registry():
 
 
 # --- Built-ins ---------------------------------------------------------
-def test_limit_large_report_write_analytis_only():
+def test_limit_large_report_write_output_files_missions():
     """exec_f0c3d946d727 (2026-11-21): pasting a whole HTML report
     through one write_file truncates it — the hook denies oversized
     report writes for missions that must produce /output files."""
+    from runtime.harness.loader import parse_mission_harness_lenient
+
+    output_files_harness = parse_mission_harness_lenient(
+        {"output_files": {"required": True}}, source="test"
+    )
     big = "x" * 9_000
     decision = builtin.limit_large_report_write(
         _ctx(
-            mission_id="agent_analytis_mission",
+            mission_id="report_mission",
+            harness=output_files_harness,
             tool_name="write_file",
             tool_input={"file_path": "/output/report.html", "content": big},
         )
@@ -154,7 +160,8 @@ def test_limit_large_report_write_analytis_only():
     # Small writes pass.
     assert builtin.limit_large_report_write(
         _ctx(
-            mission_id="agent_analytis_mission",
+            mission_id="report_mission",
+            harness=output_files_harness,
             tool_name="write_file",
             tool_input={"file_path": "/output/report.html", "content": "small"},
         )
@@ -162,7 +169,8 @@ def test_limit_large_report_write_analytis_only():
     # Scripts are not report files.
     assert builtin.limit_large_report_write(
         _ctx(
-            mission_id="agent_analytis_mission",
+            mission_id="report_mission",
+            harness=output_files_harness,
             tool_name="write_file",
             tool_input={"file_path": "/output/gen.py", "content": big},
         )
@@ -170,7 +178,8 @@ def test_limit_large_report_write_analytis_only():
     # Other tools pass.
     assert builtin.limit_large_report_write(
         _ctx(
-            mission_id="agent_analytis_mission",
+            mission_id="report_mission",
+            harness=output_files_harness,
             tool_name="execute",
             tool_input={"command": "ls"},
         )

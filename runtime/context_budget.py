@@ -236,7 +236,7 @@ def effective_history_tokens(
     """History budget for one mission's run (tran 2026-11-19, harness opt-in).
 
     Default: ``HISTORY_TOKENS`` (4,096) for every mission — same as before
-    the agent-analytis history realloc.
+    the per-mission history realloc.
 
     Opt-in: missions set ``harness.context_budget.reclaim_retrieval_for_history:
     true`` to move the unused retrieval slice (4,096 tok) into history
