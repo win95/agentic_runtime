@@ -17,10 +17,6 @@ from app.repositories.async_agent_repository import (
     AsyncAgentRepository,
     AsyncAgentVersionRepository,
 )
-from app.repositories.async_document_repository import (
-    AsyncDocumentACLRepository,
-    AsyncDocumentRepository,
-)
 from app.repositories.async_execution_repository import (
     AsyncExecutionRepository,
     AsyncExecutionResultRepository,
@@ -85,18 +81,6 @@ def get_permission_request_repository(
     db: AsyncSession = Depends(get_async_db),
 ) -> AsyncPermissionRequestRepository:
     return AsyncPermissionRequestRepository(db)
-
-
-def get_document_repository(
-    db: AsyncSession = Depends(get_async_db),
-) -> AsyncDocumentRepository:
-    return AsyncDocumentRepository(db)
-
-
-def get_document_acl_repository(
-    db: AsyncSession = Depends(get_async_db),
-) -> AsyncDocumentACLRepository:
-    return AsyncDocumentACLRepository(db)
 
 
 def get_session_sandbox_repository(

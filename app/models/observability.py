@@ -68,7 +68,3 @@ class AuditLog(Base):
     # it differs (an MCP alias such as ``task_v2_tasklist_list``).
     resolved_args: Mapped[str | None] = mapped_column(Text, nullable=True)
     upstream_tool: Mapped[str | None] = mapped_column(String(128), nullable=True)
-
-
-# Ontology canonical tables — side-effect import so Alembic sees metadata.
-from ontology import models as _ontology_models  # noqa: E402, F401

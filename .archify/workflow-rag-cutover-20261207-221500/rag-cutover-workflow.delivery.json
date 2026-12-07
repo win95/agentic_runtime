@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "f6aa10be-ddb9-44b7-b73f-a8a922bf8ff2",
+  "status": "current",
+  "command": "deliver",
+  "type": "workflow",
+  "input": "/home/ductn/Desktop/agentic_runtime/.archify/workflow-rag-cutover-20261207-221500/candidate.json",
+  "output": "/home/ductn/Desktop/agentic_runtime/.archify/workflow-rag-cutover-20261207-221500/rag-cutover-workflow.html",
+  "specification": {
+    "sha256": "949a8a95e79d1e6bbd8c1933b85b2628dcc124207b34e12d84f3d60108b1ca66",
+    "bytes": 1848
+  },
+  "artifact": {
+    "sha256": "bc3cd491021b028ec880bf1fc5760911c486d20116639865e8b72b38967973b1",
+    "bytes": 931447
+  }
+}
