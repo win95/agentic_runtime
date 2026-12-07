@@ -102,8 +102,17 @@ def fake_router_model(monkeypatch):
     def fake_model(deps, state, messages, tool_spec, timeout):
         return answers.pop(0)
 
+    async def fake_amodel(deps, state, messages, tool_spec, timeout):
+        # Phase E (local-only): the async router calls
+        # ainvoke_router_model; the sync fake above still serves the
+        # sync understand_node tests.
+        return fake_model(deps, state, messages, tool_spec, timeout)
+
     monkeypatch.setattr(
         "runtime.router.understand.invoke_router_model", fake_model
+    )
+    monkeypatch.setattr(
+        "runtime.router.understand.ainvoke_router_model", fake_amodel
     )
     return answers
 

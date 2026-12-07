@@ -467,8 +467,10 @@ def test_agent_clarify_routes_to_fast_answer():
 
     deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=invoker)
     graph = build_router_graph(deps)
-    final = graph.invoke(
-        _state(message_text="nhắc tôi", router_config=_router_config())
+    final = asyncio.run(
+        graph.ainvoke(
+            _state(message_text="nhắc tôi", router_config=_router_config())
+        )
     )
     assert final["decision"] == "clarify"
     assert final["reply"] == "Bạn muốn nhắc vào lúc mấy giờ?"
@@ -615,7 +617,7 @@ def test_graph_greeting_end_to_end_no_execution():
     )
     deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=invoker)
     graph = build_router_graph(deps)
-    final = graph.invoke(_state(message_text="chào bot"))
+    final = asyncio.run(graph.ainvoke(_state(message_text="chào bot")))
     assert final["decision"] == "fast_answer"
     assert final["reply"]
     assert final.get("execution_id") is None
