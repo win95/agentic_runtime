@@ -34,7 +34,6 @@ from app.core.db import get_async_db
 from app.services import (
     agent_service,
     agent_version_service,
-    document_service,
     execution_service,
     mission_service,
     permission_service,
@@ -161,23 +160,6 @@ def get_permission_service(
         "list_pending",
         "approve_request",
         "deny_request",
-    )
-
-
-def get_document_service(
-    db: AsyncSession = Depends(get_async_db),
-) -> SimpleNamespace:
-    return _bind(
-        document_service,
-        db,
-        "check_access",
-        "upload_document",
-        "upload_new_version",
-        "get_document",
-        "get_version",
-        "download",
-        "list_documents",
-        "grant_access",
     )
 
 

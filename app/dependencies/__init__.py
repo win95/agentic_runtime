@@ -14,8 +14,6 @@ from app.core.db import get_async_db
 from app.dependencies.repositories import (
     get_agent_repository,
     get_agent_version_repository,
-    get_document_acl_repository,
-    get_document_repository,
     get_execution_repository,
     get_execution_result_repository,
     get_mission_repository,
@@ -30,7 +28,6 @@ from app.dependencies.repositories import (
 from app.dependencies.services import (
     get_agent_service,
     get_agent_version_service,
-    get_document_service,
     get_execution_service,
     get_mission_service,
     get_permission_service,
@@ -48,9 +45,6 @@ __all__ = [
     "get_agent_version_repository",
     "get_agent_version_service",
     "get_async_db",
-    "get_document_acl_repository",
-    "get_document_repository",
-    "get_document_service",
     "get_execution_repository",
     "get_execution_result_repository",
     "get_execution_service",

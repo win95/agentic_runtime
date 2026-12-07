@@ -21,14 +21,7 @@ from app.models.catalog import (
     SensorReading,
     Tool,
 )
-from app.models.document import Document, DocumentACL
 from app.models.execution import Execution, ExecutionResult, PermissionRequest
-from app.models.ingest import (
-    IngestQuarantine,
-    IngestQuarantineStatus,
-    IngestRun,
-    IngestRunStatus,
-)
 from app.models.mission import Agent, AgentVersion, Mission
 from app.models.observability import AuditLog, LLMUsage
 from app.models.schedule import Schedule
@@ -45,15 +38,9 @@ __all__ = [
     "AgentVersion",
     "AuditLog",
     "Base",
-    "Document",
-    "DocumentACL",
     "Execution",
     "ExecutionResult",
     "FaultHistory",
-    "IngestQuarantine",
-    "IngestQuarantineStatus",
-    "IngestRun",
-    "IngestRunStatus",
     "LLMUsage",
     "LongTermMemory",
     "MaintenanceRecord",
@@ -71,6 +58,3 @@ __all__ = [
     "_utcnow",
     "mapped_column",
 ]
-
-# Ontology canonical tables — side-effect import so Alembic sees metadata.
-from ontology import models as _ontology_models  # noqa: E402, F401

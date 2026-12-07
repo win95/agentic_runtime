@@ -405,7 +405,7 @@ async def _build_worker_subagent(mission, state, context, hook_middleware, regis
     # 3. The worker's tools: the registry filtered by a worker
     # context — the caller's capabilities plus the worker-only ones
     # (web_research for tavily, minio for minio_upload_file,
-    # worker_rag for search_worker_documents), and the worker
+    # worker_rag for search_worker_documents via RAG MCP), and the worker
     # version's allowed_tools (which gates its write tools). Lark
     # write tools are excluded: they are not in the worker's
     # allowed_tools, so the registry check drops them.

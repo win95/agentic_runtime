@@ -36,14 +36,12 @@ from app.core.db import init_db
 from app.routers import (
     agent_versions,
     agents,
-    documents,
     executions,
     fast_router,
     guest,
     lark,
     missions,
     models,
-    ontology,
     permissions,
     policies,
     results,
@@ -109,9 +107,7 @@ def create_app() -> FastAPI:
     app.include_router(threads.runs_router)
     app.include_router(results.router)
     app.include_router(schedules.router)
-    app.include_router(ontology.router)
     app.include_router(permissions.router)
-    app.include_router(documents.router)
     app.include_router(guest.router)
     app.include_router(lark.router)
     app.include_router(fast_router.router)

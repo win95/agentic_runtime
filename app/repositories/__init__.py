@@ -10,10 +10,6 @@ from __future__ import annotations
 
 from app.repositories.agent_repository import AgentRepository, AgentVersionRepository
 from app.repositories.base import BaseRepository
-from app.repositories.document_repository import (
-    DocumentACLRepository,
-    DocumentRepository,
-)
 from app.repositories.execution_repository import (
     ExecutionRepository,
     ExecutionResultRepository,
@@ -31,8 +27,6 @@ __all__ = [
     "AgentRepository",
     "AgentVersionRepository",
     "BaseRepository",
-    "DocumentACLRepository",
-    "DocumentRepository",
     "ExecutionRepository",
     "ExecutionResultRepository",
     "MissionRepository",

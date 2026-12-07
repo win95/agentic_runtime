@@ -3,7 +3,8 @@
 Loads tools from MCP servers configured ONLY by environment — one
 URL/transport/capability map per server
 (``<NAME>_MCP_SERVER_URL``, ``<NAME>_MCP_TRANSPORT``,
-``<NAME>_MCP_TOOL_CAPABILITIES``; today ``lark`` and ``hotel``). No
+``<NAME>_MCP_TOOL_CAPABILITIES``; today ``lark``, ``hotel``, and
+``rag``). No
 hardcoded URL or token. Returns an empty list when no server is
 configured or unreachable — MCP tools are an optional extension,
 never a hard requirement.
@@ -487,6 +488,11 @@ _MCP_SERVERS: dict[str, tuple[str, str, str]] = {
         "hotel_mcp_server_url",
         "hotel_mcp_transport",
         "hotel_mcp_tool_capabilities",
+    ),
+    "rag": (
+        "rag_mcp_server_url",
+        "rag_mcp_transport",
+        "rag_mcp_tool_capabilities",
     ),
 }
 

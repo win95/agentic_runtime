@@ -438,15 +438,6 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
         raise
     finally:
         db.close()
-        # B2: drop the execution's stashed hybrid retriever (its
-        # doc/payload caches die with the execution). Best effort
-        # only — cleanup never masks the run's outcome.
-        try:
-            from runtime.retrieval_live import drop_execution_retriever
-
-            drop_execution_retriever(execution_id)
-        except Exception:  # noqa: BLE001 — cleanup, never fatal
-            pass
 
 
 @celery_app.task(name="app.worker.tasks.run_due_schedules")
@@ -468,92 +459,6 @@ def run_due_schedules() -> dict:
         if summary["failed"]:
             logger.warning("Due schedules failed: %s", summary["failed"])
         return summary
-    finally:
-        db.close()
-
-
-@celery_app.task(bind=True, name="app.worker.tasks.run_ingest_batch", max_retries=0)
-def run_ingest_batch(self) -> dict:
-    """Beat task: run one batch-ingest pass over the inbox.
-
-    Thin wrapper — the logic lives in
-    ``app.services.ingest_service.run_ingest_batch`` so it is testable
-    without Celery. No retries here: beat re-fires on the schedule
-    anyway, and the watermark makes a re-run skip processed files.
-    """
-    db = SessionLocal()
-    try:
-        from app.services import ingest_service
-
-        summary = ingest_service.run_ingest_batch(db)
-        if summary["failed"]:
-            logger.warning("Ingest batch failed files: %s", summary["failed"])
-        if summary["rows_failed"]:
-            logger.warning("Ingest batch quarantined %d row(s)", summary["rows_failed"])
-        return summary
-    finally:
-        db.close()
-
-
-@celery_app.task(bind=True, name="app.worker.tasks.run_lark_worker_ingest", max_retries=0)
-def run_lark_worker_ingest(self) -> dict:
-    """Run one store→Qdrant batch for the worker RAG collection (B3, D6).
-
-    Thin wrapper — the logic lives in
-    ``app.services.lark_ingest_service.run_worker_ingest`` so it is
-    testable without Celery. No retries here: the watermark makes a
-    re-run skip processed files. NOT on the beat schedule yet: the
-    operator triggers it (``scripts/manual/lark_worker_ingest.py``)
-    after uploading / re-ingesting Lark sources, until tran decides
-    it should run on a schedule.
-    """
-    db = SessionLocal()
-    try:
-        from app.services import lark_ingest_service
-
-        summary = lark_ingest_service.run_worker_ingest(db)
-        if summary["failed"]:
-            logger.warning("Worker ingest failed files: %s", summary["failed"])
-        if summary["rows_failed"]:
-            logger.warning(
-                "Worker ingest quarantined %d row(s)", summary["rows_failed"]
-            )
-        return summary
-    finally:
-        db.close()
-
-
-@celery_app.task(name="ontology.projection_drain", max_retries=0)
-def projection_drain() -> dict:
-    """Beat task: project pending canonical rows to Neo4j."""
-    from app.config import settings
-    from ontology.projection.engine import NEO4J_UNHEALTHY_DETAIL, drain_pending_projections
-
-    db = SessionLocal()
-    try:
-        result = drain_pending_projections(db, limit=settings.projection_drain_batch_size)
-        if result.get("detail") == NEO4J_UNHEALTHY_DETAIL:
-            logger.warning(
-                "Projection drain skipped: Neo4j unhealthy (processed=%s errors=%s)",
-                result.get("processed"),
-                result.get("errors"),
-            )
-        elif (
-            result.get("processed")
-            or result.get("errors")
-            or result.get("pending")
-            or result.get("dead_total")
-        ):
-            logger.info(
-                "Projection drain: processed=%s errors=%s dead=%s "
-                "pending=%s dead_total=%s",
-                result.get("processed"),
-                result.get("errors"),
-                result.get("dead"),
-                result.get("pending"),
-                result.get("dead_total"),
-            )
-        return result
     finally:
         db.close()
 

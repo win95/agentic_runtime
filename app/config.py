@@ -196,6 +196,11 @@ class Settings(BaseSettings):
     # are unknown to this codebase.
     lark_mcp_tool_capabilities: str = ""
     hotel_mcp_tool_capabilities: str = ""
+    # RAG MCP service (documents, hybrid retrieval, worker collection).
+    rag_service_url: str = "http://localhost:8002"
+    rag_mcp_server_url: str = ""
+    rag_mcp_transport: str = "streamable_http"
+    rag_mcp_tool_capabilities: str = ""
     # Startup config-drift check (runtime/tools/mcp_config_check.py):
     # API lifespan + Celery worker_init compare the MCP capability maps
     # above with the tools the seeded skills/missions use and log ONE

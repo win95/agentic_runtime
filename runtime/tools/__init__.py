@@ -11,7 +11,6 @@ from runtime.tools import (  # noqa: F401
     lark_tools,
     minio_tools,
     tavily_tools,
-    worker_rag_tools,
 )
 from runtime.tools.registry import registry
 
@@ -24,5 +23,4 @@ __all__ = [
     "lark_calendar_tools",
     "lark_sync_tools",
     "minio_tools",
-    "worker_rag_tools",
 ]

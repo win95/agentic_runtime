@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "layout": { "mode": "auto" },
+  "meta": {
+    "locale": "vi",
+    "title": "agentic_runtime — Tách sạch rag_mcp_server (mục tiêu)",
+    "quality_profile": "showcase",
+    "output": ".archify/architecture-rag-mcp-target-20261207-221500/rag-mcp-target.html"
+  },
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "Xóa khỏi platform",
+      "items": [
+        "ingest/, ontology/, runtime/retrieval_*",
+        "routers /documents /ontology",
+        "Celery ingest + projection_drain"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "rag_mcp_server",
+      "items": [
+        "REST :8002 · MCP :3005",
+        "DB Postgres rag",
+        "Qdrant · Neo4j · MinIO docs"
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Platform agentic_runtime",
+      "wraps": ["api", "worker-lark", "mission-graph", "hooks", "mcp-adapter", "lark-ingest-script"]
+    },
+    {
+      "kind": "region",
+      "label": "services/rag_mcp_server",
+      "wraps": ["rag-api", "rag-mcp", "rag-worker", "rag-domain"]
+    },
+    {
+      "kind": "region",
+      "label": "Sibling services",
+      "wraps": ["user-service", "mcp-lark"]
+    }
+  ],
+  "components": [
+    { "id": "operator", "label": "Operator / client", "type": "external" },
+    { "id": "api", "label": "Platform API", "sublabel": ":8000 no RAG routes", "type": "backend" },
+    { "id": "worker-lark", "label": "worker-lark", "type": "backend" },
+    { "id": "mission-graph", "label": "Mission graph", "type": "backend" },
+    { "id": "hooks", "label": "retrieval_context", "sublabel": "MCP only", "type": "backend" },
+    { "id": "mcp-adapter", "label": "mcp_adapter", "sublabel": "lark + rag", "type": "backend" },
+    { "id": "lark-ingest-script", "label": "lark_worker_ingest", "sublabel": "HTTP → rag", "type": "backend" },
+    { "id": "user-service", "label": "user_service", "sublabel": ":8001", "type": "backend" },
+    { "id": "mcp-lark", "label": "mcp-tools Lark", "sublabel": ":3003", "type": "cloud" },
+    { "id": "rag-api", "label": "RAG REST", "sublabel": ":8002", "type": "backend" },
+    { "id": "rag-mcp", "label": "RAG MCP", "sublabel": ":3005", "type": "backend" },
+    { "id": "rag-worker", "label": "rag Celery", "type": "backend" },
+    { "id": "rag-domain", "label": "RAG domain", "sublabel": "ingest · ontology · retrieval", "type": "backend" },
+    { "id": "postgres-platform", "label": "PostgreSQL", "sublabel": "agentic_runtime", "type": "database" },
+    { "id": "postgres-rag", "label": "PostgreSQL", "sublabel": "rag", "type": "database" },
+    { "id": "qdrant", "label": "Qdrant", "type": "database" },
+    { "id": "neo4j", "label": "Neo4j", "type": "database" },
+    { "id": "minio-docs", "label": "MinIO docs", "type": "cloud" },
+    { "id": "minio-reports", "label": "MinIO reports", "type": "cloud" }
+  ],
+  "connections": [
+    { "id": "c1", "from": "worker-lark", "to": "mission-graph", "label": "run_mission" },
+    { "id": "c2", "from": "mission-graph", "to": "hooks", "label": "SessionStart" },
+    { "id": "c3", "from": "hooks", "to": "mcp-adapter", "label": "rag_hybrid_search" },
+    { "id": "c4", "from": "mission-graph", "to": "mcp-adapter", "label": "MCP tools" },
+    { "id": "c5", "from": "mcp-adapter", "to": "rag-mcp", "label": "streamable HTTP" },
+    { "id": "c6", "from": "mcp-adapter", "to": "mcp-lark", "label": "Lark reads" },
+    { "id": "c7", "from": "operator", "to": "rag-api", "label": "documents / ontology" },
+    { "id": "c8", "from": "lark-ingest-script", "to": "rag-api", "label": "upload + ingest" },
+    { "id": "c9", "from": "rag-mcp", "to": "rag-domain", "label": "tool handlers" },
+    { "id": "c10", "from": "rag-api", "to": "rag-domain", "label": "REST" },
+    { "id": "c11", "from": "rag-worker", "to": "rag-domain", "label": "batch jobs" },
+    { "id": "c12", "from": "rag-domain", "to": "postgres-rag", "label": "metadata" },
+    { "id": "c13", "from": "rag-domain", "to": "qdrant", "label": "vectors" },
+    { "id": "c14", "from": "rag-domain", "to": "neo4j", "label": "graph" },
+    { "id": "c15", "from": "rag-domain", "to": "minio-docs", "label": "doc bytes" },
+    { "id": "c16", "from": "api", "to": "postgres-platform", "label": "executions" },
+    { "id": "c17", "from": "worker-lark", "to": "minio-reports", "label": "reports" }
+  ]
+}

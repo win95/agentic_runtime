@@ -6,8 +6,9 @@ tự hành, **Capability Graphs / Tools** cung cấp năng lực nghiệp vụ,
 **LangSmith** quan sát toàn bộ quá trình.
 
 > Đây là **MVP chạy được thật** (v0.1.0): LLM và embedding chạy qua proxy
-> LiteLLM chuẩn OpenAI (cấu hình bằng env), dữ liệu demo O21 nằm trong
-> Postgres/Qdrant/Neo4j thật, report lưu vào MinIO. Xem mục
+> LiteLLM chuẩn OpenAI (cấu hình bằng env), report lưu vào MinIO.
+> RAG (documents, Qdrant, Neo4j ontology) chạy trong **`services/rag_mcp_server`**
+> (:8002 REST + MCP); platform gọi qua `RAG_MCP_SERVER_URL`. Xem mục
 > [Stub & giới hạn](#10-stub--giới-hạn) để biết phần nào vẫn là stub.
 
 ## 1. Tổng quan kiến trúc (6 lớp)
