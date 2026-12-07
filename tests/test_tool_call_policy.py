@@ -84,17 +84,6 @@ def test_sequential_defers_second_parallel_write_file_same_path():
     assert defer.tool_call_id == "w2"
 
 
-def test_analytis_mission_sequential_includes_file_mutations():
-    """The analytis mission opts write_file/edit_file into the
-    sequential set (seeds YAML, not code)."""
-    from seeds.load_missions import BASE, load_mission_file
-
-    data = load_mission_file(BASE / "missions" / "agent_analytis_mission.yaml")
-    sequential = data["execution_config"]["harness"]["tool_calls"]["sequential"]
-    assert "write_file" in sequential and "edit_file" in sequential
-    assert "tavily_search" in sequential and "tavily_extract" in sequential
-
-
 def test_sequential_disabled_by_default_hotel():
     from pathlib import Path
 
@@ -141,7 +130,7 @@ def test_wrap_tool_call_budget_truncation():
     mw = HookMiddleware(
         registry,
         execution_id="e1",
-        mission_id="agent_analytis_mission",
+        mission_id="m",
         tool_budget_tools=frozenset({"tavily_search"}),
         tool_budget_max_result_tokens=50,
         tool_budget_max_calls={},
@@ -297,7 +286,7 @@ def test_build_deep_agent_uses_real_create_deep_agent_with_sequential():
     mw = HookMiddleware(
         HookRegistry(),
         execution_id="e1",
-        mission_id="agent_analytis_mission",
+        mission_id="m",
         sequential_tool_names=frozenset({"tavily_search", "tavily_extract"}),
     )
     model = _BindableFakeModel(messages=iter([AIMessage(content="ok")]))

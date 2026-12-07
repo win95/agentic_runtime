@@ -243,7 +243,7 @@ def test_hook_handlers_with_harness_skip_reload(monkeypatch):
     big = "x" * 9001
     counters = _counting(monkeypatch)
     ctx = HookContext(
-        mission_id="agent_analytis_mission",
+        mission_id="report_mission",
         mission={"execution": {}},
         tool_name="write_file",
         tool_input={"file_path": "output/r.html", "content": big},
@@ -254,9 +254,13 @@ def test_hook_handlers_with_harness_skip_reload(monkeypatch):
     assert counters.effective_calls == 0
     assert counters.parses == 0
 
-    # No harness on the context: helper loads it (cached) — same value.
+    # No harness on the context: helper loads via effective_harness — same value.
+    monkeypatch.setattr(
+        "runtime.harness.registry.effective_harness",
+        lambda *_a, **_k: harness,
+    )
     ctx2 = HookContext(
-        mission_id="agent_analytis_mission",
+        mission_id="report_mission",
         mission={"execution": {}},
         tool_name="write_file",
         tool_input={"file_path": "output/r.html", "content": big},

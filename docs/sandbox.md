@@ -16,8 +16,8 @@ exactly as before:
 1. `SANDBOX_ENABLED=true` in `.env` (master switch, default false),
    plus `SANDBOX_API_KEY` set (the server refuses to start without
    one, so an empty key means "no server to talk to").
-2. The mission opts in: `execution.sandbox: true` in its YAML
-   (today `fault_analysis` and `agent_analytis_mission` do).
+2. The mission opts in: `execution.sandbox: true` in its YAML (or a
+   declared subagent with `sandbox: true`, e.g. `agent_lark_worker`).
 3. The execution has a `session_id`.
 
 `admin_bot` / `system_admin` never opts in, and session-less runs
@@ -79,9 +79,8 @@ of every run, inline in the execution result:
   plus a note. A run that fell back to the in-memory backend
   exports nothing (`files: []` + the "Sandbox unavailable" note) —
   the StateBackend's files are not reachable from the node.
-- Today only `agent_analytis_mission` declares `files`. Any mission
-  can opt in by declaring it in its output schema + telling its
-  agent to write into `output/`.
+- Any mission can opt in by declaring `files` in its output schema +
+  telling its agent to write into `output/`.
 
 ## Lifecycle
 

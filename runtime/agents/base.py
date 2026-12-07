@@ -276,7 +276,7 @@ class BaseAgent:
 
         Gated by the mission harness flag
         ``guest_output.register_reply_tools`` — hotel_reception sets
-        it; missions without the flag (analytis, fault, admin) never
+        it; missions without the flag (fault, admin, …) never
         get the tool, so their flow agents answer in free text. The
         flag lives in the parsed harness
         (``execution.harness.guest_output``); a raw

@@ -3,7 +3,7 @@
 AdminAgent arrived with Phase 5.5 (its own fallback prompt).
 HotelReceptionistAgent (Phase 2+3, guest scope + write pipeline) was
 archived 2026-11-27 — see archive/agents/hotel_receptionist/.
-Further per-agent modules (fault / analytis) arrive with the phase
+Further per-agent modules (fault, …) arrive with the phase
 that gives them a real override — an empty subclass is noise, not
 structure.
 """

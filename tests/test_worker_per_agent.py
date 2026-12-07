@@ -36,7 +36,6 @@ def test_queue_for_mission_lark():
 
 def test_queue_for_mission_other_missions_use_default():
     assert execution_service.queue_for_mission("hotel_reception") == "celery"
-    assert execution_service.queue_for_mission("agent_analytis_mission") == "celery"
     assert execution_service.queue_for_mission("unknown_mission") == "celery"
 
 

@@ -53,7 +53,6 @@ Một probe cố định cho mỗi live mission (không gồm agent đã archive
 |---|---|
 | `agent_lark_me_mission` | `{"message": "ping", ...}` — bot Lark trả lời ping |
 | `system_admin` | `{"request": "Liệt kê các mission hiện có trong hệ thống."}` |
-| `agent_analytis_mission` | Câu hỏi nghiên cứu thật: "Giá vàng SJC hôm nay là bao nhiêu? Tìm nguồn mới nhất trên web và tóm tắt ngắn gọn." — phải là câu nghiên cứu (skill map chỉ chọn flow research khi cần tìm nguồn mới; câu số học như "17 + 25" không vào flow nào) |
 
 ## PASS / LIMIT / FAIL
 
@@ -63,8 +62,8 @@ Một probe cố định cho mỗi live mission (không gồm agent đã archive
   - `LARK_APP_ID / LARK_APP_SECRET are not set` — VM này chưa có
     credential của app Lark riêng của agent, nên tool Lark báo "not
     configured" nhưng run vẫn `SUCCEEDED` kèm ghi chú đó.
-  - `TAVILY_API_KEY is not set` — chưa có key Tavily, nên flow research
-    của agent_analytis không tìm được nguồn web thật.
+  - `TAVILY_API_KEY is not set` — chưa có key Tavily, nên
+    `tavily_search` / `tavily_extract` (worker Lark) không có kết quả web thật.
 - **FAIL** — mọi trường hợp còn lại.
 
 ## KẾT QUẢ Ở ĐÂU

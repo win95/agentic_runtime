@@ -144,7 +144,7 @@ def _middleware_with_backend(backend) -> HookMiddleware:
     mw = HookMiddleware(
         registry,
         execution_id="e1",
-        mission_id="agent_analytis_mission",
+        mission_id="report_mission",
         max_continues=3,
         output_files_required=True,
         sandbox_backend=backend,
@@ -183,20 +183,6 @@ def test_middleware_after_model_fail_open_on_check_error():
     mw = _middleware_with_backend(_FailBackend())
     out = mw.after_model({"messages": [AIMessage(content="done")]}, None)
     assert out is None
-
-
-def test_agent_analytis_harness_output_files_required():
-    from pathlib import Path
-
-    from runtime.harness.loader import load_mission_harness_from_file
-
-    path = Path(__file__).resolve().parents[1] / "seeds/missions/agent_analytis_mission.yaml"
-    import yaml
-
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    harness = load_mission_harness_from_file(path)
-    assert data["harness"]["output_files"]["required"] is True
-    assert harness.output_files.required is True
 
 
 def test_hotel_reception_harness_no_output_files_required():

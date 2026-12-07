@@ -82,12 +82,7 @@ os.environ["HARNESS_SOURCE"] = "seed"
 
 EXPERIMENT = "agent-check"
 
-# Fixed probe cases — one per live mission. The agent_analytis probe
-# is a REAL short research question, not arithmetic: the skill map in
-# skills/agent-analytis/SKILL.md routes to the research flow only when
-# the turn "cần nghiên cứu: tìm nguồn mới, trích xuất, phân tích"; an
-# arithmetic question matches neither branch and the run ends with
-# "Turn ended without executing any flow".
+# Fixed probe cases — one per live mission.
 CASES: dict[str, dict] = {
     "agent_lark_me_mission": {
         "name": "lark_ping",
@@ -102,13 +97,6 @@ CASES: dict[str, dict] = {
     "system_admin": {
         "name": "admin_list_missions",
         "input": {"request": "Liệt kê các mission hiện có trong hệ thống."},
-    },
-    "agent_analytis_mission": {
-        "name": "analytis_gold_price",
-        "input": {
-            "message": "Giá vàng SJC hôm nay là bao nhiêu? "
-            "Tìm nguồn mới nhất trên web và tóm tắt ngắn gọn."
-        },
     },
 }
 

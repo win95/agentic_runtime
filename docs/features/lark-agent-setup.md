@@ -155,7 +155,7 @@ việc qua tool `task` (`subagent_type="lark-worker"`). Muốn worker làm
 được việc, cần đủ 4 điều kiện sau (thiếu cái nào thì worker báo rõ
 lỗi đó, không gửi file giả):
 
-### 5.1. Sandbox đang chạy (giống analytis)
+### 5.1. Sandbox đang chạy (worker subagent)
 
 - Server OpenSandbox đang chạy trước (xem
   [sandbox.md](../sandbox.md)).
