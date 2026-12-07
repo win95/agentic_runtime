@@ -246,6 +246,55 @@ def _resolve_agent_version(agent_id: str) -> tuple[object | None, bool, bool]:
     return agent_version, drift, False
 
 
+async def _resolve_agent_version_async(
+    agent_id: str,
+) -> tuple[object | None, bool, bool]:
+    """Async twin of :func:`_resolve_agent_version` (Phase D, R4a).
+
+    Same contract — ``(agent_version, drift, resolution_failed)``,
+    best-effort, never raising — but the version read goes through
+    ``agent_version_service.get_active_version_async`` on an
+    ``AsyncSession`` opened on the run's event loop. The sync twin
+    stays for sync callers (tests patch it as a seam) and for the
+    sync ``run_mission`` wrapper path; every async call site uses
+    this twin.
+    """
+    if not agent_id:
+        return None, False, False
+    agent_version = None
+    try:
+        from app.core.db import AsyncSessionLocal
+        from app.services import agent_version_service
+
+        _db = AsyncSessionLocal()
+        try:
+            agent_version = await agent_version_service.get_active_version_async(
+                _db, agent_id
+            )
+        finally:
+            await _db.close()
+    except Exception as exc:  # noqa: BLE001 — versioning never breaks a run
+        logger.debug("Could not resolve active agent version for %s: %s", agent_id, exc)
+        return None, False, True
+    if agent_version is None:
+        return None, False, False
+    drift = False
+    try:
+        from app.services import agent_version_service
+
+        _, live_digest = agent_version_service.compute_tool_manifest()
+        drift = live_digest != agent_version.manifest_sha256
+        if drift:
+            logger.warning(
+                "Agent %s v%d: live tool manifest drifted from the pinned one",
+                agent_id,
+                agent_version.version,
+            )
+    except Exception as exc:  # noqa: BLE001 — drift is advisory
+        logger.debug("Could not compute live tool manifest: %s", exc)
+    return agent_version, drift, False
+
+
 def _ungated_version_note(agent_id: str, resolution_failed: bool) -> str:
     """Note recorded when a mission runs without the pinned gate.
 
@@ -264,8 +313,11 @@ def _ungated_version_note(agent_id: str, resolution_failed: bool) -> str:
     )
 
 
-def _build_worker_subagent(mission, state, context, hook_middleware, registry):
+async def _build_worker_subagent(mission, state, context, hook_middleware, registry):
     """Compile the declared worker subagent (agent_lark_worker, B3).
+
+    Async (Phase D): the worker version + sandbox resolves await the
+    async service impls.
 
     Reads ``mission["execution"]["subagents"]`` — the first entry with
     an ``agent_id`` is the worker. Best-effort and never raising: any
@@ -301,7 +353,7 @@ def _build_worker_subagent(mission, state, context, hook_middleware, registry):
     # 1. The worker's pinned version (prompt / model / temperature /
     # allowed_tools). Without an active version there is no worker —
     # the operator seeds it with `make seed-agent AGENT=<id>`.
-    worker_version, _, _ = _resolve_agent_version(worker_agent_id)
+    worker_version, _, _ = await _resolve_agent_version_async(worker_agent_id)
     if worker_version is None:
         return (
             None,
@@ -320,12 +372,12 @@ def _build_worker_subagent(mission, state, context, hook_middleware, registry):
     worker_export_started_at: float | None = None
     if decl.get("sandbox") is True and session_id:
         try:
-            from app.core.db import SessionLocal
+            from app.core.db import AsyncSessionLocal
             from app.services import sandbox_service
 
-            _sdb = SessionLocal()
+            _sdb = AsyncSessionLocal()
             try:
-                worker_backend = sandbox_service.resolve_session_sandbox(
+                worker_backend = await sandbox_service.resolve_session_sandbox_async(
                     _sdb,
                     session_id=session_id,
                     agent_id=worker_agent_id,
@@ -333,7 +385,7 @@ def _build_worker_subagent(mission, state, context, hook_middleware, registry):
                     execution_config=mission.get("execution") or {},
                 )
             finally:
-                _sdb.close()
+                await _sdb.close()
         except Exception as exc:  # noqa: BLE001 — sandbox never breaks a run
             logger.warning("Worker sandbox backend unavailable: %s", exc)
             worker_backend = None
@@ -471,6 +523,28 @@ def _load_agent_session_limits(agent_id: str) -> dict | None:
         return None
 
 
+async def _load_agent_session_limits_async(agent_id: str) -> dict | None:
+    """Async twin of :func:`_load_agent_session_limits` (Phase D,
+    R4a) — same best-effort contract, async repo read."""
+    if not agent_id:
+        return None
+    try:
+        from app.core.db import AsyncSessionLocal
+        from app.repositories.async_agent_repository import AsyncAgentRepository
+
+        _db = AsyncSessionLocal()
+        try:
+            agent = await AsyncAgentRepository(_db).get(agent_id)
+            if agent is None or not agent.session_history:
+                return None
+            return dict(agent.session_history)
+        finally:
+            await _db.close()
+    except Exception as exc:  # noqa: BLE001 — limits never break a run
+        logger.debug("Could not load agent %s session limits: %s", agent_id, exc)
+        return None
+
+
 async def deep_agent_node(state: MissionState) -> dict:
     """Run the autonomous Deep Agent (Layer 4) with permission-filtered tools.
 
@@ -478,11 +552,12 @@ async def deep_agent_node(state: MissionState) -> dict:
     error is recorded in state and validation decides the outcome — the
     graph never crashes on a missing model.
 
-    Phase B note: the node itself is async, but several calls inside it
-    are still sync I/O (agent-version / sandbox / session-history / LTM
-    DB reads, ``hook_registry.dispatch``, ``export_output_files``) —
-    deferred to Phase D, listed in the phase log (§7.5 risk: each one
-    blocks the event loop while it runs).
+    Phase D note: the node is async and its DB reads are async too
+    (agent version / sandbox / session-history limits / LTM via the
+    ``*_async`` / ``a*`` twins on ``AsyncSession``; the hook dispatch
+    is ``adispatch``). Remaining sync I/O in this node:
+    ``export_output_files`` (MinIO/sandbox, Phase F) and the
+    checkpointer fallback (Phase G).
     """
     mission = state.get("mission") or {}
     input_data = state.get("input") or {}
@@ -544,7 +619,9 @@ async def deep_agent_node(state: MissionState) -> dict:
         )
         blocked = [
             d
-            for d in hook_registry.dispatch(HookEvent.USER_PROMPT_SUBMIT, hook_base)
+            for d in await hook_registry.adispatch(
+                HookEvent.USER_PROMPT_SUBMIT, hook_base
+            )
             if d.action == "block"
         ]
         if blocked:
@@ -570,14 +647,16 @@ async def deep_agent_node(state: MissionState) -> dict:
         version_note: str | None = None
         if agent_id and state_version is not None:
             try:
-                from app.core.db import SessionLocal
+                from app.core.db import AsyncSessionLocal
                 from app.services import agent_version_service
 
-                _db = SessionLocal()
+                _db = AsyncSessionLocal()
                 try:
-                    agent_version = agent_version_service.get_version(_db, agent_id, state_version)
+                    agent_version = await agent_version_service.get_version_async(
+                        _db, agent_id, state_version
+                    )
                 finally:
-                    _db.close()
+                    await _db.close()
             except Exception as exc:  # noqa: BLE001 — versioning never breaks a run
                 logger.debug(
                     "Could not load agent version %s v%s: %s",
@@ -587,7 +666,9 @@ async def deep_agent_node(state: MissionState) -> dict:
                 )
                 agent_version = None
         if agent_version is None:
-            agent_version, agent_version_drift, _version_failed = _resolve_agent_version(agent_id)
+            agent_version, agent_version_drift, _version_failed = (
+                await _resolve_agent_version_async(agent_id)
+            )
             if agent_id and agent_version is None:
                 # The run proceeds without the pinned gate — say so in
                 # the record. run_mission notes the same up front, but
@@ -667,7 +748,7 @@ async def deep_agent_node(state: MissionState) -> dict:
         # run through this node anymore — the flow branch always won
         # the condition, and the gate returned None for every mission
         # — so they were dead code, not a fallback.
-        from runtime.harness.registry import effective_harness
+        from runtime.harness.registry import effective_harness_async
         from runtime.subgraph.flow import use_flow_subgraph
 
         execution_cfg = mission.get("execution") or {}
@@ -679,7 +760,7 @@ async def deep_agent_node(state: MissionState) -> dict:
         # (same precedent: context["agent"] above) — the context was
         # already validated, and validate_agent_context only checks
         # the types of the keys it knows, so an extra key is safe.
-        _run_harness = effective_harness(state.get("mission_id"), execution_cfg)
+        _run_harness = await effective_harness_async(state.get("mission_id"), execution_cfg)
         context["harness"] = _run_harness
         use_flow = use_flow_subgraph(
             state.get("mission_id"),
@@ -760,7 +841,11 @@ async def deep_agent_node(state: MissionState) -> dict:
         )
         _limits = resolve_session_limits(
             version_limits=_version_limits,
-            agent_limits=(_load_agent_session_limits(agent_id) if not _version_limits else None),
+            agent_limits=(
+                await _load_agent_session_limits_async(agent_id)
+                if not _version_limits
+                else None
+            ),
         )
         _shown_turns, _render_omitted = cap_turns(_history.get("turns") or [], limits=_limits)
         _shown_omitted = (_history.get("omitted") or 0) + _render_omitted
@@ -792,18 +877,18 @@ async def deep_agent_node(state: MissionState) -> dict:
                 if t.get("execution_id") not in _shown_ids
             ]
             if _dropped_turns:
-                from runtime.long_term_memory import encode_texts
+                from runtime.long_term_memory import aencode_texts
                 from runtime.session_history import render_turn
 
-                encode_texts(
+                await aencode_texts(
                     _session_id,
                     state.get("execution_id") or "",
                     [render_turn(t, i + 1) for i, t in enumerate(_dropped_turns)],
                     source="session_cap",
                 )
-            from runtime.long_term_memory import past_context_block
+            from runtime.long_term_memory import apast_context_block
 
-            history_block = past_context_block(
+            history_block = await apast_context_block(
                 _session_id,
                 json.dumps(input_data or {}, ensure_ascii=False),
                 history_block=history_block,
@@ -927,12 +1012,12 @@ async def deep_agent_node(state: MissionState) -> dict:
         sandbox_note = None
         if (mission.get("execution") or {}).get("sandbox") is True and state.get("session_id"):
             try:
-                from app.core.db import SessionLocal
+                from app.core.db import AsyncSessionLocal
                 from app.services import sandbox_service
 
-                _sdb = SessionLocal()
+                _sdb = AsyncSessionLocal()
                 try:
-                    sandbox_backend = sandbox_service.resolve_session_sandbox(
+                    sandbox_backend = await sandbox_service.resolve_session_sandbox_async(
                         _sdb,
                         session_id=state["session_id"],
                         agent_id=agent_id,
@@ -940,7 +1025,7 @@ async def deep_agent_node(state: MissionState) -> dict:
                         execution_config=execution_cfg,
                     )
                 finally:
-                    _sdb.close()
+                    await _sdb.close()
             except Exception as exc:  # noqa: BLE001 — sandbox never breaks a run
                 logger.warning("Sandbox backend unavailable: %s", exc)
                 sandbox_backend = None
@@ -967,7 +1052,7 @@ async def deep_agent_node(state: MissionState) -> dict:
         # flow agent below (via extra_subagents) and by the free-form
         # branch (via definition.subagents).
         worker_subagent, worker_backend, worker_export_started_at, worker_note = (
-            _build_worker_subagent(mission, state, context, hook_middleware, registry)
+            await _build_worker_subagent(mission, state, context, hook_middleware, registry)
         )
         # The fixed prefix measured against the system-prompt budget —
         # set in each branch below, BEFORE the history block is
@@ -1634,9 +1719,8 @@ def build_export_result_warnings(
 async def validate_results(state: MissionState) -> dict:
     """Check evidence, output schema and success criteria.
 
-    Phase B note: pure computation except the guest-scope DB read
-    (``get_bound_guest_id``) — sync, deferred to Phase D (see the
-    phase log).
+    Phase D note: the guest-scope DB read (``aget_bound_guest_id``)
+    is async now; the rest is pure computation.
 
     Layer 5 (prompt-injection defense) adds three checks that FLAG but
     never fail a run — flags live in result["validation_flags"] and mark
@@ -1729,9 +1813,9 @@ async def validate_results(state: MissionState) -> dict:
     session_id = state.get("session_id") or ""
     if session_id:
         try:
-            from runtime.scope import SCOPE_UNKNOWN, get_bound_guest_id
+            from runtime.scope import SCOPE_UNKNOWN, aget_bound_guest_id
 
-            scope_guest = get_bound_guest_id(session_id)
+            scope_guest = await aget_bound_guest_id(session_id)
             if scope_guest is SCOPE_UNKNOWN:
                 # Store failure: no guest check (same as unbound) — a
                 # store outage must not fail validation outright.
@@ -1981,7 +2065,9 @@ async def run_mission_async(
     # without the pinned allowed_tools gate, instead of silently
     # falling back to pre-versioning behaviour.
     agent_id = mission.get("agent_id") or ""
-    agent_version, agent_version_drift, _version_failed = _resolve_agent_version(agent_id)
+    agent_version, agent_version_drift, _version_failed = (
+        await _resolve_agent_version_async(agent_id)
+    )
     version_note = (
         _ungated_version_note(agent_id, _version_failed)
         if agent_id and agent_version is None

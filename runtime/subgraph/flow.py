@@ -112,7 +112,7 @@ from runtime.observability_resilience import (
     filter_observability_errors,
 )
 from runtime.security import wrap_data
-from runtime.session_write_pending import get_pending
+from runtime.session_write_pending import aget_pending
 from runtime.skills.map_plan import SkillMap
 from runtime.subgraph.common import (
     GuestReplyCompleteError,
@@ -1352,7 +1352,7 @@ def build_flow_subgraph(
                 for pipe in pipelines:
                     if set(pipe.quote_tools) & flow_tool_set:
                         capture_quote_tools(session_id, pipe, new_messages)
-                    pending_payload = (get_pending(session_id, pipe.id) or {}).get(
+                    pending_payload = (await aget_pending(session_id, pipe.id) or {}).get(
                         "payload"
                     ) or {}
                     quoted = set((pending_payload.get("tools") or {}).keys())

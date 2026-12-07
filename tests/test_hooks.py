@@ -6,6 +6,7 @@ callables + native langchain AgentMiddleware instead of shell scripts.
 """
 
 from __future__ import annotations
+import asyncio
 
 import pathlib
 
@@ -540,7 +541,7 @@ def test_deep_agent_node_blocks_invalid_input_before_build(monkeypatch):
         "input": {"asset_id": "O21"},  # missing start_date/end_date
         "evidence": [],
     }
-    result = deep_agent_node(state)
+    result = asyncio.run(deep_agent_node(state))
     assert result["errors"], "blocked input must produce errors"
     assert "blocked by hook" in result["errors"][0]
     assert "start_date" in result["errors"][0]
@@ -574,7 +575,7 @@ def test_deep_agent_node_returns_hook_events(monkeypatch):
         },
         "evidence": [],
     }
-    result = deep_agent_node(state)
+    result = asyncio.run(deep_agent_node(state))
     assert "hook_events" in result
     assert isinstance(result["hook_events"], list)
     # The fake agent never invokes the middleware, so no dispatch fired

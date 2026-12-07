@@ -335,100 +335,140 @@ class HookMiddleware(AgentMiddleware):
         return self.before_agent(state, runtime)
 
     # -- Context budget: trim history before each model call ----------
+    def _plan_trim(self, messages) -> dict | None:
+        """Pure trim plan for :meth:`before_model` (shared sync/async).
+
+        Returns ``None`` when nothing is trimmable (the over-window
+        warning lives here), else a plan dict with the messages to
+        remove plus the token accounting. No I/O — the LTM encode of
+        the removed turns happens in the caller, sync or async.
+        """
+        budget = max(0, self.history_budget_tokens - self.reserved_history_tokens)
+        # Total-window trigger (in addition to the history slice
+        # above): when the WHOLE prompt exceeds 80% of the window,
+        # trim the oldest turns until it fits. Only turns are
+        # removable, so the turn budget for the total trigger is
+        # the 80% cap minus the never-removed system/human messages.
+        total_tokens = sum(message_tokens(m) for m in messages)
+        turn_tokens = sum(
+            message_tokens(m) for turn in group_turns(messages) for m in turn
+        )
+        total_turn_budget = max(0, TOTAL_TRIM_TOKENS - (total_tokens - turn_tokens))
+        total_trigger = total_turn_budget < budget
+        effective_budget = min(budget, total_turn_budget)
+        remove = trim_history(messages, effective_budget)
+        if not remove:
+            if total_tokens > TOTAL_TRIM_TOKENS:
+                # No trimmable turns at all (e.g. a giant input) —
+                # pinned buckets overran; never fail the run.
+                logger.warning(
+                    "Context budget: total prompt ~%d tokens over "
+                    "the 80%% window cap (%d) with no trimmable "
+                    "turns; proceeding",
+                    total_tokens,
+                    TOTAL_TRIM_TOKENS,
+                )
+            return None
+        removed_tokens = sum(message_tokens(m) for m in remove)
+        return {
+            "remove": remove,
+            "budget": budget,
+            "total_tokens": total_tokens,
+            "removed_tokens": removed_tokens,
+            "remaining_total": total_tokens - removed_tokens,
+            "total_trigger": total_trigger,
+        }
+
+    def _finish_trim(self, plan: dict, encoded_turns: int):
+        """Apply a trim plan: counters, logging, RemoveMessage update."""
+        remove = plan["remove"]
+        self.encoded_turns += encoded_turns
+        self.trimmed_messages += len(remove)
+        self.trimmed_tokens += plan["removed_tokens"]
+        if plan["total_trigger"]:
+            logger.info(
+                "Context budget: trimmed %d message(s) (~%d tokens); "
+                "total prompt ~%d -> ~%d tokens vs 80%% window cap %d",
+                len(remove),
+                plan["removed_tokens"],
+                plan["total_tokens"],
+                plan["remaining_total"],
+                TOTAL_TRIM_TOKENS,
+            )
+        else:
+            logger.info(
+                "Context budget: trimmed %d message(s) (~%d tokens) "
+                "to fit the %d-token history budget "
+                "(%d reserved for history/LTM blocks)",
+                len(remove),
+                plan["removed_tokens"],
+                plan["budget"],
+                self.reserved_history_tokens,
+            )
+        if plan["remaining_total"] > TOTAL_TRIM_TOKENS:
+            # Every trimmable turn is gone and the total is still
+            # over: pinned buckets (system/tools/skills/retrieval/
+            # input) overran. Never fail the run — proceed, warned.
+            logger.warning(
+                "Context budget: total prompt ~%d tokens still over "
+                "the 80%% window cap (%d) after trimming all turns; "
+                "proceeding",
+                plan["remaining_total"],
+                TOTAL_TRIM_TOKENS,
+            )
+        # Messages carry ids once they are in the graph state; a
+        # missing id cannot be removed by id, so it is left alone.
+        remove_ids = [getattr(m, "id", "") or "" for m in remove]
+        return {"messages": [RemoveMessage(id=mid) for mid in remove_ids if mid]}
+
     def before_model(self, state, runtime):  # noqa: ARG002 - runtime unused
         try:
             messages = (state or {}).get("messages") or []
-            budget = max(
-                0, self.history_budget_tokens - self.reserved_history_tokens
-            )
-            # Total-window trigger (in addition to the history slice
-            # above): when the WHOLE prompt exceeds 80% of the window,
-            # trim the oldest turns until it fits. Only turns are
-            # removable, so the turn budget for the total trigger is
-            # the 80% cap minus the never-removed system/human messages.
-            total_tokens = sum(message_tokens(m) for m in messages)
-            turn_tokens = sum(
-                message_tokens(m)
-                for turn in group_turns(messages)
-                for m in turn
-            )
-            total_turn_budget = max(
-                0, TOTAL_TRIM_TOKENS - (total_tokens - turn_tokens)
-            )
-            total_trigger = total_turn_budget < budget
-            effective_budget = min(budget, total_turn_budget)
-            remove = trim_history(messages, effective_budget)
-            if not remove:
-                if total_tokens > TOTAL_TRIM_TOKENS:
-                    # No trimmable turns at all (e.g. a giant input) —
-                    # pinned buckets overran; never fail the run.
-                    logger.warning(
-                        "Context budget: total prompt ~%d tokens over "
-                        "the 80%% window cap (%d) with no trimmable "
-                        "turns; proceeding",
-                        total_tokens,
-                        TOTAL_TRIM_TOKENS,
-                    )
+            plan = self._plan_trim(messages)
+            if plan is None:
                 return None
             # Encode-then-remove on the main agent only — subagent turns
             # can contain untrusted web/tool text and must not enter LTM.
+            encoded = 0
             if not self.subagent_mode:
-                self.encoded_turns += encode_texts(
+                encoded = encode_texts(
                     self.session_id,
                     self.execution_id,
-                    [turn_text(turn) for turn in group_turns(remove)],
+                    [turn_text(turn) for turn in group_turns(plan["remove"])],
                     source="trim",
                 )
-            remove_ids = [getattr(m, "id", "") or "" for m in remove]
-            removed_tokens = sum(message_tokens(m) for m in remove)
-            self.trimmed_messages += len(remove)
-            self.trimmed_tokens += removed_tokens
-            remaining_total = total_tokens - removed_tokens
-            if total_trigger:
-                logger.info(
-                    "Context budget: trimmed %d message(s) (~%d tokens); "
-                    "total prompt ~%d -> ~%d tokens vs 80%% window cap %d",
-                    len(remove),
-                    removed_tokens,
-                    total_tokens,
-                    remaining_total,
-                    TOTAL_TRIM_TOKENS,
-                )
-            else:
-                logger.info(
-                    "Context budget: trimmed %d message(s) (~%d tokens) "
-                    "to fit the %d-token history budget "
-                    "(%d reserved for history/LTM blocks)",
-                    len(remove),
-                    removed_tokens,
-                    budget,
-                    self.reserved_history_tokens,
-                )
-            if remaining_total > TOTAL_TRIM_TOKENS:
-                # Every trimmable turn is gone and the total is still
-                # over: pinned buckets (system/tools/skills/retrieval/
-                # input) overran. Never fail the run — proceed, warned.
-                logger.warning(
-                    "Context budget: total prompt ~%d tokens still over "
-                    "the 80%% window cap (%d) after trimming all turns; "
-                    "proceeding",
-                    remaining_total,
-                    TOTAL_TRIM_TOKENS,
-                )
-            # Messages carry ids once they are in the graph state; a
-            # missing id cannot be removed by id, so it is left alone.
-            return {
-                "messages": [RemoveMessage(id=mid) for mid in remove_ids if mid]
-            }
+            return self._finish_trim(plan, encoded)
         except Exception as exc:  # noqa: BLE001 — trimming never breaks a run
             logger.debug("Context budget trim failed (non-fatal): %s", exc)
             return None
 
     async def abefore_model(self, state, runtime):  # noqa: ARG002 - runtime unused
-        """Async twin of :meth:`before_model` — delegates to the sync
-        twin (pure sync computation: budget math + trim; the LTM encode
-        inside it is a sync DB write, deferred to Phase D)."""
-        return self.before_model(state, runtime)
+        """Async twin of :meth:`before_model` (Phase D, R9a).
+
+        Same trim plan and counters; the LTM encode of the removed
+        turns awaits :func:`runtime.long_term_memory.aencode_texts`
+        instead of the sync DB write, so trimming no longer blocks
+        the event loop.
+        """
+        from runtime.long_term_memory import aencode_texts
+
+        try:
+            messages = (state or {}).get("messages") or []
+            plan = self._plan_trim(messages)
+            if plan is None:
+                return None
+            encoded = 0
+            if not self.subagent_mode:
+                encoded = await aencode_texts(
+                    self.session_id,
+                    self.execution_id,
+                    [turn_text(turn) for turn in group_turns(plan["remove"])],
+                    source="trim",
+                )
+            return self._finish_trim(plan, encoded)
+        except Exception as exc:  # noqa: BLE001 — trimming never breaks a run
+            logger.debug("Context budget trim failed (non-fatal): %s", exc)
+            return None
 
     # -- Pre/PostToolUse + PostToolUseFailure --------------------------
     def wrap_tool_call(self, request, handler):
@@ -655,7 +695,12 @@ class HookMiddleware(AgentMiddleware):
         pre = self._base_context()
         pre.tool_name = tool_name
         pre.tool_input = tool_input
-        decisions = self.registry.dispatch(HookEvent.PRE_TOOL_USE, pre)
+        # Phase D: async dispatch — request_permission /
+        # enforce_write_preconditions run their DB checks on the async
+        # repos here; the remaining PreToolUse handlers are pure sync
+        # and run inline inside adispatch. POST_TOOL_USE(_FAILURE)
+        # below stays sync dispatch: those handlers are pure.
+        decisions = await self.registry.adispatch(HookEvent.PRE_TOOL_USE, pre)
         self._record(HookEvent.PRE_TOOL_USE, decisions, tool=tool_name)
         for decision in decisions:
             if decision.action == "deny":

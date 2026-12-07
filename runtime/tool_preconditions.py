@@ -7,7 +7,7 @@ from pathlib import Path
 
 import yaml
 
-from runtime.scope import SCOPE_UNKNOWN, get_bound_guest_id
+from runtime.scope import SCOPE_UNKNOWN, aget_bound_guest_id, get_bound_guest_id
 from runtime.tool_schema import schema_from_tool, validate_args_against_schema
 from runtime.tools.registry import registry
 
@@ -128,6 +128,57 @@ def check_write_preconditions(
             return f"{tool_name} refused: {problem}"
     if catalog.get("requires_bound_guest") and session_id:
         bound = get_bound_guest_id(session_id)
+        if bound is SCOPE_UNKNOWN:
+            return f"{tool_name} refused: could not verify session guest scope"
+        if not isinstance(bound, str) or not bound:
+            return f"{tool_name} refused: session has no bound guest yet"
+        guest_arg = (args or {}).get("guest_id")
+        if isinstance(guest_arg, str) and guest_arg and guest_arg != bound:
+            return f"{tool_name} refused: guest_id outside session scope"
+    return None
+
+
+async def acheck_write_preconditions(
+    tool_name: str,
+    args: dict,
+    *,
+    session_id: str = "",
+    execution_id: str = "",
+    agent=None,
+) -> str | None:
+    """Async twin of :func:`check_write_preconditions` (Phase D).
+
+    Identical logic; only the session-guest scope read is async
+    (``aget_bound_guest_id``). The booking branch stays sync: the
+    legacy shim is pure, and ``agent.booking_exists_for_session`` is
+    sync agent-policy code (Lark/MCP SDK, not DB) — converting it is
+    tool-surface work, not this phase's DB scope.
+    """
+    _ = execution_id
+    entry = registry.get(tool_name)
+    if entry is None:
+        return None
+    if entry.read_only:
+        return None
+    catalog = precondition_catalog().get(tool_name) or {}
+    tool = entry.tool
+    schema = schema_from_tool(tool) if tool else entry.input_schema
+    schema_err = validate_args_against_schema(tool_name, args or {}, schema)
+    if schema_err:
+        return schema_err
+    booking_arg = catalog.get("requires_booking_arg")
+    if booking_arg and session_id:
+        bid = (args or {}).get(booking_arg)
+        if not isinstance(bid, str) or not bid.strip():
+            return f"{tool_name}: {booking_arg} is required"
+        if agent is not None:
+            problem = agent.booking_exists_for_session(bid.strip(), session_id)
+        else:
+            problem = _booking_exists_for_session(bid.strip(), session_id)
+        if problem:
+            return f"{tool_name} refused: {problem}"
+    if catalog.get("requires_bound_guest") and session_id:
+        bound = await aget_bound_guest_id(session_id)
         if bound is SCOPE_UNKNOWN:
             return f"{tool_name} refused: could not verify session guest scope"
         if not isinstance(bound, str) or not bound:

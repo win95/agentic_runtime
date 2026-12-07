@@ -185,6 +185,43 @@ def enforce_write_preconditions(context: HookContext) -> HookDecision | None:
     return None
 
 
+async def enforce_write_preconditions_async(
+    context: HookContext,
+) -> HookDecision | None:
+    """Async twin of :func:`enforce_write_preconditions` — same deny
+    contract, but the session-guest scope read inside the
+    preconditions check runs on the async repo
+    (``tool_preconditions.acheck_write_preconditions``). The booking
+    branch stays sync policy code (not DB — see that module).
+
+    Attached as ``enforce_write_preconditions._async`` below, so
+    ``HookRegistry.adispatch`` awaits it on the async path.
+    """
+    from runtime.tool_preconditions import acheck_write_preconditions
+
+    agent = None
+    if context.agent_id:
+        from runtime.agents.registry import resolve_agent
+
+        agent = resolve_agent(context.agent_id, context.mission or {})
+    msg = await acheck_write_preconditions(
+        context.tool_name,
+        context.tool_input or {},
+        session_id=context.session_id,
+        execution_id=context.execution_id,
+        agent=agent,
+    )
+    if msg:
+        return HookDecision(action="deny", message=msg)
+    return None
+
+
+# Async twin registration for HookRegistry.adispatch (see registry.py).
+enforce_write_preconditions._async = (  # noqa: SLF001 — twin link
+    enforce_write_preconditions_async
+)
+
+
 def enforce_layer(context: HookContext) -> HookDecision | None:
     """PreToolUse: the L2 call-time layer gate.
 
@@ -408,6 +445,77 @@ def request_permission(context: HookContext) -> HookDecision | None:
         f".../deny), then the execution is re-dispatched. Report this "
         "request id to the operator instead of calling the tool again."
     )
+
+
+async def request_permission_async(context: HookContext) -> HookDecision | None:
+    """Async twin of :func:`request_permission` — same fail-closed
+    contract, async repo read via
+    ``permission_service.check_permission_async`` (Phase D, R4a).
+
+    Attached to the sync function as ``request_permission._async``
+    below, so ``HookRegistry.adispatch`` awaits it on the async path
+    while sync dispatch keeps the sync twin.
+    """
+    id_keys = _destructive_target_keys(context.tool_name)
+    if not id_keys:
+        return None
+    from runtime.tools.registry import registry
+
+    entry = registry.get(context.tool_name)
+    if entry is not None and not entry.requires_approval:
+        return None
+    target = None
+    for key in id_keys:
+        value = (context.tool_input or {}).get(key)
+        if isinstance(value, str) and value:
+            target = value
+            break
+    if not target:
+        return None
+    try:
+        from app.core.db import AsyncSessionLocal
+        from app.services import permission_service
+
+        db = AsyncSessionLocal()
+        try:
+            outcome, record = await permission_service.check_permission_async(
+                db,
+                execution_id=context.execution_id or None,
+                mission_id=context.mission_id or None,
+                agent_id=context.agent_id or None,
+                tool_name=context.tool_name,
+                target=target,
+                tool_input=dict(context.tool_input or {}),
+            )
+        finally:
+            await db.close()
+    except Exception as exc:  # noqa: BLE001 — fail closed, never raise
+        logger.warning(
+            "request_permission check failed, denying %s: %s",
+            context.tool_name,
+            exc,
+        )
+        return HookDecision.deny(
+            f"Tool '{context.tool_name}' denied by hook "
+            "'request_permission': could not verify human approval — "
+            "refuse the action and report it."
+        )
+    if outcome == "allowed":
+        return None
+    assert record is not None  # "pending" / "requested" always carry a row
+    state = "already pending approval" if outcome == "pending" else "approval requested"
+    return HookDecision.deny(
+        f"Tool '{context.tool_name}' denied by hook 'request_permission': "
+        f"destructive action {context.tool_name}({target!r}) — {state}, "
+        f"request {record.id}. The operator approves via "
+        f"POST /permissions/{record.id}/approve (or denies via "
+        f".../deny), then the execution is re-dispatched. Report this "
+        "request id to the operator instead of calling the tool again."
+    )
+
+
+# Async twin registration for HookRegistry.adispatch (see registry.py).
+request_permission._async = request_permission_async  # noqa: SLF001 — twin link
 
 
 # deepagents built-in file/subagent tools. The Deep Agent sees them even
