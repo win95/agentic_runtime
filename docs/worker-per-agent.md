@@ -45,6 +45,15 @@ mất tool đọc. URL thì worker-lark set tường minh trong compose nên
 thắng giá trị `.env`. Còn `HOTEL_MCP_*` thì vô hại với worker-lark, vì gate chặn
 (mission lark không match capability hotel). Đừng cố chặn ở tầng env_file.
 
+Kiểm tra lệch cấu hình lúc khởi động: API (lifespan) và mỗi Celery
+worker (`worker_init`) so map `*_MCP_TOOL_CAPABILITIES` với tool mà skill
+map / mission seed dùng (`runtime/tools/mcp_config_check.py`) và log MỘT
+warning: tool thiếu (node nào bị drop), capability không còn tool nào
+(vd thiếu 2 entry `bitable_*` → `lark_base` của `agent_lark_me_mission`).
+Chỉ đọc config, không gọi MCP. Mặc định chỉ cảnh báo;
+`CONFIG_DRIFT_STRICT=true` thì fail startup. Sửa `.env` xong phải
+`up -d --force-recreate` (env_file đọc lúc tạo container).
+
 Vẫn dùng chung: harness (schema + loader code), Postgres / Redis /
 Qdrant / Neo4j / MinIO, API, beat. Worker-lark vẫn cần đủ env store chung
 vì code graph chung chạm tới chúng; chỉ tách kết nối MCP + key Lark.

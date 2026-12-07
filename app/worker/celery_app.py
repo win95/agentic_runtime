@@ -16,6 +16,7 @@ keys and never raise. No NEW ``infra`` imports were added in Phase 6.
 from __future__ import annotations
 
 from celery import Celery
+from celery.signals import worker_init
 
 from app.config import settings
 from infra.langsmith_setup import setup_langsmith
@@ -73,3 +74,20 @@ celery_app.conf.update(
         },
     },
 )
+
+
+@worker_init.connect
+def _config_drift_check(**_kwargs) -> None:
+    """Startup config-drift check, once per worker (main process, before
+    the prefork pool). Logs one warning on drift; with
+    CONFIG_DRIFT_STRICT=true the worker exits instead — SystemExit, since
+    Celery's signal dispatch swallows ordinary exceptions."""
+    from runtime.tools.mcp_config_check import (
+        ConfigDriftError,
+        run_startup_config_check,
+    )
+
+    try:
+        run_startup_config_check("worker")
+    except ConfigDriftError as exc:
+        raise SystemExit(1) from exc
