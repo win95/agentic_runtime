@@ -31,7 +31,7 @@ _MAX_SNIPPET_CHARS = 2000
 
 
 @tool
-def search_worker_documents(query: str, limit: int = 5) -> dict:
+async def search_worker_documents(query: str, limit: int = 5) -> dict:
     """Search the worker's knowledge base (Lark Base / Docs / uploads).
 
     Pass the question in plain words (e.g. "quy trình xử lý đơn hàng").
@@ -39,6 +39,12 @@ def search_worker_documents(query: str, limit: int = 5) -> dict:
     version, so answers can cite the original. Returns {"error": ...}
     when Qdrant is unreachable or the collection has not been seeded
     yet — never invented documents.
+
+    Async since Phase F (R9a/R3): the vector search is the native
+    ``AsyncQdrantClient`` twin (``infra.repositories.
+    asearch_documents``). The sync twin is gone — no sync production
+    caller exists (the worker agent always runs under ``ainvoke``;
+    Phase C set the same precedent for the Tavily tools).
     """
     text = str(query or "").strip()
     if not text:
@@ -47,7 +53,7 @@ def search_worker_documents(query: str, limit: int = 5) -> dict:
     try:
         from infra import repositories
 
-        rows, _is_stub = repositories.search_documents(
+        rows, _is_stub = await repositories.asearch_documents(
             text, limit=capped, collection_name=settings.qdrant_worker_collection
         )
     except Exception as exc:  # noqa: BLE001 — a dead store is data, not a crash

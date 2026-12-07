@@ -19,19 +19,26 @@ no LLM call).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 
 from app.config import settings
-from infra.qdrant_client import get_document_payloads
+from infra.qdrant_client import aget_document_payloads, get_document_payloads
 from runtime.retrieval_graph import (
+    abuild_live_adjacency,
+    aexpand_via_graph_query,
     build_expansion_adjacency,
     build_live_adjacency,
     expand_via_graph_query,
     gazetteer_seeds,
 )
-from runtime.retrieval_hybrid import AdjacencySource, build_hybrid_retriever
-from runtime.retrieval_query_plan import build_query_plan
+from runtime.retrieval_hybrid import (
+    AdjacencySource,
+    build_hybrid_retriever,
+    build_hybrid_retriever_async,
+)
+from runtime.retrieval_query_plan import abuild_query_plan, build_query_plan
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +91,38 @@ def get_execution_retriever(execution_id: str | None, collection_name: str | Non
             while len(_EXECUTION_RETRIEVERS) > _MAX_EXECUTION_RETRIEVERS:
                 _EXECUTION_RETRIEVERS.pop(next(iter(_EXECUTION_RETRIEVERS)))
         return retriever
+
+
+async def aget_execution_retriever(
+    execution_id: str | None, collection_name: str | None = None
+):
+    """Async twin of :func:`get_execution_retriever` (Phase F, R9a).
+
+    Builds through ``build_hybrid_retriever_async`` (native
+    ``AsyncQdrantClient``). The lock is held only around the dict
+    ops, never across the awaited build: two tasks racing the
+    same key may each build once, but only the first stored wins
+    and the stashed instance is what both seams share afterwards.
+    """
+    if not execution_id:
+        return await build_hybrid_retriever_async(
+            **({"collection_name": collection_name} if collection_name else {})
+        )
+    key = (execution_id, collection_name or settings.qdrant_collection)
+    with _EXECUTION_RETRIEVERS_LOCK:
+        retriever = _EXECUTION_RETRIEVERS.get(key)
+    if retriever is None:
+        built = await build_hybrid_retriever_async(
+            **({"collection_name": collection_name} if collection_name else {})
+        )
+        with _EXECUTION_RETRIEVERS_LOCK:
+            retriever = _EXECUTION_RETRIEVERS.get(key)
+            if retriever is None:
+                retriever = built
+                _EXECUTION_RETRIEVERS[key] = retriever
+                while len(_EXECUTION_RETRIEVERS) > _MAX_EXECUTION_RETRIEVERS:
+                    _EXECUTION_RETRIEVERS.pop(next(iter(_EXECUTION_RETRIEVERS)))
+    return retriever
 
 
 def get_stashed_execution_retriever(execution_id: str | None):
@@ -224,6 +263,118 @@ def hybrid_documents(
     ]
     payloads = (
         get_document_payloads(missing, collection_name=collection_name)
+        if missing
+        else {}
+    )
+    docs = [
+        {
+            "doc_id": doc_id,
+            "title": (by_id.get(doc_id) or {}).get("title")
+            or (payloads.get(doc_id) or {}).get("title")
+            or doc_id,
+            "content": (by_id.get(doc_id) or {}).get("content")
+            or (payloads.get(doc_id) or {}).get("content")
+            or "",
+        }
+        for doc_id in ranked
+    ]
+    triples = (
+        triples_from_expansion(expansion, doc_links) if query_plan else []
+    )
+    logger.info(
+        "hybrid_documents: %d docs, %d triples, graph_missing=%s, "
+        "plan=%s",
+        len(docs),
+        len(triples),
+        (trace or {}).get("graph_missing"),
+        plan.intent if plan is not None else None,
+    )
+    return {
+        "docs": docs,
+        "ranked": ranked,
+        "trace": trace,
+        "plan": plan,
+        "triples": triples,
+    }
+
+
+async def ahybrid_documents(
+    question: str,
+    *,
+    query_plan: bool = False,
+    retriever=None,
+    execution_id: str | None = None,
+    collection_name: str | None = None,
+) -> dict:
+    """Async twin of :func:`hybrid_documents` (Phase F, R9a).
+
+    Same ``{"docs", "ranked", "trace", "plan", "triples"}``
+    contract, same raise-on-failure rule (the caller decides the
+    fallback). The retriever comes from ``aget_execution_retriever``
+    (native ``AsyncQdrantClient``) unless one is passed in — a
+    passed-in retriever must be async-built (its ``aretrieve`` /
+    async substrate callables); the hook passes none, so the
+    async factory always builds it. Expansion, live adjacency,
+    plan and payload fetches all await their async twins; the
+    expansion-only adjacency fallback and the triple assembly
+    are pure and run inline.
+    """
+    if retriever is not None:
+        live_retriever = retriever
+    else:
+        live_retriever = await aget_execution_retriever(
+            execution_id, collection_name=collection_name
+        )
+    plan = None
+    expansion: dict = {"nodes": {}, "truncated": False, "nodes_returned": 0}
+    doc_links: dict = {}
+    aresolved_links = getattr(live_retriever, "_aresolved_doc_links", None)
+    if callable(aresolved_links):
+        doc_links = await aresolved_links() or {}
+    elif hasattr(live_retriever, "_resolved_doc_links"):
+        doc_links = await asyncio.to_thread(
+            live_retriever._resolved_doc_links
+        ) or {}
+    if query_plan:
+        seeds = gazetteer_seeds(question)
+        store = getattr(live_retriever, "graph_store", None)
+        expansion = await aexpand_via_graph_query(seeds, store=store)
+        try:
+            adjacency = await abuild_live_adjacency(seeds, expansion, store=store)
+            adjacency_source = AdjacencySource.LIVE.value
+        except Exception:  # noqa: BLE001 — degraded substrate, never fatal
+            adjacency = build_expansion_adjacency(seeds, expansion)
+            adjacency_source = AdjacencySource.EXPANSION_ONLY.value
+        plan = await abuild_query_plan(
+            question,
+            retriever=live_retriever,
+            embeddings=getattr(live_retriever, "embeddings", None),
+            adjacency=adjacency,
+            doc_links=doc_links,
+            seeds=seeds,
+            expansion=expansion,
+            adjacency_source=adjacency_source,
+        )
+    aretrieve = getattr(live_retriever, "aretrieve", None)
+    if callable(aretrieve):
+        ranked, trace = await aretrieve(question, query_plan=plan)
+    else:
+        ranked, trace = await asyncio.to_thread(
+            live_retriever.retrieve, question, query_plan=plan
+        )
+    rows = getattr(live_retriever, "_last_candidate_rows", None) or []
+    by_id = {row["doc_id"]: row for row in rows}
+    missing = [
+        doc_id
+        for doc_id in ranked
+        if not (by_id.get(doc_id) or {}).get("content")
+    ]
+    payloads = (
+        await aget_document_payloads(
+            missing,
+            client=getattr(live_retriever, "client", None),
+            collection_name=collection_name,
+        )
         if missing
         else {}
     )

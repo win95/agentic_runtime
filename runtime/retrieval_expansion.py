@@ -336,6 +336,42 @@ def _invoke_chat_model(model, prompt: str) -> str:
     return content if isinstance(content, str) else str(response)
 
 
+async def _ainvoke_chat_model(model, prompt: str) -> str:
+    """Async twin of :func:`_invoke_chat_model` (Phase F, R9a).
+
+    The langchain chat model has native ``ainvoke`` (see
+    ``runtime/llm_factory.py`` ``_agenerate``); a stub with only
+    sync ``invoke`` runs off-loop via ``to_thread``.
+    """
+    import asyncio
+
+    ainvoke = getattr(model, "ainvoke", None)
+    if callable(ainvoke):
+        response = await ainvoke(prompt)
+    else:
+        response = await asyncio.to_thread(model.invoke, prompt)
+    content = getattr(response, "content", None)
+    return content if isinstance(content, str) else str(response)
+
+
+async def acall_generator(generator, question: str):
+    """Call a question->list[str] generator on the async path (Phase F).
+
+    An async generator is awaited directly; a sync one (the live
+    LLM generators, test stubs) runs off-loop via ``to_thread``.
+    A sync generator that returns an awaitable is awaited too.
+    """
+    import asyncio
+    import inspect
+
+    if inspect.iscoroutinefunction(generator):
+        return await generator(question)
+    result = await asyncio.to_thread(generator, question)
+    if inspect.isawaitable(result):
+        return await result
+    return result
+
+
 def build_live_variant_generator(model=None):
     """Live multi-query generator: chat model + constrained prompt.
 
@@ -357,6 +393,24 @@ def build_live_variant_generator(model=None):
     return generate
 
 
+def build_live_variant_generator_async(model=None):
+    """Async twin of :func:`build_live_variant_generator` (Phase F).
+
+    Returns an async ``question -> list[str]`` callable; the model
+    call awaits ``ainvoke`` (same lazy-model contract).
+    """
+    async def generate(question: str) -> list[str]:
+        chat = model
+        if chat is None:
+            from runtime.llm_factory import build_chat_model
+
+            chat = build_chat_model()
+        text = await _ainvoke_chat_model(chat, EXPANSION_PROMPT.format(question=question))
+        return _parse_variant_lines(text, question)
+
+    return generate
+
+
 def build_live_decomposition_generator(model=None):
     """Live decomposition generator: same lazy-model contract."""
     def generate(question: str) -> list[str]:
@@ -366,6 +420,26 @@ def build_live_decomposition_generator(model=None):
 
             chat = build_chat_model()
         text = _invoke_chat_model(chat, DECOMPOSITION_PROMPT.format(question=question))
+        return _parse_variant_lines(text, question)
+
+    return generate
+
+
+def build_live_decomposition_generator_async(model=None):
+    """Async twin of :func:`build_live_decomposition_generator` (Phase F).
+
+    Returns an async ``question -> list[str]`` callable; the model
+    call awaits ``ainvoke`` (same lazy-model contract).
+    """
+    async def generate(question: str) -> list[str]:
+        chat = model
+        if chat is None:
+            from runtime.llm_factory import build_chat_model
+
+            chat = build_chat_model()
+        text = await _ainvoke_chat_model(
+            chat, DECOMPOSITION_PROMPT.format(question=question)
+        )
         return _parse_variant_lines(text, question)
 
     return generate

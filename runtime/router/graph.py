@@ -10,6 +10,7 @@ singleton: a per-request DB session cannot live in a shared graph.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from dataclasses import dataclass
@@ -18,8 +19,12 @@ from typing import Any, Callable
 from langgraph.graph import END, START, StateGraph
 from typing_extensions import TypedDict
 
-from runtime.router.nodes import execute_node, fast_answer_node, hold_node
-from runtime.router.understand import understand_node
+from runtime.router.nodes import (
+    execute_node_async,
+    fast_answer_node_async,
+    hold_node_async,
+)
+from runtime.router.understand import understand_node_async
 
 logger = logging.getLogger(__name__)
 
@@ -72,9 +77,14 @@ class RouterState(TypedDict, total=False):
 class RouterDeps:
     """Per-request dependencies (all optional — tests stub them).
 
-    ``db``: an open SQLAlchemy session (endpoint ``get_db`` / flush
-    task ``SessionLocal``). ``redis_client``: broker Redis client (None
-    → built lazily from ``CELERY_BROKER_URL``). ``invoke_model``:
+    ``db``: a session for the router's DB reads/writes — an
+    ``AsyncSession`` on the endpoint path (the async nodes use the
+    async service impls directly) or a sync ``Session`` on the
+    flush-task path (the sync wrapper runs the async graph, and the
+    async nodes reach the sync services through ``asyncio.to_thread``).
+    ``None`` skips history and version resolution (tests).
+    ``redis_client``: broker Redis client (None → built lazily from
+    ``CELERY_BROKER_URL``). ``invoke_model``:
     ``(messages, tool_spec, timeout_seconds) -> AIMessage`` (None →
     the real model path). ``schedule_flush``: ``(mission_id,
     session_id, user_id, countdown_seconds) -> None`` (None → Celery
@@ -106,14 +116,37 @@ def _route_from_fast_answer(state: dict) -> str:
 def build_router_graph(deps: RouterDeps | None = None):
     """Compile the router graph with the request's deps (cheap: no model
     is built here — the model is built lazily inside understand, only
-    when the agent path runs)."""
+    when the agent path runs).
+
+    Phase E: the nodes are ``async def`` — invoke with ``ainvoke``.
+    Sync callers (the flush task) use :func:`invoke_router_graph_sync`.
+    The sync node twins (``understand_node`` etc.) stay for direct
+    unit tests; the graph itself no longer has a sync ``invoke`` path
+    (LangGraph raises ``TypeError`` for async nodes under ``invoke``).
+    """
     deps = deps if deps is not None else RouterDeps()
 
+    # NOTE: the nodes must be real ``async def`` functions — a plain
+    # ``lambda state: understand_node_async(state, deps)`` returns a
+    # coroutine object that LangGraph treats as a sync update and
+    # rejects (``InvalidUpdateError: Expected dict, got coroutine``).
+    async def _understand(state):
+        return await understand_node_async(state, deps)
+
+    async def _fast_answer(state):
+        return await fast_answer_node_async(state, deps)
+
+    async def _hold(state):
+        return await hold_node_async(state, deps)
+
+    async def _execute(state):
+        return await execute_node_async(state, deps)
+
     graph = StateGraph(RouterState)
-    graph.add_node("understand", lambda state: understand_node(state, deps))
-    graph.add_node("fast_answer", lambda state: fast_answer_node(state, deps))
-    graph.add_node("hold", lambda state: hold_node(state, deps))
-    graph.add_node("execute", lambda state: execute_node(state, deps))
+    graph.add_node("understand", _understand)
+    graph.add_node("fast_answer", _fast_answer)
+    graph.add_node("hold", _hold)
+    graph.add_node("execute", _execute)
     graph.add_edge(START, "understand")
     graph.add_conditional_edges(
         "understand",
@@ -128,6 +161,17 @@ def build_router_graph(deps: RouterDeps | None = None):
     graph.add_edge("hold", END)
     graph.add_edge("execute", END)
     return graph.compile()
+
+
+def invoke_router_graph_sync(compiled, state: dict) -> dict:
+    """Sync wrapper over the async router graph (Phase E, R8a).
+
+    For sync callers with no running event loop — the flush Celery
+    task. Runs ``ainvoke`` on a fresh loop via ``asyncio.run``; the
+    async nodes reach sync services through ``asyncio.to_thread``
+    when ``deps.db`` is a sync ``Session``.
+    """
+    return asyncio.run(compiled.ainvoke(state))
 
 
 def initial_state(

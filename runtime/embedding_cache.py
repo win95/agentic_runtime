@@ -105,6 +105,95 @@ def cached_embed_documents(
     return [list(v) for v in out]  # type: ignore[list-item]
 
 
+async def acached_embed_query(
+    embeddings, text: str, *, model: str | None = None
+) -> list[float]:
+    """Async twin of :func:`cached_embed_query` (Phase F, R9a).
+
+    Same (model, text) cache, same TTL. The vector comes from
+    ``embeddings.aembed_query`` when the object has one
+    (``OpenAIEmbeddings`` does); otherwise the sync ``embed_query``
+    runs off-loop via ``to_thread`` (test fakes take this path —
+    their call counts stay exact). The cache lookup/store is sync
+    dict work held under the same lock; no ``await`` happens while
+    the lock is held.
+    """
+    import asyncio
+
+    name = _model_name(embeddings, model)
+    if name is None:
+        aembed = getattr(embeddings, "aembed_query", None)
+        if callable(aembed):
+            return await aembed(text)
+        return await asyncio.to_thread(embeddings.embed_query, text)
+    key = (name, text)
+    now = time.monotonic()
+    with _lock:
+        entry = _CACHE.get(key)
+        if entry is not None and entry[0] > now:
+            _CACHE.move_to_end(key)
+            return list(entry[1])
+        if entry is not None:
+            del _CACHE[key]
+    aembed = getattr(embeddings, "aembed_query", None)
+    if callable(aembed):
+        vector = await aembed(text)
+    else:
+        vector = await asyncio.to_thread(embeddings.embed_query, text)
+    with _lock:
+        _CACHE[key] = (now + _TTL_SECONDS, list(vector))
+        while len(_CACHE) > _MAX_ENTRIES:
+            _CACHE.popitem(last=False)
+    return vector
+
+
+async def acached_embed_documents(
+    embeddings, texts: list[str], *, model: str | None = None
+) -> list[list[float]]:
+    """Async twin of :func:`cached_embed_documents` (Phase F, R9a).
+
+    Same per-text cache: only the cache-missing texts are embedded,
+    in one call, in order. ``aembed_documents`` when present, else
+    ``to_thread`` around the sync ``embed_documents``.
+    """
+    import asyncio
+
+    name = _model_name(embeddings, model)
+    if name is None:
+        aembed = getattr(embeddings, "aembed_documents", None)
+        if callable(aembed):
+            return await aembed(list(texts))
+        return await asyncio.to_thread(embeddings.embed_documents, list(texts))
+    now = time.monotonic()
+    out: list[list[float] | None] = [None] * len(texts)
+    missing: list[int] = []
+    with _lock:
+        for i, text in enumerate(texts):
+            entry = _CACHE.get((name, text))
+            if entry is not None and entry[0] > now:
+                _CACHE.move_to_end((name, text))
+                out[i] = list(entry[1])
+            else:
+                if entry is not None:
+                    del _CACHE[(name, text)]
+                missing.append(i)
+    if missing:
+        aembed = getattr(embeddings, "aembed_documents", None)
+        if callable(aembed):
+            vectors = await aembed([texts[i] for i in missing])
+        else:
+            vectors = await asyncio.to_thread(
+                embeddings.embed_documents, [texts[i] for i in missing]
+            )
+        with _lock:
+            for i, vector in zip(missing, vectors):
+                out[i] = list(vector)
+                _CACHE[(name, texts[i])] = (now + _TTL_SECONDS, list(vector))
+            while len(_CACHE) > _MAX_ENTRIES:
+                _CACHE.popitem(last=False)
+    return [list(v) for v in out]  # type: ignore[list-item]
+
+
 class CachedEmbeddings:
     """Thin caching proxy over any embeddings object.
 
@@ -129,6 +218,22 @@ class CachedEmbeddings:
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         return cached_embed_documents(
+            object.__getattribute__(self, "_embeddings"),
+            list(texts),
+            model=object.__getattribute__(self, "_model"),
+        )
+
+    async def aembed_query(self, text: str) -> list[float]:
+        """Async twin of :meth:`embed_query` — same cache (Phase F)."""
+        return await acached_embed_query(
+            object.__getattribute__(self, "_embeddings"),
+            text,
+            model=object.__getattribute__(self, "_model"),
+        )
+
+    async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
+        """Async twin of :meth:`embed_documents` — same cache (Phase F)."""
+        return await acached_embed_documents(
             object.__getattribute__(self, "_embeddings"),
             list(texts),
             model=object.__getattribute__(self, "_model"),

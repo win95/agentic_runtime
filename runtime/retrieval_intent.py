@@ -539,3 +539,69 @@ def score_intents(
         "prototypes": dict(PROTOTYPES),
         "seeds": seeds,
     }
+
+
+async def ascore_intents(
+    question: str,
+    *,
+    seeds: list[dict] | None = None,
+    embeddings=None,
+    adjacency: dict | None = None,
+    asset_data: dict | None = None,
+    doc_links: dict | None = None,
+    vocabulary: set[str] | None = None,
+) -> dict:
+    """Async twin of :func:`score_intents` (Phase F, R9a).
+
+    Identical scoring; only the embedding reads go through the
+    async cache (``acached_embed_query``) so the question +
+    prototype vectors are still embedded once per (model, text).
+    The graph + exact signals are pure computation and run inline.
+    """
+    if adjacency is None:
+        raise ValueError(
+            "score_intents requires 'adjacency' (the live graph "
+            "adjacency); no default adjacency exists."
+        )
+    seeds = seeds if seeds is not None else gazetteer_seeds(question or "")
+    if embeddings is None:
+        raw_vec = {intent: 0.0 for intent in INTENT_ORDER}
+    else:
+        from runtime.embedding_cache import acached_embed_query
+
+        q_vec = await acached_embed_query(embeddings, question or "")
+        raw_vec = {}
+        for intent in INTENT_ORDER:
+            proto_vec = await acached_embed_query(embeddings, PROTOTYPES[intent])
+            raw_vec[intent] = _cosine(q_vec, proto_vec)
+    z_vec = dict(zip(INTENT_ORDER, zscores([raw_vec[i] for i in INTENT_ORDER])))
+    scores: dict[str, dict] = {}
+    for intent in INTENT_ORDER:
+        graph = graph_plausibility(
+            intent,
+            question,
+            seeds,
+            adjacency,
+            asset_data=asset_data,
+            doc_links=doc_links,
+            vocabulary=vocabulary,
+        )
+        exact = exact_signal(intent, question)
+        final = W_VEC * z_vec[intent] + W_GRAPH * graph + W_EXACT * exact
+        scores[intent] = {
+            "vec": round(raw_vec[intent], 4),
+            "z_vec": round(z_vec[intent], 4),
+            "graph": graph,
+            "exact": exact,
+            "final": round(final, 4),
+        }
+    ranked = sorted(scores, key=lambda i: (-scores[i]["final"], INTENT_ORDER.index(i)))
+    winner, runner_up = ranked[0], ranked[1]
+    return {
+        "intent": winner,
+        "margin": round(scores[winner]["final"] - scores[runner_up]["final"], 4),
+        "scores": scores,
+        "weights": {"w_vec": W_VEC, "w_graph": W_GRAPH, "w_exact": W_EXACT},
+        "prototypes": dict(PROTOTYPES),
+        "seeds": seeds,
+    }

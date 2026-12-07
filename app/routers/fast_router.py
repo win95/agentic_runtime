@@ -10,20 +10,24 @@ never a gate.
 Phase 5b: the endpoint is ``async``. The mission read, the fallback
 enqueue and the fast-answer history write go through the async
 services — except the two test patch points, which keep resolving at
-their old names (see below). The router graph itself is sync runtime
-code (``runtime/router``): it runs off-loop in a threadpool
-(``_invoke_router_graph``) with its own sync ``SessionLocal`` for
-``RouterDeps`` — the graph's nodes call the services' sync wrappers,
-so they keep working unchanged. The graph's session is closed before
-the endpoint returns, so no sync session outlives the invoke.
+their old names (see below). Phase E: the router graph itself is
+async runtime code (``runtime/router``): the endpoint awaits
+``_invoke_router_graph`` directly on its ``AsyncSession`` — no
+threadpool, no sync ``SessionLocal``. The graph's nodes use the async
+service impls on that session; the sync ``run_mission``-style wrapper
+for the graph lives in ``runtime.router`` (``invoke_router_graph_sync``)
+for the flush Celery task. The P1 fast-answer history write still
+goes through the sync ``record_fast_answer_turn`` name via
+``run_sync`` (its patch point in ``test_router_fast_answer_history``);
+the shim runs that write on its own loop.
 
 D5 documented exception: this module imports
-``runtime.harness.registry`` (``effective_harness``), ``runtime.router``
-(``RouterDeps``, ``build_router_graph``, ``initial_state``),
-``runtime.router.errors``, ``runtime.tracing`` and ``runtime.security``
-— the app -> runtime imports are allowed (the router graph, harness
-config, tracing and input validation live in ``runtime/``). No NEW
-cross-boundary imports were added in Phase 5b.
+``runtime.harness.registry`` (``effective_harness_async``),
+``runtime.router`` (``RouterDeps``, ``build_router_graph``,
+``initial_state``), ``runtime.router.errors``, ``runtime.tracing``
+and ``runtime.security`` — the app -> runtime imports are allowed
+(the router graph, harness config, tracing and input validation live
+in ``runtime/``). No NEW cross-boundary imports were added in Phase 5b.
 """
 
 from __future__ import annotations
@@ -38,13 +42,13 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.db import SessionLocal, get_async_db
+from app.core.db import get_async_db
 from app.core.exceptions import raise_mapped
 from app.core.rate_limit import check_router_rate_limit
 from app.core.security import require_api_key
 from app.dependencies import get_mission_service, get_router_service
 from app.services import execution_service, mission_service
-from runtime.harness.registry import effective_harness
+from runtime.harness.registry import effective_harness_async
 from runtime.router import RouterDeps, build_router_graph, initial_state
 from runtime.router.errors import RouterDispatchError, RouterValidationError
 from runtime.security import is_valid_session_id
@@ -119,52 +123,54 @@ def _execution_input(req: RouteRequest) -> dict:
     return data
 
 
-def _invoke_router_graph(
-    req: RouteRequest, mission_dict: dict, router_config, started: float
+async def _invoke_router_graph(
+    req: RouteRequest,
+    mission_dict: dict,
+    router_config,
+    started: float,
+    db: AsyncSession,
 ) -> dict:
-    """Invoke the sync router graph off-loop (threadpool worker thread).
+    """Invoke the async router graph on the endpoint's event loop.
 
-    Builds ``RouterDeps`` on a fresh sync ``SessionLocal`` (the graph
-    is sync runtime code and needs a sync session) and closes it
-    before returning. ``mlflow_router_trace`` / ``set_router_trace_result``
-    / ``build_router_graph`` resolve as module globals here, so the
+    Phase E: the graph's nodes are ``async def`` — ``ainvoke`` awaits
+    them directly, no threadpool. ``deps.db`` is the endpoint's
+    ``AsyncSession``, so the nodes use the async service impls
+    (history load, version resolve, execution create) on that
+    session. ``mlflow_router_trace`` / ``set_router_trace_result`` /
+    ``build_router_graph`` resolve as module globals here, so the
     test patches on ``app.routers.fast_router`` still apply.
     """
-    db = SessionLocal()
-    try:
-        deps = RouterDeps(db=db)
-        state = initial_state(
-            mission_id=req.mission_id,
-            mission=mission_dict,
-            router_config=router_config,
-            session_id=req.session_id,
-            message_text=req.message.text,
-            chat_id=req.message.chat_id,
-            channel=req.channel,
-            user_id=req.user_id,
-            message_id=req.message.message_id,
-            chat_type=req.message.chat_type,
-            root_id=req.message.root_id,
-            parent_id=req.message.parent_id,
-            thread_id=req.message.thread_id,
-            sender=req.sender,
+    deps = RouterDeps(db=db)
+    state = initial_state(
+        mission_id=req.mission_id,
+        mission=mission_dict,
+        router_config=router_config,
+        session_id=req.session_id,
+        message_text=req.message.text,
+        chat_id=req.message.chat_id,
+        channel=req.channel,
+        user_id=req.user_id,
+        message_id=req.message.message_id,
+        chat_type=req.message.chat_type,
+        root_id=req.message.root_id,
+        parent_id=req.message.parent_id,
+        thread_id=req.message.thread_id,
+        sender=req.sender,
+    )
+    # One MLflow trace per router turn (fast_answer included —
+    # the trace is opened here, not on the model call, so a
+    # rules-only turn still gets one). The decision is recorded
+    # on the trace before the context exits.
+    with mlflow_router_trace(req.session_id, req.mission_id) as trace_span:
+        final = await build_router_graph(deps).ainvoke(state)
+        set_router_trace_result(
+            trace_span,
+            decision=final.get("decision") or "",
+            flow_id=final.get("flow_id"),
+            execution_id=final.get("execution_id"),
+            ms=(time.monotonic() - started) * 1000,
         )
-        # One MLflow trace per router turn (fast_answer included —
-        # the trace is opened here, not on the model call, so a
-        # rules-only turn still gets one). The decision is recorded
-        # on the trace before the context exits.
-        with mlflow_router_trace(req.session_id, req.mission_id) as trace_span:
-            final = build_router_graph(deps).invoke(state)
-            set_router_trace_result(
-                trace_span,
-                decision=final.get("decision") or "",
-                flow_id=final.get("flow_id"),
-                execution_id=final.get("execution_id"),
-                ms=(time.monotonic() - started) * 1000,
-            )
-        return final
-    finally:
-        db.close()
+    return final
 
 
 @router.post("/route")
@@ -180,9 +186,9 @@ async def route(
         raise HTTPException(status_code=404, detail="Mission not found")
     if not is_valid_session_id(req.session_id):
         raise HTTPException(status_code=422, detail="Invalid session_id")
-    router_config = effective_harness(
+    router_config = (await effective_harness_async(
         mission.id, mission.execution_config
-    ).router
+    )).router
     if not router_config.enabled:
         return await _enqueue_fallback(
             router_svc,
@@ -203,8 +209,8 @@ async def route(
         )
     mission_dict = mission_service.mission_to_dict(mission)
     try:
-        final = await run_sync(
-            _invoke_router_graph, req, mission_dict, router_config, started
+        final = await _invoke_router_graph(
+            req, mission_dict, router_config, started, db
         )
     except RouterValidationError as exc:
         raise HTTPException(

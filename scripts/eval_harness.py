@@ -363,6 +363,19 @@ def install_llm(mode: str, tape: dict, prompts: list | None = None) -> Callable[
                     )
                 return result
 
+            async def _agenerate(self, messages, stop=None, run_manager=None, **kwargs):
+                # Phase B: the async runtime drives the model via ainvoke,
+                # which reaches _agenerate (ChatOpenAI's native async
+                # path) — the sync _generate above would be bypassed.
+                # Route the async call through the same recording logic
+                # off-loop; the sync run_manager is not async-safe, so
+                # the recorded call runs without one.
+                import asyncio
+
+                return await asyncio.to_thread(
+                    self._generate, messages, stop=stop, run_manager=None, **kwargs
+                )
+
         llm_factory._SystemFirstChatOpenAI = _Recording
 
         def restore() -> None:
@@ -404,6 +417,17 @@ def install_llm(mode: str, tape: dict, prompts: list | None = None) -> Callable[
                 )
             message = messages_from_dict([item["message"]])[0]
             return ChatResult(generations=[ChatGeneration(message=message)])
+
+        async def _agenerate(self, messages, stop=None, run_manager=None, **kwargs):
+            # Phase B: see _Recording._agenerate — the async runtime
+            # reaches _agenerate, not _generate. The replay is pure
+            # tape lookup (no I/O), but run it off-loop anyway so the
+            # cursor/mismatch behaviour matches the sync path exactly.
+            import asyncio
+
+            return await asyncio.to_thread(
+                self._generate, messages, stop=stop, run_manager=None, **kwargs
+            )
 
     def _build(cfg=None):  # noqa: ARG001 — config is irrelevant on replay
         return _Replay(

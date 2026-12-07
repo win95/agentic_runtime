@@ -55,6 +55,32 @@ def get_bound_guest_id(session_id: str) -> str | None | object:
         return SCOPE_UNKNOWN
 
 
+async def aget_bound_guest_id(session_id: str) -> str | None | object:
+    """Async twin of :func:`get_bound_guest_id` — same contract,
+    async repo read (Phase D, R4a).
+
+    Used on the async path (``validate_results``, the async write
+    preconditions). The sync twin stays for sync callers
+    (``guest_output``, ``tool_preconditions`` sync path,
+    ``write_pipeline_runner``).
+    """
+    if not session_id:
+        return None
+    try:
+        from app.core.db import AsyncSessionLocal
+        from app.services import session_scope_service
+
+        db = AsyncSessionLocal()
+        try:
+            row = await session_scope_service.get_session_guest_async(db, session_id)
+            return row.guest_id if row is not None else None
+        finally:
+            await db.close()
+    except Exception as exc:  # noqa: BLE001 — binding is best-effort
+        logger.warning("Session guest lookup failed for %s: %s", session_id, exc)
+        return SCOPE_UNKNOWN
+
+
 def bind_guest(
     session_id: str,
     guest_id: str,
@@ -76,6 +102,33 @@ def bind_guest(
             return row.guest_id if row is not None else None
         finally:
             db.close()
+    except Exception as exc:  # noqa: BLE001 — binding is best-effort
+        logger.warning("Session guest bind failed for %s: %s", session_id, exc)
+        return None
+
+
+async def abind_guest(
+    session_id: str,
+    guest_id: str,
+    guest_phone: str | None = None,
+    mission_id: str | None = None,
+) -> str | None:
+    """Async twin of :func:`bind_guest` — same first-sight-wins
+    contract, async repo write (Phase D, R4a)."""
+    if not session_id or not guest_id:
+        return None
+    try:
+        from app.core.db import AsyncSessionLocal
+        from app.services import session_scope_service
+
+        db = AsyncSessionLocal()
+        try:
+            row = await session_scope_service.bind_session_guest_async(
+                db, session_id, guest_id, guest_phone, mission_id
+            )
+            return row.guest_id if row is not None else None
+        finally:
+            await db.close()
     except Exception as exc:  # noqa: BLE001 — binding is best-effort
         logger.warning("Session guest bind failed for %s: %s", session_id, exc)
         return None

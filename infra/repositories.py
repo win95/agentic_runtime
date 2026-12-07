@@ -16,6 +16,7 @@ serializable (ExecutionResult stores evidence as JSON).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import date, datetime
 
@@ -171,6 +172,69 @@ def get_sensor_data(asset_id: str, start_date: str, end_date: str):
 def calculate_failure_rate(asset_id: str, start_date: str, end_date: str):
     """Failure rate = fault count / days in range (computed from fault history)."""
     rows, is_stub = search_fault_history(asset_id, start_date, end_date)
+    days = _days(start_date, end_date)
+    count = len(rows)
+    return {
+        "fault_count": count,
+        "days": days,
+        "failure_rate_per_day": round(count / days, 4),
+    }, is_stub
+
+
+# --- Async twins (Phase F, R9a) --------------------------------------------
+# Same (rows, is_stub) contracts as the sync functions above, for the
+# async pre-retrieval hook (``runtime/hooks/builtin.py::
+# retrieval_context_async``). The Qdrant arm is native async
+# (``infra.qdrant_client.asearch_documents``); the Postgres raw-SQL
+# reads (``infra.postgres.run_query`` — sync ``SessionLocal``) and
+# the Neo4j graph reads (sync ``neo4j`` driver behind
+# ``infra.graph_client``) have no async client, so they run
+# off-loop via ``to_thread`` (R3a ceiling, same as Lark/MinIO).
+# The sync twins stay for sync callers (capability nodes, tools).
+
+
+async def asearch_documents(
+    query: str, limit: int = 5, collection_name: str | None = None
+):
+    """Async twin of :func:`search_documents` (native async Qdrant)."""
+    from infra.qdrant_client import asearch_documents as aqdrant_search
+
+    docs = await aqdrant_search(query, limit=limit, collection_name=collection_name)
+    return [clean_text_fields(d) for d in docs], False
+
+
+async def asearch_fault_history(asset_id: str, start_date: str, end_date: str):
+    """Async twin of :func:`search_fault_history` (Postgres via to_thread)."""
+    return await asyncio.to_thread(
+        search_fault_history, asset_id, start_date, end_date
+    )
+
+
+async def aget_maintenance_records(asset_id: str):
+    """Async twin of :func:`get_maintenance_records` (Postgres via to_thread)."""
+    return await asyncio.to_thread(get_maintenance_records, asset_id)
+
+
+async def aget_sensor_data(asset_id: str, start_date: str, end_date: str):
+    """Async twin of :func:`get_sensor_data` (Postgres via to_thread)."""
+    return await asyncio.to_thread(get_sensor_data, asset_id, start_date, end_date)
+
+
+async def aquery_entity_relationships(entity_type: str, entity_key: str):
+    """Async twin of :func:`query_entity_relationships` (Neo4j via to_thread)."""
+    return await asyncio.to_thread(
+        query_entity_relationships, entity_type, entity_key
+    )
+
+
+async def aquery_asset_relationships(asset_id: str):
+    """Async twin of :func:`query_asset_relationships` (Neo4j via to_thread)."""
+    return await asyncio.to_thread(query_asset_relationships, asset_id)
+
+
+async def acalculate_failure_rate(asset_id: str, start_date: str, end_date: str):
+    """Async twin of :func:`calculate_failure_rate`."""
+    rows, is_stub = await asearch_fault_history(asset_id, start_date, end_date)
     days = _days(start_date, end_date)
     count = len(rows)
     return {

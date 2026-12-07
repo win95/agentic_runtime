@@ -240,6 +240,32 @@ class BaseAgent:
             agent=self,
         )
 
+    async def awrite_pipeline(
+        self,
+        pipeline,
+        *,
+        session_id: str,
+        execution_id: str,
+        tools_by_name: dict,
+        session_turns: int,
+    ):
+        """Async twin of :meth:`write_pipeline` (Phase F).
+
+        Same engine, through ``atry_automated_write`` — the async
+        flow path (``runtime/subgraph/flow.py::_run_flow``) awaits
+        this instead of running the sync runner on the loop.
+        """
+        from runtime.write_pipeline_runner import atry_automated_write
+
+        return await atry_automated_write(
+            pipeline,
+            session_id=session_id,
+            execution_id=execution_id,
+            tools_by_name=tools_by_name,
+            session_turns=session_turns,
+            agent=self,
+        )
+
     # -- Override points (Phase 4 + 5) -----------------------------------
     # Guest channel + prompt fallback. Both used to be hardcoded in
     # the shared modules (flow compiler, harness registry); the agent

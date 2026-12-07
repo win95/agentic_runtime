@@ -213,15 +213,17 @@ async def load_session_history_async(
     if omitted:
         # The load-time cap drops the oldest turns; encode them into
         # long-term memory before they are forgotten (best-effort —
-        # encode_texts never raises, and it dedupes on
+        # aencode_texts never raises, and it dedupes on
         # (session, execution, content hash), so the same dropped
         # turns are not re-stored on every later execution).
+        # Phase D: async encode — this loader is already async, and
+        # the sync encode_texts would block the event loop here.
         kept_ids = {t["execution_id"] for t in kept}
         dropped = [t for t in turns if t["execution_id"] not in kept_ids]
         if dropped:
-            from runtime.long_term_memory import encode_texts
+            from runtime.long_term_memory import aencode_texts
 
-            encode_texts(
+            await aencode_texts(
                 session_id,
                 exclude_execution_id,
                 [render_turn(t, i + 1) for i, t in enumerate(dropped)],

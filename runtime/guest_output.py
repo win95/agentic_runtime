@@ -303,3 +303,102 @@ def extract_flow_guest_reply(
         reprompt_invoke=reprompt_invoke,
         agent=agent,
     )
+
+async def afinalize_guest_reply(
+    messages: list,
+    *,
+    context_blobs: list[str],
+    session_id: str | None = None,
+    input_data: dict | None = None,
+    tools_by_name: dict | None = None,
+    reprompt_invoke=None,
+    agent=None,
+) -> tuple[str, list[str]]:
+    """Async twin of :func:`finalize_guest_reply` (Phase F).
+
+    Same reply channel (reply_to_guest, then reprompt, then
+    structured / generic fallback) and same grounding. Only the
+    policy-grounding step awaits its async twin (the policy
+    search/read tool calls); the reprompt callable is awaited
+    when async, else run off-loop; everything else
+    (``guard_guest_reply``, ``apply_reply_grounding``) is pure
+    and runs inline.
+    """
+    import asyncio
+    import inspect
+
+    from runtime.grounding_config import GroundingConfig
+    from runtime.policy_grounding import aapply_policy_grounding
+
+    notes: list[str] = []
+    config = agent.grounding_config if agent is not None else GroundingConfig()
+    channel_raw = reply_from_tool_calls(messages)
+    raw = channel_raw
+    trust_channel = channel_raw is not None
+    if raw is None and reprompt_invoke is not None:
+        try:
+            if inspect.iscoroutinefunction(reprompt_invoke):
+                raw = await reprompt_invoke()
+            else:
+                raw = await asyncio.to_thread(reprompt_invoke)
+        except Exception as exc:  # noqa: BLE001
+            notes.append(f"Guest reply reprompt failed: {exc}")
+        if raw:
+            notes.append("Guest reply from reprompt")
+    if raw is None:
+        built = grounded_reply_from_tools(messages, config=config)
+        if built:
+            raw = built
+            notes.append("Guest reply from structured tool results")
+    guest_message = str((input_data or {}).get("message") or "")
+    guest_locale = detect_guest_locale(guest_message)
+    if not (raw or "").strip():
+        raw = generic_guest_fallback(guest_locale=guest_locale)
+        notes.append("Guest reply generic fallback")
+    raw, pnotes = await aapply_policy_grounding(
+        raw,
+        messages,
+        guest_message=guest_message,
+        tools_by_name=tools_by_name,
+        guest_locale=guest_locale,
+        config=config,
+    )
+    notes.extend(pnotes)
+    cleaned, gnotes = guard_guest_reply(
+        raw,
+        context_blobs=context_blobs,
+        session_id=session_id,
+        input_data=input_data,
+    )
+    notes.extend(gnotes)
+    cleaned, gnotes2 = apply_reply_grounding(
+        cleaned,
+        messages,
+        guest_locale=guest_locale,
+        trust_channel=trust_channel,
+        config=config,
+    )
+    notes.extend(gnotes2)
+    return cleaned.strip(), notes
+
+
+async def aextract_flow_guest_reply(
+    messages: list,
+    *,
+    context_blobs: list[str],
+    session_id: str | None = None,
+    input_data: dict | None = None,
+    tools_by_name: dict | None = None,
+    reprompt_invoke=None,
+    agent=None,
+) -> tuple[str, list[str]]:
+    """Async twin of :func:`extract_flow_guest_reply` (Phase F)."""
+    return await afinalize_guest_reply(
+        messages,
+        context_blobs=context_blobs,
+        session_id=session_id,
+        input_data=input_data,
+        tools_by_name=tools_by_name,
+        reprompt_invoke=reprompt_invoke,
+        agent=agent,
+    )

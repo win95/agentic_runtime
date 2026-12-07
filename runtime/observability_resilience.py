@@ -55,6 +55,27 @@ def invoke_with_observability_fallback(invoke, payload, config: dict | None = No
         return invoke(payload, config=safe)
 
 
+async def ainvoke_with_observability_fallback(ainvoke, payload, config: dict | None = None):
+    """Async twin of :func:`invoke_with_observability_fallback`.
+
+    Same contract (retry once without callbacks on observability
+    transport errors), for ``ainvoke`` call sites — the Phase B async
+    spine (deep agent, flow subgraph)."""
+    try:
+        if config:
+            return await ainvoke(payload, config=config)
+        return await ainvoke(payload)
+    except Exception as exc:  # noqa: BLE001 — narrow retry below
+        if not is_observability_transport_error(exc):
+            raise
+        logger.warning(
+            "Observability transport failed; retrying ainvoke without callbacks: %s",
+            exc,
+        )
+        safe = config_without_callbacks(config)
+        return await ainvoke(payload, config=safe)
+
+
 def filter_observability_errors(errors: list[str] | None) -> list[str]:
     """Drop tracing/export lines from execution errors."""
     if not errors:
