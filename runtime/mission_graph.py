@@ -1315,13 +1315,13 @@ async def deep_agent_node(state: MissionState) -> dict:
                 from runtime.interrupt import (
                     ALLOWED_DECISIONS,
                     agent_thread_id,
-                    interrupt_checkpointer,
+                    interrupt_checkpointer_async,
                     interrupt_payload,
                 )
 
                 thread_id = agent_thread_id(state.get("execution_id") or "")
                 run_kwargs["checkpointer_thread_id"] = thread_id
-                with interrupt_checkpointer() as agent_cp:
+                async with interrupt_checkpointer_async() as agent_cp:
                     if agent_cp is None:
                         return {
                             "errors": [
@@ -1358,7 +1358,7 @@ async def deep_agent_node(state: MissionState) -> dict:
                                 f"expected one of {list(ALLOWED_DECISIONS)}"
                             ]
                         }
-                    with interrupt_checkpointer() as agent_cp:
+                    async with interrupt_checkpointer_async() as agent_cp:
                         if agent_cp is None:
                             return {
                                 "errors": [
@@ -2042,8 +2042,8 @@ async def _mission_checkpointer_async(for_interrupt: bool):
 
     Interrupt runs prefer the async Postgres saver when enabled (the
     mission graph resumes via ``ainvoke``); when it yields None the
-    sync ``interrupt_checkpointer`` fallback applies (InMemorySaver in
-    dev/test, so pause/resume still works there). Plain runs with the
+    async ``interrupt_checkpointer_async`` fallback applies (InMemorySaver
+    in dev/test, so pause/resume still works there). Plain runs with the
     flag off consult the sync :func:`get_checkpointer` — in production
     it yields None immediately (no I/O), and test doubles patching
     that name keep working. With the flag on, only the async saver is
@@ -2058,9 +2058,9 @@ async def _mission_checkpointer_async(for_interrupt: bool):
             if checkpointer is not None:
                 yield checkpointer
                 return
-        from runtime.interrupt import interrupt_checkpointer
+        from runtime.interrupt import interrupt_checkpointer_async
 
-        with interrupt_checkpointer() as checkpointer:
+        async with interrupt_checkpointer_async() as checkpointer:
             yield checkpointer
         return
     if not settings.checkpoint_enabled:

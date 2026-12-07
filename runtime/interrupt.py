@@ -233,6 +233,37 @@ def interrupt_checkpointer():
     yield None
 
 
+@contextlib.asynccontextmanager
+async def interrupt_checkpointer_async():
+    """Async twin of :func:`interrupt_checkpointer` (deep-agent checkpointer).
+
+    Same contract, but yields an ``AsyncPostgresSaver`` when
+    ``CHECKPOINT_ENABLED=true`` (via ``get_checkpointer_async``) instead
+    of the sync ``PostgresSaver``. The sync saver must NOT be used on the
+    async path: its ``aput``/``aget_tuple`` are the base class's
+    ``NotImplementedError`` stubs, so a deep-agent run under ``ainvoke``
+    would fail on the first checkpoint write in production. In dev/test
+    the fallback is the same process-local ``InMemorySaver`` singleton
+    (resume only works in the same process).
+    """
+    from runtime.mission_graph import get_checkpointer_async
+
+    async with get_checkpointer_async() as checkpointer:
+        if checkpointer is not None:
+            yield checkpointer
+            return
+    from app.config import settings
+
+    if settings.environment in ("dev", "test") or "PYTEST_CURRENT_TEST" in os.environ:
+        logger.warning(
+            "interrupt_on: no Postgres checkpointer; using process-local "
+            "memory checkpointer (resume only works in this process)"
+        )
+        yield _memory_checkpointer_singleton()
+        return
+    yield None
+
+
 def agent_thread_id(execution_id: str) -> str:
     """Stable thread id for a run's deep agent (pause and resume must match)."""
     return f"{execution_id}:deep-agent"
