@@ -196,6 +196,13 @@ class Settings(BaseSettings):
     # are unknown to this codebase.
     lark_mcp_tool_capabilities: str = ""
     hotel_mcp_tool_capabilities: str = ""
+    # Startup config-drift check (runtime/tools/mcp_config_check.py):
+    # API lifespan + Celery worker_init compare the MCP capability maps
+    # above with the tools the seeded skills/missions use and log ONE
+    # warning listing the missing tools / unbacked capabilities.
+    # strict=True makes a drift fail startup instead (default: warn only).
+    config_drift_check: bool = True
+    config_drift_strict: bool = False
 
     # --- Slack notifications (Incoming Webhook, #agent-activity) ---
     # Webhook URL for the workspace's Incoming Webhook app. Empty =

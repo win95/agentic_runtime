@@ -18,8 +18,18 @@ the server serves exactly these 5 tools (snake-case names):
 | `im_v1_chat_get` | `lark_get_group` | lark_messaging |
 | `im_v1_message_list` | `lark_get_history` | lark_messaging |
 
+Since then the `-t` list also serves the two Lark Base (bitable) reads
+(worker-lark inventory 2026-12-07: 7 served):
+
+| Served name | Our registry name | Capability |
+| --- | --- | --- |
+| `bitable_v1_appTable_list` | `lark_list_base_tables` | lark_base |
+| `bitable_v1_appTableRecord_search` | `lark_search_base_records` | lark_base |
+
 The rename (served name → our name) lives in `LARK_MCP_TOOL_CAPABILITIES`
-via the `"as"` field; see `.env.example`.
+via the `"as"` field; see `.env.example`. A served tool with no entry
+is denied, and the skill-map nodes that name its `"as"` name are
+dropped — the startup config-drift check (below) reports that once.
 
 ## The missing 6th tool
 
@@ -122,11 +132,23 @@ A plain `GET /mcp` answers `405 Method Not Allowed` immediately
   `mcp-tools` command (`docker-compose.yml` + `docker-compose.dev.yml`),
   add one line to `LARK_MCP_TOOL_CAPABILITIES` in `.env` (served name
   → capability, plus `"as"` if our registry name differs), then
-  restart the server only — no worker change, no re-seed. The agent
+  restart the server and recreate the services that read `.env`
+  (`up -d --force-recreate api worker worker-lark` — `env_file` is
+  read at container creation, a plain restart keeps the old map); no
+  re-seed. The agent
   also needs the tool's capability in the mission's `capabilities`.
   `allowed_tools` is NOT needed for MCP tools (it manages
   self-written tools only); a write's `read_only` /
   `requires_approval` come from its capability-map entry.
+- **Config drift check:** at startup the API and every Celery worker
+  compare `LARK_MCP_TOOL_CAPABILITIES` (and `HOTEL_MCP_TOOL_CAPABILITIES`)
+  with the tools the seeded skills/missions use
+  (`runtime/tools/mcp_config_check.py`) and log ONE warning listing the
+  missing tools, the skill nodes they break and the mission
+  capabilities left with no tool, e.g.
+  `[worker] Config drift: 2 tool(s) not available (...): lark_list_base_tables (used by agent_lark_me_mission/agent-lark node base-query); ... | capabilities with no tool behind them: agent_lark_me_mission: lark_base. ...`.
+  Static (no MCP call). `CONFIG_DRIFT_STRICT=true` fails startup on
+  drift; `CONFIG_DRIFT_CHECK=false` turns it off.
 - **Credentials:** the server uses the same `LARK_APP_ID` /
   `LARK_APP_SECRET` as worker-lark. Rotate both places together;
   a secret that only matches one side fails tenant-token auth.
