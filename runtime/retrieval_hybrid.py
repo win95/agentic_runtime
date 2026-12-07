@@ -41,6 +41,8 @@ scores, guardrail flags.
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import logging
 from enum import Enum
 
@@ -84,6 +86,26 @@ class AdjacencySource(str, Enum):
     EXPANSION_ONLY = "expansion-only"
 
 VECTOR_LIMIT = 40
+
+
+async def _acall_source(source, *args):
+    """Resolve an injected data source on the async path (Phase F).
+
+    The live factory supplies callables reading the real stores.
+    An async callable is awaited directly; a sync one (the sync
+    factory's lambdas over the sync Qdrant client) runs off-loop
+    via ``to_thread``; a callable returning an awaitable (an async
+    lambda) is awaited after the call. Plain values pass through
+    unchanged.
+    """
+    if callable(source):
+        if inspect.iscoroutinefunction(source):
+            return await source(*args)
+        result = await asyncio.to_thread(source, *args)
+        if inspect.isawaitable(result):
+            return await result
+        return result
+    return source
 
 
 def _exact_match(question: str, doc: dict, seeds: list[dict] | None = None) -> int:
@@ -238,6 +260,31 @@ class HybridRetriever:
             }
         return self._doc_links_cache
 
+    async def _aresolved_doc_counts(self) -> dict[str, int]:
+        """Async twin of :meth:`_resolved_doc_counts` (Phase F)."""
+        if self._doc_counts_cache is not None:
+            return self._doc_counts_cache
+        source = self._doc_counts_source
+        if source is None:
+            self._doc_counts_cache = {}
+        else:
+            self._doc_counts_cache = dict(await _acall_source(source) or {})
+        return self._doc_counts_cache
+
+    async def _aresolved_doc_links(self) -> dict[str, list[str]]:
+        """Async twin of :meth:`_resolved_doc_links` (Phase F)."""
+        if self._doc_links_cache is not None:
+            return self._doc_links_cache
+        source = self._doc_links_source
+        if source is None:
+            self._doc_links_cache = {}
+        else:
+            self._doc_links_cache = {
+                doc_id: list(node_ids)
+                for doc_id, node_ids in (await _acall_source(source) or {}).items()
+            }
+        return self._doc_links_cache
+
     def _fetch_doc_texts(self, doc_ids: list[str]) -> dict[str, dict]:
         """Batch-fetch payloads for doc ids missing from _docs / vector results.
 
@@ -260,6 +307,23 @@ class HybridRetriever:
         if source is None or isinstance(source, dict):
             return {}
         fetched = dict(source(wanted) or {})
+        self._fetched_texts.update(fetched)
+        self._missing_texts.update(set(wanted) - set(fetched))
+        return fetched
+
+    async def _afetch_doc_texts(self, doc_ids: list[str]) -> dict[str, dict]:
+        """Async twin of :meth:`_fetch_doc_texts` (Phase F)."""
+        wanted = [
+            d
+            for d in dict.fromkeys(doc_ids)
+            if d not in self._docs and d not in self._fetched_texts and d not in self._missing_texts
+        ]
+        if not wanted:
+            return {}
+        source = self._doc_texts_source
+        if source is None or isinstance(source, dict):
+            return {}
+        fetched = dict(await _acall_source(source, wanted) or {})
         self._fetched_texts.update(fetched)
         self._missing_texts.update(set(wanted) - set(fetched))
         return fetched
@@ -492,6 +556,219 @@ class HybridRetriever:
         self._fill_candidate_contents(question, candidates, vec_by_id, seeds=seeds)
         return candidates, seeds, expansion, graph_missing
 
+    async def a_candidate_rows(
+        self,
+        question: str,
+        seeds: list[dict] | None = None,
+        *,
+        expansion: dict | None = None,
+        adjacency: dict | None = None,
+        adjacency_source: str | None = None,
+    ):
+        """Async twin of :meth:`_candidate_rows` (Phase F, R9a).
+
+        Same candidate rows; only the I/O steps are async: the
+        vector arm (``asearch_documents``), the live graph
+        expansion / adjacency (``aexpand_via_graph_query`` /
+        ``abuild_live_adjacency``, Neo4j via ``to_thread``),
+        the substrate reads and the payload fetches.
+
+        Per-question candidate rows (pre-RRF, pre-fusion).
+
+        Returns ``(candidates, seeds, expansion, graph_missing)``.
+        Each candidate carries the full §4.1 feature row
+        (``graph_g1_min_hops`` … ``graph_g8_transit_key``) plus
+        ``vec_score`` / ``graph_score`` / ``exact`` / ``g5_direct`` /
+        ``best_path_rels`` — everything ``fuse_candidates`` needs.
+        Phase 3 expansion calls this once per variant and merges the
+        rows before ranking; ``retrieve`` calls it once.
+        ``seeds`` overrides the gazetteer lookup (the Phase 4 plan
+        seam passes the plan's linked nodes); ``None`` (the
+        default) re-derives them from the question, exactly as
+        before — the no-plan path is unchanged. An explicitly
+        empty list means "no confident link" (vector-only).
+        B3: ``expansion`` / ``adjacency`` let a caller that already
+        built them (``hybrid_documents`` on the plan path) pass
+        them in instead of rebuilding the same seeds +
+        expansion + live-adjacency a second time. When given,
+        they are used as-is (the caller built them from the same
+        question's seeds); ``adjacency_source`` names which build
+        the adjacency came from (``"live"`` /
+        ``"expansion-only"``) so the trace marking matches the
+        build-it-here path. ``None`` (the default) rebuilds them
+        here, exactly as before.
+        """
+        from infra.qdrant_client import asearch_documents
+
+        # B14: slim vector fetch — doc_id + node_ids (+ title) only,
+        # no content. The vector arm ranks 40 docs but fusion keeps
+        # 6, so shipping up to 10,000 chars of content per doc for
+        # all 40 is pure waste; content is fetched only for the docs
+        # that survive (RRF top-30 below, then top-6 in retrieve).
+        vector_docs = await asearch_documents(
+            question, limit=VECTOR_LIMIT, embeddings=self.embeddings, client=self.client,
+            slim=True, collection_name=self.collection_name,
+        )
+        vec_by_id = {d["doc_id"]: d for d in vector_docs}
+        vec_scores = {d["doc_id"]: float(d.get("score", 0.0)) for d in vector_docs}
+
+        seeds = seeds if seeds is not None else gazetteer_seeds(question)
+        if expansion is None:
+            if self.use_live_graph:
+                from runtime.retrieval_graph import aexpand_via_graph_query
+
+                expansion = await aexpand_via_graph_query(seeds, store=self.graph_store)
+            else:
+                expansion = expand_one_hop(seeds, self.adjacency)
+        graph_missing = not seeds or not expansion.get("nodes")
+
+        # Substrate for PPR (G7), coverage (G6) and hub (G8): on the
+        # live path these must run over REAL graph edges — a live
+        # doc's PPR computed from fabricated edges would be
+        # meaningless. The non-live path uses self.adjacency as
+        # given. Degradation, live path only:
+        # if the live build raises or comes back empty while the
+        # 1-hop expansion itself succeeded, fall back to the
+        # expansion-only adjacency (seeds + expansion nodes + their
+        # seed->node edges — real data, partial), never to the demo
+        # adjacency and never a crash. If the expansion itself is
+        # empty, the existing graph_missing path applies unchanged
+        # (no live build is attempted).
+        graph_adjacency = self.adjacency
+        if self.use_live_graph and not graph_missing:
+            if adjacency is not None:
+                # B3: prebuilt by the caller (hybrid_documents plan
+                # path) — reuse it instead of rebuilding the same
+                # live adjacency a second time.
+                graph_adjacency = adjacency
+                try:
+                    source = (
+                        AdjacencySource(adjacency_source)
+                        if adjacency_source
+                        else AdjacencySource.LIVE
+                    )
+                except ValueError:
+                    logger.warning(
+                        "unknown adjacency_source %r; treating as live",
+                        adjacency_source,
+                    )
+                    source = AdjacencySource.LIVE
+                expansion["graph_adjacency_source"] = source.value
+            else:
+                try:
+                    from runtime.retrieval_graph import abuild_live_adjacency
+
+                    live_adjacency = await abuild_live_adjacency(
+                        seeds, expansion, store=self.graph_store
+                    )
+                except Exception as exc:  # noqa: BLE001 — live graph is advisory
+                    logger.warning("live adjacency build failed: %s", exc)
+                    live_adjacency = {}
+                if live_adjacency:
+                    graph_adjacency = live_adjacency
+                    expansion["graph_adjacency_source"] = AdjacencySource.LIVE.value
+                else:
+                    graph_adjacency = build_expansion_adjacency(seeds, expansion)
+                    expansion["graph_adjacency_source"] = AdjacencySource.EXPANSION_ONLY.value
+                    logger.warning(
+                        "live adjacency empty/failed; using expansion-only adjacency (%d nodes)",
+                        len(graph_adjacency),
+                    )
+            expansion["graph_adjacency_nodes"] = len(graph_adjacency)
+
+        # PPR (once per query, over the candidate subgraph —
+        # the live adjacency, <=~200 nodes by design).
+        # Seeds weigh confidence * specificity; a seed in no linked
+        # document is maximally specific (weight 1.0).
+        ppr_scores: dict = {}
+        if not graph_missing:
+            from runtime.retrieval_ppr import personalized_pagerank, seed_specificity
+
+            spec = seed_specificity(seeds, await self._aresolved_doc_counts())
+            seed_weights = {
+                s["key"]: float(s.get("confidence", DEFAULT_SEED_CONFIDENCE))
+                * spec[s["key"]]
+                for s in seeds
+            }
+            ppr_scores = personalized_pagerank(graph_adjacency, seeds, seed_weights=seed_weights)
+
+        # Graph-linked candidate docs: docs whose linked nodes touch a
+        # seed or a 1-hop neighbour, plus docs that ARE expansion nodes.
+        # Links come from real Qdrant payload node_ids
+        # (see _resolved_doc_links).
+        graph_doc_ids: set[str] = set()
+        for doc_id, node_ids in (await self._aresolved_doc_links()).items():
+            linked = set(node_ids)
+            if linked & {s["key"] for s in seeds}:
+                graph_doc_ids.add(doc_id)
+            elif linked & set(expansion.get("nodes", {})):
+                graph_doc_ids.add(doc_id)
+        # Payloads for graph-only candidates (not in the vector
+        # results): title/content/node_ids for the exact feature and
+        # the graph features. Fetched in one batch; with no callable
+        # source this is a no-op.
+        await self._afetch_doc_texts(
+            sorted(graph_doc_ids | set(expansion.get("nodes", {})))
+        )
+        for node_key in expansion.get("nodes", {}):
+            if node_key in self._docs or node_key in self._fetched_texts:
+                graph_doc_ids.add(node_key)
+
+        candidate_ids = sorted(set(vec_by_id) | graph_doc_ids)
+        feature_rows: list[dict] = []
+        for doc_id in candidate_ids:
+            doc = self._doc_for(doc_id, vec_by_id)
+            feature_rows.append(
+                graph_features(
+                    doc_id,
+                    seeds,
+                    expansion,
+                    graph_adjacency,
+                    payload=vec_by_id.get(doc_id) or self._fetched_texts.get(doc_id),
+                    ppr_scores=ppr_scores or None,
+                )
+            )
+        if graph_missing:
+            gscores = [0.0 for _ in feature_rows]
+        else:
+            gscores = graph_scores(feature_rows, w_ppr=self.w_ppr)
+        candidates: list[dict] = []
+        for doc_id, features, gscore in zip(candidate_ids, feature_rows, gscores):
+            doc = self._doc_for(doc_id, vec_by_id)
+            arms = []
+            if doc_id in vec_by_id:
+                arms.append("vector")
+            if doc_id in graph_doc_ids:
+                arms.append("graph")
+            candidates.append({
+                "doc_id": doc_id,
+                "document_id": doc_id,
+                "title": doc.get("title", ""),
+                "content": doc.get("content", ""),
+                "vec_score": vec_scores.get(doc_id, 0.0),
+                "graph_score": gscore,
+                "exact": _exact_match(question, doc, seeds=seeds),
+                "g5_direct": features["g5_direct"],
+                "best_path_rels": features["best_path_rels"],
+                "arms": arms,
+                **{f"graph_{k}": v for k, v in features.items()},
+            })
+        # B14: the slim vector fetch carries no content, but the
+        # exact feature (0.10) reads title+content — a vector doc
+        # whose code lives only in its content would score exact=0
+        # and fusion would change. RRF uses vec/graph ranks only,
+        # so its top-30 is identical with or without content:
+        # fetch content for exactly that set (one batched call,
+        # cached — a doc fetched here is never re-fetched for a
+        # variant or for the top-6 fill), recompute exact on the
+        # filled text, and set title/content on those rows. Docs
+        # outside the top-30 never reach fusion, so their exact is
+        # never scored. Content is cut to 4,000 chars via
+        # clean_text_fields — the same cut the plain
+        # repositories.search_documents path applies.
+        await self._a_fill_candidate_contents(question, candidates, vec_by_id, seeds=seeds)
+        return candidates, seeds, expansion, graph_missing
+
     def _fill_candidate_contents(
         self, question: str, candidates: list[dict], vec_by_id: dict, *, seeds: list[dict]
     ) -> None:
@@ -502,6 +779,38 @@ class HybridRetriever:
         if not top_ids:
             return
         self._fetch_doc_texts(top_ids)
+        by_id = {c["doc_id"]: c for c in candidates}
+        for doc_id in top_ids:
+            row = by_id.get(doc_id)
+            if row is None:
+                continue
+            # The fetched payload is authoritative: _doc_for prefers
+            # the slim vector row (title only) over the fetched
+            # text, which would leave content empty here.
+            doc = (
+                self._fetched_texts.get(doc_id)
+                or self._docs.get(doc_id)
+                or vec_by_id.get(doc_id)
+                or {}
+            )
+            if not doc.get("content") and not doc.get("title"):
+                continue
+            row["title"] = row.get("title") or doc.get("title") or ""
+            row["content"] = clean_text_fields(
+                {"content": doc.get("content") or ""}
+            )["content"]
+            row["exact"] = _exact_match(question, doc, seeds=seeds)
+
+    async def _a_fill_candidate_contents(
+        self, question: str, candidates: list[dict], vec_by_id: dict, *, seeds: list[dict]
+    ) -> None:
+        """Async twin of :meth:`_fill_candidate_contents` (Phase F)."""
+        from runtime.security import clean_text_fields
+
+        top_ids = [c["doc_id"] for c in rrf_prefusion(candidates)]
+        if not top_ids:
+            return
+        await self._afetch_doc_texts(top_ids)
         by_id = {c["doc_id"]: c for c in candidates}
         for doc_id in top_ids:
             row = by_id.get(doc_id)
@@ -543,6 +852,39 @@ class HybridRetriever:
         wanted = [d for d in top_ids if not (by_id.get(d) or {}).get("content")]
         if wanted:
             self._fetch_doc_texts(wanted)
+        for doc_id in top_ids:
+            row = by_id.get(doc_id)
+            if row is None or row.get("content"):
+                continue
+            doc = self._fetched_texts.get(doc_id) or self._docs.get(doc_id) or {}
+            if not doc.get("content") and not doc.get("title"):
+                continue
+            row["title"] = row.get("title") or doc.get("title") or ""
+            row["content"] = clean_text_fields(
+                {"content": doc.get("content") or ""}
+            )["content"]
+
+    async def _a_fill_top_contents(self, final: list[dict], rows: list[dict]) -> None:
+        """Async twin of :meth:`_fill_top_contents` (Phase F).
+
+        Fetch content for the fused top-6 and set it on their rows (B14).
+
+        The final ranking may include a doc whose content was not
+        fetched yet (merged plan rows take their content from the
+        best-graph row, which may not have been in its variant's
+        RRF top-30). One batched ``_fetch_doc_texts`` call,
+        cached — rows that already carry content are untouched.
+        Content is cut to 4,000 chars, same as the plain path.
+        """
+        from runtime.security import clean_text_fields
+
+        top_ids = [c["doc_id"] for c in final]
+        if not top_ids:
+            return
+        by_id = {row["doc_id"]: row for row in rows}
+        wanted = [d for d in top_ids if not (by_id.get(d) or {}).get("content")]
+        if wanted:
+            await self._afetch_doc_texts(wanted)
         for doc_id in top_ids:
             row = by_id.get(doc_id)
             if row is None or row.get("content"):
@@ -675,6 +1017,128 @@ class HybridRetriever:
         self._last_expansion = expansion
         return ranked_ids, trace
 
+    async def aretrieve(self, question: str, query_plan=None):
+        """Async twin of :meth:`retrieve` (Phase F, R9a).
+
+        Rank docs for one question, optionally through a QueryPlan.
+
+        With ``query_plan=None`` (the default) this is exactly the
+        Phase 1–2 path: one ``_candidate_rows`` call, one fusion
+        rank, the same trace — byte-identical to before Phase 4.
+        With a plan (``runtime/retrieval_query_plan.QueryPlan``):
+        the plan's ``linked_nodes`` seed the original question's
+        rows instead of ``gazetteer_seeds(question)``, and — only
+        when the plan is not gated off — its sub-questions (or,
+        failing those, its rewrite variants) are each retrieved
+        via ``_candidate_rows``, merged with
+        ``merge_candidate_rows`` (the Phase 3 merge path, mean
+        vec/graph, max exact) and ranked by the same
+        ``_rank_candidates``. Sub-question rows re-derive their
+        seeds from the sub-question text (identical to the keys
+        the plan stores for them, confidences preserved); the
+        original row uses the plan's seeds directly. The trace
+        gains a ``query_plan`` block (intent, gating, seeds,
+        sub-questions, variants, fallback reason) and an
+        ``expansion`` block; every other trace key is as before.
+        """
+        if query_plan is None:
+            return await self._a_retrieve_no_plan(question)
+        # Lazy import: retrieval_expansion imports this module at
+        # its top level, so a top-level import here would be circular.
+        from runtime.retrieval_expansion import merge_candidate_rows
+
+        plan_seeds = list(query_plan.linked_nodes or [])
+        # The plan already fetched this question's candidate rows
+        # for gating (build_query_plan) — reuse them instead of
+        # fetching the same question twice. The cache applies only
+        # to the question the plan was built for; a plan built by
+        # hand (or for another question) falls through to a fresh
+        # fetch with the plan's seeds.
+        cached = getattr(query_plan, "base_candidate_rows", None)
+        if cached is not None and getattr(query_plan, "base_question", None) == question:
+            base_rows, seeds, expansion, graph_missing = cached
+        else:
+            base_rows, seeds, expansion, graph_missing = await self.a_candidate_rows(
+                question, seeds=plan_seeds
+            )
+        base_final = self._rank_candidates(base_rows, graph_missing)
+        base_ranked = [c["doc_id"] for c in base_final]
+        if query_plan.sub_questions:
+            expansion_texts = [sq["text"] for sq in query_plan.sub_questions]
+            kind = "decomposition"
+        elif query_plan.rewrite_variants:
+            expansion_texts = list(query_plan.rewrite_variants)
+            kind = "multi-query"
+        else:
+            expansion_texts = []
+            kind = "none"
+        plan_trace = {
+            "intent": query_plan.intent,
+            "confidence": query_plan.confidence,
+            "gated_off": query_plan.gated_off,
+            "fallback_reason": query_plan.fallback_reason,
+            "linked_nodes": [s["key"] for s in seeds],
+            "sub_questions": [sq["text"] for sq in query_plan.sub_questions],
+            "rewrite_variants": list(query_plan.rewrite_variants),
+            "related": query_plan.related,
+            "shared_nodes": list(query_plan.shared_nodes or []),
+            "gating": dict(query_plan.gating or {}),
+        }
+        if not expansion_texts:
+            ranked_ids, trace = base_ranked, self._trace(
+                base_rows, base_final, seeds, expansion, graph_missing
+            )
+            trace["query_plan"] = plan_trace
+            trace["expansion"] = {
+                "triggered": False,
+                "kind": "none",
+                "gating": dict(query_plan.gating or {}),
+                "variants": [],
+            }
+            # B14/B5: the fused top-6 carry content; stash the rows
+            # so hybrid_documents reads them without re-fetching.
+            await self._a_fill_top_contents(base_final, base_rows)
+            self._last_candidate_rows = base_rows
+            # B8: stash the expansion so the SessionStart hook's
+            # relations section can reuse these 1-hop neighbours
+            # instead of re-fetching them from Neo4j.
+            self._last_expansion = expansion
+            return ranked_ids, trace
+        variant_rows = []
+        variant_rankings = []
+        for text in expansion_texts:
+            rows, _s, _e, _gm = await self.a_candidate_rows(text)
+            variant_rows.append(rows)
+            variant_rankings.append(
+                [c["doc_id"] for c in self._rank_candidates(rows, graph_missing)]
+            )
+        merged = merge_candidate_rows([base_rows, *variant_rows])
+        all_rankings = [base_ranked, *variant_rankings]
+        for row in merged:
+            row["provenance_variants"] = [
+                i for i, ranked in enumerate(all_rankings)
+                if row["doc_id"] in set(ranked)
+            ]
+        merged_final = self._rank_candidates(merged, graph_missing)
+        ranked_ids = [c["doc_id"] for c in merged_final]
+        trace = self._trace(
+            merged, merged_final, seeds, expansion, graph_missing
+        )
+        trace["query_plan"] = plan_trace
+        trace["expansion"] = {
+            "triggered": True,
+            "kind": kind,
+            "gating": dict(query_plan.gating or {}),
+            "variants": expansion_texts,
+        }
+        # B14/B5: the fused top-6 carry content; stash the rows so
+        # hybrid_documents reads them without re-fetching.
+        await self._a_fill_top_contents(merged_final, merged)
+        self._last_candidate_rows = merged
+        # B8: stash the base expansion (see above).
+        self._last_expansion = expansion
+        return ranked_ids, trace
+
     def _trace(self, candidates, final, seeds, expansion, graph_missing):
         """The standard retrieve trace (shared by both paths)."""
         trace = {
@@ -728,7 +1192,22 @@ class HybridRetriever:
         # instead of re-fetching them from Neo4j.
         self._last_expansion = expansion
         return ranked_ids, trace
-
+    async def _a_retrieve_no_plan(self, question: str):
+        """Async twin of :meth:`_retrieve_no_plan` (Phase F)."""
+        candidates, seeds, expansion, graph_missing = await self.a_candidate_rows(question)
+        final = self._rank_candidates(candidates, graph_missing)
+        ranked_ids = [c["doc_id"] for c in final]
+        trace = self._trace(candidates, final, seeds, expansion, graph_missing)
+        # B14/B5: the fused top-6 carry content (filled in
+        # _candidate_rows for the RRF top-30); stash the rows so
+        # hybrid_documents reads them without re-fetching.
+        await self._a_fill_top_contents(final, candidates)
+        self._last_candidate_rows = candidates
+        # B8: stash the expansion so the SessionStart hook's
+        # relations section can reuse these 1-hop neighbours
+        # instead of re-fetching them from Neo4j.
+        self._last_expansion = expansion
+        return ranked_ids, trace
 
 def trace_feature_rows(candidates: list[dict], final: list[dict]) -> list[dict]:
     """Full per-candidate feature rows for one query (Phase 3 LTR logging).
@@ -880,6 +1359,129 @@ def  build_hybrid_retriever(
             client=live_client, collection_name=collection_name
         ),
         doc_texts=lambda doc_ids: get_document_payloads(
+            doc_ids, client=live_client, collection_name=collection_name
+        ),
+        w_ppr=w_ppr,
+        collection_name=collection_name,
+        **kwargs,
+    )
+    retriever.__name__ = "hybrid"
+    return retriever
+
+
+async def build_hybrid_retriever_async(
+    *,
+    client=None,
+    graph_store=None,
+    embeddings=None,
+    w_ppr: float = W_PPR,
+    collection_name: str | None = None,
+    **kwargs,
+):
+    """Async twin of :func:`build_hybrid_retriever` (Phase F, R9a).
+
+    Hybrid retriever over the REAL stores — THE async factory:
+    the native ``AsyncQdrantClient``, the async gazetteer refresh
+    (Neo4j via ``to_thread``) and async substrate lambdas (awaited
+    by the retriever's async resolvers). The sync factory stays
+    for sync callers.
+
+    Hybrid retriever over the REAL stores — THE factory.
+
+    Real LiteLLM query embeddings + real Qdrant + live Neo4j graph.
+    This is the only factory: there is no fake/blurred variant and
+    no demo corpus behind it. ``collection_name`` selects the Qdrant
+    collection (default ``settings.qdrant_collection``) — pass the
+    worker collection (``settings.qdrant_worker_collection``) to
+    retrieve over the worker's documents instead of the technical
+    corpus.
+
+    Reads the embedding model from settings — ``EMBEDDING_MODEL_QUERY``
+    falling back to ``EMBEDDING_MODEL`` (``app/config.py``); set
+    ``EMBEDDING_MODEL`` in ``.env`` to the model name your LiteLLM
+    proxy serves. The retriever only embeds QUERIES, so only the
+    query-time model is built here; the INDEX model governs seeding
+    via the existing ``infra.qdrant_client.embed_texts`` default
+    (index-time embedding), and the two models must produce
+    compatible vectors (same dimension / vector space — changing the
+    index model requires re-indexing Qdrant).
+
+    Construction is lazy: no Qdrant/Neo4j connection is made here —
+    ``get_client()`` only builds the client object, and the graph
+    store stays ``None`` unless passed (``expand_via_graph_query``
+    resolves the default from
+    ``ontology/projection/provider.py::get_graph_store`` on first
+    use). The dynamic gazetteer is refreshed best-effort through
+    ``runtime/retrieval_graph.py::refresh_gazetteer_codes``: on any
+    exception (including the function not existing yet) a warning is
+    logged and the factory continues with whatever gazetteer state
+    results — the refresh itself never raises, and a failed refresh
+    leaves the gazetteer with an empty cache (it links nothing
+    rather than falling back to any built-in vocabulary).
+
+    Fail fast: an empty ``QDRANT_URL`` raises RuntimeError; missing
+    embedding config raises ValueError from ``require_embedding_config``.
+
+    Error contract: a graph-store failure degrades to
+    ``graph_missing`` and the pure-vector fallback (the existing
+    behaviour in ``expand_via_graph_query``); a Qdrant failure
+    surfaces as a RuntimeError naming Qdrant (``search_documents``
+    and the payload helpers raise it) and is never swallowed into
+    empty results.
+
+    NOT wired into any execution path — callers opt in explicitly.
+    No scoring/fusion formula, weight, guardrail or gating threshold
+    changes here: the live retriever is the same ``HybridRetriever``
+    with real sources injected (doc counts / doc links / doc texts
+    are read lazily from Qdrant on first use).
+    """
+    from app.config import settings
+    from infra.qdrant_client import (
+        acount_documents_per_node,
+        aget_document_links,
+        aget_document_payloads,
+        get_async_client,
+    )
+    from runtime.llm_factory import build_embeddings, require_embedding_config
+
+    if not settings.qdrant_url:
+        raise RuntimeError(
+            "Qdrant is not configured: QDRANT_URL is empty. "
+            "Set QDRANT_URL in .env to your Qdrant server URL."
+        )
+    require_embedding_config()
+    live_embeddings = embeddings or build_embeddings(
+        model=settings.resolved_embedding_model_query
+    )
+    live_client = client or get_async_client()
+    if live_client is None:
+        raise RuntimeError(
+            "Qdrant client could not be built even though QDRANT_URL is set "
+            f"({settings.qdrant_url!r}). Check the Qdrant server is reachable."
+        )
+    try:
+        from runtime.retrieval_graph import arefresh_gazetteer_codes
+    except Exception as exc:  # noqa: BLE001 — refresh is best-effort, never fatal
+        logger.warning("dynamic gazetteer refresh unavailable: %s", exc)
+    else:
+        try:
+            refreshed = await arefresh_gazetteer_codes(store=graph_store)
+        except Exception as exc:  # noqa: BLE001 — refresh is best-effort, never fatal
+            logger.warning("dynamic gazetteer refresh failed: %s", exc)
+        else:
+            logger.info("dynamic gazetteer refreshed: %s", refreshed)
+    retriever = HybridRetriever(
+        embeddings=live_embeddings,
+        client=live_client,
+        use_live_graph=True,
+        graph_store=graph_store,
+        doc_counts=lambda: acount_documents_per_node(
+            client=live_client, collection_name=collection_name
+        ),
+        doc_links=lambda: aget_document_links(
+            client=live_client, collection_name=collection_name
+        ),
+        doc_texts=lambda doc_ids: aget_document_payloads(
             doc_ids, client=live_client, collection_name=collection_name
         ),
         w_ppr=w_ppr,

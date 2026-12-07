@@ -391,9 +391,16 @@ async def _build_worker_subagent(mission, state, context, hook_middleware, regis
             worker_backend = None
         if worker_backend is not None:
             worker_export_started_at = time.time()
-            begin = getattr(worker_backend, "begin_run_export", None)
-            if callable(begin):
-                begin(worker_export_started_at)
+            # Phase F: the clock-skew probe runs a sandbox command
+            # (sync SDK I/O) — await the async twin, or run the sync
+            # begin off-loop for a backend without one.
+            begin_async = getattr(worker_backend, "begin_run_export_async", None)
+            if callable(begin_async):
+                await begin_async(worker_export_started_at)
+            else:
+                begin = getattr(worker_backend, "begin_run_export", None)
+                if callable(begin):
+                    await asyncio.to_thread(begin, worker_export_started_at)
 
     # 3. The worker's tools: the registry filtered by a worker
     # context — the caller's capabilities plus the worker-only ones
@@ -555,8 +562,9 @@ async def deep_agent_node(state: MissionState) -> dict:
     Phase D note: the node is async and its DB reads are async too
     (agent version / sandbox / session-history limits / LTM via the
     ``*_async`` / ``a*`` twins on ``AsyncSession``; the hook dispatch
-    is ``adispatch``). Remaining sync I/O in this node:
-    ``export_output_files`` (MinIO/sandbox, Phase F) and the
+    is ``adispatch``). Phase F: the sandbox export is async as well
+    (``export_output_files_async``; MinIO via ``to_thread`` in the
+    artifact sink). Remaining sync I/O in this node: the
     checkpointer fallback (Phase G).
     """
     mission = state.get("mission") or {}
@@ -1036,9 +1044,14 @@ async def deep_agent_node(state: MissionState) -> dict:
         export_run_started_at: float | None = None
         if sandbox_backend is not None:
             export_run_started_at = time.time()
-            begin = getattr(sandbox_backend, "begin_run_export", None)
-            if callable(begin):
-                begin(export_run_started_at)
+            # Phase F: see the worker-backend begin above.
+            begin_async = getattr(sandbox_backend, "begin_run_export_async", None)
+            if callable(begin_async):
+                await begin_async(export_run_started_at)
+            else:
+                begin = getattr(sandbox_backend, "begin_run_export", None)
+                if callable(begin):
+                    await asyncio.to_thread(begin, export_run_started_at)
         hook_middleware.sandbox_backend = sandbox_backend
         hook_middleware.export_run_started_at = export_run_started_at
         if use_flow:
@@ -1454,9 +1467,11 @@ async def deep_agent_node(state: MissionState) -> dict:
             # Only missions declaring `files` pay for this; a missing
             # sandbox (fallback backend) exports nothing — the
             # "Sandbox unavailable" note above already says why.
-            from runtime.sandbox.export import export_output_files
+            # Phase F: async export (async sandbox twin; the
+            # sync twin stays for sync callers / tests).
+            from runtime.sandbox.export import export_output_files_async
 
-            exported, export_notes = export_output_files(
+            exported, export_notes = await export_output_files_async(
                 sandbox_backend,
                 run_started_at=export_run_started_at,
             )
@@ -1466,7 +1481,7 @@ async def deep_agent_node(state: MissionState) -> dict:
             # worker's files land in result["files"] like the
             # caller's — deduped by sandbox path.
             if worker_backend is not None:
-                worker_exported, worker_export_notes = export_output_files(
+                worker_exported, worker_export_notes = await export_output_files_async(
                     worker_backend,
                     run_started_at=worker_export_started_at,
                 )

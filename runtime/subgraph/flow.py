@@ -104,7 +104,7 @@ from runtime.context_budget import (
     trim_text_to_token_budget,
 )
 from runtime.deep_agent import MAX_INPUT_JSON_BYTES, build_deep_agent, outcome_from_messages
-from runtime.guest_output import GUEST_REPLY_TOOL_NAME, extract_flow_guest_reply
+from runtime.guest_output import GUEST_REPLY_TOOL_NAME, aextract_flow_guest_reply
 from runtime.guest_result import apply_guest_result_to_state
 from runtime.llm_factory import build_chat_model
 from runtime.observability_resilience import (
@@ -123,8 +123,8 @@ from runtime.subgraph.common import (
     tools_for_node,
 )
 from runtime.write_pipeline_runner import (
-    capture_quote_tools,
-    mark_awaiting_confirm,
+    acapture_quote_tools,
+    amark_awaiting_confirm,
     pipeline_for_write_node,
 )
 
@@ -1234,13 +1234,28 @@ def build_flow_subgraph(
             session_turns = len((state.get("session_history") or {}).get("turns") or [])
             auto_pipe = pipeline_for_write_node(pipelines, flow.id)
             if auto_pipe and session_id:
-                auto_answer, auto_errs, _raw = pipeline_agent.write_pipeline(
-                    auto_pipe,
-                    session_id=session_id,
-                    execution_id=state.get("execution_id") or "",
-                    tools_by_name=tools_by_name,
-                    session_turns=session_turns,
-                )
+                # Phase F: the automated write runs through the async
+                # runner twin (``ainvoke_idempotent_write``); an agent
+                # without the async twin (test doubles) runs the sync
+                # runner off-loop instead.
+                awrite_pipeline = getattr(pipeline_agent, "awrite_pipeline", None)
+                if callable(awrite_pipeline):
+                    auto_answer, auto_errs, _raw = await awrite_pipeline(
+                        auto_pipe,
+                        session_id=session_id,
+                        execution_id=state.get("execution_id") or "",
+                        tools_by_name=tools_by_name,
+                        session_turns=session_turns,
+                    )
+                else:
+                    auto_answer, auto_errs, _raw = await asyncio.to_thread(
+                        pipeline_agent.write_pipeline,
+                        auto_pipe,
+                        session_id=session_id,
+                        execution_id=state.get("execution_id") or "",
+                        tools_by_name=tools_by_name,
+                        session_turns=session_turns,
+                    )
                 if auto_answer or auto_errs:
                     append_unique_errors(errors, auto_errs)
                     return {
@@ -1328,7 +1343,7 @@ def build_flow_subgraph(
                 ]
 
             if pipeline_agent.guest_reply_tool() is not None:
-                answer, _guard_notes = extract_flow_guest_reply(
+                answer, _guard_notes = await aextract_flow_guest_reply(
                     reply_messages,
                     context_blobs=context_blobs,
                     session_id=state.get("session_id") or "",
@@ -1351,13 +1366,13 @@ def build_flow_subgraph(
                 flow_tool_set = set(flow.tools or [])
                 for pipe in pipelines:
                     if set(pipe.quote_tools) & flow_tool_set:
-                        capture_quote_tools(session_id, pipe, new_messages)
+                        await acapture_quote_tools(session_id, pipe, new_messages)
                     pending_payload = (await aget_pending(session_id, pipe.id) or {}).get(
                         "payload"
                     ) or {}
                     quoted = set((pending_payload.get("tools") or {}).keys())
                     if quoted >= set(pipe.quote_tools) and pipe.quote_tools:
-                        mark_awaiting_confirm(session_id, pipe)
+                        await amark_awaiting_confirm(session_id, pipe)
             if steps >= max_steps:
                 errors.append(f"Plan step cap ({max_steps} nodes) reached at flow '{flow.id}'")
             turn_complete = flow.ends_turn and flow_delivered_reply(

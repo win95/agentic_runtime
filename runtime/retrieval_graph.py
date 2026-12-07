@@ -53,6 +53,7 @@ this only changes WHICH keys can become seeds.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import re
@@ -402,6 +403,70 @@ def clear_gazetteer_codes() -> None:
     _GAZETTEER_SUMMARY = None
 
 
+async def arefresh_gazetteer_codes(store=None, *, force: bool = False) -> dict:
+    """Async twin of :func:`refresh_gazetteer_codes` (Phase F, R9a).
+
+    Same cache, same never-raises contract, same 60 s B7 interval.
+    The four ``list_entity_keys`` fetches run off-loop via
+    ``to_thread``: the graph store is the sync Neo4j driver
+    (``ontology/graph/neo4j_store.py::run_query``; the ``neo4j``
+    package is not even installed on this VM, and its async
+    driver is not a dependency) — ``to_thread`` is the ceiling
+    (R3a), not a missing conversion. The sync twin stays for the
+    sync factory and tests.
+    """
+    global _DYNAMIC_CODES, _DYNAMIC_PATTERNS, _GAZETTEER_LAST_REFRESH, _GAZETTEER_SUMMARY
+    if (
+        store is None
+        and not force
+        and _GAZETTEER_SUMMARY is not None
+        and time.monotonic() - _GAZETTEER_LAST_REFRESH
+        < _GAZETTEER_REFRESH_MIN_INTERVAL_SECONDS
+    ):
+        return dict(_GAZETTEER_SUMMARY)
+    try:
+        from ontology.knowledge.graph_query import list_entity_keys
+
+        fetched: dict[str, list[str]] = {}
+        for entity_type, _summary_key in _DYNAMIC_ENTITY_TYPES:
+            fetched[entity_type] = await asyncio.to_thread(
+                list_entity_keys, entity_type, store=store
+            )
+    except Exception as exc:  # noqa: BLE001 — refresh must never raise
+        logger.warning("dynamic gazetteer refresh failed: %s", exc)
+        _DYNAMIC_CODES = {}
+        _DYNAMIC_PATTERNS = []
+        _GAZETTEER_LAST_REFRESH = 0.0
+        _GAZETTEER_SUMMARY = None
+        return {
+            "assets": 0,
+            "components": 0,
+            "buildings": 0,
+            "documents": 0,
+            "source": "unreachable",
+        }
+    codes: dict[str, list[str]] = {}
+    patterns: list[tuple[str, str, re.Pattern[str], re.Pattern[str]]] = []
+    for entity_type, _summary_key in _DYNAMIC_ENTITY_TYPES:
+        keys = sorted(set(fetched[entity_type]))
+        codes[entity_type] = keys
+        for key in keys:
+            built = _dynamic_patterns_for(key)
+            if built is not None:
+                patterns.append((entity_type, key, built[0], built[1]))
+    _DYNAMIC_CODES = codes
+    _DYNAMIC_PATTERNS = patterns
+    _GAZETTEER_LAST_REFRESH = time.monotonic()
+    _GAZETTEER_SUMMARY = {
+        "assets": len(codes[ENTITY_ASSET]),
+        "components": len(codes[ENTITY_COMPONENT]),
+        "buildings": len(codes[ENTITY_BUILDING]),
+        "documents": len(codes[ENTITY_DOCUMENT]),
+        "source": "ontology",
+    }
+    return dict(_GAZETTEER_SUMMARY)
+
+
 def _dynamic_gazetteer_seeds(question: str) -> list[dict]:
     """Seeds from the dynamic cache only.
 
@@ -536,6 +601,63 @@ def expand_via_graph_query(
         return {"nodes": {}, "truncated": True, "nodes_returned": 0}
     try:
         grouped = graph_neighbors_many(
+            [(seed["type"], seed["key"]) for seed in seeds],
+            limit_per_key=MAX_FANOUT_PER_TYPE * 4,
+            store=store,
+        )
+    except Exception as exc:  # noqa: BLE001 — graph is advisory only
+        logger.warning("graph expansion failed: %s", exc)
+        return {"nodes": {}, "truncated": True, "nodes_returned": 0, "error": str(exc)}
+    nodes: dict[str, dict] = {}
+    truncated = False
+    for seed in seeds:
+        rows = grouped.get(seed["key"], [])
+        by_type: dict[str, list] = {}
+        for row in rows:
+            if row.get("type") not in ALLOWED_RELATIONS:
+                continue
+            by_type.setdefault(row["type"], []).append(row)
+        for rel, group in by_type.items():
+            group.sort(key=lambda r: r.get("to") or "")
+            if len(group) > MAX_FANOUT_PER_TYPE:
+                truncated = True
+            for row in group[:MAX_FANOUT_PER_TYPE]:
+                to_key = row.get("to")
+                if not to_key or to_key in nodes:
+                    continue
+                if len(nodes) >= MAX_EXPANSION_NODES:
+                    truncated = True
+                    break
+                nodes[to_key] = {
+                    "type": row.get("to_label") or UNKNOWN_NODE_TYPE,
+                    "rel": rel,
+                    "from_seed": seed["key"],
+                    "via_hub": False,
+                }
+    return {"nodes": nodes, "truncated": truncated, "nodes_returned": len(nodes)}
+
+
+async def aexpand_via_graph_query(
+    seeds: list[dict],
+    *,
+    store=None,
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+) -> dict:
+    """Async twin of :func:`expand_via_graph_query` (Phase F, R9a).
+
+    Same shape, same degrade-to-empty contract. The one Cypher
+    round trip (``neighbors_many`` over the sync Neo4j driver)
+    runs off-loop via ``to_thread`` — there is no async graph
+    driver in the dependency set (see ``arefresh_gazetteer_codes``).
+    """
+    from ontology.knowledge.graph_query import neighbors_many as graph_neighbors_many
+
+    started = time.monotonic()
+    if time.monotonic() - started > timeout_seconds:
+        return {"nodes": {}, "truncated": True, "nodes_returned": 0}
+    try:
+        grouped = await asyncio.to_thread(
+            graph_neighbors_many,
             [(seed["type"], seed["key"]) for seed in seeds],
             limit_per_key=MAX_FANOUT_PER_TYPE * 4,
             store=store,
@@ -719,6 +841,79 @@ def build_live_adjacency(
         # instead. neighbours_many sorts per key and caps at
         # limit_per_key, so rows arrive in deterministic order.
         grouped = graph_neighbors_many(
+            [(adjacency[key]["type"], key) for key in level],
+            limit_per_key=200,
+            store=store,
+        )
+        next_level: list[str] = []
+        for key in level:
+            rows = grouped.get(key, [])
+            for row in rows:
+                rel = row.get("type")
+                to_key = row.get("to")
+                if rel not in ALLOWED_RELATIONS or not to_key or to_key == key:
+                    continue
+                to_type = row.get("to_label") or UNKNOWN_NODE_TYPE
+                if to_key not in adjacency:
+                    if len(adjacency) >= max_nodes:
+                        truncated = True
+                        continue
+                    _ensure(to_key, to_type)
+                    if to_key not in queued:
+                        queued.add(to_key)
+                        next_level.append(to_key)
+                _live_adjacency_edge(adjacency, key, rel, to_key, to_type)
+        level = next_level
+    for entry in adjacency.values():
+        entry["neighbors"] = sorted(set(entry["neighbors"]), key=lambda e: (e[1], e[0]))
+    if truncated:
+        logger.warning(
+            "live adjacency truncated: %d nodes (cap %d, budget %.3fs)",
+            len(adjacency),
+            max_nodes,
+            timeout_seconds,
+        )
+    return adjacency
+
+
+async def abuild_live_adjacency(
+    seeds: list[dict],
+    expansion: dict,
+    *,
+    store=None,
+    timeout_seconds: float = LIVE_ADJACENCY_TIMEOUT_SECONDS,
+    max_nodes: int = MAX_LIVE_ADJACENCY_NODES,
+) -> dict:
+    """Async twin of :func:`build_live_adjacency` (Phase F, R9a).
+
+    Same BFS-by-levels build, same caps, same deterministic order,
+    same raise-on-store-error contract. Each batched
+    ``neighbors_many`` level call runs off-loop via ``to_thread``
+    (sync Neo4j driver — see ``arefresh_gazetteer_codes``).
+    """
+    from ontology.knowledge.graph_query import neighbors_many as graph_neighbors_many
+
+    adjacency: dict[str, dict] = {}
+
+    def _ensure(key: str, node_type: str) -> None:
+        adjacency.setdefault(key, {"type": node_type, "neighbors": []})
+
+    for seed in seeds:
+        _ensure(seed["key"], seed.get("type") or UNKNOWN_NODE_TYPE)
+    expansion_nodes = expansion.get("nodes") or {}
+    for key, node in expansion_nodes.items():
+        _ensure(key, node.get("type") or UNKNOWN_NODE_TYPE)
+
+    started = time.monotonic()
+    truncated = False
+    level = list(dict.fromkeys([s["key"] for s in seeds] + sorted(expansion_nodes)))
+    queued = set(level)
+    while level:
+        if time.monotonic() - started > timeout_seconds:
+            truncated = True
+            break
+        grouped = await asyncio.to_thread(
+            graph_neighbors_many,
             [(adjacency[key]["type"], key) for key in level],
             limit_per_key=200,
             store=store,

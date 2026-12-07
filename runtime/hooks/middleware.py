@@ -324,15 +324,26 @@ class HookMiddleware(AgentMiddleware):
         return None
 
     async def abefore_agent(self, state, runtime):  # noqa: ARG002 - runtime unused
-        """Async twin of :meth:`before_agent`.
+        """Async twin of :meth:`before_agent` (Phase F, R9a).
 
-        The body is pure sync computation (registry dispatch + record),
-        so it delegates to the sync twin — exactly what LangChain's
-        ``RunnableCallable`` sync fallback did under ``ainvoke`` before
-        this variant existed. Without an async variant, the base
-        ``abefore_agent`` is a no-op and SessionStart would be skipped.
+        The SESSION_START dispatch is async now: ``retrieval_context``
+        awaits its async twin through ``adispatch`` (the audit hook
+        is pure and runs inline inside ``adispatch``). Without this,
+        the sync delegation would run the sync retrieval hook on the
+        event loop. The record + context-join tail is pure sync
+        computation, identical to the sync twin.
         """
-        return self.before_agent(state, runtime)
+        if self.subagent_mode:
+            return None
+        context = self._base_context()
+        decisions = await self.registry.adispatch(HookEvent.SESSION_START, context)
+        self._record(HookEvent.SESSION_START, decisions)
+        extra = "\n\n".join(
+            d.additional_context for d in decisions if d.additional_context
+        )
+        if extra:
+            return {"messages": [SystemMessage(content=extra)]}
+        return None
 
     # -- Context budget: trim history before each model call ----------
     def _plan_trim(self, messages) -> dict | None:
@@ -802,9 +813,48 @@ class HookMiddleware(AgentMiddleware):
             return "unknown"
         return "present" if present else "missing"
 
+    async def _output_files_stop_status_async(self) -> str:
+        """Async twin of :meth:`_output_files_stop_status` (Phase F).
+
+        Same present | missing | skipped | unknown contract. The
+        sandbox file check awaits the backend's async twin when it
+        has one (``has_exportable_files_since_run_async``), else
+        runs the sync check off-loop via ``to_thread`` — the
+        OpenSandbox SDK is sync-only (``SandboxSync``), so
+        ``to_thread`` is the ceiling (R3a). The fast paths
+        (not required / no backend / no run start) return without
+        any I/O, exactly as the sync twin.
+        """
+        if not self.output_files_required:
+            return "skipped"
+        if self.sandbox_backend is None or self.export_run_started_at is None:
+            return "skipped"
+        from runtime.sandbox.export import has_exportable_files_since_run_async
+
+        clock_skew = float(getattr(self.sandbox_backend, "_clock_skew", 0.0))
+        try:
+            present, err = await has_exportable_files_since_run_async(
+                self.sandbox_backend,
+                self.export_run_started_at,
+                clock_skew,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "stop_completion output-files check failed (fail-open): %s", exc
+            )
+            return "unknown"
+        if present is None:
+            logger.warning(
+                "stop_completion output-files check failed (fail-open): %s", err
+            )
+            return "unknown"
+        return "present" if present else "missing"
+
     # -- Stop (Ralph loop) ---------------------------------------------
     @hook_config(can_jump_to=["model"])
-    def after_model(self, state, runtime):  # noqa: ARG002 - runtime unused
+    def after_model(
+        self, state, runtime, _output_files_status: str | None = None
+    ):  # noqa: ARG002 - runtime unused
         if self.subagent_mode:
             return None
         messages = (state or {}).get("messages") or []
@@ -820,7 +870,9 @@ class HookMiddleware(AgentMiddleware):
         context.data["continues"] = self.continues
         context.data["max_continues"] = self.max_continues
         context.data["output_files_required"] = bool(self.output_files_required)
-        context.data["output_files_status"] = self._output_files_stop_status()
+        if _output_files_status is None:
+            _output_files_status = self._output_files_stop_status()
+        context.data["output_files_status"] = _output_files_status
         decisions = self.registry.dispatch(HookEvent.STOP, context)
         self._record(HookEvent.STOP, decisions)
         for decision in decisions:
@@ -840,11 +892,19 @@ class HookMiddleware(AgentMiddleware):
 
     @hook_config(can_jump_to=["model"])
     async def aafter_model(self, state, runtime):  # noqa: ARG002 - runtime unused
-        """Async twin of :meth:`after_model` — delegates to the sync
-        twin (pure sync computation). The ``can_jump_to`` config must
-        be on the async method too: langchain reads it off the
-        overridden variant for the async graph."""
-        return self.after_model(state, runtime)
+        """Async twin of :meth:`after_model` (Phase F).
+
+        The ``can_jump_to`` config must be on the async method too:
+        langchain reads it off the overridden variant for the async
+        graph. The sandbox file check awaits the async twin
+        (``_output_files_stop_status_async``) instead of running
+        the sync SDK check on the loop; the STOP dispatch itself
+        stays sync (``stop_completion`` is pure). The precomputed
+        status is passed into the sync twin so the rest of the
+        body is shared, not duplicated.
+        """
+        status = await self._output_files_stop_status_async()
+        return self.after_model(state, runtime, _output_files_status=status)
 
     # -- SessionEnd (agent run) -----------------------------------------
     def after_agent(self, state, runtime):  # noqa: ARG002 - unused

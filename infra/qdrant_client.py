@@ -17,6 +17,7 @@ surface that error — repositories never return fake documents.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 import uuid
@@ -27,6 +28,7 @@ from runtime.retrieval_weights import DEFAULT_DOC_LIMIT
 logger = logging.getLogger(__name__)
 
 _client = None
+_async_client = None
 
 
 def get_client():
@@ -53,6 +55,33 @@ def reset_client() -> None:
     """Drop the cached client (tests / reconnect)."""
     global _client
     _client = None
+
+
+def get_async_client():
+    """Lazily build the async Qdrant client, or None if QDRANT_URL is empty.
+
+    Async twin of :func:`get_client` (Phase F, R9a/R3): the native
+    ``AsyncQdrantClient`` — same URL/key, same ``trust_env=False``.
+    The sync and async clients are separate cached objects; a caller
+    that passes an explicit client (tests) never touches either cache.
+    """
+    global _async_client
+    if _async_client is not None:
+        return _async_client
+    if not settings.qdrant_url:
+        return None
+    from qdrant_client import AsyncQdrantClient
+
+    _async_client = AsyncQdrantClient(
+        url=settings.qdrant_url, api_key=settings.qdrant_api_key or None, trust_env=False
+    )
+    return _async_client
+
+
+def reset_async_client() -> None:
+    """Drop the cached async client (tests / reconnect)."""
+    global _async_client
+    _async_client = None
 
 
 def embed_texts(texts: list[str], embeddings=None) -> list[list[float]]:
@@ -678,6 +707,499 @@ def search_documents(
         vector = cached_embed_query(embeddings, query_text)
     try:
         response = client.query_points(
+            collection_name=name,
+            query=vector,
+            limit=limit,
+            with_payload=["doc_id", "node_ids", "title"] if slim else True,
+        )
+    except Exception as exc:  # noqa: BLE001 — surface Qdrant errors clearly
+        raise RuntimeError(f"Qdrant search failed: {exc}") from exc
+    docs = []
+    for point in response.points:
+        payload = dict(point.payload or {})
+        payload.setdefault("score", point.score)
+        docs.append(payload)
+    return docs
+
+
+# --- Async twins (Phase F, R9a/R3) -----------------------------------------
+# Same contracts as the sync functions above, over the native
+# ``AsyncQdrantClient`` (verified: query_points / retrieve / scroll /
+# get_collection / create_collection / upsert / delete / set_payload /
+# batch_update_points are all coroutines). Embeddings go through the
+# async cache (``runtime/embedding_cache.py::acached_embed_*``):
+# ``OpenAIEmbeddings`` has ``aembed_query`` / ``aembed_documents``,
+# and ``CachedEmbeddings`` now has async methods with the same
+# (model, text) cache; an embeddings object without them (test
+# fakes) falls back to ``to_thread`` around the sync call. The sync
+# twins stay for sync callers (ingest, scripts, sync repositories).
+
+
+async def aembed_texts(texts: list[str], embeddings=None) -> list[list[float]]:
+    """Async twin of :func:`embed_texts`."""
+    if embeddings is None:
+        from runtime.embedding_cache import wrap_embeddings
+        from runtime.llm_factory import build_embeddings
+
+        embeddings = wrap_embeddings(
+            build_embeddings(model=settings.resolved_embedding_model_index)
+        )
+    aembed = getattr(embeddings, "aembed_documents", None)
+    if callable(aembed):
+        return await aembed(list(texts))
+    return await asyncio.to_thread(embeddings.embed_documents, list(texts))
+
+
+async def aembed_query(text: str, embeddings=None) -> list[float]:
+    """Async twin of :func:`embed_query`."""
+    if embeddings is None:
+        from runtime.embedding_cache import wrap_embeddings
+        from runtime.llm_factory import build_embeddings
+
+        embeddings = wrap_embeddings(
+            build_embeddings(model=settings.resolved_embedding_model_query)
+        )
+    aembed = getattr(embeddings, "aembed_query", None)
+    if callable(aembed):
+        return await aembed(text)
+    return await asyncio.to_thread(embeddings.embed_query, text)
+
+
+async def aprobe_dimension(embeddings=None) -> int:
+    """Async twin of :func:`probe_dimension` (same per-model cache)."""
+    built_here = embeddings is None
+    model = settings.resolved_embedding_model_index if built_here else None
+    if built_here:
+        cached = _probe_dimension_cache.get(model)
+        if cached is not None:
+            return cached
+        from runtime.llm_factory import build_embeddings
+
+        embeddings = build_embeddings(model=model)
+    vector = await aembed_query("dimension probe", embeddings=embeddings)
+    dim = len(vector)
+    if built_here:
+        if len(_probe_dimension_cache) >= 8:
+            _probe_dimension_cache.pop(next(iter(_probe_dimension_cache)))
+        _probe_dimension_cache[model] = dim
+    return dim
+
+
+async def acollection_exists(client=None, collection_name: str | None = None) -> bool:
+    """Async twin of :func:`collection_exists`."""
+    client = client or get_async_client()
+    if client is None:
+        raise RuntimeError("Qdrant not configured (QDRANT_URL empty)")
+    name = collection_name or settings.qdrant_collection
+    try:
+        await client.get_collection(name)
+        return True
+    except Exception as exc:  # noqa: BLE001 — qdrant raises on missing collection
+        if "not found" in str(exc).lower() or "404" in str(exc):
+            return False
+        raise RuntimeError(f"Could not check Qdrant collection {name!r}: {exc}") from exc
+
+
+async def aget_collection_dim(
+    client=None, collection_name: str | None = None
+) -> int | None:
+    """Async twin of :func:`get_collection_dim`."""
+    client = client or get_async_client()
+    if client is None:
+        raise RuntimeError("Qdrant not configured (QDRANT_URL empty)")
+    name = collection_name or settings.qdrant_collection
+    try:
+        info = await client.get_collection(name)
+    except Exception as exc:  # noqa: BLE001 — see collection_exists
+        if "not found" in str(exc).lower() or "404" in str(exc):
+            return None
+        raise RuntimeError(f"Could not read Qdrant collection {name!r}: {exc}") from exc
+    vectors = info.config.params.vectors
+    size = getattr(vectors, "size", None)
+    if size is None and isinstance(vectors, dict):
+        first = next(iter(vectors.values()), None)
+        size = getattr(first, "size", None) if first is not None else None
+    return int(size) if size is not None else None
+
+
+async def aensure_collection(
+    dim: int, client=None, collection_name: str | None = None
+) -> str:
+    """Async twin of :func:`ensure_collection`."""
+    from qdrant_client.http.models import Distance, VectorParams
+
+    client = client or get_async_client()
+    if client is None:
+        raise RuntimeError("Qdrant not configured (QDRANT_URL empty)")
+    name = collection_name or settings.qdrant_collection
+    verified_key = (id(client), name, dim)
+    if verified_key in _collection_verified:
+        return "exists"
+    existing_dim = await aget_collection_dim(client, name)
+    if existing_dim is not None:
+        if existing_dim != dim:
+            raise RuntimeError(
+                f"Qdrant collection {name!r} has vector size {existing_dim} but the "
+                f"index-time embedding model ({settings.resolved_embedding_model_index}) produces "
+                f"size {dim}. Change EMBEDDING_MODEL_INDEX back, or delete the "
+                f"collection and re-index real documents."
+            )
+        if len(_collection_verified) >= 16:
+            _collection_verified.pop(next(iter(_collection_verified)))
+        _collection_verified[verified_key] = client
+        return "exists"
+    await client.create_collection(
+        collection_name=name,
+        vectors_config=VectorParams(size=dim, distance=Distance.COSINE),
+    )
+    logger.info("Created Qdrant collection %r (dim=%d)", name, dim)
+    if len(_collection_verified) >= 16:
+        _collection_verified.pop(next(iter(_collection_verified)))
+    _collection_verified[verified_key] = client
+    return "created"
+
+
+async def aupsert_documents(
+    docs: list[dict],
+    embeddings=None,
+    client=None,
+    collection_name: str | None = None,
+) -> dict:
+    """Async twin of :func:`upsert_documents` (same idempotence)."""
+    from qdrant_client.http.models import PointStruct
+
+    client = client or get_async_client()
+    if client is None:
+        raise RuntimeError("Qdrant not configured (QDRANT_URL empty)")
+    name = collection_name or settings.qdrant_collection
+    if not docs:
+        return {"upserted": 0, "skipped": 0}
+    point_ids = [str(uuid.uuid5(uuid.NAMESPACE_URL, f"doc:{d['id']}")) for d in docs]
+    existing = set()
+    try:
+        found = await client.retrieve(
+            collection_name=name, ids=point_ids, with_payload=False
+        )
+        existing = {str(p.id) for p in found}
+    except Exception as exc:  # noqa: BLE001 — retrieve failure is fatal here
+        raise RuntimeError(f"Could not check existing Qdrant points: {exc}") from exc
+    todo = [(d, pid) for d, pid in zip(docs, point_ids) if pid not in existing]
+    if not todo:
+        return {"upserted": 0, "skipped": len(docs)}
+    texts = [d.get("content", "") or d.get("title", "") for d, _ in todo]
+    vectors = await aembed_texts(texts, embeddings=embeddings)
+    points = [
+        PointStruct(
+            id=pid,
+            vector=vector,
+            payload={
+                "doc_id": d["id"],
+                "title": d.get("title", ""),
+                "content": d.get("content", ""),
+                **{k: v for k, v in d.items() if k not in ("id", "title", "content")},
+            },
+        )
+        for (d, pid), vector in zip(todo, vectors)
+    ]
+    await client.upsert(collection_name=name, points=points, wait=True)
+    invalidate_qdrant_substrate_cache(name)
+    return {"upserted": len(points), "skipped": len(docs) - len(points)}
+
+
+async def adelete_superseded_chunks(
+    *,
+    source_doc_id: str,
+    keep_version: int,
+    client=None,
+    collection_name: str | None = None,
+) -> int:
+    """Async twin of :func:`delete_superseded_chunks`."""
+    from qdrant_client.http import models as qm
+
+    client = _live_async_client(client)
+    name = collection_name or settings.qdrant_collection
+    stale: list = []
+    offset = None
+    while True:
+        points, offset = await client.scroll(
+            collection_name=name,
+            scroll_filter=qm.Filter(
+                must=[
+                    qm.FieldCondition(
+                        key="source_doc_id",
+                        match=qm.MatchValue(value=source_doc_id),
+                    )
+                ]
+            ),
+            limit=100,
+            offset=offset,
+            with_payload=["source_doc_id", "source_version"],
+        )
+        for point in points:
+            payload = dict(getattr(point, "payload", {}) or {})
+            if payload.get("source_version") != keep_version:
+                stale.append(point.id)
+        if offset is None:
+            break
+    if not stale:
+        return 0
+    await client.delete(
+        collection_name=name,
+        points_selector=qm.PointIdsList(points=stale),
+        wait=True,
+    )
+    invalidate_qdrant_substrate_cache(name)
+    return len(stale)
+
+
+async def _aapply_payload_updates(
+    client, name: str, updates: list[tuple[str, dict]]
+) -> int:
+    """Async twin of :func:`_apply_payload_updates`."""
+    if not updates:
+        return 0
+    batch = getattr(client, "batch_update_points", None)
+    if batch is None:
+        for point_id, payload in updates:
+            await client.set_payload(
+                collection_name=name, payload=dict(payload), points=[point_id], wait=True
+            )
+        return len(updates)
+    from qdrant_client.http.models import SetPayload, SetPayloadOperation
+
+    for start in range(0, len(updates), _PAYLOAD_BATCH_SIZE):
+        chunk = updates[start:start + _PAYLOAD_BATCH_SIZE]
+        await batch(
+            collection_name=name,
+            update_operations=[
+                SetPayloadOperation(
+                    set_payload=SetPayload(payload=dict(payload), points=[point_id])
+                )
+                for point_id, payload in chunk
+            ],
+            wait=True,
+        )
+    return len(updates)
+
+
+async def aset_document_payloads(
+    payloads_by_point_id: dict[str, dict], client=None, collection_name: str | None = None
+) -> dict:
+    """Async twin of :func:`set_document_payloads`."""
+    client = client or get_async_client()
+    if client is None:
+        raise RuntimeError("Qdrant not configured (QDRANT_URL empty)")
+    name = collection_name or settings.qdrant_collection
+    updated = await _aapply_payload_updates(
+        client, name, list(payloads_by_point_id.items())
+    )
+    if updated:
+        invalidate_qdrant_substrate_cache(name)
+    return {"updated": updated}
+
+
+async def abackfill_document_links(
+    client=None, collection_name: str | None = None
+) -> dict:
+    """Async twin of :func:`backfill_document_links`."""
+    from runtime.retrieval_linking import compute_document_links
+
+    client = client or get_async_client()
+    if client is None:
+        raise RuntimeError("Qdrant not configured (QDRANT_URL empty)")
+    name = collection_name or settings.qdrant_collection
+    scanned = updated = unchanged = unknown = 0
+    offset = None
+    while True:
+        points, offset = await client.scroll(
+            collection_name=name, limit=100, offset=offset, with_payload=True
+        )
+        page_updates: list[tuple[str, dict]] = []
+        for point in points:
+            payload = dict(getattr(point, "payload", {}) or {})
+            doc_id = payload.get("doc_id")
+            scanned += 1
+            if not doc_id:
+                unknown += 1
+                continue
+            links = compute_document_links(
+                {
+                    "id": doc_id,
+                    "asset_id": payload.get("asset_id"),
+                    "component_id": payload.get("component_id"),
+                    "building_id": payload.get("building_id"),
+                },
+                allow_demo_links=True,
+            )
+            if not links["node_ids"]:
+                unknown += 1
+                continue
+            wanted = {
+                "node_ids": links["node_ids"],
+                "asset_id": links["asset_id"],
+                "component_id": links["component_id"],
+                "building_id": links["building_id"],
+            }
+            if all(payload.get(k) == v for k, v in wanted.items()):
+                unchanged += 1
+                continue
+            page_updates.append((point.id, wanted))
+        updated += await _aapply_payload_updates(client, name, page_updates)
+        if offset is None:
+            break
+    if updated:
+        invalidate_qdrant_substrate_cache(name)
+    logger.info(
+        "Qdrant link backfill: scanned=%d updated=%d unchanged=%d unknown=%d",
+        scanned, updated, unchanged, unknown,
+    )
+    return {
+        "scanned": scanned, "updated": updated,
+        "unchanged": unchanged, "unknown": unknown,
+    }
+
+
+async def _ascroll_payloads(client, name):
+    """Async twin of :func:`_scroll_payloads` (async generator)."""
+    offset = None
+    while True:
+        try:
+            points, offset = await client.scroll(
+                collection_name=name, limit=100, offset=offset, with_payload=True
+            )
+        except Exception as exc:  # noqa: BLE001 — surface Qdrant errors clearly
+            raise RuntimeError(f"Qdrant scroll failed: {exc}") from exc
+        for point in points:
+            yield dict(getattr(point, "payload", {}) or {})
+        if offset is None:
+            break
+
+
+def _live_async_client(client):
+    """Async twin of :func:`_live_client`."""
+    client = client or get_async_client()
+    if client is None:
+        raise RuntimeError("Qdrant not configured (QDRANT_URL empty)")
+    return client
+
+
+async def aget_qdrant_substrate(
+    client=None, collection_name: str | None = None
+) -> tuple[dict[str, int], dict[str, list[str]]]:
+    """Async twin of :func:`get_qdrant_substrate`.
+
+    Shares the sync substrate cache (same invalidation-on-write
+    rule, same TTL): the entry's client-identity check keeps a
+    sync-client entry from serving an async caller and vice versa.
+    """
+    client = _live_async_client(client)
+    name = collection_name or settings.qdrant_collection
+    now = time.monotonic()
+    entry = _substrate_cache.get(name)
+    if (
+        entry is not None
+        and entry["client"] is client
+        and now - entry["at"] < _SUBSTRATE_TTL_SECONDS
+    ):
+        return dict(entry["counts"]), {
+            doc_id: list(node_ids) for doc_id, node_ids in entry["links"].items()
+        }
+    counts: dict[str, int] = {}
+    links: dict[str, list[str]] = {}
+    async for payload in _ascroll_payloads(client, name):
+        doc_id = payload.get("doc_id")
+        node_ids = list(payload.get("node_ids") or [])
+        for node_key in node_ids:
+            counts[node_key] = counts.get(node_key, 0) + 1
+        if doc_id and node_ids:
+            links[doc_id] = node_ids
+    _substrate_cache[name] = {
+        "client": client,
+        "at": now,
+        "counts": counts,
+        "links": links,
+    }
+    return dict(counts), {
+        doc_id: list(node_ids) for doc_id, node_ids in links.items()
+    }
+
+
+async def acount_documents_per_node(
+    client=None, collection_name: str | None = None
+) -> dict[str, int]:
+    """Async twin of :func:`count_documents_per_node`."""
+    counts, _links = await aget_qdrant_substrate(client, collection_name)
+    return counts
+
+
+async def aget_document_links(
+    client=None, collection_name: str | None = None
+) -> dict[str, list[str]]:
+    """Async twin of :func:`get_document_links`."""
+    _counts, links = await aget_qdrant_substrate(client, collection_name)
+    return links
+
+
+async def aget_document_payloads(
+    doc_ids: list[str], client=None, collection_name: str | None = None
+) -> dict[str, dict]:
+    """Async twin of :func:`get_document_payloads`."""
+    if not doc_ids:
+        return {}
+    client = _live_async_client(client)
+    name = collection_name or settings.qdrant_collection
+    point_ids = [str(uuid.uuid5(uuid.NAMESPACE_URL, f"doc:{d}")) for d in doc_ids]
+    try:
+        found = await client.retrieve(
+            collection_name=name, ids=point_ids, with_payload=True
+        )
+    except Exception as exc:  # noqa: BLE001 — surface Qdrant errors clearly
+        raise RuntimeError(f"Qdrant payload fetch failed: {exc}") from exc
+    by_point = {str(getattr(point, "id", "")): point for point in found}
+    out: dict[str, dict] = {}
+    for doc_id, point_id in zip(doc_ids, point_ids):
+        point = by_point.get(point_id)
+        if point is None:
+            continue
+        payload = dict(getattr(point, "payload", {}) or {})
+        out[payload.get("doc_id") or doc_id] = payload
+    return out
+
+
+async def asearch_documents(
+    query_text: str,
+    limit: int = DEFAULT_DOC_LIMIT,
+    embeddings=None,
+    client=None,
+    *,
+    slim: bool = False,
+    collection_name: str | None = None,
+) -> list[dict]:
+    """Async twin of :func:`search_documents` (same contract, same errors).
+
+    The vector arm of the async hybrid retriever. The injected
+    embeddings go through the async cache (``acached_embed_query``)
+    so the question vector is still embedded once per
+    (model, text); the default path builds + wraps the query-time
+    model and awaits its cached ``aembed_query``.
+    """
+    client = client or get_async_client()
+    if client is None:
+        raise RuntimeError("Qdrant not configured (QDRANT_URL empty)")
+    name = collection_name or settings.qdrant_collection
+    if await aget_collection_dim(client, name) is None:
+        raise RuntimeError(
+            f"Qdrant collection {name!r} does not exist yet. "
+            "Index real documents into it first (see README §3)."
+        )
+    if embeddings is None:
+        vector = await aembed_query(query_text)
+    else:
+        from runtime.embedding_cache import acached_embed_query
+
+        vector = await acached_embed_query(embeddings, query_text)
+    try:
+        response = await client.query_points(
             collection_name=name,
             query=vector,
             limit=limit,
