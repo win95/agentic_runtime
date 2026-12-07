@@ -26,8 +26,10 @@ snake-case names, e.g. ``task_v2_tasklist_list``, differ from our
 ``lark_*`` names, so the mapping renames them on load).
 
 Sync entry point: langchain-mcp-adapters tools are async-only (no sync
-``func``), but this runtime invokes the agent synchronously
-(``run_deep_agent`` -> ``agent.invoke``), so a bare MCP tool raises
+``func``), but the sync callers of this runtime invoke the agent
+synchronously (``run_deep_agent`` -> ``agent.invoke``; the async path
+uses ``run_deep_agent_async`` -> ``agent.ainvoke`` since Phase B), so a
+bare MCP tool raises
 ``NotImplementedError: StructuredTool does not support sync
 invocation`` on first use. ``load_mcp_tools()`` therefore wraps each
 tool with a sync ``func`` (fresh event loop per call) while keeping

@@ -102,6 +102,7 @@ langchain-protocol==0.0.21
 langgraph==1.2.20
 langgraph-api==0.17.1
 langgraph-checkpoint==4.3.1
+langgraph-checkpoint-postgres==3.2.1
 langgraph-cli==0.4.42
 langgraph-prebuilt==1.1.1
 langgraph-runtime-inmem==0.37.1
@@ -145,6 +146,7 @@ propcache==0.5.4
 protobuf==6.33.6
 psycopg==3.3.8
 psycopg-binary==3.3.8
+psycopg-pool==3.3.3
 pyarrow==26.0.1
 pyasn1==0.6.5
 pyasn1_modules==0.4.2

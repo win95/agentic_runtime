@@ -1927,6 +1927,13 @@ def _to_libpq_dsn(url: str) -> str:
 
 _CHECKPOINTER_SETUP_LOCK = threading.Lock()
 _checkpointer_setup_done = False
+# Async twin of the lock above, for the async setup path: an
+# asyncio.Lock must never be held across a sync call and a
+# threading.Lock must never be awaited on — each path guards the
+# shared `_checkpointer_setup_done` flag with its own lock. Setup is
+# idempotent (migrations), so a sync+async setup racing in one
+# process would only repeat the migration, never corrupt it.
+_CHECKPOINTER_SETUP_ALOCK = asyncio.Lock()
 
 
 @contextlib.contextmanager
@@ -1979,24 +1986,89 @@ def get_checkpointer():
         yield None
 
 
-@contextlib.contextmanager
-def _mission_checkpointer(for_interrupt: bool):
-    """Checkpointer for one run_mission call.
+@contextlib.asynccontextmanager
+async def get_checkpointer_async():
+    """Async twin of :func:`get_checkpointer` (Phase G, R5(a)).
 
-    Plain runs keep the existing behaviour (Postgres when enabled,
-    else stateless). A run whose mission declares ``interrupt_on``
-    goes through ``interrupt_checkpointer`` instead, which falls back
-    to the process-local memory saver in dev/test — the mission-graph
-    ``interrupt()`` needs a checkpointer even when Postgres is off.
+    Yields an ``AsyncPostgresSaver`` (``langgraph-checkpoint-postgres``)
+    when ``CHECKPOINT_ENABLED=true`` and the package is installed, else
+    None — identical to the sync twin's contract, including the
+    best-effort warning paths. The sync ``PostgresSaver`` must NOT be
+    used on the async path: its ``aput``/``aget_tuple`` are the base
+    class's ``NotImplementedError`` stubs, so a graph run under
+    ``ainvoke`` would fail on the first checkpoint write.
+
+    ``AsyncPostgresSaver.setup()`` is async (unlike the sync saver's)
+    and runs the same once-per-process migration under the async lock.
+    """
+    global _checkpointer_setup_done
+    if not settings.checkpoint_enabled:
+        yield None
+        return
+    try:
+        from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+    except ImportError:
+        try:
+            from langgraph_checkpoint_postgres.aio import AsyncPostgresSaver
+        except ImportError:
+            logger.warning("Postgres checkpointer package not installed; running without it.")
+            yield None
+            return
+    try:
+        async with AsyncPostgresSaver.from_conn_string(
+            _to_libpq_dsn(settings.database_url)
+        ) as checkpointer:
+            # setup() runs CREATE INDEX CONCURRENTLY — same once-per-
+            # process guard as the sync twin (see its comment).
+            if not _checkpointer_setup_done:
+                try:
+                    async with _CHECKPOINTER_SETUP_ALOCK:
+                        if not _checkpointer_setup_done:
+                            await checkpointer.setup()
+                            _checkpointer_setup_done = True
+                except Exception as exc:  # noqa: BLE001 — checkpoint is best-effort
+                    logger.warning("Could not set up Postgres checkpointer: %s", exc)
+                    yield None
+                    return
+            yield checkpointer
+    except Exception as exc:  # noqa: BLE001 — checkpoint is best-effort
+        logger.warning("Could not set up Postgres checkpointer: %s", exc)
+        yield None
+
+
+@contextlib.asynccontextmanager
+async def _mission_checkpointer_async(for_interrupt: bool):
+    """Checkpointer for one :func:`run_mission_async` call (Phase G, R5(a)).
+
+    Interrupt runs prefer the async Postgres saver when enabled (the
+    mission graph resumes via ``ainvoke``); when it yields None the
+    sync ``interrupt_checkpointer`` fallback applies (InMemorySaver in
+    dev/test, so pause/resume still works there). Plain runs with the
+    flag off consult the sync :func:`get_checkpointer` — in production
+    it yields None immediately (no I/O), and test doubles patching
+    that name keep working. With the flag on, only the async saver is
+    used: consulting the sync one first would open a second (sync)
+    Postgres connection for a saver the async graph cannot write to.
+
+    (The sync ``_mission_checkpointer`` twin was removed in Phase G:
+    its only caller was ``run_mission_async``.)
     """
     if for_interrupt:
+        async with get_checkpointer_async() as checkpointer:
+            if checkpointer is not None:
+                yield checkpointer
+                return
         from runtime.interrupt import interrupt_checkpointer
 
         with interrupt_checkpointer() as checkpointer:
             yield checkpointer
-    else:
+        return
+    if not settings.checkpoint_enabled:
         with get_checkpointer() as checkpointer:
             yield checkpointer
+        return
+    async with get_checkpointer_async() as checkpointer:
+        yield checkpointer
 
 
 async def _graph_ainvoke(graph, graph_input, *, config: dict):
@@ -2126,7 +2198,7 @@ async def run_mission_async(
     with mlflow_execution_run(
         execution_id, mission.get("mission_id", ""), agent_id or None, session_id
     ):
-        with _mission_checkpointer(interrupt_cfg is not None) as checkpointer:
+        async with _mission_checkpointer_async(interrupt_cfg is not None) as checkpointer:
             if interrupt_cfg is not None and checkpointer is None:
                 raise RuntimeError(
                     "execution.interrupt_on requires a checkpointer: set "
@@ -2147,11 +2219,12 @@ async def run_mission_async(
             if checkpointer:
                 config["configurable"] = {"thread_id": execution_id}
                 try:
-                    # Async read when the saver has it (InMemorySaver
-                    # and AsyncPostgresSaver do); the sync PostgresSaver
-                    # has no aget_tuple — Phase G owns the async
-                    # checkpointer, so the sync read stays behind this
-                    # guard (checkpointer is OFF in practice).
+                    # Async read (Phase G): the async saver and the
+                    # memory savers all have aget_tuple. The sync
+                    # get_tuple fallback stays behind this guard for a
+                    # sync-only saver supplied by a test double — it
+                    # runs a short sync read on the loop, never in
+                    # production (the async saver is used there).
                     aget_tuple = getattr(checkpointer, "aget_tuple", None)
                     if aget_tuple is not None:
                         snapshot = await aget_tuple(config)
