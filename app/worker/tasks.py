@@ -583,7 +583,12 @@ def flush_router_pending(
     flush. No FAILED row is persisted (a flush is not an execution).
     """
     from runtime.harness.registry import effective_harness
-    from runtime.router import RouterDeps, build_router_graph, initial_state
+    from runtime.router import (
+        RouterDeps,
+        build_router_graph,
+        initial_state,
+        invoke_router_graph_sync,
+    )
     from runtime.router.errors import RouterValidationError
     from runtime.router.pending import broker_redis, read_turns
     from runtime.tracing import mlflow_router_trace, set_router_trace_result
@@ -630,7 +635,12 @@ def flush_router_pending(
             # gets the same MLflow trace as an endpoint route, so the
             # held turns' execution links back to the session.
             with mlflow_router_trace(session_id, mission_id) as trace_span:
-                final = build_router_graph(RouterDeps(db=db)).invoke(state)
+                # Phase E: the graph's nodes are async — the sync
+                # Celery task runs them via the sync wrapper
+                # (asyncio.run under the hood; no loop runs here).
+                final = invoke_router_graph_sync(
+                    build_router_graph(RouterDeps(db=db)), state
+                )
                 set_router_trace_result(
                     trace_span,
                     decision="execute",

@@ -21,16 +21,23 @@ the decision was already made when the turn was held.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 
 from langchain_core.messages import HumanMessage
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from runtime.router.catalog import (
     build_router_catalog,
     catalog_skill_for_flow,
 )
-from runtime.router.model import invoke_router_model, resolve_version_model
+from runtime.router.model import (
+    ainvoke_router_model,
+    aresolve_version_model,
+    invoke_router_model,
+    resolve_version_model,
+)
 from runtime.router.pending import read_turns
 from runtime.router.prompt import (
     ROUTER_REPROMPT,
@@ -157,11 +164,76 @@ def _load_history(deps, state: dict) -> tuple[dict, str]:
         return empty, ""
 
 
+async def _load_history_async(deps, state: dict) -> tuple[dict, str]:
+    """Async twin of :func:`_load_history` (Phase E, R4a/R9a).
+
+    ``AsyncSession`` (endpoint) goes straight to the async repo; a
+    sync ``Session`` (flush task, via the sync wrapper) goes through
+    the sync wrapper in a threadpool — the wrapper blocks on the
+    shim's dedicated loop and must never run on the event loop
+    thread. Same best-effort contract.
+    """
+    empty: dict = {"turns": [], "omitted": 0, "total_prior": 0, "prior_actions": []}
+    if deps is None or getattr(deps, "db", None) is None:
+        return empty, ""
+    try:
+        from app.services import session_service
+        from runtime.session_history import render_session_history
+
+        db = deps.db
+        if isinstance(db, AsyncSession):
+            history = await session_service.load_session_history_async(
+                db,
+                state["session_id"],
+                exclude_execution_id="",
+                user_id=state.get("user_id"),
+            )
+        else:
+            history = await asyncio.to_thread(
+                session_service.load_session_history,
+                db,
+                state["session_id"],
+                exclude_execution_id="",
+                user_id=state.get("user_id"),
+            )
+        block = render_session_history(
+            history.get("turns") or [],
+            omitted=history.get("omitted") or 0,
+            session_id=state["session_id"],
+        )
+        return history, block
+    except Exception as exc:  # noqa: BLE001 — history is advisory
+        logger.warning("Router: session history load failed: %s", exc)
+        return empty, ""
+
+
 def _load_pending(deps, state: dict) -> list[dict]:
     if deps is None:
         return []
     try:
         return read_turns(
+            state["mission_id"],
+            state["session_id"],
+            client=getattr(deps, "redis_client", None),
+        )
+    except Exception as exc:  # noqa: BLE001 — pending is advisory here
+        logger.warning("Router: pending read failed (Redis down?): %s", exc)
+        return []
+
+
+async def _load_pending_async(deps, state: dict) -> list[dict]:
+    """Async twin of :func:`_load_pending` (Phase E).
+
+    The pending store is a sync Redis client (network I/O), so the
+    read runs in a threadpool even though it is usually a fast
+    local call — same ``to_thread`` ceiling as the Lark/MinIO SDKs
+    (R3a). Same best-effort contract.
+    """
+    if deps is None:
+        return []
+    try:
+        return await asyncio.to_thread(
+            read_turns,
             state["mission_id"],
             state["session_id"],
             client=getattr(deps, "redis_client", None),
@@ -235,6 +307,72 @@ def _run_agent(
     try:
         reprompt_messages = list(messages) + [HumanMessage(content=ROUTER_REPROMPT)]
         reply = invoke_router_model(
+            deps, state, reprompt_messages, tool_spec,
+            min(timeout_seconds, remaining),
+        )
+    except Exception as exc:  # noqa: BLE001 — agent failure fails open
+        logger.warning("Router: agent reprompt call failed: %s", exc)
+        return None, reasons + [f"agent reprompt failed: {exc}"]
+    decision, reasons2 = parse_router_decision(
+        reply, catalog, reply_text=message_text(reply), reply_keys=reply_keys
+    )
+    return decision, reasons + reasons2
+
+
+async def _run_agent_async(
+    state: dict,
+    deps,
+    catalog: dict,
+    history_block: str,
+    pending_turns: list[dict],
+    timeout_seconds: float,
+    deadline: float,
+    history_turns: list[dict] | None = None,
+) -> tuple[dict | None, list[str]]:
+    """Async twin of :func:`_run_agent` (Phase E).
+
+    Same single call + 1 reprompt sharing one deadline; only the
+    model call awaits :func:`runtime.router.model.ainvoke_router_model`.
+    """
+    config = state["router_config"]
+    reply_keys = sorted((config.canned_replies or {}).keys())
+    messages = build_router_instruction(
+        mission_id=state["mission_id"],
+        mission_objective=(state.get("mission") or {}).get("objective") or "",
+        catalog=catalog,
+        message_text=state.get("message_text") or "",
+        chat_id=state.get("chat_id") or "",
+        chat_type=state.get("chat_type"),
+        history_block=history_block,
+        pending_turns=pending_turns,
+        max_tokens=config.prompt_tokens,
+        reply_keys=reply_keys,
+        canned_replies=config.canned_replies,
+        history_turns=history_turns,
+        history_max_turns=config.history_turns,
+        history_max_tokens=config.history_tokens,
+    )
+    tool_spec = select_decision_tool_spec(
+        reply_keys, [flow["id"] for flow in catalog.get("flows") or []]
+    )
+    try:
+        reply = await ainvoke_router_model(
+            deps, state, messages, tool_spec, timeout_seconds
+        )
+    except Exception as exc:  # noqa: BLE001 — agent failure fails open
+        logger.warning("Router: agent call failed: %s", exc)
+        return None, [f"agent call failed: {exc}"]
+    decision, reasons = parse_router_decision(
+        reply, catalog, reply_text=message_text(reply), reply_keys=reply_keys
+    )
+    if decision is not None:
+        return decision, []
+    remaining = deadline - time.monotonic() - _SAFETY_MARGIN_SECONDS
+    if remaining < _MIN_CALL_SECONDS:
+        return None, reasons + ["reprompt skipped: deadline reached"]
+    try:
+        reprompt_messages = list(messages) + [HumanMessage(content=ROUTER_REPROMPT)]
+        reply = await ainvoke_router_model(
             deps, state, reprompt_messages, tool_spec,
             min(timeout_seconds, remaining),
         )
@@ -389,6 +527,162 @@ def understand_node(state: dict, deps) -> dict:
     if decision["decision"] == "fast_answer" and reply_key:
         # Canned text from config wins over a drafted reply: the
         # capability list can never promise what the mission lacks.
+        reply = _expand_canned_reply(config.canned_replies[reply_key], catalog)
+    return {
+        **base,
+        "decision": decision["decision"],
+        "flow_id": decision.get("flow_id"),
+        "skill_name": skill_name,
+        "intent": decision.get("intent") or "",
+        "missing_info": decision.get("missing_info") or [],
+        "reply": reply,
+        "agent_used": True,
+        "errors": errors,
+    }
+
+
+async def understand_node_async(state: dict, deps) -> dict:
+    """Async twin of :func:`understand_node` (Phase E, R2a).
+
+    Same validate → rules → agent flow. The catalog build reads
+    skill files from disk, so it runs in a threadpool; history and
+    version resolution go through the async twins (direct async on
+    an ``AsyncSession``, ``to_thread`` on a sync ``Session``).
+    Validation, rules, prompt building and decision parsing are
+    pure — they run inline.
+    """
+    started_at = state.get("started_at") or time.monotonic()
+    errors = list(state.get("errors") or [])
+    base: dict = {"started_at": started_at}
+
+    if state.get("flush"):
+        pending = await _load_pending_async(deps, state)
+        last_flow = (pending[-1].get("flow_id") if pending else None) or None
+        mission = state.get("mission") or {}
+        _, allowed_tools = await aresolve_version_model(
+            deps.db if deps is not None else None, mission.get("agent_id")
+        )
+        try:
+            catalog = await asyncio.to_thread(
+                build_router_catalog, mission, {}, allowed_tools
+            )
+        except Exception as exc:  # noqa: BLE001 — degraded catalog, hint dropped
+            logger.warning("Router: catalog build failed at flush: %s", exc)
+            catalog = {
+                "skills": [],
+                "flows": [],
+                "unmapped_skills": [],
+                "mode_map": {},
+                "primary_skill": None,
+            }
+        return {
+            **base,
+            "decision": "execute",
+            "flow_id": last_flow,
+            "skill_name": None,
+            "intent": "flush held turns",
+            "missing_info": [],
+            "pending_turns": pending,
+            "catalog": catalog,
+            "agent_used": False,
+        }
+
+    mission = state.get("mission") or {}
+    config = state["router_config"]
+    text = state.get("message_text") or ""
+    chat_id = state.get("chat_id") or ""
+
+    _, allowed_tools = await aresolve_version_model(
+        deps.db if deps is not None else None, mission.get("agent_id")
+    )
+    try:
+        catalog = await asyncio.to_thread(
+            build_router_catalog,
+            mission,
+            {"message": text, "chat_id": chat_id},
+            allowed_tools,
+            mode_pattern=config.mode_pattern,
+        )
+    except Exception as exc:  # noqa: BLE001 — degraded catalog, rules still run
+        logger.warning("Router: catalog build failed: %s", exc)
+        catalog = {
+            "skills": [],
+            "flows": [],
+            "unmapped_skills": [],
+            "mode_map": {},
+            "primary_skill": None,
+        }
+    history, history_block = await _load_history_async(deps, state)
+    pending_turns = await _load_pending_async(deps, state)
+    base.update(
+        {
+            "catalog": catalog,
+            "history": history,
+            "history_block": history_block,
+            "pending_turns": pending_turns,
+        }
+    )
+
+    # 1. Validate (Layer-1, same function create_execution uses).
+    clean = sanitize_input_value({"message": text, "chat_id": chat_id})
+    problems = validate_execution_input_data(mission, clean)
+    if problems:
+        if any(
+            "too long" in problem and "'message'" in problem for problem in problems
+        ):
+            reply = LONG_MESSAGE_REPLY
+        else:
+            reply = "Tôi chưa xử lý được tin này: " + "; ".join(problems)
+        return {
+            **base,
+            "decision": "fast_answer",
+            "reply": reply,
+            "intent": "invalid input",
+            "missing_info": [],
+            "agent_used": False,
+        }
+
+    # 2. Rules.
+    ruled = apply_rules(state, catalog, pending_turns)
+    if ruled is not None:
+        return {**base, **ruled, "agent_used": False}
+
+    # 3. Fast-model classification — every remaining turn.
+    deadline = started_at + _ROUTER_DEADLINE_SECONDS
+    timeout = min(
+        float(config.route_timeout_seconds),
+        deadline - time.monotonic() - _SAFETY_MARGIN_SECONDS,
+    )
+    if timeout < _MIN_CALL_SECONDS:
+        return {
+            **base,
+            **_fallback(config, "deadline reached before model call"),
+            "agent_used": False,
+        }
+    decision, reasons = await _run_agent_async(
+        {**state, **base},
+        deps,
+        catalog,
+        history_block,
+        pending_turns,
+        timeout,
+        deadline,
+        history_turns=(history or {}).get("turns") or [],
+    )
+    if decision is None:
+        errors.extend(reasons or ["agent decision invalid"])
+        return {
+            **base,
+            **_fallback(config, "model decision unusable — fallback"),
+            "agent_used": True,
+            "errors": errors,
+        }
+    skill_name = decision.get("skill")
+    if decision.get("flow_id") and not skill_name:
+        skill_name = catalog_skill_for_flow(catalog, decision["flow_id"])
+    reply = decision.get("reply") or None
+    reply_key = decision.get("reply_key")
+    if decision["decision"] == "fast_answer" and reply_key:
         reply = _expand_canned_reply(config.canned_replies[reply_key], catalog)
     return {
         **base,

@@ -11,16 +11,18 @@ input and creates the execution via ``create_execution`` (same call
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
 from datetime import datetime, timezone
 
 from langchain_core.messages import HumanMessage, SystemMessage
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from runtime.router.catalog import catalog_flow_executable
 from runtime.router.errors import RouterDispatchError, RouterValidationError
-from runtime.router.model import invoke_router_model
+from runtime.router.model import ainvoke_router_model, invoke_router_model
 from runtime.router.pending import (
     append_turn,
     clear_turns,
@@ -83,6 +85,42 @@ def _draft_reply(state: dict, deps) -> str | None:
     return text or None
 
 
+async def _draft_reply_async(state: dict, deps) -> str | None:
+    """Async twin of :func:`_draft_reply` (Phase E).
+
+    Same deadline math; the model call awaits
+    :func:`runtime.router.model.ainvoke_router_model`.
+    """
+    started_at = state.get("started_at") or time.monotonic()
+    remaining = _ROUTER_DEADLINE_SECONDS - (time.monotonic() - started_at)
+    timeout = min(_DRAFT_TIMEOUT_SECONDS, remaining)
+    if timeout < 0.5:
+        return None
+    system = (
+        "Answer briefly, in the user's language, from the intent and "
+        "the chat turn below. Do not call any tool."
+    )
+    human = (
+        f"Intent: {state.get('intent') or ''}\n"
+        f"Chat turn:\n{wrap_data('router_input', state.get('message_text') or '')}"
+    )
+    try:
+        reply = await ainvoke_router_model(
+            deps,
+            state,
+            [SystemMessage(content=system), HumanMessage(content=human)],
+            None,
+            timeout,
+        )
+    except Exception as exc:  # noqa: BLE001 — draft failure fails open
+        logger.warning("Router: fast-answer draft failed: %s", exc)
+        return None
+    from runtime.router.prompt import message_text
+
+    text = (message_text(reply) or "").strip()
+    return text or None
+
+
 def fast_answer_node(state: dict, deps) -> dict:
     """Return the reply; record the turn so a later execution merges it."""
     reply = state.get("reply")
@@ -93,6 +131,41 @@ def fast_answer_node(state: dict, deps) -> dict:
             return {"decision": "execute", "flow_id": None, "fallback": "draft_failed"}
     try:
         append_turn(
+            state["mission_id"],
+            state["session_id"],
+            turn_record(
+                kind="fast",
+                text=state.get("message_text") or "",
+                message_id=state.get("message_id"),
+                chat_id=state.get("chat_id") or "",
+                flow_id=state.get("flow_id"),
+                skill=state.get("skill_name"),
+                at=_now_iso(),
+                reply=reply,
+                thread=thread_fields(state),
+            ),
+            client=_redis_client(deps),
+        )
+    except Exception as exc:  # noqa: BLE001 — the reply matters more
+        logger.warning("Router: could not record fast turn: %s", exc)
+    return {"reply": reply}
+
+
+async def fast_answer_node_async(state: dict, deps) -> dict:
+    """Async twin of :func:`fast_answer_node` (Phase E).
+
+    The pending-store append is a sync Redis call, so it runs in a
+    threadpool (same ``to_thread`` ceiling as the other Redis ops
+    on this path).
+    """
+    reply = state.get("reply")
+    if not reply:
+        reply = await _draft_reply_async(state, deps)
+        if not reply:
+            return {"decision": "execute", "flow_id": None, "fallback": "draft_failed"}
+    try:
+        await asyncio.to_thread(
+            append_turn,
             state["mission_id"],
             state["session_id"],
             turn_record(
@@ -140,6 +213,43 @@ def hold_node(state: dict, deps) -> dict:
         int(config.hold_seconds),
     )
     count = append_turn(
+        state["mission_id"],
+        state["session_id"],
+        turn_record(
+            kind="held",
+            text=state.get("message_text") or "",
+            message_id=state.get("message_id"),
+            chat_id=state.get("chat_id") or "",
+            flow_id=state.get("flow_id"),
+            skill=state.get("skill_name"),
+            at=_now_iso(),
+            thread=thread_fields(state),
+        ),
+        client=_redis_client(deps),
+    )
+    return {"pending_count": count}
+
+
+async def hold_node_async(state: dict, deps) -> dict:
+    """Async twin of :func:`hold_node` (Phase E).
+
+    Schedule FIRST, then append — same order as the sync twin.
+    Both the Celery ``apply_async`` publish and the Redis append
+    are sync I/O, so both run in a threadpool.
+    """
+    config = state["router_config"]
+    schedule = (
+        getattr(deps, "schedule_flush", None) if deps is not None else None
+    ) or _schedule_flush_real
+    await asyncio.to_thread(
+        schedule,
+        state["mission_id"],
+        state["session_id"],
+        state.get("user_id"),
+        int(config.hold_seconds),
+    )
+    count = await asyncio.to_thread(
+        append_turn,
         state["mission_id"],
         state["session_id"],
         turn_record(
@@ -311,6 +421,132 @@ def execute_node(state: dict, deps) -> dict:
     try:
         clear_turns(
             state["mission_id"], state["session_id"], client=_redis_client(deps)
+        )
+    except Exception as exc:  # noqa: BLE001 — a later flush may re-run
+        logger.warning("Router: pending clear failed after execute: %s", exc)
+    return {
+        "merged_input": merged,
+        "execution_id": execution.id,
+        "duplicate_suppressed": False,
+    }
+
+
+async def execute_node_async(state: dict, deps) -> dict:
+    """Async twin of :func:`execute_node` (Phase E, R4a).
+
+    Same merge → dedupe-marker → create → clear flow. Redis ops run
+    in a threadpool (sync client). The execution create goes
+    straight to ``create_execution_async`` on an ``AsyncSession``
+    (endpoint); on a sync ``Session`` (flush task, via the sync
+    wrapper) it goes through the sync wrapper in a threadpool.
+    """
+    from app.services import execution_service
+
+    try:
+        pending = await asyncio.to_thread(
+            read_turns,
+            state["mission_id"],
+            state["session_id"],
+            client=_redis_client(deps),
+        )
+    except Exception as exc:  # noqa: BLE001 — Redis down: current turn only
+        logger.warning("Router: pending read failed at execute: %s", exc)
+        pending = []
+    if state.get("flush"):
+        if not pending:
+            return {"execution_id": None, "duplicate_suppressed": False}
+        current = pending[-1]
+        priors = pending[:-1]
+        current_text = current.get("text") or ""
+        current_message_id = current.get("message_id")
+        current_chat_id = current.get("chat_id") or state.get("chat_id") or ""
+        flow_id = current.get("flow_id") or state.get("flow_id")
+        thread = current.get("thread") or {}
+    else:
+        priors = pending
+        current_text = state.get("message_text") or ""
+        current_message_id = state.get("message_id")
+        current_chat_id = state.get("chat_id") or ""
+        flow_id = state.get("flow_id")
+        thread = None
+    merged = _fit_merged_input(
+        build_merged_input(
+            state,
+            current_text,
+            current_message_id,
+            current_chat_id,
+            flow_id,
+            priors,
+            thread=thread,
+        )
+    )
+    marker_claimed = False
+    marker_exists = False
+    if current_message_id:
+        try:
+            marker_claimed = await asyncio.to_thread(
+                set_exec_marker,
+                current_message_id,
+                client=_redis_client(deps),
+            )
+            marker_exists = not marker_claimed
+        except Exception as exc:  # noqa: BLE001 — marker is best-effort
+            logger.warning("Router: exec marker set failed: %s", exc)
+            marker_claimed = False
+            marker_exists = False
+    if marker_exists:
+        return {
+            "merged_input": merged,
+            "execution_id": None,
+            "duplicate_suppressed": True,
+        }
+    try:
+        db = deps.db if deps is not None else None
+        if isinstance(db, AsyncSession):
+            execution, problems = await execution_service.create_execution_async(
+                db,
+                state["mission_id"],
+                merged,
+                session_id=state["session_id"],
+                user_id=state.get("user_id"),
+            )
+        else:
+            execution, problems = await asyncio.to_thread(
+                execution_service.create_execution,
+                db,
+                state["mission_id"],
+                merged,
+                session_id=state["session_id"],
+                user_id=state.get("user_id"),
+            )
+    except Exception as exc:  # noqa: BLE001 — dispatch failure (broker down)
+        if marker_claimed and current_message_id:
+            try:
+                await asyncio.to_thread(
+                    del_exec_marker,
+                    current_message_id,
+                    client=_redis_client(deps),
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        raise RouterDispatchError(f"dispatch failed: {exc}") from exc
+    if execution is None:
+        if marker_claimed and current_message_id:
+            try:
+                await asyncio.to_thread(
+                    del_exec_marker,
+                    current_message_id,
+                    client=_redis_client(deps),
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        raise RouterValidationError(problems)
+    try:
+        await asyncio.to_thread(
+            clear_turns,
+            state["mission_id"],
+            state["session_id"],
+            client=_redis_client(deps),
         )
     except Exception as exc:  # noqa: BLE001 — a later flush may re-run
         logger.warning("Router: pending clear failed after execute: %s", exc)

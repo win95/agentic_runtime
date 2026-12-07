@@ -7,6 +7,18 @@ opt-in per mission (``harness.router.enabled``) and fail-open: any
 router failure falls back to the direct enqueue path.
 """
 
-from runtime.router.graph import RouterDeps, RouterState, build_router_graph, initial_state
+from runtime.router.graph import (
+    RouterDeps,
+    RouterState,
+    build_router_graph,
+    initial_state,
+    invoke_router_graph_sync,
+)
 
-__all__ = ["RouterDeps", "RouterState", "build_router_graph", "initial_state"]
+__all__ = [
+    "RouterDeps",
+    "RouterState",
+    "build_router_graph",
+    "initial_state",
+    "invoke_router_graph_sync",
+]
