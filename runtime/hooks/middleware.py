@@ -323,92 +323,160 @@ class HookMiddleware(AgentMiddleware):
             return {"messages": [SystemMessage(content=extra)]}
         return None
 
+    async def abefore_agent(self, state, runtime):  # noqa: ARG002 - runtime unused
+        """Async twin of :meth:`before_agent` (Phase F, R9a).
+
+        The SESSION_START dispatch is async now: ``retrieval_context``
+        awaits its async twin through ``adispatch`` (the audit hook
+        is pure and runs inline inside ``adispatch``). Without this,
+        the sync delegation would run the sync retrieval hook on the
+        event loop. The record + context-join tail is pure sync
+        computation, identical to the sync twin.
+        """
+        if self.subagent_mode:
+            return None
+        context = self._base_context()
+        decisions = await self.registry.adispatch(HookEvent.SESSION_START, context)
+        self._record(HookEvent.SESSION_START, decisions)
+        extra = "\n\n".join(
+            d.additional_context for d in decisions if d.additional_context
+        )
+        if extra:
+            return {"messages": [SystemMessage(content=extra)]}
+        return None
+
     # -- Context budget: trim history before each model call ----------
+    def _plan_trim(self, messages) -> dict | None:
+        """Pure trim plan for :meth:`before_model` (shared sync/async).
+
+        Returns ``None`` when nothing is trimmable (the over-window
+        warning lives here), else a plan dict with the messages to
+        remove plus the token accounting. No I/O — the LTM encode of
+        the removed turns happens in the caller, sync or async.
+        """
+        budget = max(0, self.history_budget_tokens - self.reserved_history_tokens)
+        # Total-window trigger (in addition to the history slice
+        # above): when the WHOLE prompt exceeds 80% of the window,
+        # trim the oldest turns until it fits. Only turns are
+        # removable, so the turn budget for the total trigger is
+        # the 80% cap minus the never-removed system/human messages.
+        total_tokens = sum(message_tokens(m) for m in messages)
+        turn_tokens = sum(
+            message_tokens(m) for turn in group_turns(messages) for m in turn
+        )
+        total_turn_budget = max(0, TOTAL_TRIM_TOKENS - (total_tokens - turn_tokens))
+        total_trigger = total_turn_budget < budget
+        effective_budget = min(budget, total_turn_budget)
+        remove = trim_history(messages, effective_budget)
+        if not remove:
+            if total_tokens > TOTAL_TRIM_TOKENS:
+                # No trimmable turns at all (e.g. a giant input) —
+                # pinned buckets overran; never fail the run.
+                logger.warning(
+                    "Context budget: total prompt ~%d tokens over "
+                    "the 80%% window cap (%d) with no trimmable "
+                    "turns; proceeding",
+                    total_tokens,
+                    TOTAL_TRIM_TOKENS,
+                )
+            return None
+        removed_tokens = sum(message_tokens(m) for m in remove)
+        return {
+            "remove": remove,
+            "budget": budget,
+            "total_tokens": total_tokens,
+            "removed_tokens": removed_tokens,
+            "remaining_total": total_tokens - removed_tokens,
+            "total_trigger": total_trigger,
+        }
+
+    def _finish_trim(self, plan: dict, encoded_turns: int):
+        """Apply a trim plan: counters, logging, RemoveMessage update."""
+        remove = plan["remove"]
+        self.encoded_turns += encoded_turns
+        self.trimmed_messages += len(remove)
+        self.trimmed_tokens += plan["removed_tokens"]
+        if plan["total_trigger"]:
+            logger.info(
+                "Context budget: trimmed %d message(s) (~%d tokens); "
+                "total prompt ~%d -> ~%d tokens vs 80%% window cap %d",
+                len(remove),
+                plan["removed_tokens"],
+                plan["total_tokens"],
+                plan["remaining_total"],
+                TOTAL_TRIM_TOKENS,
+            )
+        else:
+            logger.info(
+                "Context budget: trimmed %d message(s) (~%d tokens) "
+                "to fit the %d-token history budget "
+                "(%d reserved for history/LTM blocks)",
+                len(remove),
+                plan["removed_tokens"],
+                plan["budget"],
+                self.reserved_history_tokens,
+            )
+        if plan["remaining_total"] > TOTAL_TRIM_TOKENS:
+            # Every trimmable turn is gone and the total is still
+            # over: pinned buckets (system/tools/skills/retrieval/
+            # input) overran. Never fail the run — proceed, warned.
+            logger.warning(
+                "Context budget: total prompt ~%d tokens still over "
+                "the 80%% window cap (%d) after trimming all turns; "
+                "proceeding",
+                plan["remaining_total"],
+                TOTAL_TRIM_TOKENS,
+            )
+        # Messages carry ids once they are in the graph state; a
+        # missing id cannot be removed by id, so it is left alone.
+        remove_ids = [getattr(m, "id", "") or "" for m in remove]
+        return {"messages": [RemoveMessage(id=mid) for mid in remove_ids if mid]}
+
     def before_model(self, state, runtime):  # noqa: ARG002 - runtime unused
         try:
             messages = (state or {}).get("messages") or []
-            budget = max(
-                0, self.history_budget_tokens - self.reserved_history_tokens
-            )
-            # Total-window trigger (in addition to the history slice
-            # above): when the WHOLE prompt exceeds 80% of the window,
-            # trim the oldest turns until it fits. Only turns are
-            # removable, so the turn budget for the total trigger is
-            # the 80% cap minus the never-removed system/human messages.
-            total_tokens = sum(message_tokens(m) for m in messages)
-            turn_tokens = sum(
-                message_tokens(m)
-                for turn in group_turns(messages)
-                for m in turn
-            )
-            total_turn_budget = max(
-                0, TOTAL_TRIM_TOKENS - (total_tokens - turn_tokens)
-            )
-            total_trigger = total_turn_budget < budget
-            effective_budget = min(budget, total_turn_budget)
-            remove = trim_history(messages, effective_budget)
-            if not remove:
-                if total_tokens > TOTAL_TRIM_TOKENS:
-                    # No trimmable turns at all (e.g. a giant input) —
-                    # pinned buckets overran; never fail the run.
-                    logger.warning(
-                        "Context budget: total prompt ~%d tokens over "
-                        "the 80%% window cap (%d) with no trimmable "
-                        "turns; proceeding",
-                        total_tokens,
-                        TOTAL_TRIM_TOKENS,
-                    )
+            plan = self._plan_trim(messages)
+            if plan is None:
                 return None
             # Encode-then-remove on the main agent only — subagent turns
             # can contain untrusted web/tool text and must not enter LTM.
+            encoded = 0
             if not self.subagent_mode:
-                self.encoded_turns += encode_texts(
+                encoded = encode_texts(
                     self.session_id,
                     self.execution_id,
-                    [turn_text(turn) for turn in group_turns(remove)],
+                    [turn_text(turn) for turn in group_turns(plan["remove"])],
                     source="trim",
                 )
-            remove_ids = [getattr(m, "id", "") or "" for m in remove]
-            removed_tokens = sum(message_tokens(m) for m in remove)
-            self.trimmed_messages += len(remove)
-            self.trimmed_tokens += removed_tokens
-            remaining_total = total_tokens - removed_tokens
-            if total_trigger:
-                logger.info(
-                    "Context budget: trimmed %d message(s) (~%d tokens); "
-                    "total prompt ~%d -> ~%d tokens vs 80%% window cap %d",
-                    len(remove),
-                    removed_tokens,
-                    total_tokens,
-                    remaining_total,
-                    TOTAL_TRIM_TOKENS,
+            return self._finish_trim(plan, encoded)
+        except Exception as exc:  # noqa: BLE001 — trimming never breaks a run
+            logger.debug("Context budget trim failed (non-fatal): %s", exc)
+            return None
+
+    async def abefore_model(self, state, runtime):  # noqa: ARG002 - runtime unused
+        """Async twin of :meth:`before_model` (Phase D, R9a).
+
+        Same trim plan and counters; the LTM encode of the removed
+        turns awaits :func:`runtime.long_term_memory.aencode_texts`
+        instead of the sync DB write, so trimming no longer blocks
+        the event loop.
+        """
+        from runtime.long_term_memory import aencode_texts
+
+        try:
+            messages = (state or {}).get("messages") or []
+            plan = self._plan_trim(messages)
+            if plan is None:
+                return None
+            encoded = 0
+            if not self.subagent_mode:
+                encoded = await aencode_texts(
+                    self.session_id,
+                    self.execution_id,
+                    [turn_text(turn) for turn in group_turns(plan["remove"])],
+                    source="trim",
                 )
-            else:
-                logger.info(
-                    "Context budget: trimmed %d message(s) (~%d tokens) "
-                    "to fit the %d-token history budget "
-                    "(%d reserved for history/LTM blocks)",
-                    len(remove),
-                    removed_tokens,
-                    budget,
-                    self.reserved_history_tokens,
-                )
-            if remaining_total > TOTAL_TRIM_TOKENS:
-                # Every trimmable turn is gone and the total is still
-                # over: pinned buckets (system/tools/skills/retrieval/
-                # input) overran. Never fail the run — proceed, warned.
-                logger.warning(
-                    "Context budget: total prompt ~%d tokens still over "
-                    "the 80%% window cap (%d) after trimming all turns; "
-                    "proceeding",
-                    remaining_total,
-                    TOTAL_TRIM_TOKENS,
-                )
-            # Messages carry ids once they are in the graph state; a
-            # missing id cannot be removed by id, so it is left alone.
-            return {
-                "messages": [RemoveMessage(id=mid) for mid in remove_ids if mid]
-            }
+            return self._finish_trim(plan, encoded)
         except Exception as exc:  # noqa: BLE001 — trimming never breaks a run
             logger.debug("Context budget trim failed (non-fatal): %s", exc)
             return None
@@ -560,6 +628,164 @@ class HookMiddleware(AgentMiddleware):
             )
         return result
 
+    async def awrap_tool_call(self, request, handler):
+        """Async twin of :meth:`wrap_tool_call` (R6 — REQUIRED under
+        ``ainvoke``: the langchain base ``awrap_tool_call`` raises
+        ``NotImplementedError`` for sync-only middleware, verified
+        empirically 2026-12-06).
+
+        Same logic as the sync twin; only the handler invocation is
+        awaited. The ``threading.Lock`` is held only around the sync
+        budget check — NEVER across an ``await`` (see the ``with``
+        block below, which contains no await).
+        """
+        from runtime.tool_call_policy import (
+            BUDGET_EXHAUSTED_TEMPLATE,
+            apply_tool_result_budget,
+            budget_token_block_reason,
+            sequential_defer_message,
+            tool_budget_enabled,
+        )
+        from runtime.tools.registry import registry as tool_registry
+
+        tool_call = request.tool_call or {}
+        tool_name = str(tool_call.get("name") or "")
+        tool_input = dict(tool_call.get("args") or {})
+        tool_call_id = str(tool_call.get("id") or "")
+
+        is_mcp = tool_registry.is_mcp_tool(tool_name)
+
+        deferred = sequential_defer_message(
+            request,
+            tool_name=tool_name,
+            tool_call_id=tool_call_id,
+            sequential_tools=self.sequential_tool_names,
+        )
+        if deferred is not None:
+            return deferred
+
+        cap_reserved = False
+        if (tool_name in self.tool_budget_tools or is_mcp) and tool_budget_enabled(
+            budget_tools=self.tool_budget_tools,
+            max_result_tokens=self.tool_budget_max_result_tokens,
+            max_calls=self.tool_budget_max_calls,
+        ):
+            # Lock held only around the sync budget check — no await
+            # inside (R7: threading.Lock stays; see module docstring).
+            with self.shared_counters._lock:
+                reason = budget_token_block_reason(
+                    self.shared_counters,
+                    max_result_tokens=self.tool_budget_max_result_tokens,
+                )
+            if reason:
+                logger.info("Tool budget blocked %s before run: %s", tool_name, reason)
+                return ToolMessage(
+                    content=BUDGET_EXHAUSTED_TEMPLATE.format(
+                        tool_name=tool_name, reason=reason
+                    ),
+                    tool_call_id=tool_call_id,
+                    status="error",
+                )
+            cap = self.tool_budget_max_calls.get(tool_name)
+            if not self.shared_counters.reserve_budget_call(tool_name, cap):
+                logger.info(
+                    "Tool budget blocked %s before run: call cap %s reached",
+                    tool_name,
+                    cap,
+                )
+                return ToolMessage(
+                    content=BUDGET_EXHAUSTED_TEMPLATE.format(
+                        tool_name=tool_name,
+                        reason=f"call cap {cap} reached for {tool_name}",
+                    ),
+                    tool_call_id=tool_call_id,
+                    status="error",
+                )
+            cap_reserved = cap is not None
+
+        pre = self._base_context()
+        pre.tool_name = tool_name
+        pre.tool_input = tool_input
+        # Phase D: async dispatch — request_permission /
+        # enforce_write_preconditions run their DB checks on the async
+        # repos here; the remaining PreToolUse handlers are pure sync
+        # and run inline inside adispatch. POST_TOOL_USE(_FAILURE)
+        # below stays sync dispatch: those handlers are pure.
+        decisions = await self.registry.adispatch(HookEvent.PRE_TOOL_USE, pre)
+        self._record(HookEvent.PRE_TOOL_USE, decisions, tool=tool_name)
+        for decision in decisions:
+            if decision.action == "deny":
+                logger.info("Hook denied tool call %s: %s", tool_name, decision.message)
+                return ToolMessage(
+                    content=f"Hook denied tool call '{tool_name}': {decision.message}",
+                    tool_call_id=tool_call_id,
+                    status="error",
+                )
+
+        try:
+            result = await handler(request)
+        except Exception as exc:  # noqa: BLE001 — tool errors are evidence
+            if cap_reserved:
+                self.shared_counters.release_budget_call(tool_name)
+            self.shared_counters.increment_tool_calls()
+            if not self.subagent_mode:
+                self.tool_calls_made += 1
+            failure = self._base_context()
+            failure.tool_name = tool_name
+            failure.tool_input = tool_input
+            failure.error = str(exc)
+            fail_decisions = self.registry.dispatch(
+                HookEvent.POST_TOOL_USE_FAILURE, failure
+            )
+            self._record(
+                HookEvent.POST_TOOL_USE_FAILURE, fail_decisions, tool=tool_name
+            )
+            feedback = "\n\n".join(
+                d.message for d in fail_decisions if d.action == "feedback" and d.message
+            )
+            content = f"Tool '{tool_name}' failed: {exc}"
+            if feedback:
+                content += f"\n\n{feedback}"
+            return ToolMessage(content=content, tool_call_id=tool_call_id, status="error")
+
+        self.shared_counters.increment_tool_calls()
+        if not self.subagent_mode:
+            self.tool_calls_made += 1
+        result_content = result.content if isinstance(result, ToolMessage) else ""
+        is_error = isinstance(result, ToolMessage) and result.status == "error"
+        post_event = (
+            HookEvent.POST_TOOL_USE_FAILURE if is_error else HookEvent.POST_TOOL_USE
+        )
+        post = self._base_context()
+        post.tool_name = tool_name
+        post.tool_input = tool_input
+        post.tool_response = result_content if isinstance(result_content, str) else ""
+        post.error = post.tool_response if is_error else ""
+        post_decisions = self.registry.dispatch(post_event, post)
+        self._record(post_event, post_decisions, tool=tool_name)
+        feedback = "\n\n".join(
+            d.message for d in post_decisions if d.action == "feedback" and d.message
+        )
+        if isinstance(result, ToolMessage):
+            result = apply_tool_result_budget(
+                result,
+                shared_counters=self.shared_counters,
+                tool_name=tool_name,
+                budget_tools=self.tool_budget_tools,
+                max_result_tokens=self.tool_budget_max_result_tokens,
+                max_calls=self.tool_budget_max_calls,
+                is_mcp=is_mcp,
+            )
+        if feedback and isinstance(result, ToolMessage) and isinstance(
+            result.content, str
+        ):
+            return ToolMessage(
+                content=f"{result.content}\n\n{feedback}",
+                tool_call_id=result.tool_call_id,
+                status=result.status,
+            )
+        return result
+
     def _output_files_stop_status(self) -> str:
         """present | missing | skipped | unknown (check failed, fail-open)."""
         if not self.output_files_required:
@@ -587,9 +813,48 @@ class HookMiddleware(AgentMiddleware):
             return "unknown"
         return "present" if present else "missing"
 
+    async def _output_files_stop_status_async(self) -> str:
+        """Async twin of :meth:`_output_files_stop_status` (Phase F).
+
+        Same present | missing | skipped | unknown contract. The
+        sandbox file check awaits the backend's async twin when it
+        has one (``has_exportable_files_since_run_async``), else
+        runs the sync check off-loop via ``to_thread`` — the
+        OpenSandbox SDK is sync-only (``SandboxSync``), so
+        ``to_thread`` is the ceiling (R3a). The fast paths
+        (not required / no backend / no run start) return without
+        any I/O, exactly as the sync twin.
+        """
+        if not self.output_files_required:
+            return "skipped"
+        if self.sandbox_backend is None or self.export_run_started_at is None:
+            return "skipped"
+        from runtime.sandbox.export import has_exportable_files_since_run_async
+
+        clock_skew = float(getattr(self.sandbox_backend, "_clock_skew", 0.0))
+        try:
+            present, err = await has_exportable_files_since_run_async(
+                self.sandbox_backend,
+                self.export_run_started_at,
+                clock_skew,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "stop_completion output-files check failed (fail-open): %s", exc
+            )
+            return "unknown"
+        if present is None:
+            logger.warning(
+                "stop_completion output-files check failed (fail-open): %s", err
+            )
+            return "unknown"
+        return "present" if present else "missing"
+
     # -- Stop (Ralph loop) ---------------------------------------------
     @hook_config(can_jump_to=["model"])
-    def after_model(self, state, runtime):  # noqa: ARG002 - runtime unused
+    def after_model(
+        self, state, runtime, _output_files_status: str | None = None
+    ):  # noqa: ARG002 - runtime unused
         if self.subagent_mode:
             return None
         messages = (state or {}).get("messages") or []
@@ -605,7 +870,9 @@ class HookMiddleware(AgentMiddleware):
         context.data["continues"] = self.continues
         context.data["max_continues"] = self.max_continues
         context.data["output_files_required"] = bool(self.output_files_required)
-        context.data["output_files_status"] = self._output_files_stop_status()
+        if _output_files_status is None:
+            _output_files_status = self._output_files_stop_status()
+        context.data["output_files_status"] = _output_files_status
         decisions = self.registry.dispatch(HookEvent.STOP, context)
         self._record(HookEvent.STOP, decisions)
         for decision in decisions:
@@ -623,6 +890,22 @@ class HookMiddleware(AgentMiddleware):
                 }
         return None
 
+    @hook_config(can_jump_to=["model"])
+    async def aafter_model(self, state, runtime):  # noqa: ARG002 - runtime unused
+        """Async twin of :meth:`after_model` (Phase F).
+
+        The ``can_jump_to`` config must be on the async method too:
+        langchain reads it off the overridden variant for the async
+        graph. The sandbox file check awaits the async twin
+        (``_output_files_stop_status_async``) instead of running
+        the sync SDK check on the loop; the STOP dispatch itself
+        stays sync (``stop_completion`` is pure). The precomputed
+        status is passed into the sync twin so the rest of the
+        body is shared, not duplicated.
+        """
+        status = await self._output_files_stop_status_async()
+        return self.after_model(state, runtime, _output_files_status=status)
+
     # -- SessionEnd (agent run) -----------------------------------------
     def after_agent(self, state, runtime):  # noqa: ARG002 - unused
         if self.subagent_mode:
@@ -632,3 +915,8 @@ class HookMiddleware(AgentMiddleware):
         decisions = self.registry.dispatch(HookEvent.SESSION_END, context)
         self._record(HookEvent.SESSION_END, decisions)
         return None
+
+    async def aafter_agent(self, state, runtime):  # noqa: ARG002 - unused
+        """Async twin of :meth:`after_agent` — delegates to the sync
+        twin (pure sync computation: registry dispatch + record)."""
+        return self.after_agent(state, runtime)

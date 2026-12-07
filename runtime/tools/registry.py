@@ -210,21 +210,41 @@ def _scoped_tool(tool, scope_asset_id: str):
 
     The refusal is a structured error dict (the codebase's pattern for
     tool failures), so the agent sees it as a tool result, not a crash.
+
+    Async-aware (Phase C): a copy that only replaces ``func`` keeps
+    the original ``coroutine`` — and ``StructuredTool._arun`` prefers
+    the coroutine, so the guard would be silently bypassed under
+    ``ainvoke``. When the wrapped tool has a coroutine, the copy gets
+    an async guarded coroutine too (same check, ``await
+    tool.ainvoke``); a sync-only tool keeps the sync guard alone and
+    langchain runs it in its threadpool under ``ainvoke``.
     """
+    def _refusal(requested):
+        return {
+            "error": (
+                f"asset_id '{requested}' is outside this execution's "
+                f"scope (asset_id '{scope_asset_id}'); refused"
+            ),
+            "asset_id": requested,
+            "stub": False,
+        }
+
     def _guarded(**kwargs):
         requested = kwargs.get("asset_id")
         if requested is not None and str(requested) != scope_asset_id:
-            return {
-                "error": (
-                    f"asset_id '{requested}' is outside this execution's "
-                    f"scope (asset_id '{scope_asset_id}'); refused"
-                ),
-                "asset_id": requested,
-                "stub": False,
-            }
+            return _refusal(requested)
         return tool.invoke(kwargs)
 
-    return tool.model_copy(update={"func": _guarded})
+    update: dict = {"func": _guarded}
+    if getattr(tool, "coroutine", None) is not None:
+        async def _aguarded(**kwargs):
+            requested = kwargs.get("asset_id")
+            if requested is not None and str(requested) != scope_asset_id:
+                return _refusal(requested)
+            return await tool.ainvoke(kwargs)
+
+        update["coroutine"] = _aguarded
+    return tool.model_copy(update=update)
 
 
 # Global registry — tools register themselves on import (see fault_tools).

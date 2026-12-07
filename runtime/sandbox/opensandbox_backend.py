@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
@@ -477,6 +478,90 @@ class OpenSandboxBackend(BaseSandbox):
 
     def delete(self, file_path: str):
         return super().delete(resolve_files_api_path(file_path))
+
+    # --- Async twins (Phase F, R3a) -----------------------------------
+    # The ``opensandbox`` SDK exposes only the sync ``SandboxSync``
+    # client (see ``runtime/sandbox/provider.py``) — there is no
+    # async SDK and no httpx client of ours to swap in — so every
+    # async twin runs the sync method off-loop via ``to_thread``.
+    # That is the ceiling for this backend, same as Lark/MinIO.
+    # The sync methods stay: deepagents' ``BaseSandbox`` protocol
+    # calls them synchronously, and sync callers / tests use them.
+
+    async def begin_run_export_async(self, host_started_at: float) -> None:
+        """Async twin of :meth:`begin_run_export`."""
+        await asyncio.to_thread(self.begin_run_export, host_started_at)
+
+    async def execute_async(
+        self, command: str, *, timeout: int | None = None
+    ) -> ExecuteResponse:
+        """Async twin of :meth:`execute`."""
+        return await asyncio.to_thread(self.execute, command, timeout=timeout)
+
+    async def ls_async(self, path: str) -> LsResult:
+        """Async twin of :meth:`ls`."""
+        return await asyncio.to_thread(self.ls, path)
+
+    async def read_async(
+        self,
+        file_path: str,
+        offset: int = 0,
+        limit: int = 2000,
+    ) -> ReadResult:
+        """Async twin of :meth:`read`."""
+        return await asyncio.to_thread(self.read, file_path, offset, limit)
+
+    async def glob_async(self, pattern: str, path: str | None = None) -> GlobResult:
+        """Async twin of :meth:`glob`."""
+        return await asyncio.to_thread(self.glob, pattern, path)
+
+    async def list_output_files_for_export_async(
+        self, run_started_at: float, clock_skew: float = 0.0
+    ) -> tuple[list[dict], list[str]]:
+        """Async twin of :meth:`list_output_files_for_export`."""
+        return await asyncio.to_thread(
+            self.list_output_files_for_export, run_started_at, clock_skew
+        )
+
+    async def has_exportable_files_since_run_async(
+        self, run_started_at: float, clock_skew: float = 0.0
+    ) -> tuple[bool | None, str | None]:
+        """Async twin of :meth:`has_exportable_files_since_run`."""
+        return await asyncio.to_thread(
+            self.has_exportable_files_since_run, run_started_at, clock_skew
+        )
+
+    async def upload_files_async(
+        self, files: list[tuple[str, bytes]]
+    ) -> list[FileUploadResponse]:
+        """Async twin of :meth:`upload_files`."""
+        return await asyncio.to_thread(self.upload_files, files)
+
+    async def download_files_async(
+        self, paths: list[str]
+    ) -> list[FileDownloadResponse]:
+        """Async twin of :meth:`download_files`."""
+        return await asyncio.to_thread(self.download_files, paths)
+
+    async def write_async(self, file_path: str, content: str):
+        """Async twin of :meth:`write`."""
+        return await asyncio.to_thread(self.write, file_path, content)
+
+    async def edit_async(
+        self,
+        file_path: str,
+        old_string: str,
+        new_string: str,
+        replace_all: bool = False,
+    ):
+        """Async twin of :meth:`edit`."""
+        return await asyncio.to_thread(
+            self.edit, file_path, old_string, new_string, replace_all
+        )
+
+    async def delete_async(self, file_path: str):
+        """Async twin of :meth:`delete`."""
+        return await asyncio.to_thread(self.delete, file_path)
 
 
 def bootstrap_sandbox_workspace(backend: OpenSandboxBackend) -> None:

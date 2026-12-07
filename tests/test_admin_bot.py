@@ -6,6 +6,7 @@ Deep Agent is monkeypatched for the autonomous-run test; system_health
 reports the real (down) services without raising.
 """
 
+import asyncio
 import pathlib
 
 import runtime.deep_agent as deep_agent_module
@@ -46,10 +47,14 @@ BASE = pathlib.Path(__file__).resolve().parents[1] / "seeds"
 
 
 def _invoke(tool_name: str, args: dict | None = None):
-    """Invoke a registered admin tool by name (the realistic agent path)."""
+    """Invoke a registered admin tool by name (the realistic agent path).
+
+    Phase D (local-only): the admin tools are async now, so the
+    realistic path is ``ainvoke``.
+    """
     entry = registry.get(tool_name)
     assert entry is not None and entry.tool is not None
-    return entry.tool.invoke(args or {})
+    return asyncio.run(entry.tool.ainvoke(args or {}))
 
 
 def _make_mission(db_session, mission_id="m1"):

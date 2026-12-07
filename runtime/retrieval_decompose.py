@@ -85,7 +85,9 @@ Known limits, preserved (not fixed here)
 from __future__ import annotations
 
 from runtime.retrieval_expansion import (
+    acall_generator,
     build_live_decomposition_generator,
+    build_live_decomposition_generator_async,
     detect_multi_part,
     stub_decompose_question,
 )
@@ -260,6 +262,69 @@ def decompose_question(
     if len(parts) == 1 and parts[0].strip().lower() == (question or "").strip().lower():
         # Generator says single-part (or cannot split this wording):
         # "no decomposition", not a one-element split.
+        return {
+            "is_multi_part": True,
+            "reasons": detection["reasons"],
+            "related": None,
+            "shared_nodes": [],
+            "sub_questions": [],
+        }
+    sub_questions = [
+        {
+            "text": part,
+            "linked_nodes": [seed["key"] for seed in gazetteer_seeds(part)],
+        }
+        for part in parts
+    ]
+    verdict = relatedness_verdict(
+        [sub["linked_nodes"] for sub in sub_questions], adjacency
+    )
+    return {
+        "is_multi_part": True,
+        "reasons": detection["reasons"],
+        "related": verdict["related"],
+        "shared_nodes": verdict["shared_nodes"],
+        "sub_questions": sub_questions,
+    }
+
+
+async def adecompose_question(
+    question: str,
+    *,
+    decomposition_generator=None,
+    adjacency: dict | None = None,
+) -> dict:
+    """Async twin of :func:`decompose_question` (Phase F, R9a).
+
+    Same contract; only the generator call goes through
+    ``acall_generator`` (awaited when async, off-loop when sync).
+    Detection, linking and the relatedness verdict are pure and
+    run inline. A caller that passes no generator gets the async
+    live generator (``ainvoke`` model call); the sync twin keeps
+    the sync live generator.
+    """
+    if adjacency is None:
+        raise ValueError(
+            "decompose_question requires 'adjacency' (the live graph "
+            "adjacency); no default adjacency exists."
+        )
+    detection = detect_multi_part(question)
+    if not detection["is_multi_part"]:
+        return {
+            "is_multi_part": False,
+            "reasons": detection["reasons"],
+            "related": None,
+            "shared_nodes": [],
+            "sub_questions": [],
+        }
+    generator = decomposition_generator or build_live_decomposition_generator_async()
+    raw_parts = list(await acall_generator(generator, question) or [])
+    parts = []
+    for part in raw_parts:
+        part = (part or "").strip()
+        if part and part not in parts:
+            parts.append(part)
+    if len(parts) == 1 and parts[0].strip().lower() == (question or "").strip().lower():
         return {
             "is_multi_part": True,
             "reasons": detection["reasons"],

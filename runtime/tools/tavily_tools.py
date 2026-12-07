@@ -24,7 +24,14 @@ _EXTRACT_PAGE_CHARS = 6000
 
 
 def _client():
-    """Build a Tavily client, or raise a clear error when unusable."""
+    """Build an async Tavily client, or raise a clear error when unusable.
+
+    Native async (``AsyncTavilyClient``) — same API and response shape
+    as the sync ``TavilyClient`` (same REST endpoint, same JSON keys:
+    ``results`` / ``answer`` / ``failed_results``), only ``await``ed.
+    The client owns an ``httpx.AsyncClient``: callers must
+    ``await client.close()`` (see the ``finally`` in each tool).
+    """
     api_key = os.environ.get("TAVILY_API_KEY", "").strip()
     if not api_key:
         raise RuntimeError(
@@ -32,16 +39,16 @@ def _client():
             "web search stays unavailable until then"
         )
     try:
-        from tavily import TavilyClient
+        from tavily import AsyncTavilyClient
     except ImportError as exc:  # pragma: no cover - missing optional dep
         raise RuntimeError(
             "tavily-python is not installed — run `pip install -r requirements.txt`"
         ) from exc
-    return TavilyClient(api_key=api_key)
+    return AsyncTavilyClient(api_key=api_key)
 
 
 @tool
-def tavily_search(
+async def tavily_search(
     query: str,
     max_results: int = 5,
     search_depth: str = "basic",
@@ -58,9 +65,10 @@ def tavily_search(
                 "stub": False, "provenance": "tavily:search"}
     count = max(1, min(int(max_results), _MAX_SEARCH_RESULTS))
     depth = search_depth if search_depth in ("basic", "advanced") else "basic"
+    client = None
     try:
         client = _client()
-        response = client.search(
+        response = await client.search(
             query=query.strip(),
             search_depth=depth,
             max_results=count,
@@ -70,6 +78,9 @@ def tavily_search(
     except Exception as exc:  # noqa: BLE001 — provider failure is data, not a crash
         return {"query": query, "results": [], "error": str(exc)[:500],
                 "stub": False, "provenance": "tavily:search"}
+    finally:
+        if client is not None:
+            await client.close()
     results = []
     for item in (response or {}).get("results") or []:
         if not isinstance(item, dict):
@@ -89,7 +100,7 @@ def tavily_search(
 
 
 @tool
-def tavily_extract(
+async def tavily_extract(
     urls: list[str],
     query: str = "",
     extract_depth: str = "basic",
@@ -106,9 +117,10 @@ def tavily_extract(
                 "stub": False, "provenance": "tavily:extract"}
     picked = cleaned[:_MAX_EXTRACT_URLS]
     depth = extract_depth if extract_depth in ("basic", "advanced") else "basic"
+    client = None
     try:
         client = _client()
-        response = client.extract(
+        response = await client.extract(
             urls=picked,
             query=query.strip() or None,
             extract_depth=depth,
@@ -118,6 +130,9 @@ def tavily_extract(
     except Exception as exc:  # noqa: BLE001 — provider failure is data, not a crash
         return {"urls": picked, "pages": [], "error": str(exc)[:500],
                 "stub": False, "provenance": "tavily:extract"}
+    finally:
+        if client is not None:
+            await client.close()
     pages = []
     for item in (response or {}).get("results") or []:
         if not isinstance(item, dict):

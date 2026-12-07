@@ -2,6 +2,21 @@
 
 The API manages configuration and execution lifecycle. It never runs an
 agent inline; execution runs in the Celery worker (Layer 2).
+
+D5 documented exception: this module imports
+``runtime.harness.registry`` (``harness_index_degraded``, in
+``/health``) — the app -> runtime import is allowed (harness/mission
+config lives in ``runtime/``). No NEW cross-boundary imports were
+added in Phase 5b.
+
+D5 (infra, Phase 6): this module also imports
+``infra.langsmith_setup`` / ``infra.mlflow_setup`` (tracing bootstrap
+in the lifespan). Allowed exception, not ported: ``infra/`` is the
+process-level observability setup imported by every entrypoint (API
+lifespan, Celery worker, langgraph dev server) and it itself imports
+``app.config`` — moving it under ``app/`` or behind an interface
+would touch every entrypoint for no behaviour change. No NEW
+``infra`` imports were added in Phase 6.
 """
 
 from __future__ import annotations
@@ -11,7 +26,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app import __version__, schemas
+from app import __version__
 from app.config import settings
 from app.core.db import init_db
 from app.routers import (
@@ -33,6 +48,7 @@ from app.routers import (
     threads,
     tools,
 )
+from app.schemas.misc import HealthResponse
 from infra.langsmith_setup import setup_langsmith
 from infra.mlflow_setup import setup_mlflow_tracing
 
@@ -59,12 +75,12 @@ async def lifespan(app: FastAPI):
 
 def create_app() -> FastAPI:
     app = FastAPI(title="Agentic Runtime", version=__version__, lifespan=lifespan)
-    @app.get("/health", response_model=schemas.HealthResponse, tags=["health"])
-    def health() -> schemas.HealthResponse:
+    @app.get("/health", response_model=HealthResponse, tags=["health"])
+    def health() -> HealthResponse:
         from runtime.harness.registry import harness_index_degraded
 
         degraded = harness_index_degraded()
-        return schemas.HealthResponse(
+        return HealthResponse(
             status="ok" if not degraded else "degraded",
             app=settings.app_name,
             version=__version__,

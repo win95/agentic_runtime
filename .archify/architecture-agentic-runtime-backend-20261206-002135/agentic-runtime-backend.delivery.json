@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "4388de87-f1ec-466e-a7a5-efeb507ea672",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "/home/hatch/workspace/agentic-runtime/.archify/architecture-agentic-runtime-backend-20261206-002135/candidate.json",
+  "output": "/home/hatch/workspace/agentic-runtime/.archify/architecture-agentic-runtime-backend-20261206-002135/agentic-runtime-backend.html",
+  "specification": {
+    "sha256": "76112b660bffcb5819914e9e3be5f6d2bb2675699f6f549b273107da29d78ec5",
+    "bytes": 10018
+  },
+  "artifact": {
+    "sha256": "7d555ca3174ea052b11dc68f7d4a04bd4934ab67b6893dc4cb0fd0da6945d118",
+    "bytes": 1003662
+  }
+}

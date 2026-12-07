@@ -8,13 +8,15 @@ version; creating a version is done by the seed loader or by
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
+from types import SimpleNamespace
 
-from app import models, schemas
-from app.core.db import get_db
+from fastapi import APIRouter, Depends
+
+from app.core.exceptions import raise_mapped, require_found
 from app.core.security import require_api_key
-from app.services import agent_version_service
+from app.dependencies import get_agent_service, get_agent_version_service
+from app.models.mission import Agent
+from app.schemas.agent import AgentVersionRead
 
 router = APIRouter(
     prefix="/agents/{agent_id}/versions",
@@ -23,32 +25,45 @@ router = APIRouter(
 )
 
 
-def _require_agent(db: Session, agent_id: str) -> models.Agent:
-    agent = db.get(models.Agent, agent_id)
-    if agent is None:
-        raise HTTPException(status_code=404, detail="Agent not found")
-    return agent
+async def _require_agent(
+    agent_svc: SimpleNamespace, agent_id: str
+) -> Agent:
+    return require_found(await agent_svc.get_agent(agent_id), "Agent not found")
 
 
-@router.get("", response_model=list[schemas.AgentVersionRead])
-def list_versions(agent_id: str, db: Session = Depends(get_db)):
-    _require_agent(db, agent_id)
-    return agent_version_service.list_versions(db, agent_id)
+@router.get("", response_model=list[AgentVersionRead])
+async def list_versions(
+    agent_id: str,
+    agent_svc: SimpleNamespace = Depends(get_agent_service),
+    version_svc: SimpleNamespace = Depends(get_agent_version_service),
+):
+    await _require_agent(agent_svc, agent_id)
+    return await version_svc.list_versions(agent_id)
 
 
-@router.get("/{version}", response_model=schemas.AgentVersionRead)
-def get_version(agent_id: str, version: int, db: Session = Depends(get_db)):
-    _require_agent(db, agent_id)
-    row = agent_version_service.get_version(db, agent_id, version)
-    if row is None:
-        raise HTTPException(status_code=404, detail="Agent version not found")
-    return row
+@router.get("/{version}", response_model=AgentVersionRead)
+async def get_version(
+    agent_id: str,
+    version: int,
+    agent_svc: SimpleNamespace = Depends(get_agent_service),
+    version_svc: SimpleNamespace = Depends(get_agent_version_service),
+):
+    await _require_agent(agent_svc, agent_id)
+    return require_found(
+        await version_svc.get_version(agent_id, version),
+        "Agent version not found",
+    )
 
 
-@router.post("/{version}/activate", response_model=schemas.AgentVersionRead)
-def activate_version(agent_id: str, version: int, db: Session = Depends(get_db)):
-    _require_agent(db, agent_id)
+@router.post("/{version}/activate", response_model=AgentVersionRead)
+async def activate_version(
+    agent_id: str,
+    version: int,
+    agent_svc: SimpleNamespace = Depends(get_agent_service),
+    version_svc: SimpleNamespace = Depends(get_agent_version_service),
+):
+    await _require_agent(agent_svc, agent_id)
     try:
-        return agent_version_service.activate_version(db, agent_id, version)
-    except agent_version_service.AgentVersionNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return await version_svc.activate_version(agent_id, version)
+    except Exception as exc:
+        raise_mapped(exc)

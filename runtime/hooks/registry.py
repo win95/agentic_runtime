@@ -100,6 +100,44 @@ class HookRegistry:
                 decisions.append(decision)
         return decisions
 
+    async def adispatch(
+        self, event: HookEvent, context: HookContext
+    ) -> list[HookDecision]:
+        """Async twin of :meth:`dispatch` (Phase D, R4a).
+
+        A handler with an async twin carries it as a ``_async``
+        attribute (see ``runtime/hooks/builtin.py``:
+        ``request_permission._async`` /
+        ``enforce_write_preconditions._async``) — that twin is
+        awaited, so its DB work runs on the async repos instead of a
+        sync ``SessionLocal`` on the event loop. Handlers without a
+        twin are pure sync computation and run inline, exactly as in
+        :meth:`dispatch`. Never raises, same as the sync twin. The
+        sync :meth:`dispatch` stays for sync callers (worker
+        SESSION_END, sync middleware, scripts).
+        """
+        decisions: list[HookDecision] = []
+        context.data["event_name"] = event.value
+        for matcher, handler, name in self._handlers.get(event, []):
+            if event in (
+                HookEvent.PRE_TOOL_USE,
+                HookEvent.POST_TOOL_USE,
+                HookEvent.POST_TOOL_USE_FAILURE,
+            ) and not _matcher_matches(matcher, context.tool_name):
+                continue
+            try:
+                async_handler = getattr(handler, "_async", None)
+                if callable(async_handler):
+                    decision = await async_handler(context)
+                else:
+                    decision = handler(context)
+            except Exception as exc:  # noqa: BLE001 — a hook never fails a run
+                logger.warning("Hook %r for %s raised, skipping: %s", name, event, exc)
+                continue
+            if decision is not None:
+                decisions.append(decision)
+        return decisions
+
 
 def default_registry() -> HookRegistry:
     """Registry with all built-in handlers (see ``runtime/hooks/builtin.py``)."""

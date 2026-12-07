@@ -118,14 +118,20 @@ import logging
 import re
 from dataclasses import dataclass, field
 
-from runtime.retrieval_decompose import decompose_question, detect_multi_part
+from runtime.retrieval_decompose import (
+    adecompose_question,
+    decompose_question,
+    detect_multi_part,
+)
 from runtime.retrieval_expansion import (
     FAULT_CODE_RE,
     MAX_VARIANTS,
+    acall_generator,
+    build_live_variant_generator_async,
     gating_decision,
 )
 from runtime.retrieval_graph import expand_one_hop, gazetteer_seeds
-from runtime.retrieval_intent import NUMBER_RE, score_intents
+from runtime.retrieval_intent import NUMBER_RE, ascore_intents, score_intents
 
 logger = logging.getLogger(__name__)
 
@@ -441,6 +447,151 @@ def build_query_plan(
 
         paraphrase_generator = build_live_variant_generator()
     raw_variants = list(paraphrase_generator(question or "") or [])
+    raw_variants = [
+        v.strip()
+        for v in raw_variants
+        if v and v.strip()
+        and v.strip().lower() != (question or "").strip().lower()
+    ]
+    raw_variants = list(dict.fromkeys(raw_variants))[:MAX_VARIANTS]
+    if not raw_variants:
+        plan.fallback_reason = FALLBACK_NO_VARIANTS
+        return plan
+    kept, _dropped, _reasons = check_rewrite_variants(
+        question or "", raw_variants, linked_nodes=seeds, adjacency=adjacency
+    )
+    plan.rewrite_variants = kept
+    plan.fallback_reason = None if kept else FALLBACK_ALL_DROPPED
+    return plan
+
+
+async def abuild_query_plan(
+    question: str,
+    *,
+    retriever=None,
+    embeddings=None,
+    adjacency: dict | None = None,
+    asset_data: dict | None = None,
+    doc_links: dict | None = None,
+    vocabulary: set[str] | None = None,
+    paraphrase_generator=None,
+    decomposition_generator=None,
+    seeds: list | None = None,
+    expansion: dict | None = None,
+    adjacency_source: str | None = None,
+) -> QueryPlan:
+    """Async twin of :func:`build_query_plan` (Phase F, R9a).
+
+    Same order (link + intent -> gate -> expand only if the gate
+    opens), same gating / fallback reasons. Only the I/O steps are
+    async: intent scoring (``ascore_intents``), the base
+    candidate rows (``retriever.a_candidate_rows`` — a retriever
+    without an async twin falls back to ``to_thread`` around the
+    sync rows), decomposition (``adecompose_question``) and the
+    paraphrase generator (``acall_generator``; no generator means
+    the async live generator, ``ainvoke`` model call). Gating,
+    detection and the rewrite guardrails are pure and run inline.
+    """
+    import asyncio
+
+    if adjacency is None:
+        raise ValueError(
+            "build_query_plan requires 'adjacency' (the live graph "
+            "adjacency); no default adjacency exists."
+        )
+    seeds = seeds if seeds is not None else gazetteer_seeds(question or "")
+    intent_result = await ascore_intents(
+        question or "",
+        seeds=seeds,
+        embeddings=embeddings,
+        adjacency=adjacency,
+        asset_data=asset_data,
+        doc_links=doc_links,
+        vocabulary=vocabulary,
+    )
+    detection = detect_multi_part(question or "")
+
+    plan_rows: tuple | None = None
+    if retriever is not None:
+        acandidate_rows = getattr(retriever, "a_candidate_rows", None)
+        if callable(acandidate_rows):
+            base_rows, _s, _e, _gm = await acandidate_rows(
+                question or "",
+                seeds=seeds,
+                expansion=expansion,
+                adjacency=adjacency,
+                adjacency_source=adjacency_source,
+            )
+        else:
+            base_rows, _s, _e, _gm = await asyncio.to_thread(
+                retriever._candidate_rows,
+                question or "",
+                seeds=seeds,
+                expansion=expansion,
+                adjacency=adjacency,
+                adjacency_source=adjacency_source,
+            )
+        plan_rows = (base_rows, _s, _e, _gm)
+        gating = gating_decision(question or "", base_rows)
+    else:
+        gating = {
+            "triggered": not seeds,
+            "reasons": ["gazetteer_miss"] if not seeds else [],
+            "top1_vec": None,
+            "top2_vec": None,
+            "margin_vec": None,
+            "has_exact_match": bool(seeds),
+        }
+    gated_off = not gating["triggered"]
+
+    plan = QueryPlan(
+        intent=intent_result["intent"],
+        linked_nodes=seeds,
+        confidence=intent_result["margin"],
+        gated_off=gated_off,
+        intent_scores=intent_result["scores"],
+        gating=gating,
+        is_multi_part=detection["is_multi_part"],
+        multi_part_reasons=detection["reasons"],
+    )
+    if plan_rows is not None:
+        plan.base_question = question or ""
+        plan.base_candidate_rows = plan_rows
+
+    if gated_off:
+        plan.fallback_reason = FALLBACK_CONFIDENT
+        return plan
+
+    if not seeds:
+        plan.fallback_reason = FALLBACK_NO_LINK
+
+    sub_questions: list[dict] = []
+    related: bool | None = None
+    shared_nodes: list[str] = []
+    if detection["is_multi_part"]:
+        decomposition = await adecompose_question(
+            question or "",
+            decomposition_generator=decomposition_generator,
+            adjacency=adjacency,
+        )
+        sub_questions = decomposition["sub_questions"]
+        related = decomposition["related"]
+        shared_nodes = decomposition["shared_nodes"]
+    if sub_questions:
+        plan.sub_questions = sub_questions
+        plan.related = related
+        plan.shared_nodes = shared_nodes
+        if plan.fallback_reason != FALLBACK_NO_LINK:
+            plan.fallback_reason = None
+        return plan
+
+    if not seeds:
+        return plan
+    if paraphrase_generator is None:
+        paraphrase_generator = build_live_variant_generator_async()
+    raw_variants = list(
+        await acall_generator(paraphrase_generator, question or "") or []
+    )
     raw_variants = [
         v.strip()
         for v in raw_variants

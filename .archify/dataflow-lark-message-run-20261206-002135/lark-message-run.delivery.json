@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "df07c5f2-e5aa-4cc2-be3c-0f1943938fd6",
+  "status": "current",
+  "command": "deliver",
+  "type": "dataflow",
+  "input": "/home/hatch/workspace/agentic-runtime/.archify/dataflow-lark-message-run-20261206-002135/candidate.json",
+  "output": "/home/hatch/workspace/agentic-runtime/.archify/dataflow-lark-message-run-20261206-002135/lark-message-run.html",
+  "specification": {
+    "sha256": "74ab55d80b2376e02a67598b665bc0be228f17b27e5eda0346e10cd7cc0e3bcd",
+    "bytes": 7187
+  },
+  "artifact": {
+    "sha256": "2cf790c32314b1a5adbcf35a7ca57d8054ecbc0432afa86ae1b2831551617e2a",
+    "bytes": 954863
+  }
+}

@@ -6,16 +6,34 @@
 3. Persists the result and final status.
 4. Retries up to 3 times on transient failure (60s backoff); after the
    last retry the execution is marked FAILED with the error.
+
+D5 documented exception: the worker IS the runtime host — it runs the
+LangGraph mission graph, hooks, reports, notifications and tracing, so
+its ``runtime.*`` imports (events, mission_graph, hooks, report,
+artifacts, harness registry, notifications, lark_notify,
+retrieval_live, router, tracing) are inherent to its job, not
+layering violations. No NEW cross-boundary imports were added in
+Phase 5b (the worker is untouched by this phase).
+
+D5 (infra, Phase 6): the worker also imports ``infra.langsmith_setup``
+/ ``infra.mlflow_setup`` (tracing bootstrap, once per worker process)
+and ``infra.minio_client`` (report upload) — allowed exceptions, not
+ported, for the same reason as the ``runtime.*`` imports: the worker
+is the process entrypoint that owns tracing and artifact upload, and
+``infra/`` is the shared setup/object-store layer every entrypoint
+uses. No NEW ``infra`` imports were added in Phase 6.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from datetime import datetime, timezone
 
-from app import models
 from app.core.db import SessionLocal
+from app.models.execution import Execution, ExecutionResult
+from app.models.mission import Mission
 from app.services import mission_service
 from app.worker.celery_app import celery_app
 from runtime.events import publish_execution_event
@@ -32,7 +50,7 @@ logger = logging.getLogger(__name__)
 def run_execution(self, execution_id: str, resume_decision: str | None = None) -> dict:
     db = SessionLocal()
     try:
-        execution = db.get(models.Execution, execution_id)
+        execution = db.get(Execution, execution_id)
         if execution is None:
             logger.error("Execution %s not found", execution_id)
             return {"execution_id": execution_id, "status": "FAILED", "error": "not found"}
@@ -57,7 +75,7 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
             execution.finished_at = None
             execution.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
             db.commit()
-            execution = db.get(models.Execution, execution_id)
+            execution = db.get(Execution, execution_id)
             if execution is None:
                 return {"execution_id": execution_id, "status": "FAILED"}
 
@@ -69,7 +87,7 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
             execution.finished_at = None
             execution.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
             db.commit()
-            execution = db.get(models.Execution, execution_id)
+            execution = db.get(Execution, execution_id)
 
         claimed = exec_svc.try_claim_execution(db, execution_id)
         if claimed is None:
@@ -83,7 +101,7 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
         # never raises, so a missing Redis cannot break the claim.
         publish_execution_event(execution.id, "status", status="RUNNING")
 
-        mission = db.get(models.Mission, execution.mission_id)
+        mission = db.get(Mission, execution.mission_id)
         if mission is None:
             raise RuntimeError(f"Mission {execution.mission_id} not found")
         mission_dict = mission_service.mission_to_dict(mission)
@@ -121,17 +139,24 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
         # Imported here so the worker process (not the API process) pays the
         # LangGraph import cost.
         from infra.langsmith_setup import setup_langsmith
-        from runtime.mission_graph import run_mission
+        from runtime.mission_graph import run_mission_async
 
         setup_langsmith()  # tracing for the worker process (no-op without key)
-        final_state = run_mission(
-            mission_dict,
-            execution.input or {},
-            execution_id,
-            session_history=session_history,
-            session_id=execution.session_id,
-            user_id=execution.user_id,
-            resume_decision=resume_decision,
+        # Phase B (R1a): the Celery task stays sync — Celery has no
+        # native async tasks — and drives the async runtime with
+        # asyncio.run. The worker thread has no running event loop, so
+        # this is safe. db.commit() above and db.refresh() below stay
+        # sync on the worker's sync session, untouched.
+        final_state = asyncio.run(
+            run_mission_async(
+                mission_dict,
+                execution.input or {},
+                execution_id,
+                session_history=session_history,
+                session_id=execution.session_id,
+                user_id=execution.user_id,
+                resume_decision=resume_decision,
+            )
         )
 
         # A cancellation that arrived mid-run wins over the graph result.
@@ -215,7 +240,7 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
             )
 
         db.add(
-            models.ExecutionResult(
+            ExecutionResult(
                 id=f"res_{uuid.uuid4().hex[:12]}",
                 execution_id=execution.id,
                 output=output,
@@ -312,7 +337,7 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
                 exc,
             )
             try:
-                execution = db.get(models.Execution, execution_id)
+                execution = db.get(Execution, execution_id)
                 if (
                     execution is not None
                     and execution.status not in ("CANCELLED", "SUCCEEDED")
@@ -329,7 +354,7 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
             raise self.retry(exc=exc, countdown=60) from exc
         # Retries exhausted — persist FAILED.
         try:
-            execution = db.get(models.Execution, execution_id)
+            execution = db.get(Execution, execution_id)
             if execution is not None and execution.status != "CANCELLED":
                 execution.status = "FAILED"
                 execution.error = str(exc)[:2000]
@@ -558,7 +583,12 @@ def flush_router_pending(
     flush. No FAILED row is persisted (a flush is not an execution).
     """
     from runtime.harness.registry import effective_harness
-    from runtime.router import RouterDeps, build_router_graph, initial_state
+    from runtime.router import (
+        RouterDeps,
+        build_router_graph,
+        initial_state,
+        invoke_router_graph_sync,
+    )
     from runtime.router.errors import RouterValidationError
     from runtime.router.pending import broker_redis, read_turns
     from runtime.tracing import mlflow_router_trace, set_router_trace_result
@@ -574,7 +604,7 @@ def flush_router_pending(
         return {"flushed": False, "reason": "empty"}
     db = SessionLocal()
     try:
-        mission = mission_service.resolve_mission(db, mission_id)
+        mission = mission_service.get_mission(db, mission_id)
         if mission is None:
             logger.warning(
                 "flush_router_pending: mission %s gone; pending left to TTL",
@@ -605,7 +635,12 @@ def flush_router_pending(
             # gets the same MLflow trace as an endpoint route, so the
             # held turns' execution links back to the session.
             with mlflow_router_trace(session_id, mission_id) as trace_span:
-                final = build_router_graph(RouterDeps(db=db)).invoke(state)
+                # Phase E: the graph's nodes are async — the sync
+                # Celery task runs them via the sync wrapper
+                # (asyncio.run under the hood; no loop runs here).
+                final = invoke_router_graph_sync(
+                    build_router_graph(RouterDeps(db=db)), state
+                )
                 set_router_trace_result(
                     trace_span,
                     decision="execute",

@@ -15,6 +15,11 @@ A JWT user is not an operator: `require_mission_for_role` limits which
 missions a plain user may run through POST /executions (missions with
 ``harness.security.user_runnable``; default false). Admins and service-key
 calls are unrestricted.
+
+D5 documented exception: this module imports
+``runtime.harness.registry`` (``user_runnable_mission_ids``) — the app
+-> runtime import is allowed (harness/mission config lives in
+``runtime/``). No NEW cross-boundary imports were added in Phase 5b.
 """
 
 from __future__ import annotations

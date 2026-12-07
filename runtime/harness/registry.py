@@ -191,6 +191,59 @@ def _load_index_from_db() -> HarnessIndex:
     return index
 
 
+async def _load_index_from_db_async() -> HarnessIndex:
+    """Async twin of :func:`_load_index_from_db` (Phase D, R4a).
+
+    Same per-row lenient parse + seed fallback, via ``AsyncSession``
+    + ``select()``. Used only by the async index refresh (admin
+    lookups / health); the per-mission hot path goes through
+    :func:`load_mission_harness_async` instead and never builds the
+    whole index.
+    """
+    from sqlalchemy import select
+
+    from app import models
+    from app.core.db import AsyncSessionLocal
+
+    timeout = _settings().harness_index_db_timeout_seconds
+    seed_fallback = _seed_by_mission_id()
+    index = HarnessIndex()
+    db = AsyncSessionLocal()
+    try:
+        if db.get_bind().dialect.name == "postgresql":
+            from sqlalchemy import text
+
+            await db.execute(
+                text(f"SET LOCAL statement_timeout = '{int(timeout * 1000)}'")
+            )
+        stmt = select(models.Mission.id, models.Mission.execution_config)
+        rows = (await db.execute(stmt)).all()
+        for mission_id, execution_config in rows:
+            ec = execution_config or {}
+            raw = ec.get("harness")
+            if isinstance(raw, dict):
+                try:
+                    index.by_mission[str(mission_id)] = (
+                        parse_mission_harness_lenient(
+                            raw, source=f"db:{mission_id}"
+                        )
+                    )
+                except ValueError as exc:
+                    index.by_mission[str(mission_id)] = fallback_harness(
+                        str(mission_id), f"invalid DB harness: {exc}"
+                    )
+            elif str(mission_id) in seed_fallback:
+                index.by_mission[str(mission_id)] = seed_fallback[str(mission_id)]
+            else:
+                index.by_mission[str(mission_id)] = fallback_harness(
+                    str(mission_id),
+                    "no harness in DB row and no seed fallback",
+                )
+    finally:
+        await db.close()
+    return index
+
+
 def _build_fresh_index() -> HarnessIndex:
     if _harness_source() == "seed":
         return _load_index_from_seeds_only()
@@ -305,6 +358,49 @@ def _peek_mission_cache_key(mission_id: str) -> Any:
         db.close()
 
 
+async def _peek_mission_cache_key_async(mission_id: str) -> Any:
+    """Async twin of :func:`_peek_mission_cache_key` (Phase D).
+
+    One indexed SELECT on the async session; seed mode is pure file
+    reads (unchanged). Raises on DB/file errors, like the sync twin,
+    so the caller can serve the stale entry instead.
+    """
+    if _harness_source() == "seed":
+        found = load_seed_harness_for_mission(mission_id)
+        if found is None:
+            return "missing"
+        return found[0]
+    from sqlalchemy import select
+
+    from app import models
+    from app.core.db import AsyncSessionLocal
+
+    timeout = _settings().harness_index_db_timeout_seconds
+    db = AsyncSessionLocal()
+    try:
+        if db.get_bind().dialect.name == "postgresql":
+            from sqlalchemy import text
+
+            await db.execute(
+                text(f"SET LOCAL statement_timeout = '{int(timeout * 1000)}'")
+            )
+        updated_at = (
+            await db.execute(
+                select(models.Mission.updated_at).where(
+                    models.Mission.id == mission_id
+                )
+            )
+        ).scalar_one_or_none()
+        if updated_at is None:
+            found = load_seed_harness_for_mission(mission_id)
+            if found is None:
+                return "missing"
+            return found[0]
+        return (str(updated_at),)
+    finally:
+        await db.close()
+
+
 def _read_mission_row(mission_id: str) -> tuple[Any, Any] | None:
     """``(cache_key, harness dict or None)`` for one DB row, or None when
     the row does not exist. One indexed SELECT — cheap; the parse is
@@ -335,6 +431,37 @@ def _read_mission_row(mission_id: str) -> tuple[Any, Any] | None:
         return ((str(updated_at),), (execution_config or {}).get("harness"))
     finally:
         db.close()
+
+
+async def _read_mission_row_async(mission_id: str) -> tuple[Any, Any] | None:
+    """Async twin of :func:`_read_mission_row` (Phase D) — one
+    indexed SELECT on the async session."""
+    from sqlalchemy import select
+
+    from app import models
+    from app.core.db import AsyncSessionLocal
+
+    timeout = _settings().harness_index_db_timeout_seconds
+    db = AsyncSessionLocal()
+    try:
+        if db.get_bind().dialect.name == "postgresql":
+            from sqlalchemy import text
+
+            await db.execute(
+                text(f"SET LOCAL statement_timeout = '{int(timeout * 1000)}'")
+            )
+        row = (
+            await db.execute(
+                select(models.Mission.execution_config, models.Mission.updated_at)
+                .where(models.Mission.id == mission_id)
+            )
+        ).first()
+        if row is None:
+            return None
+        execution_config, updated_at = row
+        return ((str(updated_at),), (execution_config or {}).get("harness"))
+    finally:
+        await db.close()
 
 
 def _parse_mission_row_harness(
@@ -394,6 +521,41 @@ def _load_mission_harness_uncached(mission_id: str) -> tuple[Any, MissionHarness
     return (cache_key, _parse_mission_row_harness(mission_id, raw))
 
 
+async def _load_mission_harness_uncached_async(
+    mission_id: str,
+) -> tuple[Any, MissionHarness]:
+    """Async twin of :func:`_load_mission_harness_uncached` — the
+    db-mode row read is :func:`_read_mission_row_async`; seed mode
+    is pure file reads (unchanged)."""
+    if _harness_source() == "seed":
+        try:
+            found = load_seed_harness_for_mission(mission_id)
+        except ValueError as exc:
+            return ("invalid-seed", fallback_harness(
+                mission_id, f"invalid seed harness: {exc}"
+            ))
+        if found is None:
+            return ("missing", fallback_harness(
+                mission_id, "no seed file for mission"
+            ))
+        return found
+    row = await _read_mission_row_async(mission_id)
+    if row is None:
+        try:
+            found = load_seed_harness_for_mission(mission_id)
+        except ValueError as exc:
+            return ("invalid-seed", fallback_harness(
+                mission_id, f"invalid seed harness: {exc}"
+            ))
+        if found is not None:
+            return found
+        return ("missing", fallback_harness(
+            mission_id, "mission not in DB and no seed fallback"
+        ))
+    cache_key, raw = row
+    return (cache_key, _parse_mission_row_harness(mission_id, raw))
+
+
 def load_mission_harness(mission_id: str) -> MissionHarness:
     """THE one load path (Plan B): one mission's harness, parsed once,
     cached per mission. Every per-execution read goes through here (via
@@ -430,6 +592,40 @@ def load_mission_harness(mission_id: str) -> MissionHarness:
     ):
         return entry[2]
     cache_key, harness = _load_mission_harness_uncached(mission_id)
+    with _MISSION_CACHE_LOCK:
+        _MISSION_CACHE[mission_id] = (time.monotonic(), cache_key, harness)
+    return harness
+
+
+async def load_mission_harness_async(mission_id: str) -> MissionHarness:
+    """Async twin of :func:`load_mission_harness` (Phase D, R4a).
+
+    Same per-mission cache (key + TTL) — the cache dict reads/writes
+    stay under the threading lock, held only around the dict op, never
+    across an ``await``. Only the source reads are async
+    (``_peek_mission_cache_key_async`` /
+    ``_load_mission_harness_uncached_async``).
+    """
+    if not mission_id:
+        return fallback_harness(None, "no mission id")
+    now = time.monotonic()
+    ttl = _mission_cache_ttl_seconds()
+    with _MISSION_CACHE_LOCK:
+        entry = _MISSION_CACHE.get(mission_id)
+    try:
+        current_key = await _peek_mission_cache_key_async(mission_id)
+    except Exception:  # noqa: BLE001 — key read must not kill a run
+        if entry is not None:
+            return entry[2]
+        current_key = None
+    if (
+        entry is not None
+        and (now - entry[0]) < ttl
+        and current_key is not None
+        and current_key == entry[1]
+    ):
+        return entry[2]
+    cache_key, harness = await _load_mission_harness_uncached_async(mission_id)
     with _MISSION_CACHE_LOCK:
         _MISSION_CACHE[mission_id] = (time.monotonic(), cache_key, harness)
     return harness
@@ -495,6 +691,34 @@ def effective_harness(
                 exc,
             )
     return load_mission_harness(mission_id)
+
+
+async def effective_harness_async(
+    mission_id: str | None,
+    execution_config: dict[str, Any] | None = None,
+) -> MissionHarness:
+    """Async twin of :func:`effective_harness` (Phase D, R4a).
+
+    The snapshot branch is pure parsing (unchanged); only the mission
+    load goes through :func:`load_mission_harness_async`. Used on the
+    async path (``deep_agent_node``); the sync twin stays for the many
+    sync callers (worker, sandbox service, fast router, sinks).
+    """
+    if not mission_id:
+        return fallback_harness(None, "no mission id")
+    if execution_config and isinstance(execution_config.get("harness"), dict):
+        try:
+            return _parse_snapshot_harness(
+                mission_id, execution_config["harness"]
+            )
+        except ValueError as exc:
+            logger.warning(
+                "Harness fallback for mission %s: invalid "
+                "execution_config.harness (%s) — falling back to mission load",
+                mission_id,
+                exc,
+            )
+    return await load_mission_harness_async(mission_id)
 
 
 def _raw_guest_flags(raw: Any) -> tuple[bool, str | None]:

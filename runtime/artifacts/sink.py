@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import posixpath
@@ -207,6 +208,150 @@ def apply_output_artifact_storage(
 
     notes = list(output.get("notes") or [])
     new_files = persist_output_files_to_minio(
+        files,
+        policy=policy,
+        agent_id=agent_id or execution_cfg.get("agent_id"),
+        session_id=session_id,
+        execution_id=execution_id,
+        notes=notes,
+    )
+    result = {**output, "files": new_files}
+    summary = _artifact_storage_summary(new_files)
+    if summary:
+        result["artifact_storage"] = summary
+    if notes != list(output.get("notes") or []):
+        result["notes"] = notes
+    return result
+
+# --- Async twins (Phase F, R3a) --------------------------------------------
+# Same per-file contract (minio upload, presigned URL, inline
+# fallback on failure). The MinIO python SDK is sync-only — there
+# is no async client — so ``upload_bytes`` / ``presigned_get_url``
+# run off-loop via ``to_thread``; the harness read uses the async
+# twin (``effective_harness_async``, Phase D). The sync functions
+# stay for the sync worker task and tests.
+
+
+async def _apersist_one_file_minio(
+    entry: dict[str, Any],
+    *,
+    object_key: str,
+    policy: OutputArtifactsHarness,
+    notes: list[str],
+    display_name: str,
+) -> dict[str, Any]:
+    """Async twin of :func:`_persist_one_file_minio`."""
+    content = entry.get("content")
+    if content is None:
+        notes.append(f"Artifacts: skipped {display_name!r} (no inline content)")
+        out = dict(entry)
+        out["storage"] = "inline"
+        return out
+    text = content if isinstance(content, str) else str(content)
+    try:
+        body = text.encode("utf-8")
+        name = display_name or object_key.rsplit("/", 1)[-1]
+        ctype = str(entry.get("content_type") or "") or content_type_for_name(name)
+        await asyncio.to_thread(upload_bytes, object_key, body, content_type=ctype)
+        url = await asyncio.to_thread(presigned_get_url, object_key)
+        out = dict(entry)
+        out["storage"] = "minio"
+        out["object_key"] = object_key
+        out["location"] = artifact_location(object_key)
+        out["url"] = url
+        if policy.strip_inline:
+            out.pop("content", None)
+        return out
+    except Exception as exc:  # noqa: BLE001 — best-effort per file
+        logger.warning(
+            "Artifact upload failed for %s (%s)",
+            object_key,
+            type(exc).__name__,
+            exc_info=True,
+        )
+        exc_label = type(exc).__name__
+        if not policy.inline_fallback:
+            notes.append(f"Artifacts: upload failed for {display_name!r} ({exc_label})")
+            out = dict(entry)
+            out["storage"] = "inline"
+            return out
+        notes.append(
+            f"Artifacts: kept inline content for {display_name!r} (upload failed: {exc_label})"
+        )
+        out = dict(entry)
+        out["storage"] = "inline"
+        return out
+
+
+async def apersist_output_files_to_minio(
+    files: list[dict[str, Any]],
+    *,
+    policy: OutputArtifactsHarness,
+    agent_id: str | None,
+    session_id: str | None,
+    execution_id: str,
+    notes: list[str],
+) -> list[dict[str, Any]]:
+    """Async twin of :func:`persist_output_files_to_minio`."""
+    updated: list[dict[str, Any]] = []
+    for entry in files:
+        if not isinstance(entry, dict):
+            updated.append(entry)
+            continue
+        name = resolve_file_basename(entry)
+        display = name or str(entry.get("name") or entry.get("path") or "?")
+        if name is None:
+            notes.append(f"Artifacts: rejected unsafe file name {display!r}")
+            out = dict(entry)
+            out["storage"] = "inline"
+            updated.append(out)
+            continue
+        key = artifact_object_key(
+            agent_id=agent_id,
+            session_id=session_id,
+            execution_id=execution_id,
+            basename=name,
+        )
+        updated.append(
+            await _apersist_one_file_minio(
+                entry,
+                object_key=key,
+                policy=policy,
+                notes=notes,
+                display_name=name,
+            )
+        )
+    return updated
+
+
+async def aapply_output_artifact_storage(
+    output: dict[str, Any],
+    *,
+    mission_dict: dict[str, Any],
+    execution_id: str,
+    agent_id: str | None,
+    session_id: str | None,
+) -> dict[str, Any]:
+    """Async twin of :func:`apply_output_artifact_storage` (Phase F)."""
+    from runtime.harness.registry import effective_harness_async
+
+    output_schema = mission_dict.get("output_schema") or {}
+    if not output_schema_declares_files(output_schema):
+        return output
+    execution_cfg = mission_dict.get("execution") or {}
+    harness = await effective_harness_async(
+        mission_dict.get("mission_id") or mission_dict.get("id") or "",
+        execution_cfg,
+    )
+    policy = harness.output_artifacts
+    if policy.sink != "minio":
+        return output
+    files = output.get("files")
+    if not isinstance(files, list) or not files:
+        return output
+
+    notes = list(output.get("notes") or [])
+    new_files = await apersist_output_files_to_minio(
         files,
         policy=policy,
         agent_id=agent_id or execution_cfg.get("agent_id"),
