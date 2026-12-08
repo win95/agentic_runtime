@@ -565,6 +565,50 @@ def _capability_map(server: str) -> dict[str, _ToolMapping]:
     return mapping
 
 
+# Names the live MCP servers are known to serve, as registered in
+# our registry (the "as" rename when present, else the served name).
+# Used ONLY as a seed-time fallback in
+# seeds/load_missions.py::_validate_tool_budget_max_calls: when a
+# server's capability map is unconfigured in .env, its tools are
+# still legitimate max_calls keys — a missing env entry must not
+# turn a real MCP cap into a seed failure. Keep in sync with
+# LARK_MCP_TOOL_CAPABILITIES / RAG_MCP_TOOL_CAPABILITIES in
+# .env.example. The dead "hotel" server is deliberately excluded
+# (PR #20 removed the hotel agent; its map is test/compat only).
+KNOWN_MCP_TOOL_NAMES = frozenset(
+    {
+        # Lark server (LARK_MCP_TOOL_CAPABILITIES, "as" names).
+        "lark_list_tasklists",
+        "lark_list_tasklist_tasks",
+        "lark_get_task",
+        "lark_get_group",
+        "lark_get_history",
+        "lark_list_base_tables",
+        "lark_search_base_records",
+        # RAG server (RAG_MCP_TOOL_CAPABILITIES).
+        "search_worker_documents",
+        "rag_hybrid_search",
+        "rag_vector_search",
+    }
+)
+
+
+def known_mcp_tool_names() -> set[str]:
+    """Every MCP tool name a mission may legitimately cap.
+
+    Union of the fallback list above and the names in the
+    configured ``<NAME>_MCP_TOOL_CAPABILITIES`` maps (rename if
+    present, else the served name) — so a tool added to a map
+    validates even before this list is updated, and a tool in the
+    list validates even when its map is unconfigured in .env.
+    """
+    names = set(KNOWN_MCP_TOOL_NAMES)
+    for server in _MCP_SERVERS:
+        for served_name, mapping in _capability_map(server).items():
+            names.add(mapping.rename or served_name)
+    return names
+
+
 def mission_uses_mcp_tools(capabilities: list[str] | None) -> bool:
     """True when any of the mission's capabilities is backed by an MCP
     tool mapping on ANY server (capabilities of ``_capability_map()``

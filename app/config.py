@@ -297,6 +297,14 @@ class Settings(BaseSettings):
     graph_recursion_limit: int = 80
     llm_request_timeout_seconds: int = 120
     llm_request_max_retries: int = 2
+    # Context window (tokens) — the root of every ratio budget in
+    # runtime/context_budget.py (SYSTEM 1/32, TOOL_DEFINITIONS 1/16,
+    # SKILLS 1/16, RETRIEVAL 1/4, HISTORY 1/4, TOOL_RESULT 375/1024,
+    # TOTAL_TRIM 4/5): changing it rescales all of them. Default is
+    # the 256,000-token window of @cf/google/gemma-4-26b-a4b-it.
+    # Read lazily by runtime/context_budget.py (see its resolver), so
+    # importing the budget module never pulls Settings in at top level.
+    max_context_tokens: int = 256000
     guest_default_locale: str = "en"
     # Guest channel: when reply_to_guest is missing after reprompt (locale templates).
     guest_reply_generic_fallback: str = (

@@ -8,6 +8,12 @@ builtin_tools:
   deny_message_template: null
 flow_subgraph:
   enabled: false
+  # Absolute flow caps (defaults = the old hard-coded values; a
+  # per-mission override in seeds/missions/*.yaml wins over these).
+  max_steps: 12
+  max_tool_calls_per_flow: 10
+  max_interrupts_per_run: 10
+  max_route_attempts: 2
 router:
   enabled: false
   hold_seconds: 20

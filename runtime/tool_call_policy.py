@@ -128,7 +128,13 @@ def tool_budget_enabled(
     max_result_tokens: int,
     max_calls: dict[str, int],
 ) -> bool:
-    if not budget_tools:
+    # A max_calls entry alone enables the budget: MCP tools are never
+    # listed in budget_tools (they are governed by the capability map,
+    # not YAML), so a mission that caps only MCP reads — tools: [] with
+    # max_calls: {lark_list_tasklists: N} — must still enforce the cap.
+    # With neither a tools list nor a max_calls entry there is nothing
+    # to enforce, so the budget stays off.
+    if not budget_tools and not max_calls:
         return False
     return max_result_tokens > 0 or bool(max_calls)
 

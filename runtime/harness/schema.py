@@ -52,11 +52,41 @@ class BuiltinToolsHarness(BaseModel):
 
 
 class FlowSubgraphHarness(BaseModel):
-    """Structured flow-router subgraph (skill-mapped missions)."""
+    """Structured flow-router subgraph (skill-mapped missions).
+
+    The four limits below are ABSOLUTE caps (steps / tool calls /
+    pauses / route attempts), so they live in harness config, not in
+    window-ratio budgets. Defaults mirror the hard-coded values they
+    replaced (runtime/subgraph/flow.py ``MAX_FLOW_STEPS`` /
+    ``MAX_TOOL_CALLS_PER_FLOW`` / ``MAX_ROUTE_ATTEMPTS``,
+    runtime/mission_graph.py ``MAX_INTERRUPTS_PER_RUN``) — changing
+    a default here changes live behaviour, so keep them in sync.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     enabled: StrictBool = False
+    # Node executions per run (route calls + flow executions).
+    max_steps: int = 12
+    # Tool calls per flow execution.
+    max_tool_calls_per_flow: int = 10
+    # Human-in-the-loop pauses per run (free-form branch).
+    max_interrupts_per_run: int = 10
+    # Route attempts per route node: 1 initial attempt + reprompts.
+    # 2 = the old behaviour (one reprompt, then END + clarification).
+    max_route_attempts: int = 2
+
+    @model_validator(mode="after")
+    def _validate_flow(self) -> FlowSubgraphHarness:
+        if self.max_steps < 1:
+            raise ValueError("flow_subgraph.max_steps must be >= 1")
+        if self.max_tool_calls_per_flow < 0:
+            raise ValueError("flow_subgraph.max_tool_calls_per_flow must be >= 0")
+        if self.max_interrupts_per_run < 0:
+            raise ValueError("flow_subgraph.max_interrupts_per_run must be >= 0")
+        if self.max_route_attempts < 1:
+            raise ValueError("flow_subgraph.max_route_attempts must be >= 1")
+        return self
 
 
 # Removed in AR-19 (2026-11-30): keyword/regex routing config. The

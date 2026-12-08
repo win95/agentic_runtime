@@ -149,6 +149,13 @@ MAX_FLOW_STEPS = 12
 # budget still bounds a looping agent.
 MAX_TOOL_CALLS_PER_FLOW = 10
 
+# Route attempts per route node: 1 initial attempt + reprompts.
+# 2 = one reprompt, then END + the clarification reply (the old
+# behaviour). Configured per mission as
+# ``harness.flow_subgraph.max_route_attempts``; the schema default
+# mirrors this constant.
+MAX_ROUTE_ATTEMPTS = 2
+
 ROUTE_TOOL_NAME = "select_flow"
 ROUTE_REPROMPT = (
     "Your route choice was missing or invalid. Call the select_flow "
@@ -948,6 +955,7 @@ def build_flow_subgraph(
     route_invoker=None,
     max_steps: int = MAX_FLOW_STEPS,
     max_tool_calls_per_flow: int = MAX_TOOL_CALLS_PER_FLOW,
+    max_route_attempts: int = MAX_ROUTE_ATTEMPTS,
     pipeline_agent=None,
     extra_subagents: list | None = None,
 ):
@@ -982,6 +990,12 @@ def build_flow_subgraph(
     not ``agent``, because the executor below binds a local ``agent``
     to each flow's compiled agent — a parameter named ``agent`` would
     be shadowed there.
+
+    ``max_steps`` / ``max_tool_calls_per_flow`` / ``max_route_attempts``
+    are the harness limits (``harness.flow_subgraph.*`` — the Mission
+    Graph passes them from the run's parsed harness); the defaults
+    here are the old hard-coded values, so a direct caller that
+    passes nothing keeps the old behaviour.
     """
     flows = derive_flows(skill_map, resume_nodes=resume_nodes)
     pipelines = list(skill_map.pipelines or [])
@@ -1234,27 +1248,37 @@ def build_flow_subgraph(
                 )
             ]
             config = _config()
-            _, new_messages, declared, route_next, reasons, ok = await _route_attempt(
-                messages, config, state, steps
-            )
-            if not ok:
+            # Route attempts (harness max_route_attempts, default 2):
+            # attempt 1 + a reprompt per failed attempt, up to the cap.
+            # A failed attempt that hit the plan step cap ends at once
+            # (no reprompt — the cap, not the reply, is the problem);
+            # a failed last attempt ends with the clarification reply.
+            # At the default 2 this is exactly the old behaviour
+            # (attempt + one reprompt); at 1 there is no reprompt.
+            new_messages = list(messages)
+            declared = None
+            route_next = "END"
+            reasons: list[str] = []
+            ok = False
+            for attempt in range(1, max_route_attempts + 1):
+                _, new_messages, declared, route_next, reasons, ok = (
+                    await _route_attempt(new_messages, config, state, steps)
+                )
+                if ok:
+                    break
                 if reasons and reasons[0].startswith("Plan step cap"):
                     append_unique_errors(errors, reasons)
                     route_next = "END"
-                else:
-                    reprompt_messages = new_messages + [
-                        HumanMessage(content=ROUTE_REPROMPT)
-                    ]
-                    _, new_messages, declared, route_next, reasons2, ok2 = (
-                        await _route_attempt(
-                            reprompt_messages, config, state, steps
-                        )
-                    )
-                    if not ok2:
-                        append_unique_errors(errors, reasons2)
-                        route_next = "END"
-                        if not answer:
-                            answer = ROUTER_CLARIFICATION_REPLY
+                    break
+                if attempt >= max_route_attempts:
+                    append_unique_errors(errors, reasons)
+                    route_next = "END"
+                    if not answer:
+                        answer = ROUTER_CLARIFICATION_REPLY
+                    break
+                new_messages = new_messages + [
+                    HumanMessage(content=ROUTE_REPROMPT)
+                ]
             return {
                 "messages": new_messages,
                 "current": "route",

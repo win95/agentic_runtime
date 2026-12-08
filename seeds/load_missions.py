@@ -74,6 +74,43 @@ def _validate_builtin_tool_names(names, source: str) -> None:
     )
 
 
+def _validate_tool_budget_max_calls(max_calls, source: str) -> None:
+    """Fail loudly (STRICT) when ``tool_budget.max_calls`` names a
+    tool that does not exist.
+
+    A misspelled key silently caps nothing — the run proceeds with
+    no cap for the intended tool, which is exactly the failure the
+    cap was meant to prevent. A key is valid when it is a builtin
+    tool in the registry OR an MCP tool name: either in a configured
+    ``<NAME>_MCP_TOOL_CAPABILITIES`` map or in the known-MCP
+    fallback list (``runtime/tools/mcp_adapter.py`` — the names the
+    live Lark/RAG servers serve, so a key stays valid even when its
+    map is unconfigured in .env). Decided STRICT 2026-12-08:
+    every ``max_calls`` key in every mission seed file today is
+    valid (agent_lark_me: 7 builtin + 10 MCP at 10/run, tran
+    "đặt 10 hết"; system_admin: none), so strict costs nothing
+    and a typo fails the seed with the key named.
+    """
+    wanted = sorted({n for n in (max_calls or {}) if (n or "").strip()})
+    if not wanted:
+        return
+    import runtime.tools  # noqa: F401 — registers the builtin tools
+    from runtime.tools.mcp_adapter import known_mcp_tool_names
+    from runtime.tools.registry import registry
+
+    known = {entry.name for entry in registry.list()} | known_mcp_tool_names()
+    unknown = [name for name in wanted if name not in known]
+    if unknown:
+        raise ValueError(
+            f"{source} tool_budget.max_calls lists unknown tool(s): "
+            f"{', '.join(unknown)} — a misspelled name silently caps "
+            "nothing; remove the key or fix the spelling (builtin "
+            "tools live in the registry; MCP tools must be in the "
+            "server's <NAME>_MCP_TOOL_CAPABILITIES map or the "
+            "known-MCP list in runtime/tools/mcp_adapter.py)"
+        )
+
+
 def expand_env_placeholders(value, defaults=None):
     """Recursively expand ${VAR} / ${VAR:-fallback} in seed YAML values.
 
@@ -120,6 +157,14 @@ def load_mission_file(path: pathlib.Path) -> dict:
     # the seed loudly (see _validate_builtin_tool_names).
     _validate_builtin_tool_names(
         harness_model.tool_budget.tools,
+        source=f"mission {data['mission_id']}",
+    )
+    # max_calls keys name builtin OR MCP tools — a misspelled key
+    # fails the seed loudly (STRICT, see
+    # _validate_tool_budget_max_calls); it must never silently cap
+    # nothing.
+    _validate_tool_budget_max_calls(
+        harness_model.tool_budget.max_calls,
         source=f"mission {data['mission_id']}",
     )
     from runtime.harness.validation import validate_output_artifacts_policy

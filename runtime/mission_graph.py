@@ -64,6 +64,9 @@ MIN_EVIDENCE_FOR_HYBRID = 3
 
 # Human-in-the-loop (docs/interrupt.md): a run that keeps hitting
 # gated tools pauses again instead of failing — but not forever.
+# Default only: the live cap is
+# ``harness.flow_subgraph.max_interrupts_per_run`` (schema default
+# mirrors this constant); this name stays for direct importers.
 MAX_INTERRUPTS_PER_RUN = 10
 
 _SUBSTANTIVE_EVIDENCE_KINDS = frozenset({"fault", "maintenance", "document", "relation"})
@@ -1257,6 +1260,14 @@ async def deep_agent_node(state: MissionState) -> dict:
                 callbacks=[handler],
                 trace_metadata=trace_metadata,
                 trace_tags=trace_tags,
+                # Flow limits from the run's parsed harness (Plan B
+                # step 2 — _run_harness above): absolute caps, so a
+                # per-mission override in the mission YAML wins over
+                # the shared defaults; defaults equal the old
+                # hard-coded values, so omitting them changes nothing.
+                max_steps=_run_harness.flow_subgraph.max_steps,
+                max_tool_calls_per_flow=(_run_harness.flow_subgraph.max_tool_calls_per_flow),
+                max_route_attempts=(_run_harness.flow_subgraph.max_route_attempts),
                 # Worker subagent (B3): the same compiled worker rides
                 # in every flow agent, so any flow can delegate file
                 # work to it via `task`.
@@ -1363,7 +1374,9 @@ async def deep_agent_node(state: MissionState) -> dict:
                 # each build+invoke pair — the checkpoints live in the
                 # saver, so closing it across the pause is safe. A run
                 # that keeps hitting gated calls pauses again, up to
-                # MAX_INTERRUPTS_PER_RUN times. The new kwargs are only
+                # harness.flow_subgraph.max_interrupts_per_run times
+                # (default 10 — the old MAX_INTERRUPTS_PER_RUN). The new
+                # kwargs are only
                 # added when interrupt_on is configured, so older
                 # build_deep_agent doubles (fixed signatures) keep
                 # working on the common path.
@@ -1393,13 +1406,14 @@ async def deep_agent_node(state: MissionState) -> dict:
                     agent = agent_obj.compile(definition, build_fn=build_deep_agent)
                     outcome = await _invoke_agent(agent, run_kwargs)
                 pauses = 0
+                max_interrupts = _run_harness.flow_subgraph.max_interrupts_per_run
                 while outcome.get("interrupted"):
                     pauses += 1
-                    if pauses > MAX_INTERRUPTS_PER_RUN:
+                    if pauses > max_interrupts:
                         return {
                             "errors": [
                                 "Too many human-in-the-loop pauses "
-                                f"({MAX_INTERRUPTS_PER_RUN}); refusing to "
+                                f"({max_interrupts}); refusing to "
                                 "pause again"
                             ]
                         }

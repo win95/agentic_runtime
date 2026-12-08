@@ -1,4 +1,7 @@
-"""Context window budget — 256,000-token window (Gemma 4 26B A4B).
+"""Context window budget — default 256,000-token window (Gemma 4 26B A4B),
+configurable via MAX_CONTEXT_TOKENS (``app/config.py``,
+``Settings.max_context_tokens``). The token numbers in the table below
+are the DEFAULT-window values; every share row rescales with the window.
 
 One source of truth for how the window is split (approved 2026-11-10;
 revised 2026-11-15: retrieval and skills up, history down, plus a
@@ -82,8 +85,8 @@ Enforcement (best-effort where noted, never crash a run):
 - Router caps are fixed (see above); skill maps and per-agent
   ``session_history`` accept window shares as strings in YAML
   (``"3/32"``, ``"0.30"``, ``"30%"`` — resolved by
-  ``share_string_to_tokens`` AGAINST THE 256k WINDOW, so ``"1/4"`` is
-  64,000 now); plain ints stay absolute token counts and are what
+  ``share_string_to_tokens`` AGAINST THE CONFIGURED WINDOW, so ``"1/4"`` is
+  64,000 at the default 256,000); plain ints stay absolute token counts and are what
   seeds should use for anything that must not scale.
 - Output reserve: passed as ``max_tokens`` when the chat model is
   built (``runtime/llm_factory.py``).
@@ -102,6 +105,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -109,7 +113,64 @@ if TYPE_CHECKING:
 
 from fractions import Fraction
 
-MAX_CONTEXT_TOKENS = 256_000
+# Default window (tokens) when MAX_CONTEXT_TOKENS is unset, unparseable
+# or <= 0 — the previous hardcoded behaviour (256,000-token window of
+# @cf/google/gemma-4-26b-a4b-it). The only literal 256,000 in this module.
+_DEFAULT_MAX_CONTEXT_TOKENS = 256_000
+
+
+def _resolve_max_context_tokens() -> int:
+    """Window size (tokens) — the single root of every ratio budget.
+
+    Resolved ONCE, at import time, so the module-level budget constants
+    below (imported all over the runtime) scale without any caller
+    changing how it imports this module.
+
+    Mechanism (lazy Settings, in order):
+
+    1. A FRESH ``app.config.Settings()`` — not the ``settings``
+       singleton, which is built once at process start and would ignore
+       a later env change (tests reload this module after monkeypatching
+       the env). A fresh instance re-reads ``MAX_CONTEXT_TOKENS`` from
+       the environment (``app/config.py``, ``Settings.max_context_tokens``,
+       default 256,000), so the env var and Settings stay the one source
+       of truth. The import is deferred inside this function:
+       ``app/config.py`` imports nothing from ``runtime`` (only ``typing``
+       + ``pydantic_settings``), so there is no import cycle — but keeping
+       the import lazy also keeps this low-level module importable without
+       pydantic_settings installed and without reading any ``.env`` file.
+    2. If that fails for any reason (Settings unimportable /
+       unconstructible — e.g. a non-integer env value failing pydantic
+       validation, which also fails the module-level ``settings``
+       singleton, so a full app import still fails fast), parse
+       ``os.environ["MAX_CONTEXT_TOKENS"]`` directly.
+    3. Anything else (unset, unparseable, <= 0) falls back to the
+       default 256,000, so a bad value can never crash a run — this
+       module's budgets are best-effort enforcement, never fatal.
+
+    A new value only takes effect on process restart (or
+    ``importlib.reload`` of this module in tests): the constants below
+    are bound at import time, and existing ``from ... import X``
+    bindings keep the value they were imported with.
+    """
+    try:
+        from app.config import Settings
+
+        value = Settings().max_context_tokens
+        if isinstance(value, int) and value > 0:
+            return value
+    except Exception:  # noqa: BLE001 — window must never break an import
+        pass
+    try:
+        value = int(os.environ.get("MAX_CONTEXT_TOKENS", "").strip())
+        if value > 0:
+            return value
+    except (ValueError, TypeError, AttributeError):
+        pass
+    return _DEFAULT_MAX_CONTEXT_TOKENS
+
+
+MAX_CONTEXT_TOKENS = _resolve_max_context_tokens()
 
 # Shares of the window — the source of truth. Every component budget
 # below derives from its share, so changing MAX_CONTEXT_TOKENS

@@ -483,6 +483,7 @@ class HookMiddleware(AgentMiddleware):
 
     # -- Pre/PostToolUse + PostToolUseFailure --------------------------
     def wrap_tool_call(self, request, handler):
+        from runtime.tool_call_enforcement import call_with_tool_limits_sync
         from runtime.tool_call_policy import (
             BUDGET_EXHAUSTED_TEMPLATE,
             apply_tool_result_budget,
@@ -500,8 +501,9 @@ class HookMiddleware(AgentMiddleware):
         # mcp_budget: MCP-origin tools are charged into the same token
         # pool as the YAML-listed tools (they are not in
         # tool_budget.tools since the split — the gate keys on origin,
-        # not on the list). No call cap is added for them: max_calls
-        # has no MCP entry, so reserve_budget_call is a no-op.
+        # not on the list). A max_calls entry names an MCP tool the
+        # same way it names a builtin one: reserve_budget_call caps
+        # it, and a call past the cap is blocked below.
         is_mcp = tool_registry.is_mcp_tool(tool_name)
 
         deferred = sequential_defer_message(
@@ -565,7 +567,17 @@ class HookMiddleware(AgentMiddleware):
                 )
 
         try:
-            result = handler(request)
+            # Timeout + retry from the tool's registry entry
+            # (runtime/tool_call_enforcement.py): the per-attempt
+            # timeout bounds a hanging tool, and transient failures
+            # of READ tools are retried up to entry.retry_count.
+            # Write tools are never retried (double-send), and a
+            # retry never re-reserves the call-cap slot above.
+            result = call_with_tool_limits_sync(
+                lambda: handler(request),
+                entry=tool_registry.get(tool_name),
+                tool_name=tool_name,
+            )
         except Exception as exc:  # noqa: BLE001 — tool errors are evidence
             if cap_reserved:
                 self.shared_counters.release_budget_call(tool_name)
@@ -639,6 +651,7 @@ class HookMiddleware(AgentMiddleware):
         budget check — NEVER across an ``await`` (see the ``with``
         block below, which contains no await).
         """
+        from runtime.tool_call_enforcement import call_with_tool_limits_async
         from runtime.tool_call_policy import (
             BUDGET_EXHAUSTED_TEMPLATE,
             apply_tool_result_budget,
@@ -723,7 +736,16 @@ class HookMiddleware(AgentMiddleware):
                 )
 
         try:
-            result = await handler(request)
+            # Timeout + retry from the tool's registry entry — async
+            # twin of the sync call below (asyncio.wait_for cancels
+            # the attempt past the budget; see
+            # runtime/tool_call_enforcement.py for the retry rule
+            # and the write-tools-are-never-retried guarantee).
+            result = await call_with_tool_limits_async(
+                lambda: handler(request),
+                entry=tool_registry.get(tool_name),
+                tool_name=tool_name,
+            )
         except Exception as exc:  # noqa: BLE001 — tool errors are evidence
             if cap_reserved:
                 self.shared_counters.release_budget_call(tool_name)

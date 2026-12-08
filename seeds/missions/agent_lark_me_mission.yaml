@@ -99,9 +99,10 @@ execution:
   # context của lark_me — tên collection do rag service sở hữu
   # (services/rag_mcp_server/config.py: qdrant_worker_collection);
   # biến platform QDRANT_WORKER_COLLECTION (còn nằm trong
-  # .env.example / app/config.py) không còn được đường RAG của worker
-  # đọc nữa — muốn đổi collection thì đổi ở rag service, không đổi
-  # ở platform. lark_me truyền
+  # .env.example / app/config.py) VẪN được tool search_worker_documents
+  # của worker đọc (đường built-in trực tiếp Qdrant —
+  # runtime/tools/worker_rag_tools.py); rag service có tên collection
+  # riêng cho đường MCP của nó. lark_me truyền
   # phần cần thiết cho worker qua `task`; worker tự truy vấn collection
   # giữa lượt bằng tool search_worker_documents (do rag-mcp-server
   # phục vụ, capability worker_rag). Worker KHÔNG bao giờ nhận
@@ -133,6 +134,13 @@ capabilities:
 harness:
   flow_subgraph:
     enabled: true
+    # Absolute flow caps (= the shared defaults in
+    # runtime/harness/defaults.yaml — pinned here so this mission's
+    # limits stay explicit, not inherited silently).
+    max_steps: 12
+    max_tool_calls_per_flow: 10
+    max_interrupts_per_run: 10
+    max_route_attempts: 2
   # Fast pre-worker router (design doc fast-router-harness-design-detail-
   # 2026-11-29 §8.3): answers simple turns without opening an execution
   # and merges multi-turn requests into one execution. Opt-in here;
@@ -234,9 +242,9 @@ harness:
       # still count toward max_result_tokens, as mcp_budget: MCP-origin
       # tools are charged into the same pool (the gate keys on the
       # tool's registry origin, not on this list) and truncated/blocked
-      # like listed tools. Reads are uncapped in max_calls today (see
-      # the build notes, §3.7 open question on the 5-send cap for
-      # team-sized runs).
+      # like listed tools. MCP reads are capped in max_calls below
+      # (10 each, 2026-12-08, tran "đặt 10 hết") — the old "uncapped"
+      # state ended with that decision.
       - lark_calendar_freebusy
       # Option A sync (2026-11-29): one write per tasklist in a
       # sync_membership run. The call cap below bounds a runaway
@@ -254,6 +262,30 @@ harness:
       lark_add_members: 3
       lark_update_group: 2
       lark_sync_tasklist_members: 50
+      # MCP tools (2026-12-08, tran: "đặt 10 hết"): every MCP tool
+      # name in the capability maps is capped at 10/run. The 7 Lark
+      # reads come from LARK_MCP_TOOL_CAPABILITIES (lark_tasks /
+      # lark_messaging / lark_base); search_worker_documents is the
+      # worker's RAG read (worker_rag, loaded via the gate-(b) union —
+      # the worker calls it between turns). rag_hybrid_search /
+      # rag_vector_search (capability "documents") are capped too
+      # although neither the mission nor the worker holds "documents"
+      # today, so a future grant is already bounded. Keys are the
+      # registry ("as") names; the middleware enforces per tool name,
+      # so one tool hitting its cap never blocks another. (The
+      # user-token-only lark_list_tasks is NOT served by the Lark MCP
+      # server in tenant mode and has no mapping, so there is nothing
+      # to cap for it; the hotel server is dead — agent removed.)
+      lark_list_tasklists: 10
+      lark_list_tasklist_tasks: 10
+      lark_get_task: 10
+      lark_get_group: 10
+      lark_get_history: 10
+      lark_list_base_tables: 10
+      lark_search_base_records: 10
+      search_worker_documents: 10
+      rag_hybrid_search: 10
+      rag_vector_search: 10
 
 # Output: tin nhắn Lark đã gửi + hành động đã làm + file. Hai kênh file
 # vẫn tách nhau (B1 mới xong một nửa): kênh sandbox-export — export cuối
