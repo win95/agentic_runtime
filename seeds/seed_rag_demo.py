@@ -599,12 +599,13 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    api_key = os.environ.get("RAG_SERVICE_API_KEY", "")
+    api_key = os.environ.get("RAG_SERVICE_API_KEY") or os.environ.get("API_KEY", "")
     if not api_key:
         print(
-            "WARNING: RAG_SERVICE_API_KEY is empty — the rag service "
-            "will reject the ontology calls unless it runs with an "
-            "empty key too. Set it in .env (same value as rag-mcp-server)."
+            "WARNING: RAG_SERVICE_API_KEY and API_KEY are both empty — "
+            "the rag service will reject the ontology calls unless it "
+            "runs with an empty key too. Set RAG_SERVICE_API_KEY in .env "
+            "(same value as rag-mcp-server; API_KEY is used as fallback)."
         )
 
     if not args.skip_ontology:

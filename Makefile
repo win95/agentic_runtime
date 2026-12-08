@@ -50,7 +50,7 @@ test:
 	$(PYTHON) -m pytest -q
 
 lint:
-	ruff check app runtime infra ingest ontology tests seeds scripts alembic services
+	ruff check app runtime infra tests seeds scripts alembic services
 
 docker-up:
 	docker compose up -d --build
@@ -80,15 +80,20 @@ seed-agent:
 seed-dry-run:
 	scripts/run-service.sh seed $(PYTHON) -m seeds.seed_demo_data --dry-run
 
-# Batch ingest (Option B): process JSON files in ingest/inbox.
+# Batch ingest (Option B): process JSON files in the rag-service inbox
+# (services/rag_mcp_server/rag/ingest/inbox). PR #21 moved ingest/ and
+# ontology/ under services/rag_mcp_server/ — the runner is now
+# services.rag_mcp_server.rag.ingest.run, NOT `ingest.run` (deleted).
 # See docs/ingest.md. Retries pending quarantined rows:
-#   $(PYTHON) -m ingest.run --retry
+#   $(PYTHON) -m services.rag_mcp_server.rag.ingest.run --retry
+# No run-service.sh wrapper: there is no .env.<service> file for the
+# rag service, and the runner reads .env itself via its own settings.
 ingest:
-	scripts/run-service.sh worker $(PYTHON) -m ingest.run --inbox ingest/inbox
+	$(PYTHON) -m services.rag_mcp_server.rag.ingest.run
 
 # Validate ingest files without writing to any store.
 ingest-dry-run:
-	scripts/run-service.sh worker $(PYTHON) -m ingest.run --inbox ingest/inbox --dry-run
+	$(PYTHON) -m services.rag_mcp_server.rag.ingest.run --dry-run
 
 # End-to-end smoke test against a running API (needs the 4 LiteLLM vars).
 demo:
@@ -185,3 +190,4 @@ train-embedding:
 
 train-llm:
 	$(PYTHON) -m training.llm.train_sft --config training/configs/llm_sft.yaml
+
