@@ -503,6 +503,27 @@ _MCP_SERVERS: dict[str, tuple[str, str, str]] = {
 }
 
 
+# Auth header per server: (header name, settings field holding the
+# value). A server not listed here, or with an empty value, connects
+# without auth headers (lark / hotel: unchanged).
+_MCP_SERVER_AUTH: dict[str, tuple[str, str]] = {
+    "rag": ("X-API-Key", "rag_service_api_key"),
+}
+
+
+def mcp_connection(server: str, url: str, transport: str) -> dict:
+    """langchain-mcp-adapters connection dict for one named server,
+    with its auth header when one is configured (never logged)."""
+    connection: dict = {"url": url, "transport": transport}
+    auth = _MCP_SERVER_AUTH.get(server)
+    if auth is not None:
+        header, field_name = auth
+        value = (getattr(settings, field_name, "") or "").strip()
+        if value:
+            connection["headers"] = {header: value}
+    return connection
+
+
 def _server_config(server: str) -> tuple[str, str, str]:
     """(url, transport, capabilities JSON) for one named server."""
     url_field, transport_field, map_field = _MCP_SERVERS[server]
@@ -619,7 +640,7 @@ async def aload_mcp_tools(server: str) -> list:
         return []
     from langchain_mcp_adapters.client import MultiServerMCPClient
 
-    client = MultiServerMCPClient({"default": {"url": url, "transport": transport}})
+    client = MultiServerMCPClient({"default": mcp_connection(server, url, transport)})
     tools = await client.get_tools()
     logger.info("Loaded %d MCP tools from %s (%s server)", len(tools), url, server)
     return tools

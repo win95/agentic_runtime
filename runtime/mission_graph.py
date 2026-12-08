@@ -736,15 +736,14 @@ async def deep_agent_node(state: MissionState) -> dict:
         if needs_rag_mcp:
             # Loud when the rag server did not deliver: URL empty,
             # worker_rag missing from the map, or the load failed.
-            # The run continues — the worker falls back to the
-            # built-in direct-Qdrant search_worker_documents (or has
-            # no such tool at all) — but a silent fallback would look
-            # like the rag service working when it is not.
+            # The run continues, but the worker has NO document search:
+            # the built-in direct-Qdrant search_worker_documents was
+            # removed with PR #21, the rag server is its only source.
             rag_entry = registry.get("search_worker_documents")
             if rag_entry is None or rag_entry.origin != "mcp:rag":
                 fallback = (
-                    "the worker falls back to the built-in direct-Qdrant "
-                    "search_worker_documents"
+                    f"search_worker_documents is registered from "
+                    f"{rag_entry.origin}, not the rag server"
                     if rag_entry is not None
                     else "the worker has no search_worker_documents tool at all"
                 )

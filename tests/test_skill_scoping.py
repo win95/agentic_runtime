@@ -44,7 +44,11 @@ def test_load_skills_only_returns_just_the_named_skills():
 
 def test_load_skills_without_filter_still_loads_all():
     names = {s.name for s in load_skills()}
-    assert {"agent-lark", "session-memory", "data-access"} <= names
+    # data-access left skills/ with the fault tools (PR #20).
+    assert {
+        "admin-operations", "agent-lark", "agent-lark-worker",
+        "report-writing", "session-memory",
+    } <= names
 
 
 def test_precondition_catalog_does_not_validate_other_skills(caplog):

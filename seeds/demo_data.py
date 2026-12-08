@@ -470,35 +470,6 @@ def seed_postgres_demo(db) -> dict:
     }
 
 
-def seed_qdrant_demo(embeddings=None) -> dict:
-    """Embed + upsert the 7 technical documents (with payload node links).
-
-    The collection is created only if missing, with the dimension measured
-    from a probe embedding of the configured model. Documents already
-    present are skipped.
-    """
-    from infra.qdrant_client import ensure_collection, probe_dimension, upsert_documents
-
-    dim = probe_dimension(embeddings=embeddings)
-    created = ensure_collection(dim)
-    result = upsert_documents(DOCUMENTS, embeddings=embeddings)
-    logger.info(
-        "Qdrant seed: collection %s, dim=%d, upserted=%d, skipped=%d",
-        created,
-        dim,
-        result["upserted"],
-        result["skipped"],
-    )
-    return {"collection": created, "dim": dim, **result}
-
-
-def seed_graph_demo() -> dict:
-    """Seed ontology relations (Neo4j via the write service)."""
-    from seeds.seed_ontology_demo import seed_ontology_demo
-
-    return seed_ontology_demo()
-
-
 def seed_tools_demo(db) -> dict:
     """Mirror the code registry into the `tools` table (idempotent).
 

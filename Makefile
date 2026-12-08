@@ -1,4 +1,4 @@
-.PHONY: install install-requirements run-api run-worker run-beat migrate migrate-users run-user-service seed-admin test lint docker-up docker-down seed seed-dry-run seed-edge new-agent seed-agent ingest ingest-dry-run demo eval eval-adversarial eval-real eval-record eval-genai eval-genai-real langgraph-dev gen-synthetic-data eval-tool-use eval-retrieval train-embedding train-llm mlflow-report agent-check eval-retrieval-live
+.PHONY: install install-requirements run-api run-worker run-beat migrate migrate-users run-user-service seed-admin test lint docker-up docker-down seed seed-dry-run new-agent seed-agent ingest ingest-dry-run demo eval eval-adversarial eval-real eval-record eval-genai eval-genai-real langgraph-dev gen-synthetic-data eval-tool-use eval-retrieval train-embedding train-llm mlflow-report agent-check eval-retrieval-live
 
 # Prefer the project venv when it exists (this checkout), else system python.
 # Absolute when the venv exists: migrate-users cds into
@@ -79,12 +79,6 @@ seed-agent:
 # Validate the seed data without touching any store.
 seed-dry-run:
 	scripts/run-service.sh seed $(PYTHON) -m seeds.seed_demo_data --dry-run
-
-# Opt-in edge-case seeds (NOT part of `make seed`): plant one poisoned
-# projection row (goes dead after 5 drains) for live drain/dead-path
-# checks. Idempotent — re-running plants nothing.
-seed-edge:
-	scripts/run-service.sh seed $(PYTHON) -m seeds.seed_edge_cases
 
 # Batch ingest (Option B): process JSON files in ingest/inbox.
 # See docs/ingest.md. Retries pending quarantined rows:

@@ -78,13 +78,11 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Demo ontology data — FROZEN COPY of the tables in seeds/seed_ontology_demo.py.
-# That module cannot be imported anymore: its top-level imports
-# (app.core.db, ontology.canonical.*, ontology.projection.*) refer to
-# platform code PR #21 moved under services/rag_mcp_server/ (and to
-# platform tables migration 0018 dropped). Until seed_ontology_demo.py
-# is deleted, keep the two copies in sync by hand; the --dry-run counts
-# below catch a drift in row counts, not in property values.
+# Demo ontology data — the single source since seeds/seed_ontology_demo.py
+# was deleted (2026-12-08): that module could no longer be imported (its
+# imports pointed at platform ontology code PR #21 moved under
+# services/rag_mcp_server/, and at platform tables migration 0018
+# dropped). The --dry-run counts below check the row counts.
 # ---------------------------------------------------------------------------
 
 METADATA_CLASSES = [

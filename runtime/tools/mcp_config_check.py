@@ -33,9 +33,9 @@ It reports (one WARNING per process start):
 * **rag_not_loaded** — a mission needs the RAG MCP server (worker
   subagent and/or documents retrieval) but it cannot load: the rag
   server URL is empty, or ``worker_rag`` is not mapped in
-  ``RAG_MCP_TOOL_CAPABILITIES``. The run still proceeds on the
-  built-in direct-Qdrant tool, so this warns instead of failing —
-  but it must not fail silently.
+  ``RAG_MCP_TOOL_CAPABILITIES``. The run still proceeds, but the
+  worker has no document search at all (the built-in direct-Qdrant
+  tool was removed with PR #21) — so this must not fail silently.
 
 Static by design: it reads config, never connects to an MCP server, so
 it cannot tell whether a mapped tool is actually served (the per-load
@@ -83,8 +83,9 @@ class DriftReport:
     # mcp_adapter.effective_mcp_capabilities) but the rag server cannot
     # serve search_worker_documents: RAG_MCP_SERVER_URL empty, or
     # worker_rag missing from RAG_MCP_TOOL_CAPABILITIES. The run still
-    # proceeds on the built-in direct-Qdrant tool, so this is a
-    # warning, not a missing tool — but it must not fail silently.
+    # proceeds (warning, not a startup failure), but the worker then
+    # has no search_worker_documents at all — the rag server is its
+    # only source since PR #21 removed the built-in direct-Qdrant tool.
     rag_not_loaded: dict[str, list[str]] = field(default_factory=dict)
 
     @property
@@ -277,9 +278,9 @@ def check_config_drift(missions_dir: pathlib.Path | None = None,
 
     tools, fields = available_tools()
     skills = {s.name: s for s in load_skills(skills_dir, validate_tools=False)}
-    # worker_rag must be mapped on the RAG server itself — checking
-    # the whole available-tools set would false-negative, because the
-    # BUILT-IN search_worker_documents also carries worker_rag.
+    # worker_rag must be mapped on the RAG server's own map: that map
+    # is the only way search_worker_documents registers (no built-in
+    # copy since PR #21), so read it directly.
     from runtime.tools import mcp_adapter
 
     rag_config = {
