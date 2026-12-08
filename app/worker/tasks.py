@@ -41,6 +41,29 @@ from runtime.events import publish_execution_event
 logger = logging.getLogger(__name__)
 
 
+async def _run_mission_and_dispose_pool(coro):
+    """Run one mission coroutine, then dispose the shared async pool.
+
+    The worker drives the async runtime with ``asyncio.run`` — one fresh
+    event loop per Celery task, closed when the task ends. asyncpg binds
+    pooled connections to the loop that created them, so a connection
+    pooled by task N is dead on task N+1's loop ("Event loop is closed",
+    seen live 2026-12-07 on mcp-lark: 13x worker, 7x worker-lark, after
+    the "different loop" fix). Disposing the pool at the end of each
+    task — on that task's own loop, before it closes — drops those dead
+    connections; the next task opens fresh ones on its own loop.
+    Prefork workers run one task at a time per process, so no other task
+    can hold a pooled connection here. (If the worker ever moves off
+    prefork, switch to a long-lived loop instead — see _sync_compat.)
+    """
+    try:
+        return await coro
+    finally:
+        from app.core.db import async_engine
+
+        await async_engine.dispose()
+
+
 @celery_app.task(
     bind=True,
     name="app.worker.tasks.run_execution",
@@ -146,16 +169,23 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
         # native async tasks — and drives the async runtime with
         # asyncio.run. The worker thread has no running event loop, so
         # this is safe. db.commit() above and db.refresh() below stay
-        # sync on the worker's sync session, untouched.
+        # sync on the worker's sync session, untouched. The mission runs
+        # inside _run_mission_and_dispose_pool: the shared async engine
+        # pool is disposed at the end of each task, on that task's own
+        # loop — otherwise asyncpg connections pooled by this task stay
+        # bound to its (about to close) loop and the next task fails
+        # with "Event loop is closed".
         final_state = asyncio.run(
-            run_mission_async(
-                mission_dict,
-                execution.input or {},
-                execution_id,
-                session_history=session_history,
-                session_id=execution.session_id,
-                user_id=execution.user_id,
-                resume_decision=resume_decision,
+            _run_mission_and_dispose_pool(
+                run_mission_async(
+                    mission_dict,
+                    execution.input or {},
+                    execution_id,
+                    session_history=session_history,
+                    session_id=execution.session_id,
+                    user_id=execution.user_id,
+                    resume_decision=resume_decision,
+                )
             )
         )
 
