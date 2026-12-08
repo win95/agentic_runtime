@@ -103,10 +103,15 @@ LARK_TRANSPORT=websocket
 LARK_ALLOWLIST=ou_5edaa016c1177a86ef2e39425573c594   # open_id người được phục vụ
 # LARK_BOT_OPEN_ID=ou_e7db7444869d04366eb6f4388e111f72  # để trống cũng được (frame tự fetch)
 
-# LLM — agent dùng gemma-4 qua Cloudflare-direct (xem README §7);
-# LLM_PROVIDER=litellm là mặc định khi proxy chạy.
+# LLM — 2 đường (xem docs/anthropic-direct.md):
+# - Agent Lark (lark_me/worker): Claude trực tiếp qua Anthropic API.
+LLM_MODEL=claude-haiku-5-5
+WORKER_LLM_MODEL=claude-haiku-5-5
+ANTHROPIC_API_KEY=<anthropic-console-key>
+# - Provider global cho admin_bot/embedding/router (mặc định litellm
+#   theo .env.example; trên máy này LLM_PROVIDER=cloudflare).
 LLM_PROVIDER=cloudflare
-LLM_MODEL=@cf/google/gemma-4-26b-a4b-it
+ADMIN_LLM_MODEL=@cf/google/gemma-4-26b-a4b-it
 LLM_ENABLE_THINKING=false
 CLOUDFLARE_ACCOUNT_ID=37dbf93de9a945e85dedeca4334f216c
 CLOUDFLARE_API_TOKEN=<workers-ai-token>
@@ -197,9 +202,24 @@ lỗi đó, không gửi file giả):
 # WORKER_LLM_MODEL / WORKER_LLM_TEMPERATURE — model + temperature riêng
 # cho agent_lark_worker. Để trống thì fallback về LLM_MODEL chung /
 # temperature 0.0 (seed loader truyền LLM_MODEL làm default).
-WORKER_LLM_MODEL=
+# Hiện tại: WORKER_LLM_MODEL=claude-haiku-5-5 (Anthropic trực tiếp; xem §5.4b).
+WORKER_LLM_MODEL=claude-haiku-5-5
 WORKER_LLM_TEMPERATURE=
 ```
+
+### 5.4b. Đường Anthropic trực tiếp (agent_lark_me + agent_lark_worker)
+
+`agent_lark_me` (`${LLM_MODEL}`) và `agent_lark_worker`
+(`${WORKER_LLM_MODEL}`) chạy Claude **trực tiếp qua Anthropic Messages
+API** — YAML seed của 2 agent này đặt `provider: anthropic`, nên
+factory bỏ qua `LLM_PROVIDER` và gọi Anthropic API thẳng. Điền
+`claude-haiku-5-5` vào cả 2 biến và `ANTHROPIC_API_KEY` (key Anthropic
+console — dùng cho đường trực tiếp, không phải key proxy), rồi
+`pip install -e ".[anthropic]"`. `admin_bot` (`${ADMIN_LLM_MODEL}`) Ở
+LẠI provider global (mặc định LiteLLM theo `.env.example`; trên máy
+tran `LLM_PROVIDER=cloudflare` nên đi Cloudflare/gemma), không chạy
+Claude. Sau khi đổi model, re-seed (`make seed-agent AGENT=<id>`) để
+tạo AgentVersion mới. Xem `docs/anthropic-direct.md`.
 
 ### 5.5. Seed worker
 

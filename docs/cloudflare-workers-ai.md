@@ -1,7 +1,10 @@
 # Cloudflare Workers AI as an LLM provider
 
-`LLM_PROVIDER=cloudflare` routes every agent LLM call and every
-embedding through Cloudflare Workers AI instead of the LiteLLM proxy.
+`LLM_PROVIDER=cloudflare` routes every agent LLM call on the global
+provider — i.e. every agent except those with `provider: anthropic` in
+their YAML (`agent_lark_me` / `agent_lark_worker`, which run Claude
+directly via the Anthropic API) — and every embedding through
+Cloudflare Workers AI instead of the LiteLLM proxy.
 No proxy process is needed. The factory (`runtime/llm_factory.py`)
 builds the same `langchain_openai` clients, pointed at Workers AI's
 OpenAI-compatible endpoint:
@@ -29,9 +32,20 @@ returns an empty list) — that is expected, not an error.
 - All agents use the provider through the factory: chat model,
   embeddings, retrieval expansion, and the eval judge. Nothing else
   in the pipeline changes.
-- **Per-agent model pins still apply.** Agents whose YAML says
-  `model: ${LLM_MODEL}` (hotel, lark_me, admin, fault, …) follow the env
-  value and run `@cf/qwen/qwen3.8-27b` on this provider when that is set.
+- **Per-agent model pins still apply — except the two Anthropic-direct
+  agents.** Agents whose YAML says `provider: openai` (hotel,
+  `admin_bot`, …) follow the global provider: `model: ${LLM_MODEL}`
+  follows the env value and runs `@cf/qwen/qwen3.8-27b` on Cloudflare
+  when that is set. `admin_bot` (`${ADMIN_LLM_MODEL}`) has its own
+  variable, falling back to `LLM_MODEL` when unset — so it follows the
+  global (Cloudflare) model too unless its own variable is set.
+  `agent_lark_me` and `agent_lark_worker` do **not** follow this
+  provider: their YAML says `provider: anthropic`, so they run
+  `claude-haiku-5-5` **directly via the Anthropic API**
+  (`ANTHROPIC_API_KEY`), ignoring `LLM_PROVIDER`. `${WORKER_LLM_MODEL}`
+  / `${LLM_MODEL}` for them must be the direct-API id
+  `claude-haiku-5-5`, not a name registered on the proxy — see
+  `docs/anthropic-direct.md`.
   After any model change, re-seed (`make seed-agent`) — it creates a
   new AgentVersion.
 - `EMBEDDING_MODEL=@cf/qwen/qwen3-embedding-0.6b` produces 1024-dim

@@ -14,9 +14,11 @@ router:
   max_pending_turns: 5
   max_pending_chars: 2000
   # prompt_tokens / history_tokens are intentionally NOT pinned here:
-  # they derive from the window ratio via the schema defaults
-  # (ROUTER_PROMPT_TOKENS / ROUTER_HISTORY_TOKENS); pinning them
-  # would freeze the 16k values when the model/window changes.
+  # they default to the FIXED caps in runtime/context_budget.py
+  # (ROUTER_PROMPT_TOKENS / ROUTER_HISTORY_TOKENS = 1,024 / 307);
+  # pinning them here would duplicate the schema defaults and freeze
+  # them if the constants ever change. They deliberately do NOT
+  # follow the window — the router must stay small and fast.
   # Router-only history: last N turns (user message + outcome), capped.
   history_turns: 3
   route_timeout_seconds: 3

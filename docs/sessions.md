@@ -62,9 +62,9 @@ never bloats the context of an agent whose turns are big.
 
 | Agent | Max turns | Max tokens | Why |
 | --- | --- | --- | --- |
-| `admin_bot` (conversational admin) | 10 | 4,096 | Same as the globals — it needs the context. |
-| `fault_investigator` (analysis) | 3 | 2,048 | Each prior analysis is big; 3 turns is enough for continuity. |
-| `hotel_receptionist` (guest chat) | 10 | 4,096 | Guest chats are multi-turn like the admin bot's. |
+| `agent_lark_me` (Lark chat bot) | 10 | 4,096 | Absolute pin (C9, 2026-12-08) — a window share such as "1/4" would resolve to 64,000 at the 256,000 window. |
+| `agent_lark_worker` (file worker subagent) | 10 | 4,096 | Same absolute pin (C9, 2026-12-08). |
+| `admin_bot` (conversational admin) | 10 | 4,096 | Same absolute pin (C9, 2026-12-08) — twice the 2,048 global default; it needs the context. |
 | Any agent without a config | 10 | 2,048 | Global fallback. |
 
 | Cap | Global default | Why |

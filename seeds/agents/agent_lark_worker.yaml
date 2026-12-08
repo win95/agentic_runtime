@@ -18,7 +18,11 @@
 # re-seed (make seed-agent AGENT=agent_lark_worker) — tạo AgentVersion mới.
 id: agent_lark_worker
 name: Agent Lark Worker
-provider: openai
+# Direct Anthropic (2026-12-08) — same mechanism as agent_lark_me:
+# provider "anthropic" = Claude via the Anthropic Messages API, NO
+# proxy (ANTHROPIC_API_KEY in .env). WORKER_LLM_MODEL trong .env phải
+# là claude-haiku-5-5.
+provider: anthropic
 model: ${WORKER_LLM_MODEL}
 system_prompt: >-
   Bạn là Agent Lark Worker — một worker phục vụ các agent khác. Bạn là

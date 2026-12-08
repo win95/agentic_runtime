@@ -5,9 +5,15 @@
 # skills/agent-lark/SKILL.md.
 id: agent_lark_me
 name: Agent Lark Me
-provider: openai
-# Model chung của proxy LiteLLM — khỏi đăng ký thêm tên model (D-LARK-08
-# mặc định ${LLM_MODEL}). Đổi model + re-seed tạo AgentVersion mới.
+# Direct Anthropic (2026-12-08): provider "anthropic" = Claude via the
+# Anthropic Messages API, NO proxy (ANTHROPIC_API_KEY in .env). The
+# runtime picks this up from the seeded AgentVersion.provider
+# (runtime/mission_graph.py sets Settings.agent_llm_provider from it).
+# "openai" would mean "the global OpenAI-compatible provider"
+# (LiteLLM proxy / Cloudflare) — that is what admin_bot keeps.
+provider: anthropic
+# Model trực tiếp của Anthropic (không qua proxy): LLM_MODEL trong .env
+# phải là claude-haiku-5-5. Đổi model + re-seed tạo AgentVersion mới.
 model: ${LLM_MODEL}
 system_prompt: >-
   Bạn là Agent Lark Me — bot Lark chạy trên mission graph của

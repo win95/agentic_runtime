@@ -150,7 +150,10 @@ def load_agent_file(path: pathlib.Path) -> dict:
     The model follows the environment at seed time: the YAML writes
     ``model: ${LLM_MODEL}`` and this expands it (falling back to
     settings.llm_model when the variable is unset). A model change in
-    .env + re-seed creates a new AgentVersion (Option C).
+    .env + re-seed creates a new AgentVersion (Option C). Two agents
+    have their own model variable with the same fallback:
+    agent_lark_worker (``${WORKER_LLM_MODEL}``) and admin_bot
+    (``${ADMIN_LLM_MODEL}``) — see the defaults below.
     """
     data = expand_env_placeholders(
         yaml.safe_load(path.read_text(encoding="utf-8")),
@@ -160,6 +163,10 @@ def load_agent_file(path: pathlib.Path) -> dict:
             # var WORKER_LLM_MODEL; unset falls back to the shared model
             # so a worker seed never fails for a missing variable.
             "WORKER_LLM_MODEL": settings.llm_model,
+            # Admin model (admin_bot, 2026-12-08): its own env var
+            # ADMIN_LLM_MODEL; unset falls back to the shared model,
+            # same mechanism as WORKER_LLM_MODEL above.
+            "ADMIN_LLM_MODEL": settings.llm_model,
         },
     )
     # YAML tool lists name builtin tools only — a missing name fails

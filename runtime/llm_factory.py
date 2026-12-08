@@ -12,6 +12,14 @@ Providers are selected by ``LLM_PROVIDER``:
   LLM_MODEL must then be a Workers AI model name such as
   @cf/qwen/qwen3.8-27b and EMBEDDING_MODEL such as
   @cf/qwen/qwen3-embedding-0.6b. See docs/cloudflare-workers-ai.md.
+- ``anthropic``: Anthropic Messages API DIRECT (no proxy) via
+  langchain-anthropic — needs ANTHROPIC_API_KEY. Selected per-agent
+  through ``Settings.agent_llm_provider`` (set from the agent's
+  seeded version provider in runtime/mission_graph.py), so
+  agent_lark_me / agent_lark_worker can run Claude while the rest of
+  the runtime stays on the global provider. Embeddings never follow
+  this path — they stay on the global provider. See
+  docs/anthropic-direct.md.
 
 The factory builds `langchain_openai` clients pointed at the
 selected provider's base URL. Nothing here is hardcoded: base URL,
@@ -30,6 +38,148 @@ from langchain_openai import ChatOpenAI
 from app.config import Settings, settings
 
 logger = logging.getLogger(__name__)
+
+
+def effective_llm_provider(cfg: Settings) -> str:
+    """Provider that actually builds the chat model for this config.
+
+    ``agent_llm_provider`` (set per-agent via ``model_copy`` in
+    runtime/mission_graph.py, from the agent's seeded version
+    provider) wins; empty means the global ``llm_provider``. The seed
+    YAMLs use ``"openai"`` as the legacy label for "whatever the
+    global OpenAI-compatible provider is" (LiteLLM proxy /
+    Cloudflare) — it maps back to the global provider, never to a
+    real provider named openai. Unknown values are NOT mapped here;
+    :func:`build_chat_model` raises on them instead of silently
+    falling through to the OpenAI-compatible path.
+    """
+    override = (cfg.agent_llm_provider or "").strip().lower()
+    if not override or override == "openai":
+        return cfg.llm_provider
+    return override
+
+
+# Automatic prompt caching (direct Anthropic API only): a top-level
+# ``cache_control`` field makes the API cache the longest stable
+# prefix of each request — the system prompt + tool definitions +
+# the unchanged head of the conversation — and refresh the 5-minute
+# TTL free on every cache hit. No breakpoint is placed by hand:
+# create_deep_agent coerces ``system_prompt`` to ``str`` (deepagents
+# graph.py: str concatenation with the base prompt), so the runtime
+# cannot tag a stable/dynamic block boundary before the model call —
+# the API's prefix match does that job instead. Consequence: the
+# cacheable part is the leading stable text (prompt_text + identity
+# + plan); the history/LTM/retrieval tail appended to the same
+# system string is only cached up to the first changed token. The
+# worker benefits most — its system prompt is pure prompt_text, so
+# the whole system string is stable across its invocations in a run.
+# Verify on a live response: usage.cache_read_input_tokens > 0 on
+# the 2nd+ call with the same prefix (cache_creation_input_tokens
+# on the 1st). Prompts shorter than Haiku 5.5's 512-token minimum
+# simply create no cache entry — no error.
+ANTHROPIC_CACHE_CONTROL: dict = {"type": "ephemeral"}
+
+
+def _is_haiku_55(model: str) -> bool:
+    """Whether ``model`` is Claude Haiku 5.5 (direct-API id)."""
+    return (model or "").startswith("claude-haiku-5-5")
+
+
+def _anthropic_chat_kwargs(cfg: Settings, *, max_tokens: int) -> dict:
+    """Constructor kwargs for the direct-Anthropic chat model.
+
+    Haiku 5.5's model card says to OMIT temperature / top_p / top_k,
+    and the installed langchain-anthropic 1.7.10 profile agrees
+    (``temperature: False``) — but the library only auto-strips those
+    params for ``claude-fable-5*``, so they are left as None here and
+    ``_get_request_payload`` drops None values before the API call
+    (verified: the built payload has no temperature/top_p/top_k keys).
+    Other Claude models keep ``cfg.llm_temperature`` (they support it).
+
+    Thinking: no ``thinking`` param is ever sent. ``effort="low"``
+    (output_config.effort) is the minimum reasoning effort for
+    Haiku 5.5 — but NOTE the installed lib's profile for
+    claude-haiku-5-5 declares NO ``reasoning_effort_levels`` (unlike
+    claude-sonnet-5-5, which lists low..max), so whether the API
+    accepts ``output_config.effort`` on Haiku 5.5 is UNVERIFIED — no
+    live key on this VM. First live symptom of a rejection is a 400
+    mentioning output_config/effort; dropping the ``effort`` kwarg
+    below is the one-line fix. Also unverified: whether thinking can
+    be disabled entirely on Haiku 5.5 (Sonnet 5.5 cannot, per the
+    Models API) — ``effort="low"`` is the closest available knob, not
+    a proven off-switch.
+    """
+    kwargs: dict = {
+        "model": cfg.llm_model,
+        "max_tokens": max_tokens,
+        "timeout": cfg.llm_request_timeout_seconds,
+        "max_retries": cfg.llm_request_max_retries,
+        "anthropic_api_key": cfg.anthropic_api_key,
+    }
+    if _is_haiku_55(cfg.llm_model):
+        # temperature / top_p / top_k deliberately ABSENT (None is the
+        # field default and is stripped from the wire payload).
+        kwargs["effort"] = "low"
+    else:
+        kwargs["temperature"] = cfg.llm_temperature
+    return kwargs
+
+
+class _SystemFirstChatAnthropic:
+    """Lazy factory: subclass ChatAnthropic with system-message merge.
+
+    Same pattern as :class:`_SystemFirstChatBedrock` (lazy import so
+    the factory imports without the ``anthropic`` extra installed).
+    Every generation choke point merges system messages first (the
+    retrieval hook can emit a mid-list system message, which
+    Anthropic hoists with a warning — the merge keeps one leading
+    system message) and injects the top-level ``cache_control`` kwarg
+    for automatic prompt caching (direct API only; see
+    ``ANTHROPIC_CACHE_CONTROL``). No ``extra_body.chat_template_kwargs``
+    is ever sent on this path — that switch is Qwen/Gemma-style and
+    meaningless for Claude.
+    """
+
+    def __new__(cls, **kwargs):
+        try:
+            from langchain_anthropic import ChatAnthropic
+        except ImportError as exc:  # pragma: no cover - missing extra
+            raise ValueError(
+                "LLM_PROVIDER=anthropic needs the Anthropic extra: "
+                "pip install -e \".[anthropic]\" (see .env.example)."
+            ) from exc
+
+        class _Merged(ChatAnthropic):
+            def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+                kwargs.setdefault("cache_control", ANTHROPIC_CACHE_CONTROL)
+                return super()._generate(
+                    merge_system_messages(messages),
+                    stop=stop,
+                    run_manager=run_manager,
+                    **kwargs,
+                )
+
+            async def _agenerate(self, messages, stop=None, run_manager=None, **kwargs):
+                kwargs.setdefault("cache_control", ANTHROPIC_CACHE_CONTROL)
+                return await super()._agenerate(
+                    merge_system_messages(messages),
+                    stop=stop,
+                    run_manager=run_manager,
+                    **kwargs,
+                )
+
+            def _stream(self, *args, **kwargs):
+                args, kwargs = _normalize_call_args(args, kwargs)
+                kwargs.setdefault("cache_control", ANTHROPIC_CACHE_CONTROL)
+                return super()._stream(*args, **kwargs)
+
+            async def _astream(self, *args, **kwargs):
+                args, kwargs = _normalize_call_args(args, kwargs)
+                kwargs.setdefault("cache_control", ANTHROPIC_CACHE_CONTROL)
+                async for chunk in super()._astream(*args, **kwargs):
+                    yield chunk
+
+        return _Merged(**kwargs)
 
 
 def merge_system_messages(messages: list) -> list:
@@ -214,13 +364,20 @@ def missing_llm_config(cfg: Settings | None = None) -> list[str]:
     """Env var names that are still missing for chat-model use."""
     cfg = cfg or settings
     missing: list[str] = []
-    if cfg.llm_provider == "bedrock":
+    provider = effective_llm_provider(cfg)
+    if provider == "bedrock":
         if not cfg.aws_region:
             missing.append("AWS_REGION")
         if not cfg.llm_model:
             missing.append("LLM_MODEL")
         return missing
-    if cfg.llm_provider == "cloudflare":
+    if provider == "anthropic":
+        if not cfg.anthropic_api_key:
+            missing.append("ANTHROPIC_API_KEY")
+        if not cfg.llm_model:
+            missing.append("LLM_MODEL")
+        return missing
+    if provider == "cloudflare":
         # The resolved base URL is non-empty even without an account
         # id, so the id itself must be checked, not the URL.
         if not cfg.cloudflare_account_id:
@@ -265,16 +422,38 @@ def missing_embedding_config(cfg: Settings | None = None) -> list[str]:
 def require_llm_config(cfg: Settings | None = None) -> None:
     """Raise a clear, actionable error when chat config is incomplete."""
     cfg = cfg or settings
+    provider = effective_llm_provider(cfg)
+    if provider not in ("litellm", "bedrock", "cloudflare", "anthropic"):
+        # Unknown provider must fail HERE, before missing_llm_config
+        # falls back to the proxy checks and reports a misleading
+        # missing LLM_API_KEY. build_chat_model relies on this.
+        raise ValueError(
+            f"Unknown LLM provider {provider!r} (global llm_provider="
+            f"{cfg.llm_provider!r}, agent_llm_provider="
+            f"{cfg.agent_llm_provider!r}) — expected one of litellm, "
+            "bedrock, cloudflare, anthropic. Check the agent YAML "
+            "provider field / LLM_PROVIDER in .env."
+        )
     missing = missing_llm_config(cfg)
     if missing:
-        if cfg.llm_provider == "bedrock":
+        provider = effective_llm_provider(cfg)
+        if provider == "bedrock":
             hint = (
                 "LLM_PROVIDER=bedrock needs AWS_REGION, LLM_MODEL "
                 "(Bedrock model or inference profile id), and working "
                 "credentials from `aws login` (optional AWS_PROFILE). "
                 "See docs/bedrock-llm.md and .env.example."
             )
-        elif cfg.llm_provider == "cloudflare":
+        elif provider == "anthropic":
+            hint = (
+                "The anthropic provider path needs ANTHROPIC_API_KEY "
+                "(direct Anthropic API key) + LLM_MODEL (e.g. "
+                "claude-haiku-5-5) in .env, and pip install -e "
+                "\".[anthropic]\". Embeddings still use the global "
+                "provider — this path never changes them. See "
+                "docs/anthropic-direct.md and .env.example."
+            )
+        elif provider == "cloudflare":
             hint = (
                 "LLM_PROVIDER=cloudflare needs CLOUDFLARE_ACCOUNT_ID + "
                 "CLOUDFLARE_API_TOKEN in .env (see .env.example): the "
@@ -355,29 +534,37 @@ def build_chat_model(
     max_tokens: int | None = None,
     role: str = "default",
 ):
-    """Build the chat model via the selected provider (OpenAI-compatible).
+    """Build the chat model via the effective provider.
 
-    ``max_tokens`` is the context budget's output reserve
-    (OUTPUT_RESERVE_TOKENS): one response can never eat more than the
-    tokens set aside for the answer. The returned model merges
-    system messages into one leading message (see
-    :func:`merge_system_messages`) so providers that require the
-    system message first — Cloudflare Workers AI — accept requests
+    The provider is :func:`effective_llm_provider` — a per-agent
+    ``agent_llm_provider`` override wins over the global
+    ``llm_provider``. The returned model merges system messages into
+    one leading message (see :func:`merge_system_messages`) so
+    providers that require the system message first accept requests
     the runtime builds with a mid-list system message.
 
-    The model ALWAYS sends ``chat_template_kwargs``
+    On the OpenAI-compatible paths (LiteLLM proxy / Cloudflare) the
+    model ALWAYS sends ``chat_template_kwargs``
     ``{"enable_thinking": <bool>}`` (``thinking_for_role``) — the
     Qwen3 / Gemma 4 switch. It is sent even when off, because Gemma 4
     on Workers AI thinks by default when the kwarg is omitted.
     ``role`` picks the value: ``"router"`` is always off, ``"agent"``
     follows ``cfg.agent_llm_thinking_mode`` (and is forced off when
     ``cfg.agent_llm_enable_thinking`` is false), anything else follows
-    ``cfg.llm_enable_thinking``.
+    ``cfg.llm_enable_thinking``. The anthropic path never sends this
+    switch (see ``_anthropic_chat_kwargs``).
 
     ``max_tokens`` overrides the output reserve for this model only
     (the fast router passes 256 for short routing decisions). None
     uses AUTO_THINKING_MAX_TOKENS (2,048) when the role's policy is
-    ``auto``, otherwise the full output reserve.
+    ``auto``, otherwise the full output reserve — EXCEPT on the
+    anthropic path, where the 2,048 cap never applies: it exists to
+    bound Gemma thinking tokens, and on Claude thinking is governed
+    by ``effort`` instead, so the full output reserve is used.
+
+    An unknown provider raises ValueError here — the old code
+    silently fell through to the OpenAI-compatible path for any
+    unrecognised string.
     """
     from runtime.context_budget import (
         AUTO_THINKING_MAX_TOKENS,
@@ -386,16 +573,28 @@ def build_chat_model(
 
     cfg = cfg or settings
     require_llm_config(cfg)
+    provider = effective_llm_provider(cfg)
     policy = thinking_policy_for_role(cfg, role)
     if max_tokens is not None:
         out_tokens = max_tokens
+    elif provider == "anthropic":
+        # No Gemma-thinking cap on this path (see docstring).
+        out_tokens = OUTPUT_RESERVE_TOKENS
     elif policy == "auto":
         out_tokens = AUTO_THINKING_MAX_TOKENS
     else:
         out_tokens = OUTPUT_RESERVE_TOKENS
-    if cfg.llm_provider == "bedrock":
+    if provider == "bedrock":
         kwargs = _bedrock_chat_kwargs(cfg, max_tokens=out_tokens)
         return _SystemFirstChatBedrock(**kwargs)
+    if provider == "anthropic":
+        # Direct Anthropic API: no chat_template_kwargs (Qwen/Gemma
+        # switch), no temperature/top_p/top_k for Haiku 5.5 — see
+        # _anthropic_chat_kwargs. System-message merge + automatic
+        # prompt caching live in _SystemFirstChatAnthropic.
+        return _SystemFirstChatAnthropic(
+            **_anthropic_chat_kwargs(cfg, max_tokens=out_tokens)
+        )
     # ``extra_body`` (merged into the JSON body by the openai client),
     # NOT ``model_kwargs``: the client rejects an unknown top-level
     # ``chat_template_kwargs`` keyword with a TypeError.

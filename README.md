@@ -5,8 +5,11 @@ dispatch execution, **LangGraph** điều phối Mission, **Deep Agents** thực
 tự hành, **Capability Graphs / Tools** cung cấp năng lực nghiệp vụ,
 **LangSmith** quan sát toàn bộ quá trình.
 
-> Đây là **MVP chạy được thật** (v0.1.0): LLM và embedding chạy qua proxy
-> LiteLLM chuẩn OpenAI (cấu hình bằng env), report lưu vào MinIO.
+> Đây là **MVP chạy được thật** (v0.1.0): LLM chạy theo provider của
+> từng agent — `agent_lark_me` và `agent_lark_worker` chạy Claude trực
+> tiếp qua Anthropic API, các agent còn lại chạy qua provider global
+> (mặc định proxy LiteLLM chuẩn OpenAI, cấu hình bằng env); embedding
+> chạy qua provider global. Report lưu vào MinIO.
 > RAG (documents, Qdrant, Neo4j ontology) chạy trong **`services/rag_mcp_server`**
 > (:8002 REST + MCP); platform gọi qua `RAG_MCP_SERVER_URL`. Xem mục
 > [Stub & giới hạn](#10-stub--giới-hạn) để biết phần nào vẫn là stub.
@@ -87,20 +90,30 @@ skill map thành subgraph thay vì chạy một agent tự do — xem
 
 ## 3. Chạy MVP (Docker Compose — khuyên dùng)
 
-### Bước 1: cấu hình LiteLLM
+### Bước 1: cấu hình LLM (theo provider từng agent)
 
 ```bash
 cp .env.example .env   # điền key thật vào .env, KHÔNG commit file này
 ```
 
-Điền **4 giá trị bắt buộc** trong `.env` (tên model phải khớp tên đã đăng ký
-trên proxy LiteLLM của bạn):
+LLM chạy theo provider của từng agent (xem `docs/anthropic-direct.md`):
+
+- **Agent Lark** (`agent_lark_me`, `agent_lark_worker`): chạy Claude
+  **trực tiếp qua Anthropic Messages API** — chỉ cần
+  `ANTHROPIC_API_KEY` (key Anthropic console) + `LLM_MODEL=claude-haiku-5-5`
+  (`WORKER_LLM_MODEL=claude-haiku-5-5` cho worker). Không cần proxy
+  LiteLLM cho 2 agent này.
+- **Các agent còn lại + embedding**: chạy qua provider global
+  (`LLM_PROVIDER`, mặc định `litellm` trong `.env.example`) — điền
+  **4 giá trị bắt buộc** trong `.env` (tên model phải khớp tên đã đăng ký
+  trên proxy LiteLLM của bạn, hoặc tên Workers AI nếu
+  `LLM_PROVIDER=cloudflare`):
 
 | Biến | Ví dụ | Ghi chú |
 | ---- | ----- | ------- |
 | `LLM_API_BASE` | `http://localhost:4000` | URL proxy LiteLLM của bạn |
 | `LLM_API_KEY` | *(để trống trong .env.example)* | Key của proxy |
-| `LLM_MODEL` | `gpt-4o-mini` | Tên model chat trên proxy |
+| `LLM_MODEL` | `claude-haiku-5-5` | Model chat của agent Lark (Anthropic trực tiếp, không qua proxy); các agent còn lại dùng tên model đã đăng ký trên proxy |
 | `EMBEDDING_MODEL` | `text-embedding-3-small` | Tên model embedding trên proxy |
 
 `EMBEDDING_API_BASE` / `EMBEDDING_API_KEY` nếu để trống sẽ dùng chung proxy
@@ -250,8 +263,11 @@ cp .env.example .env
 ```
 
 Điền các giá trị vào `.env` (chỉ tên biến, không có giá trị mẫu ở đây).
-Để chạy LLM thật cần đủ 4 biến LiteLLM: `LLM_API_BASE`, `LLM_API_KEY`,
-`LLM_MODEL`, `EMBEDDING_MODEL`. Key tuyệt đối không đưa lên Git hay gửi
+Để chạy LLM thật: agent Lark cần `ANTHROPIC_API_KEY` +
+`LLM_MODEL=claude-haiku-5-5` (Anthropic trực tiếp, không cần proxy);
+các agent còn lại + embedding chạy qua provider global (`LLM_PROVIDER`,
+mặc định `litellm`) — cần `LLM_API_BASE`, `LLM_API_KEY` và
+`EMBEDDING_MODEL`. Key tuyệt đối không đưa lên Git hay gửi
 qua chat. Muốn chạy thử offline không cần key thì dùng chế độ mock
 (`make eval`).
 
@@ -315,7 +331,7 @@ python scripts/register_prompts.py   # đăng prompt fault_investigator lên MLf
 
 | Triệu chứng | Nguyên nhân thường gặp | Cách xử lý |
 | ----------- | ---------------------- | ---------- |
-| `make demo` báo thiếu biến env | Chưa điền `.env` | Điền đủ 4 biến `LLM_API_BASE`, `LLM_API_KEY`, `LLM_MODEL`, `EMBEDDING_MODEL` |
+| `make demo` báo thiếu biến env | Chưa điền `.env` | Điền đủ biến LLM theo provider từng agent (xem §3 Bước 1): `ANTHROPIC_API_KEY` + `LLM_MODEL=claude-haiku-5-5` cho agent Lark, `LLM_API_BASE` / `LLM_API_KEY` / `EMBEDDING_MODEL` cho provider global |
 | Execution FAILED, lỗi kết nối proxy | LiteLLM proxy chưa chạy / sai URL/key | Kiểm tra `LLM_API_BASE` có tới được proxy không, key đúng không |
 | Qdrant báo dimension mismatch | Đổi `EMBEDDING_MODEL` sang model có dim khác sau khi collection đã tạo | Đổi lại đúng model cũ, hoặc xóa collection `technical_documents` rồi index lại tài liệu thật |
 | Qdrant trống / retrieval trả lỗi | Chưa có tài liệu thật trong Qdrant | Index tài liệu kỹ thuật thật vào collection `technical_documents` |
@@ -456,10 +472,10 @@ Xem đầy đủ trong `.env.example`. Các biến quan trọng:
 | `DATABASE_URL` | postgres local | PostgreSQL cho mission/execution |
 | `CELERY_BROKER_URL` / `CELERY_RESULT_BACKEND` | redis local | Queue + result backend |
 | `API_KEY` | *(trống)* | Trống = tắt auth (chỉ dev). Production **bắt buộc** đặt. |
-| `LLM_API_BASE` / `LLM_API_KEY` / `LLM_MODEL` / `LLM_TEMPERATURE` | `http://localhost:4000` / *(trống)* / `gpt-4o-mini` / `0.2` | LiteLLM proxy chuẩn OpenAI (bắt buộc cho run thật). |
+| `LLM_API_BASE` / `LLM_API_KEY` / `LLM_MODEL` / `LLM_TEMPERATURE` | `http://localhost:4000` / *(trống)* / `claude-haiku-5-5` / `0.2` | Provider global (mặc định LiteLLM proxy chuẩn OpenAI) cho các agent còn lại + embedding. `LLM_MODEL` trong `.env.example` hiện là `claude-haiku-5-5` — model Anthropic trực tiếp của agent Lark, không đi qua proxy (xem `docs/anthropic-direct.md`). |
 | `EMBEDDING_API_BASE` / `EMBEDDING_API_KEY` / `EMBEDDING_MODEL` | *(trống = dùng chung LLM)* / `text-embedding-3-small` | Model embedding trên proxy. |
 | `EMBEDDING_MODEL_INDEX` / `EMBEDDING_MODEL_QUERY` | *(trống = dùng chung `EMBEDDING_MODEL`)* | Model embedding riêng cho lúc index / lúc truy vấn; hai model phải cho vector tương thích (cùng chiều), đổi model index thì phải index lại Qdrant. |
-| `ANTHROPIC_API_KEY` | *(trống)* | Alternative provider: `pip install -e ".[anthropic]"`. Chỉ là alternative, mặc định dùng LiteLLM. |
+| `ANTHROPIC_API_KEY` | *(trống)* | Provider Anthropic trực tiếp cho `agent_lark_me` + `agent_lark_worker`: key Anthropic console, dùng cho Anthropic Messages API trực tiếp, KHÔNG qua proxy. Cần `pip install -e ".[anthropic]"`. Xem `docs/anthropic-direct.md`. |
 | `LANGSMITH_TRACING` / `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT` / `LANGSMITH_ENDPOINT` | `true` / *(trống)* / `agentic-runtime` / `https://api.smith.langchain.com` | Bật trace khi có key. |
 | `QDRANT_URL` / `QDRANT_COLLECTION` | localhost:6333 / `technical_documents` | RAG retrieval |
 | `NEO4J_URI` / `NEO4J_USERNAME` / `NEO4J_PASSWORD` / `NEO4J_DATABASE` / `GRAPH_DATABASE_BACKEND` | `bolt://localhost:7687` / `neo4j` / `changeme` / `neo4j` / `neo4j` | Knowledge Graph |
@@ -493,7 +509,7 @@ Xem đầy đủ trong `.env.example`. Các biến quan trọng:
 app/                  FastAPI platform (main, config, models, schemas, routers,
                       services, core/db + security, worker/celery_app + tasks)
 runtime/              LangGraph runtime: state, mission_graph, deep_agent,
-                      llm_factory (LiteLLM), report (Markdown), prompts
+                      llm_factory (LiteLLM / Cloudflare / Bedrock / Anthropic trực tiếp, chọn theo provider từng agent), report (Markdown), prompts
                       (MLflow Prompt Registry),
                       subgraph/ (biên dịch map thành đồ thị: flow.py là
                       flow compiler duy nhất — node compiler legacy và
@@ -796,8 +812,12 @@ Deploy: sửa YAML agent rồi chạy
 `--all`); `make seed` cũng tạo version (v1 lần đầu, không đổi thì
 không tạo thêm, đổi YAML rồi seed lại thì thành v2). Model trong YAML
 agent là `${LLM_MODEL}` — lúc seed lấy từ `.env` (mặc định
-`gpt-4o-mini` nếu không đặt); đổi model thì sửa `.env` rồi seed lại,
-version mới được tạo. Rollback qua API:
+`gpt-4o-mini` nếu không đặt; `.env.example` hiện đặt `claude-haiku-5-5`
+cho `agent_lark_me` / `agent_lark_worker`, chạy Anthropic trực tiếp —
+xem `docs/anthropic-direct.md`); đổi model thì sửa `.env` rồi seed lại,
+version mới được tạo. Hai ngoại lệ có biến model riêng, fallback về
+`LLM_MODEL` khi unset: `agent_lark_worker` (`${WORKER_LLM_MODEL}`) và
+`admin_bot` (`${ADMIN_LLM_MODEL}`) — xem `.env.example`. Rollback qua API:
 `POST /agents/{id}/versions/{v}/activate`, xem danh sách ở
 `GET /agents/{id}/versions`.
 

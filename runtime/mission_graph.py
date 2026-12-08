@@ -470,6 +470,10 @@ async def _build_worker_subagent(mission, state, context, hook_middleware, regis
         update={
             "llm_model": worker_version.model,
             "llm_temperature": worker_version.temperature,
+            # Per-agent provider — same mechanism as version_cfg above
+            # (2026-12-08, direct Anthropic for agent_lark_worker).
+            # getattr: version doubles may not carry provider yet.
+            "agent_llm_provider": getattr(worker_version, "provider", "") or "",
         }
     )
     try:
@@ -1086,6 +1090,22 @@ async def deep_agent_node(state: MissionState) -> dict:
                 update={
                     "llm_model": agent_version.model,
                     "llm_temperature": agent_version.temperature,
+                    # Per-agent provider (2026-12-08, direct Anthropic):
+                    # the version's seeded provider (e.g. "anthropic"
+                    # for agent_lark_me) selects the factory path; the
+                    # legacy "openai" label maps back to the global
+                    # provider in effective_llm_provider. getattr: test
+                    # doubles / older version shapes may not carry a
+                    # provider attribute yet — missing means global.
+                    # NEVER set llm_provider itself here —
+                    # resolved_llm_api_base / resolved_llm_api_key
+                    # derive from it, so flipping it would re-point
+                    # every other agent's base/key.
+                    # The flow-router (runtime/subgraph/flow.py) shares
+                    # this model_config, so it follows the agent's
+                    # provider too — accepted deliberately: the flow
+                    # route classifier runs the agent's own model.
+                    "agent_llm_provider": getattr(agent_version, "provider", "") or "",
                 }
             )
             base_prompt_text = agent_version.prompt_text

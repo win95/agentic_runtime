@@ -237,8 +237,9 @@ class ContextBudgetHarness(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    # When true, unused retrieval slice (8,024 tok) is added to the history
-    # trim budget — for missions that never fill the retrieval block.
+    # When true, unused retrieval slice (64,000 tok at the 256,000
+    # window) is added to the history trim budget — for missions that
+    # never fill the retrieval block.
     reclaim_retrieval_for_history: StrictBool = False
 
 
@@ -258,8 +259,8 @@ class ToolBudgetHarness(BaseModel):
 
     tools: list[str] = Field(default_factory=list)
     # None = derive from the window ratio (TOOL_RESULT_SHARE in
-    # runtime/context_budget.py — ~36.6% of the window, 6,000 tokens at
-    # 16,384); 0 = budget disabled; > 0 = explicit per-mission override.
+    # runtime/context_budget.py — ~36.6% of the window, 93,750 tokens at
+    # 256,000); 0 = budget disabled; > 0 = explicit per-mission override.
     # The shared defaults file deliberately does NOT pin this key, so an
     # omitted mission value stays None instead of merging to 0.
     max_result_tokens: int | None = None

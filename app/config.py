@@ -107,9 +107,34 @@ class Settings(BaseSettings):
     # LLM_MODEL must be a Workers AI model name, e.g.
     # @cf/qwen/qwen3.8-27b, and EMBEDDING_MODEL e.g.
     # @cf/qwen/qwen3-embedding-0.6b. See docs/cloudflare-workers-ai.md.
+    # "anthropic": Anthropic Messages API DIRECT (no proxy) via
+    # langchain-anthropic — needs ANTHROPIC_API_KEY below. The global
+    # switch is rarely anthropic itself: per-agent provider overrides
+    # (agent_llm_provider) are how agent_lark_me / agent_lark_worker
+    # run Claude while the rest of the runtime stays on the global
+    # provider. See docs/anthropic-direct.md.
     llm_provider: str = "litellm"
     cloudflare_account_id: str = ""
     cloudflare_api_token: str = ""
+    # Direct Anthropic API key (Anthropic console). Only used on the
+    # anthropic provider path — never sent to the LiteLLM proxy or
+    # Cloudflare. Empty = the anthropic path fails closed in
+    # require_llm_config with an actionable error.
+    anthropic_api_key: str = ""
+    # Per-agent LLM provider override (2026-12-08, direct Anthropic).
+    # Set ONLY via model_copy in runtime/mission_graph.py, from the
+    # agent's seeded version provider (AgentVersion.provider) — never
+    # from the environment, never on the global Settings. Empty means
+    # "follow the global llm_provider". The seed YAMLs use "openai" as
+    # the legacy label for "the global OpenAI-compatible provider"
+    # (LiteLLM proxy / Cloudflare) — it maps back to the global
+    # provider, never to a real provider named openai (there is none).
+    # The router deliberately never sets this (runtime/router/model.py)
+    # so it stays on the global provider. Embeddings ignore it entirely.
+    # NEVER override llm_provider itself per-agent: resolved_llm_api_base
+    # / resolved_llm_api_key derive from llm_provider, so flipping it
+    # would re-point the base URL / key of every other agent.
+    agent_llm_provider: str = ""
 
     # --- Embeddings via LiteLLM (OpenAI-compatible) ---
     # Empty base/key => reuse the LLM proxy values above.
