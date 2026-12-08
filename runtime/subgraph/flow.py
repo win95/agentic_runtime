@@ -456,6 +456,66 @@ def parse_route_tool_call(message, allowed: frozenset[str]) -> str | None:
     return None
 
 
+def route_tool_results(
+    reply, chosen: str | None, reasons: list[str] | None = None
+) -> list[ToolMessage]:
+    """One ToolMessage per tool call on a route reply, recording the
+    route outcome ("route: <flow>" or "route rejected: <reason>")."""
+    if chosen is not None:
+        content = f"route: {chosen}"
+    else:
+        content = "route rejected: " + ((reasons or ["invalid route choice"])[0])
+    return [
+        ToolMessage(
+            content=content,
+            tool_call_id=call.get("id") or "",
+            name=call.get("name") or ROUTE_TOOL_NAME,
+        )
+        for call in (getattr(reply, "tool_calls", None) or [])
+        if call.get("id")
+    ]
+
+
+def pair_orphan_tool_calls(messages: list) -> list:
+    """Return ``messages`` with a placeholder ToolMessage inserted for any
+    AI tool call whose result does not directly follow it.
+
+    Tool-calling providers that enforce pairing (Anthropic: every
+    ``tool_use`` must be answered in the next message) reject such a
+    history outright; this happens when a stored or older history holds
+    an unanswered tool call. The placeholders go right after the
+    answered results of that AI message, so the order stays valid.
+    Messages that are already paired are returned unchanged.
+    """
+    out: list = []
+    index = 0
+    changed = False
+    while index < len(messages):
+        message = messages[index]
+        out.append(message)
+        index += 1
+        calls = getattr(message, "tool_calls", None) if isinstance(message, AIMessage) else None
+        if not calls:
+            continue
+        answered: set[str] = set()
+        while index < len(messages) and isinstance(messages[index], ToolMessage):
+            answered.add(messages[index].tool_call_id)
+            out.append(messages[index])
+            index += 1
+        for call in calls:
+            call_id = call.get("id")
+            if call_id and call_id not in answered:
+                out.append(
+                    ToolMessage(
+                        content="(no result recorded for this tool call)",
+                        tool_call_id=call_id,
+                        name=call.get("name") or "",
+                    )
+                )
+                changed = True
+    return out if changed else messages
+
+
 def parse_route_declaration(
     message,
     allowed: frozenset[str],
@@ -1065,9 +1125,9 @@ def build_flow_subgraph(
 
     async def _route_attempt(messages: list, config: dict, state: dict, steps: int):
         route_tool, allowed_ids = _route_tool_and_allowed(state)
+        messages = pair_orphan_tool_calls(messages)
         reply = await _invoke_route(messages, config, route_tool=route_tool)
-        new_messages = messages + [reply]
-        reply_text = last_text(new_messages)
+        reply_text = last_text(messages + [reply])
         declared = parse_route_declaration(reply, allowed_ids, reply_text=reply_text)
         route_next, reasons, ok = classify_route_choice(
             declared,
@@ -1077,6 +1137,13 @@ def build_flow_subgraph(
             steps=steps,
             at_route=True,
             reply_text=reply_text,
+        )
+        # Answer the route's own tool call(s) right away: the reply stays
+        # in state["messages"] (later routes and the reprompt resend it),
+        # and providers such as Anthropic reject a tool_use that is not
+        # immediately followed by its tool_result.
+        new_messages = messages + [reply] + route_tool_results(
+            reply, declared if ok else None, reasons
         )
         return reply, new_messages, declared, route_next, reasons, ok
 
