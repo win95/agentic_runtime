@@ -1,8 +1,10 @@
 """MinIO upload tool (Layer 5) — for the agent_lark_worker agent.
 
 Uploads a file the worker produced in its own sandbox to MinIO, so the
-calling agent can fetch the bytes from there (via ``lark_send_file``)
-and the file persists beyond the run. The object key follows the same
+calling agent can fetch the bytes from there and the file persists
+beyond the run. NOTE: ``lark_send_file`` is NOT built yet — files
+currently reach the chat as a 24h presigned MinIO link relayed by the
+model, not via a bytes download. The object key follows the same
 scheme as the end-of-run artifact sink
 (``runtime/artifacts/sink.py::artifact_object_key``).
 

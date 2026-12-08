@@ -31,17 +31,18 @@ from runtime.router.pending import (
     set_exec_marker,
     turn_record,
 )
-from runtime.router_budget import FRAME_TIMEOUT_SECONDS
+from runtime.router_budget import ROUTE_TIMEOUT_SECONDS_MAX
 from runtime.security import MAX_INPUT_JSON_BYTES, wrap_data
 
 logger = logging.getLogger(__name__)
 
-# Wall-clock bound for the understand/draft nodes. Must not be
-# tighter than the harness cap (1..6), or a legal
-# route_timeout_seconds is clipped (the previous 4.0 value was
-# the old 5s frame budget minus 1s). The frame itself is 7s;
-# the mission timeout is applied separately via min().
-_ROUTER_DEADLINE_SECONDS = FRAME_TIMEOUT_SECONDS
+# Wall-clock bound for the understand/draft nodes. This is the
+# harness cap (6s = the 7s frame minus 1s margin, C2 2026-12-08):
+# the deadline must not equal the frame timeout, or a legal
+# route_timeout_seconds is clipped and the node can overrun the
+# frame (the previous 7.0 value was the frame budget itself, margin
+# 0). The mission timeout is applied separately via min().
+_ROUTER_DEADLINE_SECONDS = ROUTE_TIMEOUT_SECONDS_MAX
 _DRAFT_TIMEOUT_SECONDS = 3.0
 
 

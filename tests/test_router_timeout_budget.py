@@ -55,8 +55,11 @@ def test_route_timeout_below_the_minimum_is_rejected():
 
 
 def test_router_deadline_is_not_tighter_than_the_harness_cap():
-    assert understand._ROUTER_DEADLINE_SECONDS == FRAME_TIMEOUT_SECONDS
-    assert router_nodes._ROUTER_DEADLINE_SECONDS == FRAME_TIMEOUT_SECONDS
-    assert understand._ROUTER_DEADLINE_SECONDS >= ROUTE_TIMEOUT_SECONDS_MAX
+    # C2 (2026-12-08): the deadline IS the harness cap (6s) — the 7s
+    # frame minus 1s margin — never the 7s frame itself (margin 0).
+    assert understand._ROUTER_DEADLINE_SECONDS == ROUTE_TIMEOUT_SECONDS_MAX
+    assert router_nodes._ROUTER_DEADLINE_SECONDS == ROUTE_TIMEOUT_SECONDS_MAX
+    assert understand._ROUTER_DEADLINE_SECONDS == 6
+    assert understand._ROUTER_DEADLINE_SECONDS < FRAME_TIMEOUT_SECONDS
     # A 5s mission timeout must not be clipped by the node deadline.
     assert understand._ROUTER_DEADLINE_SECONDS >= 5

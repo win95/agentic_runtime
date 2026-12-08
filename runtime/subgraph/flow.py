@@ -1122,6 +1122,9 @@ def build_flow_subgraph(
             # model route uses — a valid hint skips the route model
             # call entirely. A stale/unknown hint is recorded and the
             # model re-routes (the hint is a suggestion, not a command).
+            # NOTE: `steps` was incremented just above (0 -> 1), so
+            # `steps == 1` here IS the first route — the design doc's
+            # "steps == 0" (counted before the increment).
             if steps == 1:
                 hint = (state.get("input_data") or {}).get("router_flow")
                 if hint:

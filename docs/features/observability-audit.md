@@ -39,5 +39,7 @@ Kiểm chứng live: đọc trace qua MLflow (UI hoặc REST API
 ## Quyết định chính
 - MLflow là nguồn sự thật cho trace / eval / prompt.
 - Bằng chứng kiểm chứng = trace MLflow.
-- Lưu ý: `scripts/eval_mission.py` vẫn nhắm mission `fault_analysis`
-  (đã archive 2026-11-27) — xem phần rà soát pipeline MLflow riêng.
+- Lưu ý: `scripts/eval_mission.py` hiện nhắm mặc định mission
+  `agent_lark_me_mission` (`DEFAULT_MISSION`); mission `fault_analysis`
+  đã archive (PR #20) nên không còn là mục tiêu eval — xem phần rà soát
+  pipeline MLflow riêng.

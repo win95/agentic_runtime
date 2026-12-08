@@ -478,6 +478,12 @@ def _shape_result(name: str, result) -> object:
 # Servers this adapter knows, and the settings fields each one reads.
 # The field names are explicit (no dynamic prefix building) so a typo
 # fails loudly at import time instead of silently reading nothing.
+# NOTE (PR #20 leftover): the "hotel" server is DEAD in production —
+# the hotel agent was removed — but the entry stays for test/compat
+# (tests/test_mcp_adapter_metadata.py + tests/conftest.py mock a hotel
+# MCP server). A server with an empty URL is skipped at load time, so
+# this entry is inert unless hotel_mcp_server_url is set — do not point
+# it at a live server; remove it only together with those tests.
 _MCP_SERVERS: dict[str, tuple[str, str, str]] = {
     "lark": (
         "lark_mcp_server_url",

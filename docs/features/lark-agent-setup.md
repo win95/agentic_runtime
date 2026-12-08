@@ -174,9 +174,11 @@ lỗi đó, không gửi file giả):
   MinIO platform đã dùng cho artifact sink, không cần MinIO mới.
   `infra.minio_client` raise "MinIO not configured" nếu thiếu key.
 - MinIO bắt buộc cho worker vì hai chiều: worker upload file sinh ra
-  bằng tool `minio_upload_file`; agent gọi tải bytes từ MinIO về để
-  gửi qua `lark_send_file`. MinIO chết thì worker báo rõ không upload
-  được (fallback sandbox backend hoặc báo lỗi), không gửi file giả.
+  bằng tool `minio_upload_file`; `lark_send_file` chưa build nên agent
+  gọi hiện không tải bytes từ MinIO về để gửi — file đi bằng link
+  presigned MinIO 24h qua model relay. MinIO chết thì worker báo rõ
+  không upload được (fallback sandbox backend hoặc báo lỗi), không gửi
+  file giả.
 
 ### 5.3. Qdrant đang chạy + collection riêng cho worker
 

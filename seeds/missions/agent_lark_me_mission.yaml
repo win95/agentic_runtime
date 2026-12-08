@@ -116,10 +116,12 @@ capabilities:
 
 # Harness: security.user_runnable: false (chỉ admin / API key chạy được
 # mission này — frame gọi bằng service API key; xem D-LARK-10),
-# flow_subgraph.enabled: true (skill map 3 flow trong
-# skills/agent-lark/SKILL.md — alert, answer, resolve; xem
-# docs/skill-maps.md). tool_budget caps chống spam: 1 run không tạo quá
-# 2 group / gửi quá 5 tin.
+# flow_subgraph.enabled: true (skill map 12 node trong
+# skills/agent-lark/SKILL.md — route + alert-create, alert-send,
+# task-query, card, calendar-query, base-query, answer, file,
+# alert-resolve, task-remind, task-sync; xem docs/skill-maps.md).
+# tool_budget caps chống spam: 1 run không tạo quá 2 group / gửi quá
+# 5 tin.
 harness:
   flow_subgraph:
     enabled: true
@@ -245,9 +247,12 @@ harness:
       lark_update_group: 2
       lark_sync_tasklist_members: 50
 
-# Output: tin nhắn Lark đã gửi + hành động đã làm + file (worker
-# sinh file qua subagent rồi upload lên MinIO; export cuối lượt gộp
-# file của worker vào result["files"] — xem runtime/mission_graph.py).
+# Output: tin nhắn Lark đã gửi + hành động đã làm + file. Hai kênh file
+# vẫn tách nhau (B1 mới xong một nửa): kênh sandbox-export — export cuối
+# lượt gộp file của worker vào result["files"] (xem
+# runtime/mission_graph.py); kênh JSON MinIO — worker trả JSON
+# {minio_key, filename, size, url} qua `task`, model relay link presigned
+# MinIO 24h vào chat, JSON này chưa được parse vào result["files"].
 # lark_me không xuất báo cáo. User lấy qua GET /executions/{id}/result.
 output_schema:
   type: object

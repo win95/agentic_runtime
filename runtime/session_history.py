@@ -37,10 +37,10 @@ of the rendered block names the limit that was applied, so the agent
 can see why history was cut.
 
 Budget accounting: the history block is charged to the HISTORY slice
-of the context budget (4,096 tokens in
+of the context budget (64,000 tokens in
 ``runtime/context_budget.py``) — ``SESSION_HISTORY_TOKENS`` (2,048)
 plus the long-term-memory block (512, see
-``runtime/long_term_memory.py``) leaves 1,536 tokens of that slice
+``runtime/long_term_memory.py``) leaves 61,440 tokens of that slice
 for the current run's own conversation + tool output. It is NOT
 charged to the system-prompt bucket: ``deep_agent_node`` measures
 the fixed prefix without the history block (see the
@@ -66,8 +66,8 @@ from runtime.security import truncate_text
 logger = logging.getLogger(__name__)
 
 # --- Caps ---
-# SESSION_HISTORY_TOKENS derives from the window share in
-# runtime/context_budget.py (1/8 of MAX_CONTEXT_TOKENS); it lives
+# SESSION_HISTORY_TOKENS is a fixed cap (2,048) defined in
+# runtime/context_budget.py, NOT a window share; it lives
 # there, not here, so the history sub-split has one source of truth.
 MAX_SESSION_TURNS = 10
 MAX_TURN_INPUT_CHARS = 1_000

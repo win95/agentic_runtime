@@ -41,8 +41,9 @@ hỏi lịch bận. Chỉ người trong allowlist mới được phục vụ.
   trong sandbox của nó rồi upload lên MinIO
   (`infra.minio_client.upload_bytes`, cùng scheme key với artifact
   sink), trả về `{object_key, presigned_url, size}`. Tool ghi, gate bởi
-  `allowed_tools` — chỉ worker có, `lark_me` không có (agent gọi tải
-  bytes từ MinIO bằng code trong `lark_send_file`, không cần tool mới).
+  `allowed_tools` — chỉ worker có, `lark_me` không có (`lark_send_file`
+  chưa build nên `lark_me` hiện không tải bytes từ MinIO — file đi bằng
+  link presigned MinIO 24h qua model relay).
 - **RAG (worker):** collection Qdrant riêng cho worker —
   `lark_worker_documents` (`QDRANT_WORKER_COLLECTION`); tài liệu quản lý
   version bằng `document_service` (Document + DocumentACL:

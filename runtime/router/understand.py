@@ -2,12 +2,16 @@
 
 Steps 1 and 2 are pure (no LLM): input validation, then the structural
 rules — a scheduled ``mode`` that maps to a flow, and the pending cap.
-Neither reads the user's words. Every other turn goes to step 3: one
-classification call on the router's fast model (``router.model`` /
-ROUTER_LLM_MODEL) — +1 reprompt only when the decision fails to parse.
-There is no keyword or regex routing on the user's text (AR-19): when
-the model gives no usable decision (error, timeout, invalid output, or
-no time left), ``router.fallback_decision`` applies.
+Neither reads the user's words — except for one narrow, form-determined
+exception: a message that is nothing but a greeting (``_is_bare_greeting``)
+is answered from the canned ``greeting`` reply with no model call.
+That exception is tran's decision of 2026-12-08 (E1/C1), overriding
+AR-19 (PR #15) for bare greetings only; it is NOT keyword routing for
+tasks. Every other turn goes to step 3: one classification call on the
+router's fast model (``router.model`` / ROUTER_LLM_MODEL) — +1 reprompt
+only when the decision fails to parse. When the model gives no usable
+decision (error, timeout, invalid output, or no time left),
+``router.fallback_decision`` applies.
 
 The node resolves, in order: the agent version (``allowed_tools`` for
 catalog filtering), the skill-driven catalog, the session history, and
@@ -23,7 +27,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
+import unicodedata
 
 from langchain_core.messages import HumanMessage
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -46,7 +52,7 @@ from runtime.router.prompt import (
     parse_router_decision,
     select_decision_tool_spec,
 )
-from runtime.router_budget import FRAME_TIMEOUT_SECONDS
+from runtime.router_budget import ROUTE_TIMEOUT_SECONDS_MAX
 from runtime.security import sanitize_input_value, validate_execution_input_data
 
 logger = logging.getLogger(__name__)
@@ -55,12 +61,13 @@ LONG_MESSAGE_REPLY = (
     "Tin nhắn của bạn dài quá 500 ký tự — bạn tách thành vài tin ngắn giúp tôi nhé."
 )
 
-# Wall-clock bound for the understand/draft nodes. Must not be
-# tighter than the harness cap (1..6), or a legal
-# route_timeout_seconds is clipped (the previous 4.0 value was
-# the old 5s frame budget minus 1s). The frame itself is 7s;
-# the mission timeout is applied separately via min().
-_ROUTER_DEADLINE_SECONDS = FRAME_TIMEOUT_SECONDS
+# Wall-clock bound for the understand/draft nodes. This is the
+# harness cap (6s = the 7s frame minus 1s margin, C2 2026-12-08):
+# the deadline must not equal the frame timeout, or a legal
+# route_timeout_seconds is clipped and the node can overrun the
+# frame (the previous 7.0 value was the frame budget itself, margin
+# 0). The mission timeout is applied separately via min().
+_ROUTER_DEADLINE_SECONDS = ROUTE_TIMEOUT_SECONDS_MAX
 # A model call's wall-clock is longer than its HTTP timeout: the
 # factory floors ``llm_request_timeout_seconds`` at 1s
 # (``max(1, int(timeout))`` in ``invoke_router_model``), and the
@@ -89,13 +96,72 @@ def _expand_canned_reply(reply: str, catalog: dict) -> str:
     return reply
 
 
+def _normalize_greeting_text(text: str) -> str:
+    """Lowercase, de-accented, punctuation-free form of ``text``.
+
+    Vietnamese diacritics are stripped (``chào`` → ``chao``,
+    ``đ`` → ``d``) so ``Chào!``, ``CHAO`` and ``chào`` all match the
+    same entry. Punctuation and extra whitespace are dropped.
+    """
+    lowered = (text or "").strip().lower()
+    decomposed = unicodedata.normalize("NFD", lowered)
+    stripped = "".join(
+        ch for ch in decomposed if unicodedata.category(ch) != "Mn"
+    )
+    stripped = stripped.replace("đ", "d")
+    stripped = re.sub(r"[^a-z0-9\s]", " ", stripped)
+    return re.sub(r"\s+", " ", stripped).strip()
+
+
+# Bare greetings, in normalized form (see ``_normalize_greeting_text``).
+# Deliberately small: a greeting is form-determined only when the
+# whole message is one of these. Anything longer — a greeting plus a
+# question, a name, or any other word — is NOT in this set and still
+# goes to the model.
+_BARE_GREETINGS = frozenset(
+    {
+        "chao",
+        "xin chao",
+        "chao ban",
+        "chao buoi sang",
+        "chao buoi chieu",
+        "chao buoi toi",
+        "hi",
+        "hello",
+        "hey",
+        "alo",
+        "good morning",
+        "good afternoon",
+        "good evening",
+    }
+)
+
+
+def _is_bare_greeting(text: str) -> bool:
+    """True when the whole message is a lone greeting — nothing else.
+
+    A trailing ``bot`` only addresses the bot (``"chào bot"``) and is
+    not a request, so it is stripped before matching. A greeting plus
+    a real question (``"chào bạn, task nào quá hạn?"``) normalizes to
+    a longer string that is not in ``_BARE_GREETINGS`` and returns
+    False — the turn goes to the model.
+    """
+    normalized = _normalize_greeting_text(text)
+    if normalized.endswith(" bot"):
+        normalized = normalized[: -len(" bot")].strip()
+    return normalized in _BARE_GREETINGS
+
+
 def apply_rules(state: dict, catalog: dict, pending_turns: list[dict]) -> dict | None:
     """Structural rules (§4.2). Returns a decision update, or None.
 
     Only signals that are not the user's words: the scheduled ``mode``
     (R2, mapped through the skill map) and the pending cap (R6).
     Validation (R1) already ran in the node. Everything else is the
-    fast model's call.
+    fast model's call — except a bare greeting (see ``_is_bare_greeting``),
+    tran's 2026-12-08 decision (E1/C1) overriding AR-19 for that one
+    form-determined case only: it answers from the canned ``greeting``
+    reply with no model call and no execution.
     """
     config = state["router_config"]
     mode = state.get("mode")
@@ -121,6 +187,22 @@ def apply_rules(state: dict, catalog: dict, pending_turns: list[dict]) -> dict |
             if last_flow
             else None,
             "intent": "pending cap reached — forced flush",
+            "missing_info": [],
+        }
+    # Bare greeting (E1/C1, tran 2026-12-08 — overrides AR-19 for this
+    # one form-determined case only): answer from the canned `greeting`
+    # reply, no model call, no execution. Runs after the structural
+    # rules above, so a scheduled mode / forced flush still wins. When
+    # the mission has no `greeting` canned reply, fall through to the
+    # model instead of inventing a reply.
+    greeting = (config.canned_replies or {}).get("greeting")
+    if greeting and _is_bare_greeting(state.get("message_text") or ""):
+        return {
+            "decision": "fast_answer",
+            "flow_id": None,
+            "skill_name": None,
+            "reply": _expand_canned_reply(greeting, catalog),
+            "intent": "bare greeting (rules)",
             "missing_info": [],
         }
     return None
@@ -152,6 +234,9 @@ def _load_history(deps, state: dict) -> tuple[dict, str]:
             state["session_id"],
             exclude_execution_id="",
             user_id=state.get("user_id"),
+            # C13: the load-time cap honours this mission's agent
+            # limits instead of the global 2,048 tokens.
+            agent_id=(state.get("mission") or {}).get("agent_id"),
         )
         block = render_session_history(
             history.get("turns") or [],
@@ -187,6 +272,9 @@ async def _load_history_async(deps, state: dict) -> tuple[dict, str]:
                 state["session_id"],
                 exclude_execution_id="",
                 user_id=state.get("user_id"),
+                # C13: the load-time cap honours this mission's agent
+                # limits instead of the global 2,048 tokens.
+                agent_id=(state.get("mission") or {}).get("agent_id"),
             )
         else:
             history = await asyncio.to_thread(
@@ -195,6 +283,7 @@ async def _load_history_async(deps, state: dict) -> tuple[dict, str]:
                 state["session_id"],
                 exclude_execution_id="",
                 user_id=state.get("user_id"),
+                agent_id=(state.get("mission") or {}).get("agent_id"),
             )
         block = render_session_history(
             history.get("turns") or [],

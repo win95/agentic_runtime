@@ -65,12 +65,12 @@ never bloats the context of an agent whose turns are big.
 | `admin_bot` (conversational admin) | 10 | 4,096 | Same as the globals — it needs the context. |
 | `fault_investigator` (analysis) | 3 | 2,048 | Each prior analysis is big; 3 turns is enough for continuity. |
 | `hotel_receptionist` (guest chat) | 10 | 4,096 | Guest chats are multi-turn like the admin bot's. |
-| Any agent without a config | 10 | 4,096 | Global fallback. |
+| Any agent without a config | 10 | 2,048 | Global fallback. |
 
 | Cap | Global default | Why |
 | --- | --- | --- |
 | Prior turns kept | 10 (`MAX_SESSION_TURNS`) | A conversation stays readable. |
-| Rendered history block | 4,096 tokens (`SESSION_HISTORY_TOKENS`, `estimate_tokens` = chars/4) | Charged to the HISTORY slice of the context budget (9,640 tokens), leaving 4,520 for the current run's own conversation + tool output after the 1,024-token long-term-memory block. NOT charged to the system-prompt bucket. |
+| Rendered history block | 2,048 tokens (`SESSION_HISTORY_TOKENS`, `estimate_tokens` = chars/4) | Charged to the HISTORY slice of the context budget (64,000 tokens), leaving 61,440 for the current run's own conversation + tool output after the 512-token long-term-memory block. NOT charged to the system-prompt bucket. |
 | Per-turn input | 1,000 chars | |
 | Per-turn answer | 1,500 chars | |
 | Per-turn root causes | 5 × 200 chars | |
@@ -140,7 +140,7 @@ table `long_term_memories`, migration 0011) keeps them:
   the same dropped turns are not re-stored on every later execution.
 - **Read:** at the start of an execution, `deep_agent_node`
   keyword-matches the current input against the session's stored
-  turns and injects the best matches as one block (at most 1,024
+  turns and injects the best matches as one block (at most 512
   tokens, `LTM_TOKENS`) after the session-history block. Structured
   tokens (booking codes `BK-####`, payment ids, ISO dates) are kept
   whole and weigh double — they are the facts a later turn needs
@@ -148,13 +148,13 @@ table `long_term_memories`, migration 0011) keeps them:
   100 turns per session (oldest pruned on insert). No cross-session
   recall.
 
-Budget: the LTM block is charged to the HISTORY slice (9,640
-tokens), alongside the 4,096-token session-history block, leaving
-4,520 for the run's own conversation. The trim enforces the slice
+Budget: the LTM block is charged to the HISTORY slice (64,000
+tokens), alongside the 2,048-token session-history block, leaving
+61,440 for the run's own conversation. The trim enforces the slice
 dynamically — `HookMiddleware` gets `reserved_history_tokens`
 (the history + LTM blocks actually rendered) and trims turns to
 `HISTORY_TOKENS` minus that reserve, so a fresh session with no
-history keeps the full 9,640 for its own turns.
+history keeps the full 64,000 for its own turns.
 
 ## API
 

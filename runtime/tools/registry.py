@@ -23,8 +23,9 @@ class ToolEntry:
     # Layer 4 (prompt-injection defense): a tool that writes, deletes or
     # dispatches is read_only=False. Default True — least privilege.
     # Write tools are only visible to missions whose capability matches,
-    # and a human-in-the-loop confirmation step is still required before
-    # a write tool may run unsupervised (not built yet — see
+    # and a human-in-the-loop confirmation step is required before a
+    # write tool may run unsupervised — the ``request_permission`` hook
+    # (``runtime/hooks/builtin.py``) enforces it on PreToolUse (see
     # docs/prompt-injection-defense.md).
     read_only: bool = True
     # Origin — who serves this tool, and therefore which config

@@ -203,26 +203,62 @@ def _recording_invoker(*answers):
     return invoker, calls
 
 
-def test_greeting_classified_by_model_uses_canned_reply():
-    """AR-19: no greeting regex — the fast model classifies the turn;
-    the reply text is the config canned reply it picked by key."""
-    invoker, calls = _recording_invoker(
-        _tool_call_message(
-            decision="fast_answer", flow_id=None, skill=None,
-            intent="greeting", missing_info=[], reply="", reply_key="greeting",
-        )
-    )
+def test_bare_greeting_answered_by_rules_without_model_call():
+    """E1/C1 (tran 2026-12-08, overrides AR-19 for bare greetings
+    only): a message that is nothing but a greeting is answered from
+    the canned `greeting` reply with no model call and no execution."""
+    invoker, calls = _recording_invoker()
     deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=invoker)
     out = understand_node(_state(message_text="chào bot"), deps)
     assert out["decision"] == "fast_answer"
     assert out["reply"] == RouterHarness().canned_replies["greeting"]
+    assert out["agent_used"] is False
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "chào",
+        "Chào!",
+        "xin chào",
+        "chào bạn",
+        "hi",
+        "HI",
+        "hello",
+        "hey",
+        "good morning",
+        "chào buổi sáng",
+        "hello bot",
+    ],
+)
+def test_bare_greeting_variants_need_no_model_call(text):
+    """Whole-message match only, diacritics/case/punctuation-insensitive."""
+    invoker, calls = _recording_invoker()
+    deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=invoker)
+    out = understand_node(_state(message_text=text), deps)
+    assert out["decision"] == "fast_answer", text
+    assert out["reply"] == RouterHarness().canned_replies["greeting"], text
+    assert out["agent_used"] is False, text
+    assert calls == [], text
+
+
+def test_greeting_plus_real_question_still_calls_model():
+    """A greeting plus a real question is NOT a bare greeting: tran's
+    example ('chào bạn, task nào quá hạn?') must reach the model."""
+    invoker, calls = _recording_invoker(
+        _tool_call_message(
+            decision="execute", flow_id="task-query", skill="agent-lark",
+            intent="overdue tasks", missing_info=[], reply="",
+        )
+    )
+    deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=invoker)
+    out = understand_node(
+        _state(message_text="chào bạn, task nào quá hạn?"), deps
+    )
+    assert out["decision"] == "execute"
     assert out["agent_used"] is True
     assert len(calls) == 1
-    spec = calls[0]["tool_spec"]
-    assert spec["function"]["parameters"]["properties"]["reply_key"]["enum"] == [
-        "capabilities",
-        "greeting",
-    ]
 
 
 def test_capabilities_reply_expands_skill_list():
@@ -256,8 +292,10 @@ def test_fast_answer_without_reply_key_keeps_model_draft():
 
 def test_no_keyword_shortcut_every_turn_calls_model():
     """AR-19: text that the old execute regex matched ("xem task")
-    is classified by the model too — no rule decides on the words."""
-    for text in ("xem task của tôi", "chào", "help", "nó ở đâu rồi"):
+    is classified by the model too — no rule decides on the words.
+    The one exception is a bare greeting (E1/C1), which is answered
+    by the rules layer and is therefore not in this list."""
+    for text in ("xem task của tôi", "help", "nó ở đâu rồi"):
         invoker, calls = _recording_invoker(
             _tool_call_message(
                 decision="execute", flow_id=None, skill=None, intent="x",
@@ -348,7 +386,7 @@ def test_model_failure_applies_fallback_decision():
         raise RuntimeError("429 quota")
 
     deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=boom)
-    out = understand_node(_state(message_text="chào bot"), deps)
+    out = understand_node(_state(message_text="xem task của tôi"), deps)
     assert out["decision"] == "execute"
     assert out["flow_id"] is None
     assert out["fallback"] == "model_unavailable"
@@ -356,7 +394,7 @@ def test_model_failure_applies_fallback_decision():
 
     config = _router_config(fallback_decision="hold")
     out = understand_node(
-        _state(message_text="chào bot", router_config=config), deps
+        _state(message_text="xem task của tôi", router_config=config), deps
     )
     assert out["decision"] == "hold"
 
@@ -783,8 +821,9 @@ def test_greeting_with_question_routes_on():
 
 
 def test_reprompt_uses_remaining_deadline(monkeypatch):
-    """#3: first call 3s, reprompt only the time left (4s total budget),
-    minus the safety margin for the model build + timeout floor."""
+    """#3: first call 3s, reprompt only the time left (6s total budget,
+    C2: the 7s frame minus 1s margin), minus the safety margin for the
+    model build + timeout floor."""
     import types
 
     from runtime.router import understand as understand_mod
@@ -800,7 +839,7 @@ def test_reprompt_uses_remaining_deadline(monkeypatch):
     def invoker(messages, tool_spec, timeout):
         timeouts.append(timeout)
         if len(timeouts) == 1:
-            clock["now"] = 1002.5  # first call consumed 2.5s
+            clock["now"] = 1004.0  # first call consumed 4.0s
             return _tool_call_message(
                 decision="execute", flow_id="no-such-flow", skill=None,
                 intent="x", missing_info=[], reply="",
@@ -816,13 +855,13 @@ def test_reprompt_uses_remaining_deadline(monkeypatch):
     )
     assert out["decision"] == "execute"
     assert out["flow_id"] == "task-query"
-    assert timeouts[0] == 3  # min(route_timeout 3, deadline 4 - 0 - margin)
-    # Remaining 1.5s minus the 0.5s safety margin = 1.0s, not a fresh 3.
-    assert timeouts[1] == 1.0
+    assert timeouts[0] == 3  # min(route_timeout 3, deadline 6 - 0 - margin)
+    # Remaining 2.0s minus the 0.5s safety margin = 1.5s, not a fresh 3.
+    assert timeouts[1] == 1.5
 
 
 def test_reprompt_skipped_when_only_0_6s_left(monkeypatch):
-    """#3 round 2: first call consumed 3.4s, leaving 0.6s — the old
+    """#3 round 2: first call consumed 5.4s, leaving 0.6s — the old
     code started a reprompt with a 1s floored HTTP timeout and landed
     ~0.5s past the deadline. Now the reprompt is skipped."""
     import types
@@ -839,7 +878,7 @@ def test_reprompt_skipped_when_only_0_6s_left(monkeypatch):
 
     def invoker(messages, tool_spec, timeout):
         calls["n"] += 1
-        clock["now"] = 1003.4  # only 0.6s left of the 4s budget
+        clock["now"] = 1005.4  # only 0.6s left of the 6s budget
         return _tool_call_message(
             decision="execute", flow_id="no-such-flow", skill=None,
             intent="x", missing_info=[], reply="",
@@ -862,7 +901,7 @@ def test_agent_skipped_when_first_call_cannot_fit(monkeypatch):
 
     from runtime.router import understand as understand_mod
 
-    clock = {"now": 1002.6}
+    clock = {"now": 1004.6}
     monkeypatch.setattr(
         understand_mod,
         "time",
@@ -903,7 +942,7 @@ def test_reprompt_skipped_when_deadline_reached(monkeypatch):
 
     def invoker(messages, tool_spec, timeout):
         calls["n"] += 1
-        clock["now"] = 1003.8  # only 0.2s left of the 4s budget
+        clock["now"] = 1005.8  # only 0.2s left of the 6s budget
         return _tool_call_message(
             decision="execute", flow_id="no-such-flow", skill=None,
             intent="x", missing_info=[], reply="",

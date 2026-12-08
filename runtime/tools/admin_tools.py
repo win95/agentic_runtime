@@ -439,8 +439,9 @@ async def cancel_execution(execution_id: str) -> dict:
 # Layer 4: the four read tools are read_only=True; the four write tools
 # (save/delete mission, dispatch/cancel execution) are
 # read_only=False — they are only visible to missions whose capability
-# matches, and a human-in-the-loop confirmation step is still required
-# before a write tool may run unsupervised (not built yet).
+# matches, and a human-in-the-loop confirmation step is required
+# before a write tool may run unsupervised (the ``request_permission``
+# hook in runtime/hooks/builtin.py enforces it on PreToolUse).
 registry.register(get_executions, capability="system_admin",
                   permission="admin", timeout_seconds=30, read_only=True)
 registry.register(get_missions, capability="system_admin",

@@ -146,6 +146,10 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
                     execution.session_id,
                     execution.id,
                     user_id=execution.user_id,
+                    # C13: the load-time cap honours this execution's
+                    # agent limits (pinned AgentVersion, then the live
+                    # agent row) instead of the global 2,048 tokens.
+                    agent_id=execution.agent_id,
                 )
             except Exception as exc:  # noqa: BLE001 — history never blocks a run
                 logger.warning(

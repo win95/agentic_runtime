@@ -304,8 +304,9 @@ hỏi lại user, không đoán open_id.
   (`lark_sync_tasklist_members`, ghi vào user service, không phải tool
   Lark). `lark_list_tasks` không còn tồn tại (không có
   tool MCP tương đương) — đọc task luôn theo từng tasklist, không
-  liệt kê toàn cục; không tìm web, không chạy code, không xuất file
-  (không có sandbox).
+  liệt kê toàn cục; không tìm web, không chạy code; không tự xuất file
+  trực tiếp (không có sandbox) — muốn tạo file thì đi qua flow `file`
+  (worker sinh file rồi upload MinIO).
 - Nhắc task: không hard-code người nhận, bộ lọc hay phạm vi — đọc
   `recipients` / `task_filter` / `scope` từ `execution_input` mỗi lần
   chạy (thiếu thì default: `task_assignees`, `status: todo`,

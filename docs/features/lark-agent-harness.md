@@ -117,6 +117,8 @@ map và reset cache `known_tools`).
   flow `answer` giữ `history_tokens: 1536` (số tuyệt đối; share `"3/32"` sẽ thành 24.000 ở cửa sổ 256k).
   Turn bị trim sẽ được encode vào LTM trước khi xóa (chỉ main agent).
 
+  > Hiệu chỉnh 2026-12-08: router hiện có history, `route_history_tokens: 1024` (code + skills/agent-lark/SKILL.md). Con số 0 ở trên thuộc thời router mù lịch sử, không còn áp dụng.
+
 ## 5. Tools — tự viết vs MCP (tool split)
 
 Từ 2026-12-01, cấu hình tool chia hai loại, quản lý khác nhau:
@@ -214,6 +216,8 @@ SUCCEEDED. `system_prompt` cũng vượt nhẹ (514/512, có từ trước).
 Giá trị session-history lưu trong DB là số tuyệt đối đã resolve lúc
 seed — đổi cửa sổ phải seed lại để tính lại.
 
+> Hiệu chỉnh 2026-12-08: router caps trong bảng trên ghi "cố định" — thực tế chỉ `ROUTER_PROMPT_TOKENS` (1.024) là trần cố định; `ROUTER_HISTORY_TOKENS` (307) là share 3/10 của trần đó (audit-ratio, `runtime/context_budget.py:145,201-204`). Session history hiện ghim tuyệt đối 4096 cho `agent_lark_me` (và `agent_lark_worker` / `admin_bot` sau quyết định C9 cùng ngày); chuỗi share `"1/4"` = 64.000 ở cửa sổ 256k, không còn dùng.
+
 ## 7. Loops (vòng lặp định kỳ)
 
 | Loop | Cron | Việc làm |
@@ -256,6 +260,8 @@ seed — đổi cửa sổ phải seed lại để tính lại.
 ## 9. Giới hạn đã biết (chưa làm)
 
 - Router mù lịch sử (`route_history_tokens: 0` — đánh đổi có chủ ý).
+
+  > Hiệu chỉnh 2026-12-08: router hiện có history, `route_history_tokens: 1024` (code + skills/agent-lark/SKILL.md). Con số 0 ở trên thuộc thời router mù lịch sử, không còn áp dụng.
 - Fast router chưa có số đo trên fp8-fast + prompt gọn (số 4/4 của
   tran đo bằng qwen3-8b qua proxy LiteLLM) — cần re-probe sau khi
   seed + restart (3 prompt P1/P2/P3, khung giờ quota sáng sớm).

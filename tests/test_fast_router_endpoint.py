@@ -202,8 +202,9 @@ def test_route_invalid_session_id_422(client):
 
 
 def test_route_greeting_fast_answer(client, fake_router_model):
-    """AR-19: the fast model classifies the greeting (no regex rule);
-    the reply text is the mission's canned reply picked by key."""
+    """E1/C1 (tran 2026-12-08, overrides AR-19 for bare greetings
+    only): a bare greeting is answered from the mission's canned reply
+    by the rules layer — no model call, no execution."""
     answers, calls = fake_router_model
     answers.append(_decision_message(decision="fast_answer", reply_key="greeting"))
     _create_mission(client)
@@ -212,9 +213,7 @@ def test_route_greeting_fast_answer(client, fake_router_model):
     body = response.json()
     assert body["action"] == "fast_answer"
     assert body["reply"] == "Chào bạn!"
-    assert len(calls) == 1
-    reply_key = calls[0]["function"]["parameters"]["properties"]["reply_key"]
-    assert "greeting" in reply_key["enum"]
+    assert len(calls) == 0  # rules greeting: the model is never called
 
 
 def test_route_opens_mlflow_trace_with_session(

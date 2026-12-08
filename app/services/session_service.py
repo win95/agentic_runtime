@@ -33,7 +33,13 @@ from app.repositories.async_execution_repository import (
 )
 from app.repositories.async_session_repository import AsyncSessionRepository
 from app.services._sync_compat import run_sync_service
-from runtime.session_history import cap_turns, render_turn, summarize_turn
+from runtime.session_history import (
+    SessionHistoryLimits,
+    cap_turns,
+    render_turn,
+    resolve_session_limits,
+    summarize_turn,
+)
 
 
 def new_session_id() -> str:
@@ -163,11 +169,53 @@ def check_session_binding(
     )
 
 
+async def _resolve_agent_limits_async(
+    db: AsyncSession, agent_id: str | None
+) -> SessionHistoryLimits:
+    """Best-effort per-agent session_history limits for one agent.
+
+    Same precedence as ``runtime.mission_graph.deep_agent_node``:
+    pinned AgentVersion first, then the live agent row, then the
+    global caps. Never raises: any failure (or no agent / no stored
+    limits) means the caller falls back to the global caps.
+    """
+    if not agent_id:
+        return SessionHistoryLimits()
+    try:
+        from app.repositories.async_agent_repository import (
+            AsyncAgentRepository,
+            AsyncAgentVersionRepository,
+        )
+
+        version = await AsyncAgentVersionRepository(db).get_active(agent_id)
+        version_limits = (
+            getattr(version, "session_history", None)
+            if version is not None
+            else None
+        )
+        agent_limits = None
+        if not version_limits:
+            agent = await AsyncAgentRepository(db).get(agent_id)
+            agent_limits = (
+                dict(agent.session_history)
+                if agent is not None and agent.session_history
+                else None
+            )
+        return resolve_session_limits(
+            version_limits=version_limits, agent_limits=agent_limits
+        )
+    except Exception:  # noqa: BLE001 — limits never break a history load
+        return SessionHistoryLimits()
+
+
 async def load_session_history_async(
     db: AsyncSession,
     session_id: str,
     exclude_execution_id: str,
     user_id: str | None = None,
+    *,
+    agent_id: str | None = None,
+    limits: SessionHistoryLimits | dict | None = None,
 ) -> dict:
     """Prior turns of a session, capped, for the next run's agent.
 
@@ -182,6 +230,17 @@ async def load_session_history_async(
     pre-user (NULL-owner) rows; a turn owned by another user is never
     shown to this run's agent. None means unfiltered (the pre-user
     behaviour — the worker passes the execution's owner).
+
+    C13 (2026-12-08): the load-time cap honours the agent's own
+    limits instead of always using the global defaults (10 turns /
+    2,048 tokens) — otherwise a pinned 4,096-token limit (e.g.
+    ``agent_lark_me``) could never take effect, because turns dropped
+    here are gone before ``deep_agent_node`` re-caps. Precedence:
+    explicit ``limits`` (a ``SessionHistoryLimits`` or a raw
+    ``{"max_turns", "max_tokens"}`` dict) wins; else the limits are
+    resolved from ``agent_id`` (pinned AgentVersion, then the live
+    agent row); else the global caps apply. Callers that do not know
+    the agent pass neither and keep the old behaviour.
     """
     priors = await AsyncSessionRepository(db).list_prior_turns(
         session_id, exclude_execution_id, user_id=user_id
@@ -209,7 +268,16 @@ async def load_session_history_async(
             if isinstance(name, str) and name and name not in seen_actions:
                 seen_actions.add(name)
                 prior_actions.append(name)
-    kept, omitted = cap_turns(turns)
+    effective_limits: SessionHistoryLimits | None
+    if isinstance(limits, dict):
+        effective_limits = resolve_session_limits(agent_limits=limits)
+    elif limits is not None:
+        effective_limits = limits
+    elif agent_id:
+        effective_limits = await _resolve_agent_limits_async(db, agent_id)
+    else:
+        effective_limits = None
+    kept, omitted = cap_turns(turns, limits=effective_limits)
     if omitted:
         # The load-time cap drops the oldest turns; encode them into
         # long-term memory before they are forgotten (best-effort —
@@ -242,6 +310,9 @@ def load_session_history(
     session_id: str,
     exclude_execution_id: str,
     user_id: str | None = None,
+    *,
+    agent_id: str | None = None,
+    limits: SessionHistoryLimits | dict | None = None,
 ) -> dict:
     """Sync-compat wrapper (D1b) — see the module docstring."""
     return run_sync_service(
@@ -249,4 +320,6 @@ def load_session_history(
         session_id,
         exclude_execution_id,
         user_id=user_id,
+        agent_id=agent_id,
+        limits=limits,
     )
