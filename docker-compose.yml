@@ -218,6 +218,8 @@ services:
     env_file:
       - path: .env
         required: false  # optional: create from .env.example to inject secrets
+      - path: .env.api
+        required: false
     ports:
       - "8000:8000"
     depends_on:
@@ -246,6 +248,8 @@ services:
     env_file:
       - path: .env
         required: false  # optional: create from .env.example to inject secrets
+      - path: .env.user-service
+        required: false
     ports:
       - "8001:8001"
     depends_on:
@@ -300,6 +304,8 @@ services:
     env_file:
       - path: .env
         required: false  # optional: create from .env.example to inject secrets
+      - path: .env.worker
+        required: false
     depends_on:
       postgres:
         condition: service_healthy
@@ -379,6 +385,8 @@ services:
     env_file:
       - path: .env
         required: false  # optional: create from .env.example to inject secrets
+      - path: .env.worker-lark
+        required: false
     depends_on:
       postgres:
         condition: service_healthy
@@ -432,6 +440,8 @@ services:
     env_file:
       - path: .env
         required: false  # optional: create from .env.example to inject secrets
+      - path: .env.mcp-tools
+        required: false
     ports:
       - "3003:3000"
     restart: unless-stopped
@@ -486,6 +496,8 @@ services:
     env_file:
       - path: .env
         required: false  # optional: create from .env.example to inject secrets
+      - path: .env.beat
+        required: false
     depends_on:
       postgres:
         condition: service_healthy
@@ -597,8 +609,11 @@ services:
       minio:
         condition: service_healthy
 
-  # One-shot seed: missions + agents + schedules + Postgres demo rows +
-  # Qdrant docs + ontology/Neo4j relations. Run with:
+  # One-shot platform seed: missions + agents + schedules + Postgres
+  # demo rows (faults / maintenance / sensor readings / tools /
+  # policies / executions). No RAG data lives here anymore — Qdrant
+  # documents + ontology/Neo4j relations are seeded by `seed-rag`
+  # (profile `seed-rag`) through the rag service. Run with:
   # docker compose --profile setup run --rm seed
   seed:
     profiles: ["setup"]
@@ -607,11 +622,6 @@ services:
     environment:
       <<: *no-lark-app-secret
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-agentic_runtime}
-      QDRANT_URL: http://qdrant:6333
-      NEO4J_URI: bolt://neo4j:7687
-      NEO4J_USERNAME: neo4j
-      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-changeme}
-      GRAPH_DATABASE_BACKEND: neo4j
       MINIO_ENDPOINT: minio:9000
       MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
       MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
@@ -620,14 +630,45 @@ services:
     env_file:
       - path: .env
         required: false  # optional: create from .env.example to inject secrets
+      - path: .env.seed
+        required: false
     depends_on:
       postgres:
         condition: service_healthy
-      qdrant:
-        condition: service_healthy
-      neo4j:
-        condition: service_healthy
       minio:
+        condition: service_healthy
+
+  # One-shot RAG seed: demo ontology (metadata + entities + relations)
+  # via the rag service REST API, + the 7 technical documents as an
+  # inbox JSON file for the rag-beat batch ingest. Platform rows are
+  # NOT seeded here — run the `seed` service first (profile `setup`).
+  # Run with:
+  # docker compose --profile seed-rag run --rm seed-rag
+  # See services/rag_mcp_server/README.md (seed profiles + verify).
+  # NOTE: the inbox bind mount only drops documents.json into the repo
+  # checkout; a pure-compose rag-beat still reads its image-local
+  # inbox until the rag-beat side of the share is added (README §
+  # "Known gaps"). Host-run rag-beat reads the checkout dir directly.
+  seed-rag:
+    profiles: ["seed-rag"]
+    build: *app-build
+    command: python -m seeds.seed_rag_demo
+    environment:
+      <<: *no-lark-app-secret
+      RAG_SERVICE_URL: http://rag-mcp-server:8002
+      RAG_SERVICE_API_KEY: ${RAG_SERVICE_API_KEY:-}
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_COLLECTION: ${QDRANT_COLLECTION:-technical_documents}
+      RAG_INGEST_INBOX_DIR: /app/services/rag_mcp_server/rag/ingest/inbox
+    env_file:
+      - path: .env
+        required: false  # optional: create from .env.example to inject secrets
+    volumes:
+      - ./services/rag_mcp_server/rag/ingest/inbox:/app/services/rag_mcp_server/rag/ingest/inbox
+    depends_on:
+      rag-mcp-server:
+        condition: service_started
+      qdrant:
         condition: service_healthy
 
 volumes:

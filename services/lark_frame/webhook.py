@@ -20,7 +20,7 @@ Lark SDK. Two public URLs (one server, two paths):
 Health (D-LARK-18): ``GET /healthz`` (liveness) and ``GET /readyz``
 (platform reachable). In webhook mode they run on the same server as
 the event routes; in websocket mode they run on a separate health-only
-server (``start_health_server``, ``FRAME_HEALTH_PORT``, default 8002),
+server (``start_health_server``, ``FRAME_HEALTH_PORT``, default 8003),
 because the WS channel opens no HTTP server of its own.
 
 Verification, in order, on every request: SHA256 signature
@@ -90,7 +90,7 @@ class FrameConfig:
     # Health-only server in websocket mode (D-LARK-18): FRAME_PORT
     # defaults to 8000, which the platform already occupies, so the
     # health server needs its own port.
-    health_port: int = 8002
+    health_port: int = 8003
     redis_url: str | None = None
     # Redis the API broker uses (env CELERY_BROKER_URL, DB 0) — the
     # router's dedupe marker lives there, not in redis_url (DB 2).

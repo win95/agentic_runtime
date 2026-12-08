@@ -610,7 +610,11 @@ async def deep_agent_node(state: MissionState) -> dict:
             select_hooks,
         )
         from runtime.middleware import TokenAuditCallbackHandler
-        from runtime.tools.mcp_adapter import load_mcp_tools_async, mission_uses_mcp_tools
+        from runtime.tools.mcp_adapter import (
+            effective_mcp_capabilities,
+            load_mcp_tools_async,
+            mission_uses_mcp_tools,
+        )
         from runtime.tools.registry import registry
 
         # Hooks: one registry per run (built-ins, narrowed to the
@@ -715,8 +719,43 @@ async def deep_agent_node(state: MissionState) -> dict:
         # when the mission declares a capability an MCP tool maps to.
         # Missions that never use MCP skip the round-trip entirely, so
         # a dead MCP server logs nothing on their runs.
-        if mission_uses_mcp_tools(mission.get("capabilities")):
-            await load_mcp_tools_async(mission.get("capabilities"))
+        # RAG MCP gate (option b — expand the gate): the mission's own
+        # capabilities never name worker_rag/documents, so the plain
+        # gate would skip the rag server even though this run needs
+        # it (worker subagent and/or documents retrieval — see
+        # effective_mcp_capabilities). The union is load-only: the
+        # mission dict and the agent contexts keep their own
+        # capabilities, so the registry still hides the rag tools
+        # from every agent that was not granted them. The worker is
+        # compiled later in this same node, after this load, so it
+        # sees the MCP-registered search_worker_documents.
+        mcp_capabilities = effective_mcp_capabilities(mission)
+        needs_rag_mcp = "worker_rag" in mcp_capabilities
+        if mission_uses_mcp_tools(mcp_capabilities):
+            await load_mcp_tools_async(mcp_capabilities)
+        if needs_rag_mcp:
+            # Loud when the rag server did not deliver: URL empty,
+            # worker_rag missing from the map, or the load failed.
+            # The run continues — the worker falls back to the
+            # built-in direct-Qdrant search_worker_documents (or has
+            # no such tool at all) — but a silent fallback would look
+            # like the rag service working when it is not.
+            rag_entry = registry.get("search_worker_documents")
+            if rag_entry is None or rag_entry.origin != "mcp:rag":
+                fallback = (
+                    "the worker falls back to the built-in direct-Qdrant "
+                    "search_worker_documents"
+                    if rag_entry is not None
+                    else "the worker has no search_worker_documents tool at all"
+                )
+                logger.warning(
+                    "RAG MCP tools not loaded for mission %s (worker "
+                    "subagent / retrieval needs search_worker_documents "
+                    "from the rag server): check RAG_MCP_SERVER_URL and "
+                    "RAG_MCP_TOOL_CAPABILITIES (worker_rag) — %s",
+                    state.get("mission_id") or mission.get("mission_id") or "?",
+                    fallback,
+                )
         tools = registry.get_langchain_tools(context)
         # Middleware: one handler instance per run, carrying this run's
         # execution context — it logs token usage + tool calls to the DB

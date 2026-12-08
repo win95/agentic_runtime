@@ -9,19 +9,37 @@ và kiểm tra live. Đọc kèm [lark-agent.md](lark-agent.md) (tính năng),
 [lark-agent-harness.md](lark-agent-harness.md) (harness vận hành agent).
 
 Quy ước: mọi lệnh chạy từ thư mục gốc của repo `agentic_runtime`
-(nhánh `mcp-lark` cho agent Lark). `.env` là file local, không commit.
+(nhánh `mcp-lark` cho agent Lark). `.env` và các file
+`.env.<service>` là file local, không commit.
 
 ## 1. Kiến trúc triển khai
 
+Bảng dưới đối chiếu với `docker-compose.yml` ở nhánh `mcp-lark`
+(remote, đã gồm PR #21). Lưu ý: `docker-compose.yml` **local vẫn
+chưa có** 3 service `rag-mcp-server` / `rag-worker` / `rag-beat`
+(pre-PR-21) — đừng ngạc nhiên khi `docker compose config` local
+không thấy chúng; pull nhánh mới nhất trước khi chạy stack RAG.
+
 | Service (compose) | Vai trò | Cổng / địa chỉ |
 |---|---|---|
-| `postgres` | DB chính (`agentic_runtime`) + user service (`user_service`) | 5432 |
-| `redis` | Broker Celery (DB 0) + frame dedupe + user-service (DB 2) | 6379 |
+| `postgres` | DB chính (`agentic_runtime`) + user service (`user_service`) + RAG service (`rag_service`, xem `docker/postgres/02-create-rag-db.sql`) | 5432 |
+| `redis` | Broker Celery platform (DB 0/1) + user-service rate limit (DB 2) + Celery RAG service (DB 3/4) | 6379 |
+| `qdrant` | Vector store — chỉ rag service đọc trực tiếp | 6333 |
+| `neo4j` | Knowledge graph — chỉ rag service đọc trực tiếp | 7474 / 7687 (bolt) |
+| `minio` | Object store (artifact + documents bucket) | 9000 / 9001 (console) |
+| `minio-setup` | One-shot: tạo bucket lúc stack lên | — |
+| `opensandbox-server` | Sandbox server cho worker sinh file | 8080 |
 | `api` | API platform (`POST /executions`, router nhanh) | 8000 |
+| `user-service` | Tài khoản/JWT + membership sync (option A) — `services/user_service/Dockerfile` | 8001 |
+| `worker` | Worker chung, queue `celery` (mọi mission khác) | — |
 | `worker-lark` | Worker chạy mission `agent_lark_me_mission` (queue `lark`) | — |
-| `lark-frame` | Nhận tin Lark qua WebSocket, gọi API (dev compose; `FRAME_HEALTH_PORT` 8002) | 8002 |
 | `mcp-tools` | Server MCP chính thức của Lark (`@larksuiteoapi/lark-mcp@0.5.1`), tenant token | host 3003 → container 3000 |
-| `beat` | Chạy lịch loop (nhắc task, đồng bộ membership) | — |
+| `rag-mcp-server` | RAG service: REST + MCP (`/mcp`) — retrieval (Qdrant + Neo4j), document store, ingest, projection drain; `services/rag_mcp_server/Dockerfile` | 8002 |
+| `rag-worker` | Celery worker của rag service (batch ingest) | — |
+| `rag-beat` | Celery beat của rag service (ingest định kỳ + projection drain) | — |
+| `beat` | Beat platform: chạy lịch loop (nhắc task, đồng bộ membership) | — |
+| `seed` | One-shot, profile `setup`: `python -m seeds.seed_demo_data` | — |
+| `lark-frame` | Nhận tin Lark qua WebSocket, gọi API — **chỉ trong `docker-compose.dev.yml`**, không có trong compose chính; health port 8003 | 8003 (dev compose) |
 
 Luồng tin: Lark (WebSocket) → `lark-frame` → `POST /executions`
 (API, `X-API-Key`) → Celery `run_execution` → `worker-lark` →
@@ -32,6 +50,50 @@ mission graph → tool (in-process / MCP) → trả lời trong thread.
 `lark-frame` gọi API qua `http://host.docker.internal:8000`
 (`PLATFORM_BASE_URL`). Frame và worker **không** dùng `localhost`
 cho nhau trong compose.
+
+### 1.1. Sơ đồ stack Lark (cổng + luồng gọi)
+
+```text
+Lark (WebSocket, im.message.receive_v1)
+  │
+  ▼
+lark-frame :8003 (dev compose) ── POST /executions (X-API-Key) ──▶ api :8000
+                                                                      │ Celery, redis :6379/0
+                                                                      ▼
+                                                              worker-lark (queue lark)
+                                                                │
+                      RAG: worker KHÔNG đọc Qdrant/Neo4j trực tiếp (PR #21 hard-cut)
+                                                                │
+                ┌───────────────────┼───────────────────┬───────────────┐
+                ▼                   ▼                   ▼               ▼
+   rag-mcp-server :8002   mcp-tools :3003        user-service   opensandbox-server
+   /mcp (streamable_http) (host) → :3000/mcp     :8001          :8080
+   RAG_MCP_SERVER_URL     LARK_MCP_SERVER_URL    USER_SERVICE_  SANDBOX_DOMAIN
+   - pre-retrieval hook   7 tool đọc Lark        URL            (sandbox worker)
+     (rag_hybrid_search /  (lark_tasks,          membership
+     rag_vector_search)    lark_messaging,       sync (A)
+   - tool search_worker_   lark_base)
+     documents (worker_rag)
+                │
+                ▼
+   rag-mcp-server đọc trực tiếp: qdrant :6333 (collection
+   lark_worker_documents) · neo4j :7687 (bolt) · postgres
+   (DB rag_service) · minio :9000 (documents) · redis db 3/4
+   (rag-worker / rag-beat: batch ingest + projection drain)
+
+   worker-lark còn dùng chung: postgres :5432 · redis :6379/0-1 ·
+   minio :9000 (upload file worker, link presigned 24h)
+```
+
+Nguồn cho sơ đồ: `docker-compose.yml` remote `mcp-lark`
+(cổng + `depends_on` + env `RAG_MCP_SERVER_URL` /
+`LARK_MCP_SERVER_URL` / `USER_SERVICE_URL` / `SANDBOX_DOMAIN` của
+`worker-lark` và `api`), `services/rag_mcp_server/mcp/server.py`
+(5 tool MCP: `rag_hybrid_search`, `rag_vector_search`,
+`search_worker_documents`, `rag_ingest_batch`, `rag_project_drain`),
+`runtime/hooks/builtin.py` (hook pre-retrieval gọi
+`runtime/rag_mcp_client.py`) và `runtime/mission_graph.py`
+(worker có thêm capability `worker_rag`).
 
 ## 2. Console Lark — app agent
 
@@ -91,14 +153,29 @@ chính app Lark:
   kiểm tra bot thấy Base nào, gọi `bitable.v1.app.get` /
   `bitable.v1.appTable.list` với đúng `app_token` đó.
 
-## 3. Biến môi trường (`.env`)
+## 3. Biến môi trường (`.env` chung + `.env.<service>`)
 
-Tạo `.env` từ `.env.example`. Các biến bắt buộc cho agent Lark:
+Env tách theo service: `.env` là file chung (biến dùng chung); biến
+chỉ một service đọc nằm trong file riêng của nó. Tạo cả hai:
 
 ```bash
-# App Lark (agent) — secret KHÔNG commit, KHÔNG gửi qua chat
+cp .env.example .env
+cp .env.seed.example .env.seed                 # model riêng lúc seed (WORKER_LLM_MODEL, ADMIN_LLM_MODEL)
+cp .env.worker.example .env.worker             # INGEST_* (worker sinh file dùng MinIO)
+cp .env.worker-lark.example .env.worker-lark   # comment-only, không có biến riêng
+cp .env.mcp-tools.example .env.mcp-tools       # comment-only
+```
+
+Các biến bắt buộc cho agent Lark (file chung `.env`, trừ chỗ ghi rõ):
+
+```bash
+# App Lark (agent) — secret KHÔNG commit, KHÔNG gửi qua chat.
+# LARK_APP_SECRET đặt trong .env (nguồn duy nhất của Docker secret);
+# compose blank nó khỏi env mọi service, các service đọc qua
+# /run/secrets/lark_app_secret (LARK_APP_SECRET_FILE) — không bao giờ
+# viết plain vào file .env.<service> nào.
 LARK_APP_ID=cli_ab83a3e21b389e25
-LARK_APP_SECRET=<app-secret>          # chỉ trong .env local
+LARK_APP_SECRET=<app-secret>
 LARK_TRANSPORT=websocket
 LARK_ALLOWLIST=ou_5edaa016c1177a86ef2e39425573c594   # open_id người được phục vụ
 # LARK_BOT_OPEN_ID=ou_e7db7444869d04366eb6f4388e111f72  # để trống cũng được (frame tự fetch)
@@ -106,15 +183,17 @@ LARK_ALLOWLIST=ou_5edaa016c1177a86ef2e39425573c594   # open_id người được
 # LLM — 2 đường (xem docs/anthropic-direct.md):
 # - Agent Lark (lark_me/worker): Claude trực tiếp qua Anthropic API.
 LLM_MODEL=claude-haiku-5-5
-WORKER_LLM_MODEL=claude-haiku-5-5
 ANTHROPIC_API_KEY=<anthropic-console-key>
 # - Provider global cho admin_bot/embedding/router (mặc định litellm
 #   theo .env.example; trên máy này LLM_PROVIDER=cloudflare).
 LLM_PROVIDER=cloudflare
-ADMIN_LLM_MODEL=@cf/google/gemma-4-26b-a4b-it
 LLM_ENABLE_THINKING=false
 CLOUDFLARE_ACCOUNT_ID=37dbf93de9a945e85dedeca4334f216c
 CLOUDFLARE_API_TOKEN=<workers-ai-token>
+
+# .env.seed — model riêng chỉ seed đọc (seed pin vào AgentVersion):
+WORKER_LLM_MODEL=claude-haiku-5-5
+ADMIN_LLM_MODEL=@cf/google/gemma-4-26b-a4b-it
 
 # MCP — server Lark chính thức; map tool → capability (xem §4)
 LARK_MCP_SERVER_URL=http://mcp-tools:3000/mcp   # trong compose; host chạy tay dùng http://localhost:3003/mcp
@@ -123,8 +202,9 @@ LARK_MCP_TOOL_CAPABILITIES={...}   # .env.example đã có đủ 7 tool (xem §4
 ```
 
 `LARK_ALLOWLIST` để trống thì frame từ chối mọi người gửi
-(fail fast). `LARK_VERIFICATION_TOKEN` / `LARK_ENCRYPT_KEY` chỉ dùng
-cho chế độ webhook — ở chế độ WebSocket để trống.
+(fail fast). `LARK_VERIFICATION_TOKEN` / `LARK_ENCRYPT_KEY` (nằm trong
+`.env.lark-frame`, dev-only) chỉ dùng cho chế độ webhook — ở chế độ
+WebSocket để trống.
 
 ## 4. Tool đọc qua MCP — 7 tool, 3 capability
 
@@ -142,7 +222,7 @@ Server `mcp-tools` phục vụ tool đọc; tool ghi chạy in-process.
 | `bitable.v1.appTable.list` | `lark_list_base_tables` | `lark_base` | đọc |
 | `bitable.v1.appTableRecord.search` | `lark_search_base_records` | `lark_base` | đọc |
 
-Ánh xạ nằm trong `LARK_MCP_TOOL_CAPABILITIES` (`.env`): mỗi entry có
+Ánh xạ nằm trong `LARK_MCP_TOOL_CAPABILITIES` (file chung `.env`): mỗi entry có
 `capability` + `as` + `read_only: true` + `timeout_seconds` +
 `requires_approval: false`. Tool nào không có mapping thì adapter
 **từ chối mặc định** (default deny) — không bao giờ tới tay agent.
@@ -164,7 +244,7 @@ lỗi đó, không gửi file giả):
 
 - Server OpenSandbox đang chạy trước (xem
   [sandbox.md](../sandbox.md)).
-- `.env`: `SANDBOX_ENABLED=true` + `SANDBOX_API_KEY` đã set (server
+- `.env` (file chung): `SANDBOX_ENABLED=true` + `SANDBOX_API_KEY` đã set (server
   từ chối khởi động nếu thiếu key). `SANDBOX_ENABLED=false` (mặc định)
   thì worker fallback về in-memory backend — viết được file trong
   state nhưng không `execute` được, nên việc sinh file sẽ fail rõ ràng.
@@ -286,7 +366,7 @@ docker compose restart worker-lark
 
 # 3. Kiểm tra service sống
 curl -i http://localhost:3003/mcp    # phải trả 405 = MCP server sống
-curl http://localhost:8002/healthz  # frame sống
+curl http://localhost:8003/healthz  # frame sống
 curl http://localhost:8000/health   # API sống
 ```
 
@@ -323,7 +403,7 @@ chưa share tasklist); base-query SUCCEEDED (18 bảng, Deal Management
 |---|---|---|
 | `99991679` khi đọc task/Base | Thiếu scope (`task:tasklist:read` / scope Base) hoặc scope chưa publish | Thêm scope trong console → tạo version → Publish; với Base, kiểm tra đã share Base với bot chưa |
 | `99991672` khi hỏi lịch | Thiếu `calendar:calendar.free_busy:read` | Thêm scope → Publish |
-| `10014` (app secret invalid) | `LARK_APP_SECRET` sai / placeholder | Đặt secret thật trong `.env`, restart service dùng nó |
+| `10014` (app secret invalid) | `LARK_APP_SECRET` sai / placeholder | Đặt giá trị thật vào `LARK_APP_SECRET` trong `.env` (nguồn của Docker secret, xem §3), restart service dùng nó |
 | `99992354` khi reply | `message_id` test là giả | Bình thường trong manual test (không có tin thật để reply); bỏ qua |
 | Agent không thấy tool MCP | `-t` trong compose thiếu tool đó, hoặc thiếu mapping trong `LARK_MCP_TOOL_CAPABILITIES` | Bổ sung cả hai chỗ, restart `mcp-tools` + `worker-lark` |
 | Tin gửi 2 lần | Frame `REDIS_URL` / `CELERY_BROKER_URL` không trỏ cùng Redis với API broker | Đặt `CELERY_BROKER_URL` trong compose trỏ cùng server Redis (DB 0) |

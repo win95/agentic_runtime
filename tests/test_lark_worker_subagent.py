@@ -520,3 +520,30 @@ def test_retrieval_hook_silent_when_no_docs_or_no_query(monkeypatch):
         input={},
     )
     assert builtin.retrieval_context(ctx_no_query) is None
+
+
+def test_worker_mission_warns_when_rag_mcp_not_loaded(monkeypatch, caplog):
+    """Node-level wiring for the RAG gate (option b): WORKER_MISSION
+    declares a worker subagent, so the run needs the rag server — but
+    no MCP server is configured in the test env, so the node must log
+    one loud warning (and still succeed on the built-in tool)."""
+    import logging
+
+    calls: list = []
+    _install_fake_agent(monkeypatch, calls)
+    _install_fake_version(monkeypatch, _fake_worker_version())
+    _install_fake_resolver(monkeypatch, [], _WorkerBackend())
+    with caplog.at_level(logging.WARNING, logger="runtime.mission_graph"):
+        final = run_mission(dict(WORKER_MISSION), INPUT, "exec_w8", session_id="sess-1")
+    assert final["status"] == "SUCCEEDED", f"errors: {final.get('errors')}"
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "runtime.mission_graph" and r.levelno == logging.WARNING
+    ]
+    assert any(
+        "RAG MCP tools not loaded" in msg
+        and "RAG_MCP_SERVER_URL" in msg
+        and "worker_rag" in msg
+        for msg in warnings
+    ), warnings

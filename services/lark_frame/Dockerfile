@@ -21,6 +21,6 @@ COPY runtime/router_budget.py ./runtime/router_budget.py
 COPY services/__init__.py ./services/__init__.py
 COPY services/lark_frame ./services/lark_frame
 
-EXPOSE 8002
+EXPOSE 8003
 
 CMD ["python", "-m", "services.lark_frame"]

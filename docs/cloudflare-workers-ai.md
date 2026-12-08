@@ -13,7 +13,10 @@ OpenAI-compatible endpoint:
 https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/ai/v1
 ```
 
-## Setup (.env on your own machine)
+## Setup (file chung `.env` on your own machine)
+
+Tất cả các biến dưới đây nằm ở file chung `.env` (không có biến nào
+thuộc file `.env.<service>`):
 
 | Var | Value |
 | --- | --- |
@@ -36,9 +39,10 @@ returns an empty list) — that is expected, not an error.
   agents.** Agents whose YAML says `provider: openai` (hotel,
   `admin_bot`, …) follow the global provider: `model: ${LLM_MODEL}`
   follows the env value and runs `@cf/qwen/qwen3.8-27b` on Cloudflare
-  when that is set. `admin_bot` (`${ADMIN_LLM_MODEL}`) has its own
-  variable, falling back to `LLM_MODEL` when unset — so it follows the
-  global (Cloudflare) model too unless its own variable is set.
+  when that is set. `admin_bot` (`${ADMIN_LLM_MODEL}`, đặt trong
+  `.env.seed`) has its own variable, falling back to `LLM_MODEL` when
+  unset — so it follows the global (Cloudflare) model too unless its
+  own variable is set.
   `agent_lark_me` and `agent_lark_worker` do **not** follow this
   provider: their YAML says `provider: anthropic`, so they run
   `claude-haiku-5-5` **directly via the Anthropic API**

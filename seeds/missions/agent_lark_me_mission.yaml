@@ -91,13 +91,21 @@ execution:
     - agent_id: agent_lark_worker
       name: lark-worker
       sandbox: true
-  # RAG (worker, B3 — 2026-12-03): SessionStart pre-retrieval đọc tài
-  # liệu đã ingest vào collection Qdrant RIÊNG của worker
-  # (lark_worker_documents, QDRANT_WORKER_COLLECTION) rồi đưa vào
-  # context của lark_me — lark_me truyền phần cần thiết cho worker qua
-  # `task`; worker tự truy vấn collection giữa lượt bằng tool
-  # search_worker_documents. Worker KHÔNG bao giờ nhận pre-retrieval
-  # (SessionStart bị loại khỏi subagent registry — xem
+  # RAG (worker, B3 — 2026-12-03; PR #21 hard-cut: platform không đọc
+  # Qdrant/Neo4j trực tiếp nữa): SessionStart pre-retrieval gọi rag
+  # service qua MCP (runtime/rag_mcp_client.py → RAG_MCP_SERVER_URL,
+  # http://rag-mcp-server:8002/mcp) để đọc tài liệu đã ingest vào
+  # collection RIÊNG của worker (lark_worker_documents) rồi đưa vào
+  # context của lark_me — tên collection do rag service sở hữu
+  # (services/rag_mcp_server/config.py: qdrant_worker_collection);
+  # biến platform QDRANT_WORKER_COLLECTION (còn nằm trong
+  # .env.example / app/config.py) không còn được đường RAG của worker
+  # đọc nữa — muốn đổi collection thì đổi ở rag service, không đổi
+  # ở platform. lark_me truyền
+  # phần cần thiết cho worker qua `task`; worker tự truy vấn collection
+  # giữa lượt bằng tool search_worker_documents (do rag-mcp-server
+  # phục vụ, capability worker_rag). Worker KHÔNG bao giờ nhận
+  # pre-retrieval (SessionStart bị loại khỏi subagent registry — xem
   # runtime/hooks/middleware.py::SUBAGENT_EXCLUDED_HOOK_EVENTS).
   # sources ["documents"] chạy không cần asset_id (lark không có
   # asset); hybrid cố tình bỏ — tài liệu worker không có graph link.

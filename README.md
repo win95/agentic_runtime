@@ -96,6 +96,34 @@ skill map thành subgraph thay vì chạy một agent tự do — xem
 cp .env.example .env   # điền key thật vào .env, KHÔNG commit file này
 ```
 
+Env tách theo service: `.env` là file chung (biến dùng chung cho 2+
+service); biến chỉ một service đọc nằm trong file riêng của service đó
+(`.env.<service>`, tạo từ `.env.<service>.example`). Compose load cả
+hai (`env_file: [.env, .env.<service>]`, file riêng thắng khi trùng);
+chạy ngoài Docker thì dùng `scripts/run-service.sh <service> <lệnh...>`
+(cùng thứ tự ưu tiên; env shell thật thắng cả hai; thiếu file riêng
+thì hành vi y hệt trước đây — chỉ load `.env`).
+
+| File | Service dùng | Biến riêng |
+| ---- | ------------ | ---------- |
+| `.env` | mọi service | Biến chung (LLM, DB, Redis, MCP, Lark, infra...) |
+| `.env.api` | `api` | `APP_NAME` |
+| `.env.user-service` | `user-service` | `USER_SERVICE_DATABASE_URL`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` |
+| `.env.worker` | `worker` | `INGEST_INBOX_DIR`, `INGEST_USE_MINIO` |
+| `.env.worker-lark` | `worker-lark` | — (chỉ comment, không có biến riêng) |
+| `.env.mcp-tools` | `mcp-tools` | — (chỉ comment) |
+| `.env.beat` | `beat` | — (chỉ comment) |
+| `.env.seed` | `seed` (`make seed`) | `WORKER_LLM_MODEL`, `WORKER_LLM_TEMPERATURE`, `ADMIN_LLM_MODEL` |
+| `.env.lark-frame` | `lark-frame` (dev-only, compose dev) | `LARK_VERIFICATION_TOKEN`, `LARK_ENCRYPT_KEY`, `FRAME_HEALTH_PORT`, `PLATFORM_API_KEY` |
+
+> **LARK_APP_SECRET:** giá trị đặt trong `.env` (nguồn duy nhất của
+> Docker secret), nhưng compose blank nó khỏi env của mọi service —
+> các service đọc secret qua `/run/secrets/lark_app_secret`
+> (`LARK_APP_SECRET_FILE`). Không bao giờ viết secret plain vào bất
+> kỳ file `.env.<service>` nào hay truyền qua `environment:`.
+> Biến bị nội suy `${...}` trong compose (vd `API_KEY`) và biến infra
+> (postgres/minio/...) ở lại `.env` chung, không tách.
+
 LLM chạy theo provider của từng agent (xem `docs/anthropic-direct.md`):
 
 - **Agent Lark** (`agent_lark_me`, `agent_lark_worker`): chạy Claude
@@ -260,9 +288,12 @@ project cài bằng `pip install -e .`. Muốn cài nhanh bằng range trong
 
 ```bash
 cp .env.example .env
+# Nếu chạy service có file riêng (vd seed, user-service):
+#   cp .env.<service>.example .env.<service>   # xem bảng file theo service ở §3 Bước 1
 ```
 
-Điền các giá trị vào `.env` (chỉ tên biến, không có giá trị mẫu ở đây).
+Điền các giá trị vào `.env` (và `.env.<service>` nếu có; chỉ tên biến,
+không có giá trị mẫu ở đây).
 Để chạy LLM thật: agent Lark cần `ANTHROPIC_API_KEY` +
 `LLM_MODEL=claude-haiku-5-5` (Anthropic trực tiếp, không cần proxy);
 các agent còn lại + embedding chạy qua provider global (`LLM_PROVIDER`,
@@ -465,7 +496,10 @@ thật. Harness chỉ log giá trị đo thật từ lần chạy (không bịa 
 
 ## 7. Biến môi trường
 
-Xem đầy đủ trong `.env.example`. Các biến quan trọng:
+Xem đầy đủ trong `.env.example` (file chung) và các
+`.env.<service>.example` (file riêng từng service — xem bảng ở §3
+Bước 1). Bảng dưới liệt kê biến ở file chung `.env`, trừ hai dòng
+cuối ghi rõ thuộc `.env.seed`:
 
 | Biến | Mặc định | Ghi chú |
 | ---- | -------- | ------- |
@@ -476,6 +510,8 @@ Xem đầy đủ trong `.env.example`. Các biến quan trọng:
 | `EMBEDDING_API_BASE` / `EMBEDDING_API_KEY` / `EMBEDDING_MODEL` | *(trống = dùng chung LLM)* / `text-embedding-3-small` | Model embedding trên proxy. |
 | `EMBEDDING_MODEL_INDEX` / `EMBEDDING_MODEL_QUERY` | *(trống = dùng chung `EMBEDDING_MODEL`)* | Model embedding riêng cho lúc index / lúc truy vấn; hai model phải cho vector tương thích (cùng chiều), đổi model index thì phải index lại Qdrant. |
 | `ANTHROPIC_API_KEY` | *(trống)* | Provider Anthropic trực tiếp cho `agent_lark_me` + `agent_lark_worker`: key Anthropic console, dùng cho Anthropic Messages API trực tiếp, KHÔNG qua proxy. Cần `pip install -e ".[anthropic]"`. Xem `docs/anthropic-direct.md`. |
+| `WORKER_LLM_MODEL` / `WORKER_LLM_TEMPERATURE` | `claude-haiku-5-5` / *(trống)* | Model + temperature riêng cho `agent_lark_worker`, chỉ seed đọc — nằm trong `.env.seed`, không phải `.env` chung. |
+| `ADMIN_LLM_MODEL` | `@cf/google/gemma-4-26b-a4b-it` | Model riêng cho `admin_bot`, chỉ seed đọc — nằm trong `.env.seed`. |
 | `LANGSMITH_TRACING` / `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT` / `LANGSMITH_ENDPOINT` | `true` / *(trống)* / `agentic-runtime` / `https://api.smith.langchain.com` | Bật trace khi có key. |
 | `QDRANT_URL` / `QDRANT_COLLECTION` | localhost:6333 / `technical_documents` | RAG retrieval |
 | `NEO4J_URI` / `NEO4J_USERNAME` / `NEO4J_PASSWORD` / `NEO4J_DATABASE` / `GRAPH_DATABASE_BACKEND` | `bolt://localhost:7687` / `neo4j` / `changeme` / `neo4j` / `neo4j` | Knowledge Graph |
@@ -811,13 +847,14 @@ Deploy: sửa YAML agent rồi chạy
 `python scripts/register_agent_version.py --agent-id <id>` (hoặc
 `--all`); `make seed` cũng tạo version (v1 lần đầu, không đổi thì
 không tạo thêm, đổi YAML rồi seed lại thì thành v2). Model trong YAML
-agent là `${LLM_MODEL}` — lúc seed lấy từ `.env` (mặc định
+agent là `${LLM_MODEL}` — lúc seed lấy từ file env tương ứng (mặc định
 `gpt-4o-mini` nếu không đặt; `.env.example` hiện đặt `claude-haiku-5-5`
 cho `agent_lark_me` / `agent_lark_worker`, chạy Anthropic trực tiếp —
-xem `docs/anthropic-direct.md`); đổi model thì sửa `.env` rồi seed lại,
-version mới được tạo. Hai ngoại lệ có biến model riêng, fallback về
+xem `docs/anthropic-direct.md`); đổi model thì sửa file env đó rồi seed
+lại, version mới được tạo. Hai ngoại lệ có biến model riêng, fallback về
 `LLM_MODEL` khi unset: `agent_lark_worker` (`${WORKER_LLM_MODEL}`) và
-`admin_bot` (`${ADMIN_LLM_MODEL}`) — xem `.env.example`. Rollback qua API:
+`admin_bot` (`${ADMIN_LLM_MODEL}`) — hai biến này nằm trong `.env.seed`
+(xem `.env.seed.example`), không phải `.env` chung. Rollback qua API:
 `POST /agents/{id}/versions/{v}/activate`, xem danh sách ở
 `GET /agents/{id}/versions`.
 

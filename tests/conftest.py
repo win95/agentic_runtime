@@ -254,7 +254,7 @@ def _disable_mcp(monkeypatch):
     """
     from app.config import settings
 
-    for server in ("lark", "hotel"):
+    for server in ("lark", "hotel", "rag"):
         monkeypatch.setattr(settings, f"{server}_mcp_server_url", "")
         monkeypatch.setattr(settings, f"{server}_mcp_tool_capabilities", "")
 

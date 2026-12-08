@@ -34,6 +34,13 @@ def _example_map(key: str = "LARK_MCP_TOOL_CAPABILITIES") -> dict:
     raise AssertionError(f"{key} not in .env.example")
 
 
+def _example_value(key: str) -> str:
+    for line in (ROOT / ".env.example").read_text(encoding="utf-8").splitlines():
+        if line.startswith(f"{key}="):
+            return line.split("=", 1)[1]
+    raise AssertionError(f"{key} not in .env.example")
+
+
 def _without_capability(mapping: dict, capability: str) -> dict:
     return {k: v for k, v in mapping.items() if v["capability"] != capability}
 
@@ -53,6 +60,19 @@ def lark_map(monkeypatch):
         monkeypatch.setattr(settings, "lark_mcp_tool_capabilities", raw)
 
     monkeypatch.setattr(settings, "hotel_mcp_tool_capabilities", "")
+    # Reference config for the RAG server too (.env.example carries
+    # RAG_MCP_SERVER_URL + RAG_MCP_TOOL_CAPABILITIES): without it the
+    # lark_me mission — worker subagent + documents retrieval — would
+    # always report rag_not_loaded, and "example covers everything"
+    # could never be ok.
+    monkeypatch.setattr(
+        settings, "rag_mcp_server_url", _example_value("RAG_MCP_SERVER_URL")
+    )
+    monkeypatch.setattr(
+        settings,
+        "rag_mcp_tool_capabilities",
+        _example_value("RAG_MCP_TOOL_CAPABILITIES"),
+    )
     monkeypatch.setattr(settings, "config_drift_check", True)
     monkeypatch.setattr(settings, "config_drift_strict", False)
     return _set
@@ -221,6 +241,65 @@ def test_check_failure_never_breaks_startup(lark_map, monkeypatch, caplog):
 
 def test_drift_report_ok_when_empty():
     assert DriftReport().ok
+
+
+def test_rag_reference_config_has_no_rag_drift(lark_map):
+    """The .env.example RAG map + URL serve the lark_me mission's
+    worker/retrieval need, so the RAG bucket stays empty."""
+    lark_map(_example_map())
+    report = check.check_config_drift()
+    assert report.rag_not_loaded == {}
+    assert report.ok, report.format()
+
+
+def test_rag_not_loaded_when_server_url_empty(lark_map, monkeypatch):
+    lark_map(_example_map())
+    monkeypatch.setattr(settings, "rag_mcp_server_url", "")
+    report = check.check_config_drift()
+    assert report.rag_not_loaded == {
+        "agent_lark_me_mission": [
+            "RAG_MCP_SERVER_URL is empty (rag server not configured)"
+        ]
+    }
+    assert not report.ok
+    assert "RAG MCP" in report.format()
+    assert "RAG_MCP_SERVER_URL" in report.format()
+
+
+def test_rag_not_loaded_when_worker_rag_unmapped(lark_map, monkeypatch):
+    lark_map(_example_map())
+    rag_map = _example_map("RAG_MCP_TOOL_CAPABILITIES")
+    rag_map = {k: v for k, v in rag_map.items() if v["capability"] != "worker_rag"}
+    monkeypatch.setattr(
+        settings, "rag_mcp_tool_capabilities", json.dumps(rag_map)
+    )
+    report = check.check_config_drift()
+    assert report.rag_not_loaded == {
+        "agent_lark_me_mission": [
+            "worker_rag is not mapped in RAG_MCP_TOOL_CAPABILITIES "
+            "(search_worker_documents will not register from the rag server)"
+        ]
+    }
+    assert not report.ok
+
+
+def test_collect_drift_rag_bucket_unit():
+    needs_rag = {
+        "mission_id": "m1",
+        "capabilities": ["c1"],
+        "execution": {"subagents": [{"agent_id": "agent_lark_worker"}]},
+    }
+    no_rag = {"mission_id": "m2", "capabilities": ["c1"], "execution": {}}
+    empty_url = {"server_url": "", "worker_rag_mapped": True}
+    report = collect_drift([needs_rag, no_rag], {}, {"t": "c1"}, [], empty_url)
+    assert report.rag_not_loaded == {
+        "m1": ["RAG_MCP_SERVER_URL is empty (rag server not configured)"]
+    }
+    # No rag_config -> the RAG check is skipped (old callers unaffected).
+    assert collect_drift([needs_rag], {}, {}, []).rag_not_loaded == {}
+    # Configured + mapped -> no bucket.
+    configured = {"server_url": "http://localhost:8002/mcp", "worker_rag_mapped": True}
+    assert collect_drift([needs_rag], {}, {}, [], configured).rag_not_loaded == {}
 
 
 def test_api_lifespan_runs_the_check(monkeypatch):

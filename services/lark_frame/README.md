@@ -44,9 +44,9 @@ only the two services, for the host-run dev flow.
 # .env with API_KEY, JWT_SECRET, USER_SERVICE_API_KEY, LARK_APP_ID,
 # LARK_APP_SECRET, LARK_ALLOWLIST
 docker compose -f docker-compose.dev.yml up -d --build
-curl localhost:8002/healthz   # frame health (WS mode, own port)
+curl localhost:8003/healthz   # frame health (WS mode, own port)
 curl localhost:8001/health    # user service health
-curl localhost:8002/readyz    # 503 until the platform answers :8000
+curl localhost:8003/readyz    # 503 until the platform answers :8000
 docker compose -f docker-compose.dev.yml down
 ```
 
@@ -71,14 +71,14 @@ editing its code.
 | `LARK_BOT_OPEN_ID` | no | Override for @bot detection; unset = fetched via `bot/v3/info` at startup, loose mode (any mention routes) when that fails. |
 | `LARK_TRANSPORT` | no | `webhook` (default) or `websocket`. |
 | `FRAME_HOST` / `FRAME_PORT` | no | Default `0.0.0.0:8000`. |
-| `FRAME_HEALTH_PORT` | no | Health-only server in `websocket` mode, default `8002` (`FRAME_PORT` 8000 is taken by the platform). |
+| `FRAME_HEALTH_PORT` | no | Health-only server in `websocket` mode, default `8003` (`FRAME_PORT` 8000 is taken by the platform). |
 | `REDIS_URL` | no | Durable dedupe (seen-set). Unset = in-memory (lost on restart). |
 
 ## Health
 
 - `GET /healthz` — liveness: `{"status": "ok", "transport": ..., "uptime_seconds": N}`.
 - `GET /readyz` — 200 only when the platform's `GET /health` answers.
-- In `websocket` mode the two endpoints run on a separate health-only server (`FRAME_HEALTH_PORT`, default `8002`), started before the WS connects — so `/healthz` answers even while the WS is down/reconnecting. It serves no POST routes (`/lark/events` is 404 there).
+- In `websocket` mode the two endpoints run on a separate health-only server (`FRAME_HEALTH_PORT`, default `8003`), started before the WS connects — so `/healthz` answers even while the WS is down/reconnecting. It serves no POST routes (`/lark/events` is 404 there).
 
 ## Files
 

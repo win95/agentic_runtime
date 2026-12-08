@@ -144,7 +144,7 @@ There is no `system_prompt_fallback` Literal anymore.
 1. `make new-agent NAME=my_agent` — agent + mission + `skills/.../SKILL.md`
 2. Edit the new YAML: `allowed_tools`, objective, harness overrides if needed
 3. `make seed-agent AGENT=my_agent MISSION=my_agent_mission`
-4. Optional: map MCP tools per server in `.env` (`<NAME>_MCP_TOOL_CAPABILITIES`)
+4. Optional: map MCP tools per server in file chung `.env` (`<NAME>_MCP_TOOL_CAPABILITIES`)
 5. `python scripts/manual/agent_config_check.py --static-only --mission …`
    (harness + seed/DB drift, no live LLM)
 

@@ -30,6 +30,12 @@ It reports (one WARNING per process start):
 * **unbacked capabilities** — a mission capability no available tool
   carries (whatever the mission advertises for it cannot be served);
 * **unknown skills** — a mission declares a skill with no SKILL.md.
+* **rag_not_loaded** — a mission needs the RAG MCP server (worker
+  subagent and/or documents retrieval) but it cannot load: the rag
+  server URL is empty, or ``worker_rag`` is not mapped in
+  ``RAG_MCP_TOOL_CAPABILITIES``. The run still proceeds on the
+  built-in direct-Qdrant tool, so this warns instead of failing —
+  but it must not fail silently.
 
 Static by design: it reads config, never connects to an MCP server, so
 it cannot tell whether a mapped tool is actually served (the per-load
@@ -72,6 +78,14 @@ class DriftReport:
     unbacked_capabilities: dict[str, list[str]] = field(default_factory=dict)
     # mission_id -> [skill, ...]
     unknown_skills: dict[str, list[str]] = field(default_factory=dict)
+    # mission_id -> [reason, ...]: the mission needs the RAG MCP server
+    # (worker subagent and/or documents retrieval — see
+    # mcp_adapter.effective_mcp_capabilities) but the rag server cannot
+    # serve search_worker_documents: RAG_MCP_SERVER_URL empty, or
+    # worker_rag missing from RAG_MCP_TOOL_CAPABILITIES. The run still
+    # proceeds on the built-in direct-Qdrant tool, so this is a
+    # warning, not a missing tool — but it must not fail silently.
+    rag_not_loaded: dict[str, list[str]] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -80,6 +94,7 @@ class DriftReport:
             or self.ungranted_tools
             or self.unbacked_capabilities
             or self.unknown_skills
+            or self.rag_not_loaded
         )
 
     def format(self) -> str:
@@ -114,6 +129,15 @@ class DriftReport:
                 for mission, skills in sorted(self.unknown_skills.items())
             )
             parts.append(f"declared skills with no SKILL.md: {items}")
+        if self.rag_not_loaded:
+            items = "; ".join(
+                f"{mission}: {', '.join(reasons)}"
+                for mission, reasons in sorted(self.rag_not_loaded.items())
+            )
+            parts.append(
+                "missions needing the RAG MCP server (worker subagent / "
+                f"documents retrieval) but it will not load: {items}"
+            )
         return (
             "Config drift: " + " | ".join(parts)
             + f". Fix the map(s) in .env (compare with .env.example: {fields})"
@@ -174,17 +198,42 @@ def collect_drift(
     skills: dict,
     tools: dict[str, str],
     map_fields: list[str] | None = None,
+    rag_config: dict | None = None,
 ) -> DriftReport:
     """Pure comparison (no I/O): see the module docstring for the rules.
 
     ``skills`` maps skill name -> loaded ``Skill`` (map parsed WITHOUT
     tool validation, so unknown tools are still listed).
+
+    ``rag_config`` (``{"server_url": str, "worker_rag_mapped": bool}``,
+    built by :func:`check_config_drift`) enables the RAG check: a
+    mission that needs the RAG MCP server (worker subagent and/or
+    documents retrieval) is reported in ``rag_not_loaded`` when the
+    rag server URL is empty or ``worker_rag`` is not mapped. When
+    ``rag_config`` is None the RAG check is skipped (unit tests that
+    do not set it up keep their old assertions).
     """
+    from runtime.tools.mcp_adapter import effective_mcp_capabilities
+
     report = DriftReport(map_fields=list(map_fields or []))
     backed = set(tools.values())
     for mission in missions:
         mission_id = str(mission["mission_id"])
         caps = _mission_capabilities(mission)
+        if rag_config is not None and "worker_rag" in effective_mcp_capabilities(mission):
+            reasons: list[str] = []
+            if not (rag_config.get("server_url") or "").strip():
+                reasons.append(
+                    "RAG_MCP_SERVER_URL is empty (rag server not configured)"
+                )
+            if not rag_config.get("worker_rag_mapped"):
+                reasons.append(
+                    "worker_rag is not mapped in RAG_MCP_TOOL_CAPABILITIES "
+                    "(search_worker_documents will not register from the "
+                    "rag server)"
+                )
+            if reasons:
+                report.rag_not_loaded[mission_id] = reasons
         unbacked = sorted(caps - backed)
         if unbacked:
             report.unbacked_capabilities[mission_id] = unbacked
@@ -223,11 +272,26 @@ def check_config_drift(missions_dir: pathlib.Path | None = None,
                        skills_dir: pathlib.Path | None = None) -> DriftReport:
     """Build a :class:`DriftReport` from the shipped seeds/skills and the
     current settings."""
+    from app.config import settings
     from runtime.skills.loader import load_skills
 
     tools, fields = available_tools()
     skills = {s.name: s for s in load_skills(skills_dir, validate_tools=False)}
-    return collect_drift(load_seed_missions(missions_dir), skills, tools, fields)
+    # worker_rag must be mapped on the RAG server itself — checking
+    # the whole available-tools set would false-negative, because the
+    # BUILT-IN search_worker_documents also carries worker_rag.
+    from runtime.tools import mcp_adapter
+
+    rag_config = {
+        "server_url": settings.rag_mcp_server_url,
+        "worker_rag_mapped": any(
+            m.capability == "worker_rag"
+            for m in mcp_adapter._capability_map("rag").values()
+        ),
+    }
+    return collect_drift(
+        load_seed_missions(missions_dir), skills, tools, fields, rag_config
+    )
 
 
 def run_startup_config_check(component: str) -> DriftReport | None:

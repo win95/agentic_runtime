@@ -14,37 +14,37 @@ install-requirements:
 	pip install -r requirements.txt
 
 run-api:
-	uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+	scripts/run-service.sh api uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 
 # User service (independent service, same repo) — port 8001.
 run-user-service:
-	uvicorn services.user_service.main:app --host 0.0.0.0 --port 8001 --reload
+	scripts/run-service.sh user-service uvicorn services.user_service.main:app --host 0.0.0.0 --port 8001 --reload
 
 run-worker:
-	celery -A app.worker.celery_app worker --loglevel=info
+	scripts/run-service.sh worker celery -A app.worker.celery_app worker --loglevel=info
 
 # Celery beat — fires run_due_schedules every 60s. Schedules never fire
 # without it: `make run-worker` alone only executes, it does not tick.
 # Local runs need both processes (two terminals); in Docker the `beat`
 # service in docker-compose.yml covers it.
 run-beat:
-	celery -A app.worker.celery_app beat --loglevel=info
+	scripts/run-service.sh beat celery -A app.worker.celery_app beat --loglevel=info
 
 # Apply Alembic migrations (alembic/versions). Fresh DB: upgrade head.
 # A DB created by init_db()/create_all before migrations existed gets
 # `alembic stamp head` once instead — see alembic/env.py.
 migrate:
-	$(PYTHON) -m alembic upgrade head
+	scripts/run-service.sh api $(PYTHON) -m alembic upgrade head
 
 # User-service migrations (own chain, own DB — see
 # services/user_service/README.md). Run from services/user_service.
 migrate-users:
-	cd services/user_service && $(PYTHON) -m alembic upgrade head
+	cd services/user_service && $(CURDIR)/scripts/run-service.sh user-service $(PYTHON) -m alembic upgrade head
 
 # One-off admin seed for the user service. Needs ADMIN_EMAIL and
 # ADMIN_PASSWORD in the environment. Idempotent.
 seed-admin:
-	$(PYTHON) -m services.user_service.seed_admin
+	scripts/run-service.sh user-service $(PYTHON) -m services.user_service.seed_admin
 
 test:
 	$(PYTHON) -m pytest -q
@@ -63,7 +63,7 @@ docker-down:
 # Idempotent — re-running changes nothing. Needs the stores up
 # (docker compose up -d) and the LiteLLM proxy for Qdrant embeddings.
 seed:
-	$(PYTHON) -m seeds.seed_demo_data
+	scripts/run-service.sh seed $(PYTHON) -m seeds.seed_demo_data
 
 # Scaffold a new agent + mission + skill (see docs/agents-harness.md).
 new-agent:
@@ -74,27 +74,27 @@ new-agent:
 seed-agent:
 	@test -n "$(AGENT)" || (echo "Usage: make seed-agent AGENT=... MISSION=..." && exit 1)
 	@test -n "$(MISSION)" || (echo "Usage: make seed-agent AGENT=... MISSION=..." && exit 1)
-	$(PYTHON) -m seeds.load_missions --agent "$(AGENT)" --mission "$(MISSION)"
+	scripts/run-service.sh seed $(PYTHON) -m seeds.load_missions --agent "$(AGENT)" --mission "$(MISSION)"
 
 # Validate the seed data without touching any store.
 seed-dry-run:
-	$(PYTHON) -m seeds.seed_demo_data --dry-run
+	scripts/run-service.sh seed $(PYTHON) -m seeds.seed_demo_data --dry-run
 
 # Opt-in edge-case seeds (NOT part of `make seed`): plant one poisoned
 # projection row (goes dead after 5 drains) for live drain/dead-path
 # checks. Idempotent — re-running plants nothing.
 seed-edge:
-	$(PYTHON) -m seeds.seed_edge_cases
+	scripts/run-service.sh seed $(PYTHON) -m seeds.seed_edge_cases
 
 # Batch ingest (Option B): process JSON files in ingest/inbox.
 # See docs/ingest.md. Retries pending quarantined rows:
 #   $(PYTHON) -m ingest.run --retry
 ingest:
-	$(PYTHON) -m ingest.run --inbox ingest/inbox
+	scripts/run-service.sh worker $(PYTHON) -m ingest.run --inbox ingest/inbox
 
 # Validate ingest files without writing to any store.
 ingest-dry-run:
-	$(PYTHON) -m ingest.run --inbox ingest/inbox --dry-run
+	scripts/run-service.sh worker $(PYTHON) -m ingest.run --inbox ingest/inbox --dry-run
 
 # End-to-end smoke test against a running API (needs the 4 LiteLLM vars).
 demo:

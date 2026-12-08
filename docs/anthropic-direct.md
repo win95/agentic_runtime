@@ -7,14 +7,24 @@ của đợt trước đã bỏ.
 
 ## Setup trên máy tran
 
-Trong `.env`:
+File chung `.env`:
 
 ```env
 LLM_MODEL=claude-haiku-5-5
-WORKER_LLM_MODEL=claude-haiku-5-5
-ADMIN_LLM_MODEL=@cf/google/gemma-4-26b-a4b-it
 ANTHROPIC_API_KEY=<key Anthropic console>
 ```
+
+File riêng của seed (`.env.seed` — chỉ `make seed` đọc; tạo bằng
+`cp .env.seed.example .env.seed`):
+
+```env
+WORKER_LLM_MODEL=claude-haiku-5-5
+ADMIN_LLM_MODEL=@cf/google/gemma-4-26b-a4b-it
+```
+
+`WORKER_LLM_MODEL` / `ADMIN_LLM_MODEL` là model seed pin vào
+AgentVersion lúc seed, nên chúng sống ở `.env.seed`, không ở `.env`
+chung (để trống thì fallback về `LLM_MODEL`).
 
 Rồi `pip install -e ".[anthropic]"` (đã có trong `pyproject.toml`),
 `make seed` (tạo AgentVersion mới cho 2 agent — provider đổi từ

@@ -13,7 +13,7 @@ container.
 All three must hold, otherwise the run uses the in-memory backend
 exactly as before:
 
-1. `SANDBOX_ENABLED=true` in `.env` (master switch, default false),
+1. `SANDBOX_ENABLED=true` in `.env` (file chung; master switch, default false),
    plus `SANDBOX_API_KEY` set (the server refuses to start without
    one, so an empty key means "no server to talk to").
 2. The mission opts in: `execution.sandbox: true` in its YAML (or a
@@ -125,7 +125,7 @@ of every run, inline in the execution result:
 2. `pip install -r requirements.txt` (adds `opensandbox==1.2.0`).
 3. `alembic upgrade head` (migration `0007`: `session_sandboxes`).
 4. `make seed` (picks up `sandbox: true` in `fault_analysis.yaml`).
-5. In `.env`: `SANDBOX_ENABLED=true`,
+5. In file chung `.env`: `SANDBOX_ENABLED=true`,
    `SANDBOX_API_KEY=<the server key>` (secret — `.env` only, never
    in chat or the repo), `SANDBOX_DOMAIN=localhost:8080` (or the
    server's address). If the server runs in Docker and the worker on

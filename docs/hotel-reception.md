@@ -273,7 +273,7 @@ nữa). `--db` đổi file DB; test dùng file tạm riêng.
 
     python -m scripts.mock_hotel_mcp_server   # http://127.0.0.1:8082/mcp
 
-`.env` (xem `.env.example`):
+File chung `.env` (xem `.env.example`):
 
     HOTEL_MCP_SERVER_URL=http://127.0.0.1:8082/mcp
     HOTEL_MCP_TRANSPORT=streamable_http

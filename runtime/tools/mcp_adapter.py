@@ -562,6 +562,56 @@ def mission_uses_mcp_tools(capabilities: list[str] | None) -> bool:
     return bool(set(capabilities) & mapped)
 
 
+def effective_mcp_capabilities(mission: dict | None) -> list[str]:
+    """Mission capabilities, plus the worker-only ``worker_rag``
+    capability when the run needs the RAG MCP server even though no
+    mission capability maps to it (option b — expand the gate).
+
+    A mission needs the RAG MCP server when it declares a worker
+    subagent (``execution.subagents`` — the worker is built with
+    ``worker_rag`` as an extra capability so it can call
+    ``search_worker_documents``) or a retrieval block whose sources
+    include ``documents`` (``execution.retrieval`` — the run reads
+    worker documents; a sources-less block counts too, since the
+    default sources include documents). Neither is a mission-level
+    ``capabilities`` entry, so the plain capability ∩ MCP-map gate
+    would skip the rag server entirely — e.g. agent_lark_me declares
+    only lark_* capabilities, so the rag server never loaded and the
+    worker only ever saw the built-in direct-Qdrant
+    ``search_worker_documents``, never the MCP-served one the rag
+    service owns after the RAG extract.
+
+    The union is LOAD-ONLY: the returned list is passed to the load
+    gate and to ``load_mcp_tools_async`` so the server connects and
+    registers its tools. It is NOT written back to the mission and
+    NOT added to any agent context, so the registry permission check
+    still decides per agent — the parent never gains ``worker_rag``
+    (or ``documents``), and the worker gains them only through its
+    own extra capabilities at build time. A mission with neither
+    subagents nor a documents retrieval gets its bare capabilities
+    back, and the rag server stays skipped exactly as before.
+    """
+    caps = list(((mission or {}).get("capabilities") or []))
+    execution = (mission or {}).get("execution") or {}
+    subs = execution.get("subagents") or []
+    if isinstance(subs, list):
+        has_subagent = any(
+            (s.get("agent_id") if isinstance(s, dict) else s) for s in subs
+        )
+    else:
+        has_subagent = bool(subs)
+    retrieval = execution.get("retrieval") or {}
+    has_documents_retrieval = False
+    if isinstance(retrieval, dict) and retrieval:
+        sources = retrieval.get("sources")
+        has_documents_retrieval = sources is None or (
+            isinstance(sources, list) and "documents" in sources
+        )
+    if (has_subagent or has_documents_retrieval) and "worker_rag" not in caps:
+        caps.append("worker_rag")
+    return caps
+
+
 async def aload_mcp_tools(server: str) -> list:
     """Load tools from one named MCP server (async)."""
     url, transport, _ = _server_config(server)

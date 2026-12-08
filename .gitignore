@@ -9,7 +9,9 @@ dist/
 .venv/
 venv/
 .env
+.env.*
 !.env.example
+!.env.*.example
 
 # Tests / lint
 .pytest_cache/

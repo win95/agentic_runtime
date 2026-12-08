@@ -38,9 +38,12 @@ nữa: worker chỉ load harness của mission nó phục vụ, qua
 `runtime/harness/registry.py`), nên lỗi harness của mission khác không
 còn flood log của nó.
 
-Lưu ý về `env_file`: mọi service đều đọc `.env` qua `env_file` — map
-`LARK_MCP_TOOL_CAPABILITIES` (live default trong `.env.example`) phải
-có trong `.env` thật, nếu không adapter từ chối hết tool MCP và agent
+Lưu ý về `env_file`: mỗi service app load hai file —
+`env_file: [.env, .env.<service>]` (file riêng thắng khi trùng) —
+nên worker-lark đọc `.env` chung + `.env.worker-lark` (comment-only,
+không có biến riêng). Map `LARK_MCP_TOOL_CAPABILITIES` (live default
+trong `.env.example`) nằm ở file chung `.env` và phải có trong `.env`
+thật, nếu không adapter từ chối hết tool MCP và agent
 mất tool đọc. URL thì worker-lark set tường minh trong compose nên
 thắng giá trị `.env`. Còn `HOTEL_MCP_*` thì vô hại với worker-lark, vì gate chặn
 (mission lark không match capability hotel). Đừng cố chặn ở tầng env_file.
@@ -51,12 +54,26 @@ map / mission seed dùng (`runtime/tools/mcp_config_check.py`) và log MỘT
 warning: tool thiếu (node nào bị drop), capability không còn tool nào
 (vd thiếu 2 entry `bitable_*` → `lark_base` của `agent_lark_me_mission`).
 Chỉ đọc config, không gọi MCP. Mặc định chỉ cảnh báo;
-`CONFIG_DRIFT_STRICT=true` thì fail startup. Sửa `.env` xong phải
+`CONFIG_DRIFT_STRICT=true` thì fail startup. Sửa `.env` (hay
+`.env.<service>` của service đó) xong phải
 `up -d --force-recreate` (env_file đọc lúc tạo container).
 
 Vẫn dùng chung: harness (schema + loader code), Postgres / Redis /
-Qdrant / Neo4j / MinIO, API, beat. Worker-lark vẫn cần đủ env store chung
-vì code graph chung chạm tới chúng; chỉ tách kết nối MCP + key Lark.
+MinIO, API, beat. **Qdrant / Neo4j thì KHÔNG còn dùng chung trực
+tiếp** (PR #21 hard-cut platform RAG): `worker-lark` không bao giờ
+chạm Qdrant/Neo4j — RAG đi qua `rag-mcp-server` (`:8002/mcp`,
+`RAG_MCP_SERVER_URL` trong compose): hook pre-retrieval
+(`runtime/hooks/builtin.py` → `runtime/rag_mcp_client.py`,
+`arag_hybrid_search` / `arag_vector_search`) và tool
+`search_worker_documents` của worker (capability `worker_rag`, xem
+`runtime/mission_graph.py`) đều là tool MCP do rag service phục vụ.
+Chỉ `rag-mcp-server` (và `rag-worker` / `rag-beat`) mới nói chuyện
+trực tiếp với Qdrant `:6333` / Neo4j `:7687`; tên collection
+`lark_worker_documents` do rag service sở hữu
+(`services/rag_mcp_server/config.py`: `qdrant_worker_collection`).
+Worker-lark vẫn cần đủ env store chung (Postgres/Redis/MinIO) vì code
+graph chung chạm tới chúng; chỉ tách kết nối MCP + key Lark + RAG
+qua rag service.
 
 ## Thêm agent tiếp theo thì làm gì
 
