@@ -3,8 +3,9 @@ need it even though no mission capability maps to it.
 
 agent_lark_me declares only lark_* capabilities, so the plain
 capability ∩ MCP-map gate skipped the rag server entirely — the worker
-subagent only ever saw the built-in direct-Qdrant
-``search_worker_documents``, never the MCP-served one. The fix unions
+subagent never got the MCP-served ``search_worker_documents``. Since
+PR #21 there is no built-in copy any more: the rag server is the only
+source of that tool. The fix unions
 ``worker_rag`` into the LOAD-ONLY capability list when the mission
 declares a worker subagent and/or a documents retrieval
 (``effective_mcp_capabilities``); the mission dict and the agent
@@ -178,8 +179,8 @@ async def test_lark_me_loads_both_servers(monkeypatch, _mcp_servers):
     names = [t.name for t in registered]
     assert "lark_list_tasklists" in names
     assert "search_worker_documents" in names
-    # The MCP-served tool replaces the built-in direct-Qdrant one in
-    # the registry (register overwrites by name).
+    # The rag server is the only source of the tool (no built-in
+    # since PR #21).
     entry = registry.get("search_worker_documents")
     assert entry is not None and entry.origin == "mcp:rag"
     assert entry.capability == "worker_rag"
@@ -228,9 +229,9 @@ async def test_mission_without_rag_does_not_load_rag_server(monkeypatch, _mcp_se
     assert mission_uses_mcp_tools(caps) is True  # lark side still gates on
     registered = await load_mcp_tools_async(caps)
     assert [t.name for t in registered] == ["lark_list_tasklists"]
-    # The built-in direct-Qdrant tool stays in place.
-    entry = registry.get("search_worker_documents")
-    assert entry is not None and entry.origin == "builtin"
+    # The rag server was not loaded, and there is no built-in copy
+    # (PR #21), so the tool is absent rather than silently Qdrant-backed.
+    assert registry.get("search_worker_documents") is None
 
 
 async def test_gate_skips_load_when_no_mcp_capability_at_all(monkeypatch, _mcp_servers):
@@ -256,5 +257,7 @@ async def test_rag_load_failure_leaves_lark_tools_and_warns(monkeypatch, _mcp_se
     monkeypatch.setattr(mcp_adapter, "aload_mcp_tools", _load)
     registered = await load_mcp_tools_async(effective_mcp_capabilities(LARK_ME_MISSION))
     assert [t.name for t in registered] == ["lark_list_tasklists"]
-    assert registry.get("search_worker_documents").origin == "builtin"
+    # No built-in fallback (PR #21): a failed rag load leaves the tool
+    # absent, and the failure is logged, not swallowed.
+    assert registry.get("search_worker_documents") is None
     assert "Could not load MCP tools from http://127.0.0.1:9/rag" in caplog.text

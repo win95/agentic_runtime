@@ -1,4 +1,4 @@
-.PHONY: install install-requirements run-api run-worker run-beat migrate migrate-users run-user-service seed-admin test lint docker-up docker-down seed seed-dry-run seed-edge new-agent seed-agent ingest ingest-dry-run demo eval eval-adversarial eval-real eval-record eval-genai eval-genai-real langgraph-dev gen-synthetic-data eval-tool-use eval-retrieval train-embedding train-llm mlflow-report agent-check eval-retrieval-live
+.PHONY: install install-requirements run-api run-worker run-beat migrate migrate-users run-user-service seed-admin test lint docker-up docker-down seed seed-dry-run new-agent seed-agent ingest ingest-dry-run demo eval eval-adversarial eval-real eval-record eval-genai eval-genai-real langgraph-dev gen-synthetic-data eval-tool-use eval-retrieval train-embedding train-llm mlflow-report agent-check eval-retrieval-live
 
 # Prefer the project venv when it exists (this checkout), else system python.
 # Absolute when the venv exists: migrate-users cds into
@@ -50,7 +50,7 @@ test:
 	$(PYTHON) -m pytest -q
 
 lint:
-	ruff check app runtime infra ingest ontology tests seeds scripts alembic services
+	ruff check app runtime infra tests seeds scripts alembic services
 
 docker-up:
 	docker compose up -d --build
@@ -80,21 +80,20 @@ seed-agent:
 seed-dry-run:
 	scripts/run-service.sh seed $(PYTHON) -m seeds.seed_demo_data --dry-run
 
-# Opt-in edge-case seeds (NOT part of `make seed`): plant one poisoned
-# projection row (goes dead after 5 drains) for live drain/dead-path
-# checks. Idempotent — re-running plants nothing.
-seed-edge:
-	scripts/run-service.sh seed $(PYTHON) -m seeds.seed_edge_cases
-
-# Batch ingest (Option B): process JSON files in ingest/inbox.
+# Batch ingest (Option B): process JSON files in the rag-service inbox
+# (services/rag_mcp_server/rag/ingest/inbox). PR #21 moved ingest/ and
+# ontology/ under services/rag_mcp_server/ — the runner is now
+# services.rag_mcp_server.rag.ingest.run, NOT `ingest.run` (deleted).
 # See docs/ingest.md. Retries pending quarantined rows:
-#   $(PYTHON) -m ingest.run --retry
+#   $(PYTHON) -m services.rag_mcp_server.rag.ingest.run --retry
+# No run-service.sh wrapper: there is no .env.<service> file for the
+# rag service, and the runner reads .env itself via its own settings.
 ingest:
-	scripts/run-service.sh worker $(PYTHON) -m ingest.run --inbox ingest/inbox
+	$(PYTHON) -m services.rag_mcp_server.rag.ingest.run
 
 # Validate ingest files without writing to any store.
 ingest-dry-run:
-	scripts/run-service.sh worker $(PYTHON) -m ingest.run --inbox ingest/inbox --dry-run
+	$(PYTHON) -m services.rag_mcp_server.rag.ingest.run --dry-run
 
 # End-to-end smoke test against a running API (needs the 4 LiteLLM vars).
 demo:
@@ -191,3 +190,4 @@ train-embedding:
 
 train-llm:
 	$(PYTHON) -m training.llm.train_sft --config training/configs/llm_sft.yaml
+

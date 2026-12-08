@@ -90,7 +90,7 @@ anthropic = ["langchain-anthropic>=0.3,<2"]
 postgres-checkpoint = ["langgraph-checkpoint-postgres>=2.0,<4"]
 
 [tool.setuptools.packages.find]
-include = ["app*", "runtime*", "infra*", "ingest*", "ontology*", "seeds*"]
+include = ["app*", "runtime*", "infra*", "seeds*"]
 
 [tool.pytest.ini_options]
 # The user service carries its own tests under services/; one `pytest`

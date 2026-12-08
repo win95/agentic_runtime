@@ -6,9 +6,9 @@ version path is tested without a model.
 """
 
 import asyncio
+
 import pytest
 
-import infra.repositories as repositories
 import runtime.mission_graph as mission_graph_module
 from app import models
 from app.config import settings
@@ -40,37 +40,6 @@ def _seed_agents(db_session):
     return db_session
 
 
-def _patch_capability_repositories(monkeypatch):
-    """Repository-shaped rows (same as tests/test_mission_graph.py) —
-    enough substantive evidence that a hybrid run never escalates."""
-    monkeypatch.setattr(
-        repositories,
-        "search_fault_history",
-        lambda *a, **k: (
-            [
-                {"id": "fh-1", "code": "F-101", "title": "Door sensor fault"},
-                {"id": "fh-2", "code": "F-204", "title": "Motor overheating"},
-            ],
-            False,
-        ),
-    )
-    monkeypatch.setattr(
-        repositories,
-        "get_maintenance_records",
-        lambda *a, **k: ([{"id": "mr-1", "action": "Sensor cleaned"}], False),
-    )
-    monkeypatch.setattr(
-        repositories,
-        "search_documents",
-        lambda *a, **k: ([{"doc_id": "d1", "title": "Door sensor doc"}], False),
-    )
-    monkeypatch.setattr(
-        repositories,
-        "query_asset_relationships",
-        lambda *a, **k: ([{"from": "O21", "type": "HAS_COMPONENT", "to": "motor-M2"}], False),
-    )
-
-
 def test_manifest_covers_all_built_in_tools():
     import runtime.tools  # noqa: F401
     from runtime.tools.registry import registry
@@ -78,29 +47,28 @@ def test_manifest_covers_all_built_in_tools():
     manifest, digest = avs.compute_tool_manifest()
     registered = {e.name for e in registry.list()}
     assert len(manifest) == len(registered) == _registry_tool_count()
+    # The fault/maintenance/sensor tools, reply_to_guest and
+    # search_technical_documents left the built-in registry with the
+    # fault seeds (PR #20) and the RAG split (PR #21); document search
+    # is served by the rag MCP server, not a built-in.
     assert {e["name"] for e in manifest} == ADMIN_TOOLS | {
-        "calculate_failure_rate",
-        "get_maintenance_records",
-        "get_sensor_data",
-        "query_asset_relationships",
-        "reply_to_guest",
-        "search_fault_history",
-        "search_technical_documents",
         "tavily_search",
         "tavily_extract",
         "lark_create_group",
         "lark_send_message",
-        "lark_get_group",
+        "lark_send_card",
         "lark_upload_image",
         "lark_add_members",
         "lark_reply_message",
-        "lark_get_history",
         "lark_update_group",
+        "lark_calendar_freebusy",
+        "lark_sync_tasklist_members",
+        "minio_upload_file",
     }
-    entry = next(e for e in manifest if e["name"] == "get_sensor_data")
-    assert entry["capability"] == "sensor_data"
+    entry = next(e for e in manifest if e["name"] == "lark_calendar_freebusy")
+    assert entry["capability"] == "lark_calendar"
     assert entry["read_only"] is True
-    assert entry["implementation"].endswith("get_sensor_data")
+    assert entry["implementation"].endswith("lark_calendar_freebusy")
     _, digest2 = avs.compute_tool_manifest()
     assert digest == digest2
 
@@ -145,26 +113,26 @@ def test_seed_loader_creates_versions_once(db_session):
     load_missions.main()
     db = SessionLocal()
     try:
-        for agent_id in ("admin_bot", "fault_investigator"):
+        for agent_id in ("admin_bot", "agent_lark_me"):
             versions = avs.list_versions(db, agent_id)
             assert len(versions) == 1 and versions[0].version == 1
             assert versions[0].is_active
         load_missions.main()  # re-seed unchanged: no new versions
-        for agent_id in ("admin_bot", "fault_investigator"):
+        for agent_id in ("admin_bot", "agent_lark_me"):
             assert len(avs.list_versions(db, agent_id)) == 1
         # A config change in the agent row creates v2 via ensure
         # (the seed loader re-upserts from YAML, so a row-level change
         # is the way to simulate an edited YAML here).
-        agent = db.get(models.Agent, "fault_investigator")
+        agent = db.get(models.Agent, "agent_lark_me")
         agent.temperature = 0.3
         db.commit()
         version, created = avs.ensure_version_for_agent(
-            db, "fault_investigator", source="seed"
+            db, "agent_lark_me", source="seed"
         )
         assert created is True and version.version == 2
-        versions = avs.list_versions(db, "fault_investigator")
+        versions = avs.list_versions(db, "agent_lark_me")
         assert [v.version for v in versions] == [2, 1]
-        assert avs.get_active_version(db, "fault_investigator").temperature == 0.3
+        assert avs.get_active_version(db, "agent_lark_me").temperature == 0.3
     finally:
         db.close()
 
@@ -274,44 +242,6 @@ def test_node_enforces_version_allowed_tools(db_session, monkeypatch):
     }
 
 
-FAULT_TOOLS = {
-    "calculate_failure_rate",
-    "get_maintenance_records",
-    "get_sensor_data",
-    "query_asset_relationships",
-    "search_fault_history",
-    "search_technical_documents",
-}
-
-
-def test_fault_agent_receives_all_six_tools(db_session, monkeypatch):
-    """F1 fix (2026-11-11): the fault agent lists six tools in
-    allowed_tools, and the seeded mission now declares all five
-    capabilities (incl. sensor_data + asset_relations), so the
-    capability gate must let all six through to the Deep Agent.
-    Before the fix only four arrived."""
-    _seed_agents(db_session)
-    mission = mission_service.get_mission(db_session, "fault_analysis")
-    mission_dict = mission_service.mission_to_dict(mission)
-    assert set(mission_dict["capabilities"]) >= {
-        "fault_history", "maintenance_analysis", "knowledge_retrieval",
-        "sensor_data", "asset_relations",
-    }
-    seen: dict = {}
-    _fake_agent(monkeypatch, seen)
-    state = {
-        "execution_id": "exec-av-f1", "mission_id": "fault_analysis",
-        "mission": mission_dict,
-        "input": {"asset_id": "O21", "start_date": "2026-10-01",
-                  "end_date": "2026-10-31"},
-        "mode": "autonomous", "plan": [], "evidence": [], "result": None,
-        "status": "RUNNING", "errors": [], "notes": [],
-    }
-    out = asyncio.run(deep_agent_node(state))
-    assert out.get("agent_version") == 1
-    assert set(seen["tools"]) == FAULT_TOOLS
-
-
 def test_run_mission_carries_agent_version(db_session, monkeypatch):
     _seed_agents(db_session)
     mission = mission_service.get_mission(db_session, "system_admin")
@@ -324,33 +254,6 @@ def test_run_mission_carries_agent_version(db_session, monkeypatch):
     assert final["status"] == "SUCCEEDED", f"errors: {final.get('errors')}"
     assert final.get("agent_version") == 1
     assert final.get("agent_version_drift") is False
-
-
-def test_capability_only_run_records_agent_version(db_session, monkeypatch):
-    """Option C semantics, revised (item 4, 2026-11-11): the version is
-    resolved once in run_mission before branching, so a hybrid run
-    that never escalates RECORDS the active version — NULL now means
-    "no version active / no agent configured", not "no Deep Agent
-    ran". The guard below fails loudly if the run ever reaches the
-    Deep Agent."""
-    _seed_agents(db_session)
-    _patch_capability_repositories(monkeypatch)
-
-    def _must_not_run(*args, **kwargs):
-        raise AssertionError("Deep Agent must not run in a capability-only test")
-
-    monkeypatch.setattr(deep_agent_module, "build_deep_agent", _must_not_run)
-    mission = mission_service.get_mission(db_session, "fault_analysis")
-    mission_dict = mission_service.mission_to_dict(mission)
-    final = run_mission(
-        mission_dict,
-        {"asset_id": "O21", "start_date": "2026-10-01", "end_date": "2026-10-31"},
-        "exec-av-capability-only",
-    )
-    assert final["status"] == "SUCCEEDED", f"errors: {final.get('errors')}"
-    assert len(final["evidence"]) >= 3  # the capability path really ran
-    assert final.get("agent_version") == 1
-    assert not final.get("agent_version_drift")
 
 
 def test_versions_router(db_session, client):

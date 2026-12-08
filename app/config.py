@@ -11,6 +11,7 @@ LLM_API_BASE, LLM_API_KEY, LLM_MODEL and EMBEDDING_MODEL (see
 
 from typing import Literal
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -226,6 +227,15 @@ class Settings(BaseSettings):
     rag_mcp_server_url: str = ""
     rag_mcp_transport: str = "streamable_http"
     rag_mcp_tool_capabilities: str = ""
+    # Service API key the rag server checks (X-API-Key) on its REST
+    # routes and its /mcp endpoint; the MCP adapter and the RAG MCP
+    # client send it on every rag connection. Same lookup as the rag
+    # service (services/rag_mcp_server/config.py): RAG_SERVICE_API_KEY,
+    # else API_KEY — so both sides agree when only API_KEY is set.
+    rag_service_api_key: str = Field(
+        default="",
+        validation_alias=AliasChoices("RAG_SERVICE_API_KEY", "API_KEY"),
+    )
     # Startup config-drift check (runtime/tools/mcp_config_check.py):
     # API lifespan + Celery worker_init compare the MCP capability maps
     # above with the tools the seeded skills/missions use and log ONE

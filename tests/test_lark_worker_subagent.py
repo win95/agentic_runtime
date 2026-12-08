@@ -232,7 +232,43 @@ def test_worker_compiled_subagent_keeps_own_backend(monkeypatch):
     assert getattr(worker_mw, "subagent_mode", False) is True
 
 
-def test_worker_only_tavily_and_minio():
+async def test_worker_only_tavily_and_minio(monkeypatch):
+    # search_worker_documents is served only by the rag MCP server
+    # since PR #21 (no built-in copy): register it the way a run does —
+    # load_mcp_tools_async with the server faked (no network), as in
+    # tests/test_mcp_rag_gate.py. The registry is restored after the
+    # test by the conftest isolation fixture.
+    import json
+
+    from langchain_core.tools import StructuredTool
+
+    from app.config import settings
+    from runtime.tools import mcp_adapter
+
+    monkeypatch.setattr(settings, "lark_mcp_server_url", "")
+    monkeypatch.setattr(settings, "hotel_mcp_server_url", "")
+    monkeypatch.setattr(settings, "rag_mcp_server_url", "http://127.0.0.1:9/rag")
+    monkeypatch.setattr(
+        settings,
+        "rag_mcp_tool_capabilities",
+        json.dumps({"search_worker_documents": {
+            "capability": "worker_rag", "read_only": True, "requires_approval": False,
+        }}),
+    )
+
+    async def _fake_aload(server: str):
+        if server != "rag":
+            return []
+        return [StructuredTool.from_function(
+            func=lambda **kwargs: {"ok": True},
+            name="search_worker_documents",
+            description="Fake rag search_worker_documents",
+        )]
+
+    monkeypatch.setattr(mcp_adapter, "aload_mcp_tools", _fake_aload)
+    await mcp_adapter.load_mcp_tools_async(["worker_rag"])
+    assert registry.get("search_worker_documents").origin == "mcp:rag"
+
     parent_ctx = {
         "capabilities": [
             "lark_messaging",
@@ -467,11 +503,13 @@ def test_retrieval_hook_queries_worker_collection_by_message(monkeypatch):
 
     calls: list = []
 
-    def fake_search(query, limit=5, collection_name=None):
+    # Documents come from the rag MCP server's rag_vector_search since
+    # PR #21 (infra.repositories moved there) — fake the client call.
+    async def fake_search(query, *, collection_name=None, limit=10):
         calls.append((query, limit, collection_name))
-        return list(_RAG_DOCS), False
+        return {"docs": list(_RAG_DOCS)}
 
-    monkeypatch.setattr("infra.repositories.search_documents", fake_search)
+    monkeypatch.setattr("runtime.rag_mcp_client.arag_vector_search", fake_search)
     ctx = HookContext(
         execution_id="exec_rag_1",
         mission_id="agent_lark_me_mission",
@@ -482,7 +520,7 @@ def test_retrieval_hook_queries_worker_collection_by_message(monkeypatch):
     decision = builtin.retrieval_context(ctx)
     assert decision is not None
     block = decision.additional_context
-    assert "[documents — qdrant:lark_worker_documents]" in block
+    assert "[documents — rag-mcp:qdrant:lark_worker_documents]" in block
     assert "Quy trình xử lý đơn hàng" in block
     assert "Đơn hàng được xử lý trong 2 ngày làm việc." in block
     # The query is the user's message (not the mission objective) and
@@ -499,9 +537,10 @@ def test_retrieval_hook_silent_when_no_docs_or_no_query(monkeypatch):
     from runtime.hooks import builtin
     from runtime.hooks.events import HookContext
 
-    monkeypatch.setattr(
-        "infra.repositories.search_documents", lambda *a, **k: ([], False)
-    )
+    async def no_docs(query, *, collection_name=None, limit=10):
+        return {"docs": []}
+
+    monkeypatch.setattr("runtime.rag_mcp_client.arag_vector_search", no_docs)
     ctx = HookContext(
         execution_id="exec_rag_2",
         mission_id="agent_lark_me_mission",

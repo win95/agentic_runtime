@@ -513,6 +513,12 @@ services:
     ports:
       - "8002:8002"
     environment:
+      <<: *no-lark-app-secret
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      # Platform-only keys the rag service never uses: blank them so the
+      # shared .env (env_file) does not hand them to these containers.
+      ANTHROPIC_API_KEY: ""
+      TAVILY_API_KEY: ""
       RAG_SERVICE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/rag_service
       CELERY_BROKER_URL: redis://redis:6379/3
       CELERY_RESULT_BACKEND: redis://redis:6379/4
@@ -548,6 +554,11 @@ services:
       dockerfile: services/rag_mcp_server/Dockerfile
     command: celery -A services.rag_mcp_server.worker.celery_app worker --loglevel=info
     environment:
+      <<: *no-lark-app-secret
+      # Platform-only keys the rag service never uses: blank them so the
+      # shared .env (env_file) does not hand them to these containers.
+      ANTHROPIC_API_KEY: ""
+      TAVILY_API_KEY: ""
       RAG_SERVICE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/rag_service
       CELERY_BROKER_URL: redis://redis:6379/3
       CELERY_RESULT_BACKEND: redis://redis:6379/4
@@ -582,6 +593,11 @@ services:
       dockerfile: services/rag_mcp_server/Dockerfile
     command: celery -A services.rag_mcp_server.worker.celery_app beat --loglevel=info
     environment:
+      <<: *no-lark-app-secret
+      # Platform-only keys the rag service never uses: blank them so the
+      # shared .env (env_file) does not hand them to these containers.
+      ANTHROPIC_API_KEY: ""
+      TAVILY_API_KEY: ""
       RAG_SERVICE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/rag_service
       CELERY_BROKER_URL: redis://redis:6379/3
       CELERY_RESULT_BACKEND: redis://redis:6379/4
@@ -656,7 +672,7 @@ services:
     environment:
       <<: *no-lark-app-secret
       RAG_SERVICE_URL: http://rag-mcp-server:8002
-      RAG_SERVICE_API_KEY: ${RAG_SERVICE_API_KEY:-}
+      RAG_SERVICE_API_KEY: ${RAG_SERVICE_API_KEY:-${API_KEY:?API_KEY must be set}}
       QDRANT_URL: http://qdrant:6333
       QDRANT_COLLECTION: ${QDRANT_COLLECTION:-technical_documents}
       RAG_INGEST_INBOX_DIR: /app/services/rag_mcp_server/rag/ingest/inbox

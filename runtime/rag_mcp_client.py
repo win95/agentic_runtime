@@ -143,8 +143,10 @@ async def _refresh_tools(
     """
     from langchain_mcp_adapters.client import MultiServerMCPClient
 
+    from runtime.tools.mcp_adapter import mcp_connection
+
     _CACHE_STATS["misses"] += 1
-    client = MultiServerMCPClient({"rag": {"url": url, "transport": transport}})
+    client = MultiServerMCPClient({"rag": mcp_connection("rag", url, transport)})
     try:
         tools = await client.get_tools()
     except Exception:
