@@ -10,8 +10,11 @@ AR-19 (PR #15) for bare greetings only; it is NOT keyword routing for
 tasks. Every other turn goes to step 3: one classification call on the
 router's fast model (``router.model`` / ROUTER_LLM_MODEL) — +1 reprompt
 only when the decision fails to parse. When the model gives no usable
-decision (error, timeout, invalid output, or no time left),
-``router.fallback_decision`` applies.
+decision (error, timeout, invalid output, or no time left), the
+two-tier fail-open (D1, mission_runtime phase 1) applies: mission
+already determined by the rules (mode/binding/flush) → the configured
+``router.fallback_decision``; mission not determined → ``clarify``,
+never execute (a configured ``hold`` fallback still holds).
 
 The node resolves, in order: the agent version (``allowed_tools`` for
 catalog filtering), the skill-driven catalog, the session history, and
@@ -34,6 +37,7 @@ import unicodedata
 from langchain_core.messages import HumanMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from runtime.context_budget import estimate_tokens
 from runtime.router.catalog import (
     build_router_catalog,
     catalog_skill_for_flow,
@@ -52,6 +56,7 @@ from runtime.router.prompt import (
     parse_router_decision,
     select_decision_tool_spec,
 )
+from runtime.router.resolve_mission import resolve_mission_by_rules
 from runtime.router_budget import ROUTE_TIMEOUT_SECONDS_MAX
 from runtime.security import sanitize_input_value, validate_execution_input_data
 
@@ -220,6 +225,37 @@ def _fallback(config, intent: str) -> dict:
     }
 
 
+def _fallback_or_clarify(
+    config, intent: str, mission_resolved: bool, errors: list[str]
+) -> dict:
+    """Two-tier fail-open (D1, mission_runtime phase 1).
+
+    (b) Mission already determined (rules: mode/binding/flush) but the
+    model gave no usable decision → the configured
+    ``fallback_decision`` applies, as before (execute by default).
+    (a) Mission NOT determined → fail-open to ``clarify``, never to
+    execute — an undetermined turn must not become a worker execution.
+    The one exception is a configured ``fallback_decision == "hold"``:
+    holding is also a sanctioned F1 outcome ("hold when the next turn
+    may clarify"), so it applies in both tiers.
+    """
+    if mission_resolved or config.fallback_decision == "hold":
+        return {**_fallback(config, intent), "errors": errors}
+    return {
+        "decision": "clarify",
+        "flow_id": None,
+        "skill_name": None,
+        "intent": intent,
+        "missing_info": ["mission"],
+        "reply": (
+            "Tôi chưa rõ việc này thuộc phần nào — bạn mô tả thêm giúp "
+            "tôi việc bạn cần làm là gì nhé."
+        ),
+        "fallback": "mission_undetermined",
+        "errors": errors,
+    }
+
+
 def _load_history(deps, state: dict) -> tuple[dict, str]:
     """Session history + rendered block (best-effort)."""
     empty: dict = {"turns": [], "omitted": 0, "total_prior": 0, "prior_actions": []}
@@ -372,6 +408,11 @@ def _run_agent(
         history_max_turns=config.history_turns,
         history_max_tokens=config.history_tokens,
     )
+    # E3: prompt-token estimate for this call (the classify call in
+    # resolve_mission adds its own estimate to the same state key).
+    prompt_tokens_est = sum(
+        estimate_tokens(getattr(m, "content", "") or "") for m in messages
+    )
     tool_spec = select_decision_tool_spec(
         reply_keys, [flow["id"] for flow in catalog.get("flows") or []]
     )
@@ -379,12 +420,12 @@ def _run_agent(
         reply = invoke_router_model(deps, state, messages, tool_spec, timeout_seconds)
     except Exception as exc:  # noqa: BLE001 — agent failure fails open
         logger.warning("Router: agent call failed: %s", exc)
-        return None, [f"agent call failed: {exc}"]
+        return None, [f"agent call failed: {exc}"], prompt_tokens_est
     decision, reasons = parse_router_decision(
         reply, catalog, reply_text=message_text(reply), reply_keys=reply_keys
     )
     if decision is not None:
-        return decision, []
+        return decision, [], prompt_tokens_est
     # Recompute the remaining time right here, at reprompt time —
     # the value from before the first call is stale by the call's own
     # duration — then subtract the safety margin (model build + the
@@ -392,7 +433,7 @@ def _run_agent(
     # the deadline is skipped, never started.
     remaining = deadline - time.monotonic() - _SAFETY_MARGIN_SECONDS
     if remaining < _MIN_CALL_SECONDS:
-        return None, reasons + ["reprompt skipped: deadline reached"]
+        return None, reasons + ["reprompt skipped: deadline reached"], prompt_tokens_est
     try:
         reprompt_messages = list(messages) + [HumanMessage(content=ROUTER_REPROMPT)]
         reply = invoke_router_model(
@@ -401,11 +442,11 @@ def _run_agent(
         )
     except Exception as exc:  # noqa: BLE001 — agent failure fails open
         logger.warning("Router: agent reprompt call failed: %s", exc)
-        return None, reasons + [f"agent reprompt failed: {exc}"]
+        return None, reasons + [f"agent reprompt failed: {exc}"], prompt_tokens_est
     decision, reasons2 = parse_router_decision(
         reply, catalog, reply_text=message_text(reply), reply_keys=reply_keys
     )
-    return decision, reasons + reasons2
+    return decision, reasons + reasons2, prompt_tokens_est
 
 
 async def _run_agent_async(
@@ -441,6 +482,10 @@ async def _run_agent_async(
         history_max_turns=config.history_turns,
         history_max_tokens=config.history_tokens,
     )
+    # E3: prompt-token estimate for this call (see _run_agent).
+    prompt_tokens_est = sum(
+        estimate_tokens(getattr(m, "content", "") or "") for m in messages
+    )
     tool_spec = select_decision_tool_spec(
         reply_keys, [flow["id"] for flow in catalog.get("flows") or []]
     )
@@ -450,15 +495,15 @@ async def _run_agent_async(
         )
     except Exception as exc:  # noqa: BLE001 — agent failure fails open
         logger.warning("Router: agent call failed: %s", exc)
-        return None, [f"agent call failed: {exc}"]
+        return None, [f"agent call failed: {exc}"], prompt_tokens_est
     decision, reasons = parse_router_decision(
         reply, catalog, reply_text=message_text(reply), reply_keys=reply_keys
     )
     if decision is not None:
-        return decision, []
+        return decision, [], prompt_tokens_est
     remaining = deadline - time.monotonic() - _SAFETY_MARGIN_SECONDS
     if remaining < _MIN_CALL_SECONDS:
-        return None, reasons + ["reprompt skipped: deadline reached"]
+        return None, reasons + ["reprompt skipped: deadline reached"], prompt_tokens_est
     try:
         reprompt_messages = list(messages) + [HumanMessage(content=ROUTER_REPROMPT)]
         reply = await ainvoke_router_model(
@@ -467,11 +512,11 @@ async def _run_agent_async(
         )
     except Exception as exc:  # noqa: BLE001 — agent failure fails open
         logger.warning("Router: agent reprompt call failed: %s", exc)
-        return None, reasons + [f"agent reprompt failed: {exc}"]
+        return None, reasons + [f"agent reprompt failed: {exc}"], prompt_tokens_est
     decision, reasons2 = parse_router_decision(
         reply, catalog, reply_text=message_text(reply), reply_keys=reply_keys
     )
-    return decision, reasons + reasons2
+    return decision, reasons + reasons2, prompt_tokens_est
 
 
 def understand_node(state: dict, deps) -> dict:
@@ -513,6 +558,11 @@ def understand_node(state: dict, deps) -> dict:
             "pending_turns": pending,
             "catalog": catalog,
             "agent_used": False,
+            # Flush: the decision was already made when the turn was
+            # held — the mission is determined (tier (b), D1).
+            "mission_resolved": True,
+            "mission_source": "flush",
+            "router_prompt_tokens_est": 0,
         }
 
     mission = state.get("mission") or {}
@@ -548,6 +598,23 @@ def understand_node(state: dict, deps) -> dict:
             "history": history,
             "history_block": history_block,
             "pending_turns": pending_turns,
+        }
+    )
+
+    # Mission rules (D3, phase 1): form-determined resolution — mode,
+    # binding, card action — before the model call, so the two-tier
+    # fail-open below knows which tier applies. Needs deps for the
+    # binding lookup; with no deps it is skipped (rules still run).
+    ruled_mission = (
+        resolve_mission_by_rules({**state, **base}, deps)
+        if deps is not None
+        else None
+    )
+    base.update(
+        {
+            "mission_resolved": bool(ruled_mission),
+            "mission_source": (ruled_mission or {}).get("source"),
+            "router_prompt_tokens_est": 0,
         }
     )
 
@@ -587,10 +654,15 @@ def understand_node(state: dict, deps) -> dict:
     if timeout < _MIN_CALL_SECONDS:
         return {
             **base,
-            **_fallback(config, "deadline reached before model call"),
+            **_fallback_or_clarify(
+                config,
+                "deadline reached before model call",
+                bool(base.get("mission_resolved")),
+                errors,
+            ),
             "agent_used": False,
         }
-    decision, reasons = _run_agent(
+    decision, reasons, prompt_tokens_est = _run_agent(
         {**state, **base},
         deps,
         catalog,
@@ -604,9 +676,14 @@ def understand_node(state: dict, deps) -> dict:
         errors.extend(reasons or ["agent decision invalid"])
         return {
             **base,
-            **_fallback(config, "model decision unusable — fallback"),
+            **_fallback_or_clarify(
+                config,
+                "model decision unusable — fallback",
+                bool(base.get("mission_resolved")),
+                errors,
+            ),
             "agent_used": True,
-            "errors": errors,
+            "router_prompt_tokens_est": prompt_tokens_est,
         }
     skill_name = decision.get("skill")
     if decision.get("flow_id") and not skill_name:
@@ -627,6 +704,7 @@ def understand_node(state: dict, deps) -> dict:
         "reply": reply,
         "agent_used": True,
         "errors": errors,
+        "router_prompt_tokens_est": prompt_tokens_est,
     }
 
 
@@ -674,6 +752,11 @@ async def understand_node_async(state: dict, deps) -> dict:
             "pending_turns": pending,
             "catalog": catalog,
             "agent_used": False,
+            # Flush: the decision was already made when the turn was
+            # held — the mission is determined (tier (b), D1).
+            "mission_resolved": True,
+            "mission_source": "flush",
+            "router_prompt_tokens_est": 0,
         }
 
     mission = state.get("mission") or {}
@@ -712,6 +795,21 @@ async def understand_node_async(state: dict, deps) -> dict:
         }
     )
 
+    # Mission rules (D3, phase 1) — see the sync twin. The binding
+    # lookup is sync Redis, so it runs in a threadpool here.
+    ruled_mission = (
+        await asyncio.to_thread(resolve_mission_by_rules, {**state, **base}, deps)
+        if deps is not None
+        else None
+    )
+    base.update(
+        {
+            "mission_resolved": bool(ruled_mission),
+            "mission_source": (ruled_mission or {}).get("source"),
+            "router_prompt_tokens_est": 0,
+        }
+    )
+
     # 1. Validate (Layer-1, same function create_execution uses).
     clean = sanitize_input_value({"message": text, "chat_id": chat_id})
     problems = validate_execution_input_data(mission, clean)
@@ -745,10 +843,15 @@ async def understand_node_async(state: dict, deps) -> dict:
     if timeout < _MIN_CALL_SECONDS:
         return {
             **base,
-            **_fallback(config, "deadline reached before model call"),
+            **_fallback_or_clarify(
+                config,
+                "deadline reached before model call",
+                bool(base.get("mission_resolved")),
+                errors,
+            ),
             "agent_used": False,
         }
-    decision, reasons = await _run_agent_async(
+    decision, reasons, prompt_tokens_est = await _run_agent_async(
         {**state, **base},
         deps,
         catalog,
@@ -762,9 +865,14 @@ async def understand_node_async(state: dict, deps) -> dict:
         errors.extend(reasons or ["agent decision invalid"])
         return {
             **base,
-            **_fallback(config, "model decision unusable — fallback"),
+            **_fallback_or_clarify(
+                config,
+                "model decision unusable — fallback",
+                bool(base.get("mission_resolved")),
+                errors,
+            ),
             "agent_used": True,
-            "errors": errors,
+            "router_prompt_tokens_est": prompt_tokens_est,
         }
     skill_name = decision.get("skill")
     if decision.get("flow_id") and not skill_name:
@@ -783,4 +891,5 @@ async def understand_node_async(state: dict, deps) -> dict:
         "reply": reply,
         "agent_used": True,
         "errors": errors,
+        "router_prompt_tokens_est": prompt_tokens_est,
     }

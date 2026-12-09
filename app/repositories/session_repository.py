@@ -74,12 +74,17 @@ class SessionRepository(BaseRepository):
         session_id: str,
         exclude_execution_id: str,
         user_id: str | None = None,
+        *,
+        mission_runtime_id: str | None = None,
     ) -> list[Execution]:
         """Terminal executions of a session, oldest first, excluding one.
 
         Only TERMINAL executions count (QUEUED / RUNNING rows are still
         in flight). ``user_id`` scopes the load to the caller's own
         turns plus pre-user (NULL-owner) rows; None means unfiltered.
+
+        Phase 4 (D8): ``mission_runtime_id`` narrows the load to one
+        runtime generation (same contract as the async twin).
         """
         query = (
             self.db.query(Execution)
@@ -87,11 +92,8 @@ class SessionRepository(BaseRepository):
             .filter(Execution.id != exclude_execution_id)
             .filter(Execution.status.in_(TERMINAL_STATUSES))
         )
+        if mission_runtime_id is not None:
+            query = query.filter(Execution.mission_runtime_id == mission_runtime_id)
         if user_id is not None:
-            query = query.filter(
-                (Execution.user_id.is_(None))
-                | (Execution.user_id == user_id)
-            )
-        return query.order_by(
-            Execution.created_at.asc(), Execution.id.asc()
-        ).all()
+            query = query.filter((Execution.user_id.is_(None)) | (Execution.user_id == user_id))
+        return query.order_by(Execution.created_at.asc(), Execution.id.asc()).all()

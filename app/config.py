@@ -286,6 +286,36 @@ class Settings(BaseSettings):
     harness_index_db_timeout_seconds: float = 2.0
     # Runtime
     checkpoint_enabled: bool = False
+    # Mission runtime (docs/mission-runtime.md, pha 3, F5/F9/F10/F11):
+    # config, never hard-coded in code. todo_max caps one runtime's
+    # active todo list — a proposal past the cap waits for the F11
+    # human approval instead of being added directly.
+    # session_max_age_days bounds "continue the same runtime" (F5,
+    # enforced in phase 4 — phase 3 only records created_at). The
+    # active-mode round cap (F9+F10) is enforced in phase 5.
+    mission_runtime_todo_max: int = 20
+    mission_runtime_active_max_runs: int = 5
+    mission_runtime_session_max_age_days: int = 1
+    # Active mode (phase 5, F9+F10/F12): beat-driven rounds. tick
+    # minutes is the Celery beat interval between sweeps; refresh
+    # hours is how long an active runtime with an empty todo list
+    # waits before re-seeding its todos from the setup list.
+    mission_runtime_active_tick_minutes: int = 5
+    mission_runtime_active_refresh_hours: int = 1
+    # Work-state cap (phase 4, B3 cách (ii)): max JSON size of one
+    # runtime's stored leftovers (artifacts + last outcome). The
+    # outcome text shrinks first, then the oldest artifacts drop.
+    mission_runtime_work_state_max_chars: int = 8000
+    # Worker budget (phase 6, W2): the worker subagent's OWN pool,
+    # separate from the main agent's tool_budget. max_tool_calls is
+    # the total tool calls a worker may make in one run (default 10 —
+    # analogy with the MCP cap 10 / max_tool_calls_per_flow=10, NOT a
+    # tran decision yet); max_result_tokens is the worker's total
+    # tool-result token cap in one run (default 0 = OFF — no live
+    # measurement exists yet to ground a token number). Per-mission
+    # YAML override: execution.worker_budget in the mission YAML.
+    mission_runtime_worker_max_tool_calls: int = 10
+    mission_runtime_worker_max_result_tokens: int = 0
     execution_timeout_seconds: int = 3600
     # Celery: must exceed worst-case task runtime so unacked work is not redelivered early.
     celery_visibility_timeout_seconds: int = 0  # 0 => execution_timeout + 600
@@ -308,12 +338,10 @@ class Settings(BaseSettings):
     guest_default_locale: str = "en"
     # Guest channel: when reply_to_guest is missing after reprompt (locale templates).
     guest_reply_generic_fallback: str = (
-        "We could not deliver a reply at this time. "
-        "Please try again or contact the front desk."
+        "We could not deliver a reply at this time. Please try again or contact the front desk."
     )
     guest_reply_generic_fallback_vi: str = (
-        "Hiện chưa gửi được phản hồi. "
-        "Vui lòng thử lại hoặc liên hệ lễ tân để được hỗ trợ."
+        "Hiện chưa gửi được phản hồi. Vui lòng thử lại hoặc liên hệ lễ tân để được hỗ trợ."
     )
     policy_unavailable_reply_template: str = (
         "The requested policy information is not available in our documents. "
@@ -323,9 +351,7 @@ class Settings(BaseSettings):
         "Chưa tìm thấy thông tin chính sách phù hợp trong tài liệu. "
         "Vui lòng liên hệ lễ tân để được hỗ trợ."
     )
-    guest_quote_booking_offer: str = (
-        "If you would like to book, let us know and we can proceed."
-    )
+    guest_quote_booking_offer: str = "If you would like to book, let us know and we can proceed."
     guest_quote_booking_offer_vi: str = (
         "Nếu anh/chị muốn đặt phòng, vui lòng cho biết để chúng tôi hỗ trợ tiếp."
     )
@@ -379,10 +405,7 @@ class Settings(BaseSettings):
     @property
     def cloudflare_api_base(self) -> str:
         """Workers AI OpenAI-compatible base URL for this account."""
-        return (
-            "https://api.cloudflare.com/client/v4/accounts/"
-            f"{self.cloudflare_account_id}/ai/v1"
-        )
+        return f"https://api.cloudflare.com/client/v4/accounts/{self.cloudflare_account_id}/ai/v1"
 
     @property
     def resolved_llm_api_base(self) -> str:

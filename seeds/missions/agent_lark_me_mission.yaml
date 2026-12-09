@@ -49,9 +49,14 @@ input_schema:
     # string "task_assignees" or a {type: fixed_user|fixed_chat, ...}
     # object (see the loops design doc §3.5). A sync run sends no
     # message — recipients = none.
+    # active_round (pha 5, mission runtime active): one beat-driven
+    # round — not a user message, not a scheduled loop. The tick
+    # service creates the execution directly with this mode; the
+    # agent works the runtime's open todos (loaded from the DB by
+    # deep_agent_node) and syncs them back at the end of the run.
     mode:
       type: string
-      enum: [remind_tasks, sync_membership]
+      enum: [remind_tasks, sync_membership, active_round]
     recipients:
       type: [string, object]
     task_filter:
@@ -78,6 +83,20 @@ execution:
   # turned back off: the mission has no file output, so a sandbox
   # buys nothing.
   sandbox: false
+  # Setup todo list (F11, pha 3 — docs/mission-runtime.md): the
+  # mission's own plan, seeded onto the runtime row at ensure time.
+  # write_plan puts these first in the todo skeleton; the F11 gate
+  # compares agent proposals against this list — a proposal outside
+  # it waits for human approval on Lark instead of joining the list
+  # directly. Tran defines mission setup lists (F7); these generic
+  # steps are the starting list for lark_me, editable in this YAML
+  # + re-seed (no code change).
+  setup_todos:
+    - Đọc yêu cầu trong chat
+    - Xác định việc cần làm
+    - Thực hiện việc đã xác định
+    - Kiểm tra kết quả trước khi trả lời
+    - Trả lời user trong đúng thread/chat
   # Worker subagent (agent_lark_worker, B3 — 2026-12-03): declared
   # here under execution, NOT top-level — load_mission_file only
   # carries the 9 mission keys, and execution rides whole in
@@ -91,6 +110,16 @@ execution:
     - agent_id: agent_lark_worker
       name: lark-worker
       sandbox: true
+  # Worker budget riêng (pha cuối, W2 — pool tách khỏi tool_budget
+  # của main; xem runtime/mission_runtime.WorkerBudget). Mặc định
+  # (khi không khai ở đây): max_tool_calls=10 / run theo analogy cap
+  # MCP 10 + max_tool_calls_per_flow=10, max_result_tokens=0 (tắt).
+  # CẢ HAI GIÁ TRỊ ĐỀU LÀ MẶC ĐỊNH CHƯA ĐƯỢC TRAN QUYẾT — đổi ở đây
+  # (hoặc .env MISSION_RUNTIME_WORKER_MAX_*) sau khi đo live, rồi
+  # re-seed. Bỏ comment để ghi đè theo mission:
+  # worker_budget:
+  #   max_tool_calls: 10
+  #   max_result_tokens: 0
   # RAG (worker, B3 — 2026-12-03; PR #21 hard-cut: platform không đọc
   # Qdrant/Neo4j trực tiếp nữa): SessionStart pre-retrieval gọi rag
   # service qua MCP (runtime/rag_mcp_client.py → RAG_MCP_SERVER_URL,

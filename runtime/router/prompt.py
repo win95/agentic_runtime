@@ -37,6 +37,13 @@ logger = logging.getLogger(__name__)
 DECISION_TOOL_NAME = "select_decision"
 DECISIONS = ("fast_answer", "hold", "execute", "clarify")
 
+# NOTE (phase 2, F2): mission resolution is rules-only — the
+# phase-1 model classify block lived here (MISSION_TOOL_NAME /
+# MISSION_CONFIDENCE_THRESHOLD / MISSION_SYSTEM /
+# select_mission_tool_spec / build_mission_instruction /
+# parse_mission_classification) and was deleted with the classify
+# call. No model call classifies missions anymore.
+
 DECISION_RE = re.compile(
     r"(?m)^[ \t]*(?:\*\*)?DECISION\s*:\s*(?:\*\*)?\s*([A-Za-z_]+)"
 )

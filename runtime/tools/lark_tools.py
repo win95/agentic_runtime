@@ -52,9 +52,7 @@ def lark_create_group(
     Returns {"chat_id", "name"} — the new group's id, needed to send
     the alert card into it and to rename it when resolved.
     """
-    result = lark_client.create_group(
-        name=name, description=description, user_id_list=user_id_list
-    )
+    result = lark_client.create_group(name=name, description=description, user_id_list=user_id_list)
     if "error" in result:
         return _err("lark_create_group", result)
     return {**result, "stub": False, "provenance": "lark:create_group"}
@@ -100,17 +98,23 @@ def lark_send_card(
     receive_id_type: str = "open_id",
     template: str = "blue",
     buttons: list[dict] | None = None,
+    action_buttons: list[dict] | None = None,
 ) -> dict:
     """Send a Lark interactive card built from structured fields.
 
     ``title`` is the card header, ``body`` is markdown (lark_md),
     ``template`` the header colour (blue, green, orange, red, ...),
     ``buttons`` up to 4 link buttons ``{"text", "url": "https://..."}``.
-    Leave ``receive_id`` empty to send to the person this run is
-    talking to (their open_id); a chat_id / open_id outside this run's
-    scope is refused. Returns {"message_id", "chat_id", "root_id"}.
+    ``action_buttons`` (phase 3, F11) is a list of callback buttons
+    ``{"text", "value": {...}}`` — tapping one sends the value back
+    to the frame's card-action callback. Leave ``receive_id`` empty
+    to send to the person this run is talking to (their open_id); a
+    chat_id / open_id outside this run's scope is refused. Returns
+    {"message_id", "chat_id", "root_id"}.
     """
-    card_json, problem = lark_card.build_card(title, body, template, buttons)
+    card_json, problem = lark_card.build_card(
+        title, body, template, buttons, action_buttons=action_buttons
+    )
     if problem:
         return {
             "error": problem,
@@ -125,8 +129,7 @@ def lark_send_card(
         text=card_json,
     )
     if "error" in result:
-        return {**result, "tool": "lark_send_card", "stub": False,
-                "provenance": "lark:send_card"}
+        return {**result, "tool": "lark_send_card", "stub": False, "provenance": "lark:send_card"}
     return {**result, "stub": False, "provenance": "lark:send_card"}
 
 
@@ -219,9 +222,7 @@ def lark_update_group(
     this run created — enforced by LarkAgent.scope_tool, not by this
     tool alone.
     """
-    result = lark_client.update_group(
-        chat_id=chat_id, name=name, description=description
-    )
+    result = lark_client.update_group(chat_id=chat_id, name=name, description=description)
     if "error" in result:
         return _err("lark_update_group", result)
     return {**result, "stub": False, "provenance": "lark:update_group"}
@@ -235,32 +236,53 @@ def lark_update_group(
 # operator is a Lark user who cannot approve on the platform, and
 # the guard + LarkAgent scope already authorize the call (P1-2).
 registry.register(
-    lark_create_group, capability="lark_messaging", permission="lark:write",
-    timeout_seconds=60, read_only=False,
+    lark_create_group,
+    capability="lark_messaging",
+    permission="lark:write",
+    timeout_seconds=60,
+    read_only=False,
 )
 registry.register(
-    lark_send_message, capability="lark_messaging", permission="lark:write",
-    timeout_seconds=60, read_only=False,
+    lark_send_message,
+    capability="lark_messaging",
+    permission="lark:write",
+    timeout_seconds=60,
+    read_only=False,
 )
 registry.register(
-    lark_send_card, capability="lark_messaging", permission="lark:write",
-    timeout_seconds=60, read_only=False,
+    lark_send_card,
+    capability="lark_messaging",
+    permission="lark:write",
+    timeout_seconds=60,
+    read_only=False,
 )
 registry.register(
-    lark_upload_image, capability="lark_messaging", permission="lark:write",
-    timeout_seconds=60, read_only=False,
+    lark_upload_image,
+    capability="lark_messaging",
+    permission="lark:write",
+    timeout_seconds=60,
+    read_only=False,
 )
 registry.register(
-    lark_add_members, capability="lark_messaging", permission="lark:write",
-    timeout_seconds=60, read_only=False,
+    lark_add_members,
+    capability="lark_messaging",
+    permission="lark:write",
+    timeout_seconds=60,
+    read_only=False,
 )
 registry.register(
-    lark_reply_message, capability="lark_messaging", permission="lark:write",
-    timeout_seconds=60, read_only=False,
+    lark_reply_message,
+    capability="lark_messaging",
+    permission="lark:write",
+    timeout_seconds=60,
+    read_only=False,
 )
 registry.register(
-    lark_update_group, capability="lark_messaging", permission="lark:write",
-    timeout_seconds=60, read_only=False,
+    lark_update_group,
+    capability="lark_messaging",
+    permission="lark:write",
+    timeout_seconds=60,
+    read_only=False,
     destructive_target_args=("chat_id",),
     requires_approval=False,
 )

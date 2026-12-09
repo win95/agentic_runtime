@@ -1,4 +1,4 @@
-"""Fast router graph: ``START → understand → (fast_answer | hold | execute) → END``.
+"""Fast router graph: ``START → understand → resolve_mission → ... → END``.
 
 One invoke per request, ending in one of three actions. ``clarify`` is
 a decision value that routes into the ``fast_answer`` node (the reply
@@ -6,6 +6,20 @@ is a question). The graph is built per request with the request's deps
 (DB session, Redis client, model/flush seams) — the same pattern as
 ``build_flow_subgraph`` (seams as closure params), not a module-level
 singleton: a per-request DB session cannot live in a shared graph.
+
+Phase 1 (mission_runtime, 2026-12-08) + F2 rework (phase 2): ``resolve_mission``
+sits between ``understand`` and ``execute``. Only ``execute`` decisions
+reach it — ``fast_answer``/``clarify``/``hold`` route around it, so a
+bare greeting or capabilities turn never costs a resolve. The node
+determines the mission by RULES ONLY (F2, tran 2026-12-08 — no model
+call; the phase-1 model classify was deleted in phase 2), runs the E5
+field-check, and flips the turn to ``clarify`` when the mission is
+undetermined or the gate blocks it — instead of creating an execution.
+Phase 3 adds ``write_plan`` between ``resolve_mission`` and
+``execute``: it upserts the runtime's DB row and ensures its todo
+skeleton, best-effort, before the execution is created.
+``execute_node`` re-checks the mission gate before ``create_execution``
+(layer 1, defense in depth).
 """
 
 from __future__ import annotations
@@ -24,7 +38,9 @@ from runtime.router.nodes import (
     fast_answer_node_async,
     hold_node_async,
 )
+from runtime.router.resolve_mission import resolve_mission_node_async
 from runtime.router.understand import understand_node_async
+from runtime.router.write_plan import write_plan_node_async
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +77,24 @@ class RouterState(TypedDict, total=False):
     intent: str  # one-line reading of the request
     missing_info: list[str]  # key pieces still missing (if any)
     reply: str | None  # reply (config canned reply_key / model draft)
+
+    # Mission resolution (resolve_mission writes; phase 1)
+    mission_resolved: bool  # True once the mission runtime is determined
+    mission_source: str | None  # mode | binding | card | flush (rules only, F2)
+    mission_confidence: float | None  # 1.0 when rules-determined, None when not
+    mission_runtime: dict | None  # MissionRuntime.to_dict() (None = not assembled)
+    gate_blocked: str | None  # E5 block reason (None = gate passed)
+    card_action: dict | None  # card action carrying its mission (future path)
+
+    # Todo plan (write_plan writes; phase 3): the DB runtime row id
+    # + its open todos, and the skeleton that was ensured. None when
+    # the turn ran without a DB (no persisted plan).
+    mission_runtime_id: str | None
+    todos: list[dict]  # open todos of this runtime, priority order
+    write_plan: dict | None  # {"skeleton": [...], "runtime_id": ...}
+
+    # E3 measurement (understand + resolve_mission accumulate)
+    router_prompt_tokens_est: int  # estimated prompt tokens, both model calls
 
     # Results
     merged_input: dict
@@ -103,13 +137,26 @@ def _route_from_understand(state: dict) -> str:
         return "fast_answer"
     if decision == "hold":
         return "hold"
-    return "execute"
+    # execute goes through resolve_mission first (phase 1): the mission
+    # must be determined (and the E5 gate passed) before an execution
+    # is created.
+    return "resolve_mission"
+
+
+def _route_from_resolve_mission(state: dict) -> str:
+    # resolve_mission flips the decision to clarify when the mission is
+    # undetermined or the E5 gate blocks the turn.
+    if state.get("decision") == "clarify":
+        return "fast_answer"
+    return "write_plan"
 
 
 def _route_from_fast_answer(state: dict) -> str:
-    # Draft failed → the node switched the decision to execute.
+    # Draft failed → the node switched the decision to execute. That
+    # execute still goes through resolve_mission (phase 1): the gate
+    # covers every path into an execution, not just understand's.
     if state.get("decision") == "execute":
-        return "execute"
+        return "resolve_mission"
     return "end"
 
 
@@ -133,6 +180,12 @@ def build_router_graph(deps: RouterDeps | None = None):
     async def _understand(state):
         return await understand_node_async(state, deps)
 
+    async def _resolve_mission(state):
+        return await resolve_mission_node_async(state, deps)
+
+    async def _write_plan(state):
+        return await write_plan_node_async(state, deps)
+
     async def _fast_answer(state):
         return await fast_answer_node_async(state, deps)
 
@@ -144,6 +197,8 @@ def build_router_graph(deps: RouterDeps | None = None):
 
     graph = StateGraph(RouterState)
     graph.add_node("understand", _understand)
+    graph.add_node("resolve_mission", _resolve_mission)
+    graph.add_node("write_plan", _write_plan)
     graph.add_node("fast_answer", _fast_answer)
     graph.add_node("hold", _hold)
     graph.add_node("execute", _execute)
@@ -151,12 +206,22 @@ def build_router_graph(deps: RouterDeps | None = None):
     graph.add_conditional_edges(
         "understand",
         _route_from_understand,
-        {"fast_answer": "fast_answer", "hold": "hold", "execute": "execute"},
+        {
+            "fast_answer": "fast_answer",
+            "hold": "hold",
+            "resolve_mission": "resolve_mission",
+        },
     )
+    graph.add_conditional_edges(
+        "resolve_mission",
+        _route_from_resolve_mission,
+        {"fast_answer": "fast_answer", "write_plan": "write_plan"},
+    )
+    graph.add_edge("write_plan", "execute")
     graph.add_conditional_edges(
         "fast_answer",
         _route_from_fast_answer,
-        {"end": END, "execute": "execute"},
+        {"end": END, "resolve_mission": "resolve_mission"},
     )
     graph.add_edge("hold", END)
     graph.add_edge("execute", END)
@@ -192,6 +257,7 @@ def initial_state(
     mode: str | None = None,
     sender: dict | None = None,
     flush: bool = False,
+    card_action: dict | None = None,
 ) -> dict:
     """Initial RouterState for one invoke (endpoint or flush task)."""
     return {
@@ -209,9 +275,16 @@ def initial_state(
         "mode": mode,
         "sender": sender or {},
         "flush": flush,
+        "card_action": card_action,
         "mission": mission,
         "router_config": router_config,
         "started_at": time.monotonic(),
         "errors": [],
         "duplicate_suppressed": False,
+        "mission_resolved": False,
+        "mission_source": None,
+        "mission_confidence": None,
+        "mission_runtime": None,
+        "gate_blocked": None,
+        "router_prompt_tokens_est": 0,
     }

@@ -46,9 +46,7 @@ def new_session_id() -> str:
     return f"sess_{uuid.uuid4().hex[:12]}"
 
 
-async def list_session_executions_async(
-    db: AsyncSession, session_id: str
-) -> list[Execution]:
+async def list_session_executions_async(db: AsyncSession, session_id: str) -> list[Execution]:
     """All executions in one session, oldest first (conversation order).
 
     ``created_at`` ties (same-second creates) break on the id so the
@@ -62,9 +60,7 @@ def list_session_executions(db: Session, session_id: str) -> list[Execution]:
     return run_sync_service(list_session_executions_async, db, session_id)
 
 
-async def get_session_summary_async(
-    db: AsyncSession, session_id: str
-) -> dict | None:
+async def get_session_summary_async(db: AsyncSession, session_id: str) -> dict | None:
     """Summary of one session, or None when it has no executions.
 
     The first execution defines the session's agent + mission; the
@@ -110,9 +106,7 @@ async def check_session_ownership_async(
     return None
 
 
-def check_session_ownership(
-    db: Session, session_id: str, user_id: str | None
-) -> str | None:
+def check_session_ownership(db: Session, session_id: str, user_id: str | None) -> str | None:
     """Sync-compat wrapper (D1b) — see the module docstring."""
     return run_sync_service(check_session_ownership_async, db, session_id, user_id)
 
@@ -164,9 +158,7 @@ def check_session_binding(
     db: Session, session_id: str, mission_id: str, agent_id: str | None
 ) -> str | None:
     """Sync-compat wrapper (D1b) — see the module docstring."""
-    return run_sync_service(
-        check_session_binding_async, db, session_id, mission_id, agent_id
-    )
+    return run_sync_service(check_session_binding_async, db, session_id, mission_id, agent_id)
 
 
 async def _resolve_agent_limits_async(
@@ -188,22 +180,14 @@ async def _resolve_agent_limits_async(
         )
 
         version = await AsyncAgentVersionRepository(db).get_active(agent_id)
-        version_limits = (
-            getattr(version, "session_history", None)
-            if version is not None
-            else None
-        )
+        version_limits = getattr(version, "session_history", None) if version is not None else None
         agent_limits = None
         if not version_limits:
             agent = await AsyncAgentRepository(db).get(agent_id)
             agent_limits = (
-                dict(agent.session_history)
-                if agent is not None and agent.session_history
-                else None
+                dict(agent.session_history) if agent is not None and agent.session_history else None
             )
-        return resolve_session_limits(
-            version_limits=version_limits, agent_limits=agent_limits
-        )
+        return resolve_session_limits(version_limits=version_limits, agent_limits=agent_limits)
     except Exception:  # noqa: BLE001 — limits never break a history load
         return SessionHistoryLimits()
 
@@ -216,6 +200,7 @@ async def load_session_history_async(
     *,
     agent_id: str | None = None,
     limits: SessionHistoryLimits | dict | None = None,
+    mission_runtime_id: str | None = None,
 ) -> dict:
     """Prior turns of a session, capped, for the next run's agent.
 
@@ -241,15 +226,24 @@ async def load_session_history_async(
     resolved from ``agent_id`` (pinned AgentVersion, then the live
     agent row); else the global caps apply. Callers that do not know
     the agent pass neither and keep the old behaviour.
+
+    D8 (phase 4, 2026-12-09): ``mission_runtime_id`` narrows the load
+    to one runtime generation — a session can hold several generations
+    after F5 expiries, and history must not leak across them. The cap
+    (C13, pin 4096 per-agent) is unchanged: the filter only selects
+    WHICH turns count, never how many tokens they may use.
     """
     priors = await AsyncSessionRepository(db).list_prior_turns(
-        session_id, exclude_execution_id, user_id=user_id
+        session_id,
+        exclude_execution_id,
+        user_id=user_id,
+        mission_runtime_id=mission_runtime_id,
     )
     # One IN (...) query for all results instead of one query per
     # execution (N+1) — same data, fewer round-trips.
-    results = await AsyncExecutionResultRepository(
-        db
-    ).get_results_for_execution_ids([execution.id for execution in priors])
+    results = await AsyncExecutionResultRepository(db).get_results_for_execution_ids(
+        [execution.id for execution in priors]
+    )
     pairs = [(execution, results.get(execution.id)) for execution in priors]
     turns = [summarize_turn(execution, result) for execution, result in pairs]
     # Tools that already succeeded in this session (any terminal turn):
@@ -313,13 +307,16 @@ def load_session_history(
     *,
     agent_id: str | None = None,
     limits: SessionHistoryLimits | dict | None = None,
+    mission_runtime_id: str | None = None,
 ) -> dict:
     """Sync-compat wrapper (D1b) — see the module docstring."""
     return run_sync_service(
-        load_session_history_async, db,
+        load_session_history_async,
+        db,
         session_id,
         exclude_execution_id,
         user_id=user_id,
         agent_id=agent_id,
         limits=limits,
+        mission_runtime_id=mission_runtime_id,
     )

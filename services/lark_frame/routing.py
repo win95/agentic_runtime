@@ -44,12 +44,43 @@ RATE_NOTICE_PER_WINDOW = 1
 PLATFORM_DOWN_NOTICE_PER_5MIN = 1
 
 REFUSAL_TEXT = (
-    "Xin lỗi, bot này chỉ trả lời người trong danh sách cho phép. "
-    "Liên hệ admin để được thêm vào."
+    "Xin lỗi, bot này chỉ trả lời người trong danh sách cho phép. Liên hệ admin để được thêm vào."
 )
 RATE_LIMIT_TEXT = "Bạn nhắn quá nhanh, thử lại sau ít phút."
 PLATFORM_DOWN_TEXT = "Hệ thống đang bận, thử lại sau ít phút."
 ROUTER_ERROR_TEXT = "Tôi gặp lỗi khi xử lý tin này, bạn thử lại sau nhé."
+# Phase 3 (F6): a card action whose mission runtime cannot be
+# determined (no mission configured for the card) is refused instead
+# of enqueued — the user is told to describe the work instead.
+MISSION_UNDETERMINED_TEXT = (
+    "Tôi chưa rõ việc này thuộc phần nào nên chưa xử lý được — "
+    "bạn mô tả lại việc bạn cần làm giúp tôi nhé."
+)
+# Phase 6 (final, F6 hardening): a card action whose session is bound
+# to a DIFFERENT mission than the card's own mission is refused —
+# the card belongs to one mission's runtime, the chat is working under
+# another's, and running it under the wrong mission would act on the
+# wrong runtime's todos. {bound_mission} names the mission the chat
+# is currently bound to, so the user can confirm the switch.
+CARD_MISSION_MISMATCH_TEXT = (
+    "Thẻ này thuộc phần việc {card_mission}, nhưng chat này đang làm "
+    "việc dưới phần {bound_mission} nên tôi chưa xử lý được — bạn "
+    "xác nhận muốn chuyển sang phần {card_mission} rồi bấm lại nhé."
+)
+# Phase 6 (final, F6 hardening): a card action the bot does not know
+# (not resolve/assign/escalate/todo_approve/todo_reject) is refused
+# instead of enqueued as a generic run — an unknown action carries no
+# instruction the agent can act on.
+CARD_UNKNOWN_ACTION_TEXT = (
+    "Tôi chưa rõ nút này làm gì nên chưa xử lý được — bạn mô tả lại "
+    "việc bạn cần làm giúp tôi nhé."
+)
+# Phase 6 (final, F6 hardening): a todo approve/reject tap that names
+# no approval id carries no decision to apply — refused, no execution.
+CARD_APPROVAL_MISSING_TEXT = (
+    "Tôi chưa rõ bạn duyệt việc nào nên chưa xử lý được — bạn bấm lại "
+    "nút trên thẻ phê duyệt nhé."
+)
 
 
 @dataclass
@@ -131,14 +162,14 @@ class RateLimiter:
 
     def allow_rate_notice(self, open_id: str) -> bool:
         """True only for the first rate-limited drop in this minute."""
-        return self._check(
-            self._notice_windows, open_id, 60, RATE_NOTICE_PER_WINDOW
-        )
+        return self._check(self._notice_windows, open_id, 60, RATE_NOTICE_PER_WINDOW)
 
     def allow_platform_down_notice(self, open_id: str) -> bool:
         """True only for the first platform-down notice in 5 minutes."""
         return self._check(
-            self._notice_windows, f"down:{open_id}", 300,
+            self._notice_windows,
+            f"down:{open_id}",
+            300,
             PLATFORM_DOWN_NOTICE_PER_5MIN,
         )
 
@@ -222,8 +253,7 @@ class SeenSet:
                 import logging
 
                 logging.getLogger(__name__).warning(
-                    "SeenSet: broker Redis unreachable (%s) — "
-                    "router markers unchecked",
+                    "SeenSet: broker Redis unreachable (%s) — router markers unchecked",
                     exc,
                 )
         elif broker_url:
@@ -265,12 +295,29 @@ class SeenSet:
         except Exception:  # noqa: BLE001 — Redis read failed: treat as absent
             return False
 
+    def get_key(self, key: str):
+        """Read an arbitrary Redis key's value (not ``lark:seen:``).
+
+        Phase 6 (final, F6 hardening): the card path reads the
+        mission binding (``router:mission-binding:{session_id}``) to
+        refuse a card whose session is bound to another mission. Same
+        client rule as :meth:`contains_key` (``router:`` keys from the
+        broker, DB 0). None when Redis is unreachable or the key is
+        absent — the caller treats that as "no binding" (fail-open:
+        the binding is advisory, Redis down must not block cards).
+        """
+        client = self._broker if key.startswith("router:") else self._redis
+        if client is None:
+            return None
+        try:
+            return client.get(key)
+        except Exception:  # noqa: BLE001 — Redis read failed: no binding
+            return None
+
     def mark(self, key: str) -> None:
         if self._redis is not None:
             try:
-                self._redis.set(
-                    f"lark:seen:{key}", "1", nx=True, ex=self.ttl_seconds
-                )
+                self._redis.set(f"lark:seen:{key}", "1", nx=True, ex=self.ttl_seconds)
                 return
             except Exception:  # noqa: BLE001 — fall through to memory
                 pass

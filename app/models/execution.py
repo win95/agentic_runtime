@@ -27,23 +27,17 @@ class Execution(Base):
     __tablename__ = "executions"
 
     id: Mapped[str] = mapped_column(String(128), primary_key=True)
-    mission_id: Mapped[str] = mapped_column(
-        String(128), ForeignKey("missions.id"), nullable=False
-    )
+    mission_id: Mapped[str] = mapped_column(String(128), ForeignKey("missions.id"), nullable=False)
     # Option B session (nullable: runs created before sessions, and
     # runs whose client omitted the id — the service auto-generates
     # one — both carry a value; NULL only predates the feature).
     # A session is bound to one agent + one mission: the first
     # execution in it defines both (enforced in execution_service).
-    session_id: Mapped[str | None] = mapped_column(
-        String(128), nullable=True, index=True
-    )
+    session_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     # Owner of the run: the user id (JWT "sub") when a logged-in user
     # created it, NULL for service-key calls and runs that predate
     # users. A user only ever sees their own executions.
-    user_id: Mapped[str | None] = mapped_column(
-        String(128), nullable=True, index=True
-    )
+    user_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     mission_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     agent_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     # Option C: which AgentVersion ran (NULL when the run predates
@@ -51,6 +45,12 @@ class Execution(Base):
     # manifest had drifted from that version's pinned manifest.
     agent_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     agent_version_drift: Mapped[bool] = mapped_column(default=False)
+    # Mission runtime (phase 4, D8): the runtime generation this
+    # execution ran under (``mission_runtimes.id``). NULL for runs
+    # that predate phase 4 — the history filter only matches stamped
+    # rows, so an unfiltered load still sees them. The worker stamps
+    # it after the run, from the runtime it resolved before the run.
+    mission_runtime_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     input: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     # QUEUED | RUNNING | SUCCEEDED | FAILED | CANCELLED
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="QUEUED")

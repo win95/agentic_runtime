@@ -53,3 +53,11 @@ class MissionState(TypedDict, total=False):
     interrupt: dict | None
     errors: Annotated[list, add]
     notes: Annotated[list, add]
+    # Mission runtime (phase 3): the DB row id for (session_id,
+    # mission_id) and its open todos [{content, status, ...}] — loaded
+    # by deep_agent_node from the runtime tables (write_plan ensured
+    # the row at router time; non-router paths ensure it here). The
+    # flow branch passes them to the flow subgraph; the final list
+    # is persisted back at the end of the run.
+    mission_runtime_id: str | None
+    todos: list

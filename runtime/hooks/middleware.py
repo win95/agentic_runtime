@@ -67,11 +67,62 @@ from runtime.context_budget import (
     message_tokens,
     trim_history,
 )
-from runtime.hooks.events import HookContext, HookEvent
+from runtime.hooks.events import HookContext, HookDecision, HookEvent
 from runtime.hooks.registry import HookRegistry
 from runtime.long_term_memory import encode_texts, turn_text
 
 logger = logging.getLogger(__name__)
+
+# Layer-2 mission gate (phase 2, D5 tier 2 safety net): a `task` call
+# (worker/subagent delegation — the same tool name for the GP subagent
+# and the worker) is denied when no mission runtime was determined for
+# this run. The denial is an error ToolMessage, so the model sees it
+# and can correct course (ask the user which mission this belongs to)
+# instead of retrying a call that can never run. The tool never runs
+# and no budget slot is consumed — the check sits before the sequential
+# defer and the call-cap reservation in both twins.
+MISSION_RUNTIME_TASK_DENIED = (
+    "Tool 'task' (worker/subagent) is blocked: no mission_runtime has "
+    "been determined for this run, so I must not delegate work to a "
+    "worker or subagent yet. Ask the user which mission this work "
+    "belongs to (or confirm the mission) instead of calling 'task' "
+    "again — do not retry 'task' until the mission is determined."
+)
+
+# Phase 6 (final, W4): `subagent_type` enforcement. The `task` tool
+# requires a subagent_type, but nothing checked the value — a model
+# inventing a type only failed later inside deepagents. Deny here,
+# at the same point as the layer-2 gate, with the available types
+# listed so the model can correct course. A missing type is denied
+# whenever the declared set is known (even a single-worker mission
+# still has the implicit general-purpose subagent, so there is never
+# exactly one type to default to — guessing would send file work to
+# a sandbox-less GP agent or research to the worker).
+SUBAGENT_TYPE_DENIED_TEMPLATE = (
+    "Tool 'task' is blocked: subagent_type {given} is not a subagent "
+    "declared for this mission. Available subagent types: {available}. "
+    "Call 'task' again with one of the available types, or do the work "
+    "directly instead of delegating — do not invent a subagent type."
+)
+SUBAGENT_TYPE_MISSING_TEMPLATE = (
+    "Tool 'task' is blocked: subagent_type is required — the call did "
+    "not name which subagent should do the work. Available subagent "
+    "types: {available}. Call 'task' again with one of the available "
+    "types, or do the work directly instead of delegating."
+)
+
+# Phase 6 (final, W2): the worker's own budget. When a worker
+# middleware instance carries a WorkerBudget, its tool calls draw
+# from a SEPARATE pool (its own SharedRunCounters — see for_subagent):
+# the worker is blocked at its own cap even while the main agent
+# still has budget, and the main agent hitting its cap never touches
+# the worker's pool. The denial names the cap so the worker model
+# stops delegating further instead of retrying.
+WORKER_BUDGET_EXHAUSTED_TEMPLATE = (
+    "Worker tool budget exhausted: this worker run already made "
+    "{used} tool call(s) (cap {cap} per run). Stop calling tools and "
+    "return what you have so far — do not retry the tool call."
+)
 
 # Subagent hooks: tool-level events only — derived from BUILTIN_HOOKS so new
 # PreToolUse/PostToolUse handlers apply automatically.
@@ -188,6 +239,20 @@ class HookMiddleware(AgentMiddleware):
         # resolves once per run); carried onto every HookContext so
         # handlers read flags off it instead of re-resolving.
         harness=None,
+        # Phase 2 (mission_runtime gate, layer 2): the run's determined
+        # runtime — a MissionRuntime, its to_dict() snapshot, or None
+        # to read it from ``input_data["mission_runtime"]`` via the
+        # single accessor (``runtime.mission_runtime.get_mission_runtime``;
+        # under F3 that accessor becomes the DB lookup, the gate does
+        # not change). ``None`` after both means undetermined: `task`
+        # calls are denied (see _mission_runtime_task_denial).
+        mission_runtime=None,
+        # Phase 6 (final, W2): the worker's own budget pool. Only the
+        # worker middleware instance carries one (set by
+        # ``for_subagent(worker_budget=...)`` at the worker's single
+        # build site); the main agent and the GP subagent leave it
+        # None and keep sharing the caller's counters as before.
+        worker_budget=None,
     ):
         self.registry = registry
         self.execution_id = execution_id
@@ -198,6 +263,11 @@ class HookMiddleware(AgentMiddleware):
         self.harness = harness
         self.mission = mission or {}
         self.input_data = input_data or {}
+        from runtime.mission_runtime import get_mission_runtime
+
+        self.mission_runtime = get_mission_runtime(
+            mission_runtime if mission_runtime is not None else self.input_data
+        )
         self.evidence_count = evidence_count
         self.max_continues = max_continues
         self.session_id = session_id
@@ -217,6 +287,11 @@ class HookMiddleware(AgentMiddleware):
             else HISTORY_TOKENS
         )
         self.shared_counters = shared_counters or SharedRunCounters()
+        # Phase 6 (W2): a worker instance carries its own budget (set
+        # by for_subagent); everyone else leaves this None. The cap
+        # counts this instance's own tool calls (its own
+        # SharedRunCounters — see for_subagent), never the caller's.
+        self.worker_budget = worker_budget
         self.events_sink = events_sink
         self.subagent_mode = subagent_mode
         self.tool_calls_made = 0
@@ -242,6 +317,17 @@ class HookMiddleware(AgentMiddleware):
         *,
         extra_capabilities: tuple[str, ...] | list[str] = (),
         allowed_tools: list[str] | None = None,
+        # Phase 6 (final, W2): the worker's own budget. Pass a
+        # WorkerBudget ONLY for the worker subagent (its single build
+        # site, ``runtime/mission_graph._build_worker_subagent``) — the
+        # instance then gets FRESH SharedRunCounters (a separate pool
+        # from the caller's) and its tool results charge that pool.
+        # The GP subagent (``runtime/deep_agent._subagents_inherit_
+        # main_middleware``) does NOT pass one, so it keeps sharing
+        # the caller's pool exactly as before — that is the mechanism
+        # that distinguishes a worker call from a main/GP call: the
+        # worker middleware is the instance built with a budget.
+        worker_budget=None,
     ) -> HookMiddleware:
         """Tool-enforcement middleware for a subagent.
 
@@ -254,6 +340,51 @@ class HookMiddleware(AgentMiddleware):
         itself never sees tavily).
         """
         sub_registry = parent.registry.with_only(builtin_subagent_hook_names())
+        if worker_budget is not None:
+            # Separate pool: the worker's calls/results never touch
+            # the caller's counters, in either direction. The worker's
+            # own allowed tools are its budget list (so every worker
+            # tool result charges the worker pool when a token cap is
+            # set); per-tool call caps from the parent are NOT copied
+            # — the worker's single total cap (WorkerBudget) is the
+            # bound, and a parent per-tool cap would double-count
+            # across two pools.
+            return cls(
+                sub_registry,
+                execution_id=parent.execution_id,
+                mission_id=parent.mission_id,
+                tenant=parent.tenant,
+                agent_id=parent.agent_id,
+                mission=parent.mission,
+                input_data=parent.input_data,
+                evidence_count=0,
+                max_continues=0,
+                session_id=parent.session_id,
+                allowed_tools=(
+                    list(allowed_tools)
+                    if allowed_tools is not None
+                    else list(parent.allowed_tools)
+                ),
+                capabilities=[*parent.capabilities, *extra_capabilities],
+                reserved_history_tokens=0,
+                history_budget_tokens=HISTORY_TOKENS,
+                shared_counters=SharedRunCounters(),
+                events_sink=parent.events,
+                subagent_mode=True,
+                sequential_tool_names=parent.sequential_tool_names,
+                tool_budget_tools=frozenset(
+                    allowed_tools
+                    if allowed_tools is not None
+                    else parent.allowed_tools
+                ),
+                tool_budget_max_result_tokens=int(
+                    getattr(worker_budget, "max_result_tokens", 0) or 0
+                ),
+                tool_budget_max_calls={},
+                harness=parent.harness,
+                mission_runtime=parent.mission_runtime,
+                worker_budget=worker_budget,
+            )
         return cls(
             sub_registry,
             execution_id=parent.execution_id,
@@ -281,6 +412,11 @@ class HookMiddleware(AgentMiddleware):
             tool_budget_max_result_tokens=parent.tool_budget_max_result_tokens,
             tool_budget_max_calls=parent.tool_budget_max_calls,
             harness=parent.harness,
+            # The subagent runs under the same determined runtime as
+            # its caller — the gate reads the same record (a worker has
+            # no `task` tool of its own, so this is belt-and-braces for
+            # GP subagents spawned through `task`).
+            mission_runtime=parent.mission_runtime,
         )
 
     # -- helpers ------------------------------------------------------
@@ -297,6 +433,131 @@ class HookMiddleware(AgentMiddleware):
             capabilities=list(self.capabilities),
             agent=self.agent,
             harness=self.harness,
+        )
+
+    def _mission_runtime_task_denial(
+        self, tool_name: str, tool_call_id: str
+    ):  # -> ToolMessage | None
+        """Layer-2 mission gate (phase 2): deny `task` when undetermined.
+
+        Only the ``task`` tool is gated — it is the only tool that
+        delegates to a worker/subagent, and the only one invariant 1
+        covers. Every other tool runs as before, with or without a
+        runtime. A denial is recorded as a PreToolUse deny (same shape
+        as a hook deny) so it shows up in ``hook_events``.
+        """
+        if tool_name != "task":
+            return None
+        from runtime.mission_runtime import mission_runtime_determined
+
+        if mission_runtime_determined(self.mission_runtime):
+            return None
+        logger.info(
+            "Mission gate denied tool call 'task': no mission_runtime "
+            "determined (execution=%s mission=%s)",
+            self.execution_id,
+            self.mission_id,
+        )
+        self._record(
+            HookEvent.PRE_TOOL_USE,
+            [HookDecision.deny(MISSION_RUNTIME_TASK_DENIED)],
+            tool=tool_name,
+        )
+        return ToolMessage(
+            content=MISSION_RUNTIME_TASK_DENIED,
+            tool_call_id=tool_call_id,
+            status="error",
+        )
+
+    def _task_subagent_type_denial(
+        self, tool_name: str, tool_input: dict, tool_call_id: str
+    ):  # -> ToolMessage | None
+        """Phase 6 (W4): deny `task` with an undeclared/missing type.
+
+        Only the ``task`` tool is checked — it is the only tool that
+        takes a subagent_type. The declared set comes from the
+        mission (``runtime.mission_runtime.declared_subagent_types``):
+        when the mission is unknown (no ``execution`` section) the
+        check is skipped and deepagents' own validation is the
+        backstop. Covers both the flow branch and the free-form
+        branch — both call `task` through this middleware instance.
+        A denial is recorded as a PreToolUse deny, like the layer-2
+        gate, and consumes nothing.
+        """
+        if tool_name != "task":
+            return None
+        from runtime.mission_runtime import declared_subagent_types
+
+        declared = declared_subagent_types(self.mission)
+        if declared is None:
+            return None
+        available = ", ".join(sorted(declared))
+        given = str((tool_input or {}).get("subagent_type") or "").strip()
+        if not given:
+            message = SUBAGENT_TYPE_MISSING_TEMPLATE.format(available=available)
+        elif given not in declared:
+            message = SUBAGENT_TYPE_DENIED_TEMPLATE.format(
+                given=repr(given), available=available
+            )
+        else:
+            return None
+        logger.info(
+            "Subagent-type gate denied tool call 'task': %s "
+            "(execution=%s mission=%s)",
+            message.split(":")[0],
+            self.execution_id,
+            self.mission_id,
+        )
+        self._record(
+            HookEvent.PRE_TOOL_USE,
+            [HookDecision.deny(message)],
+            tool=tool_name,
+        )
+        return ToolMessage(
+            content=message,
+            tool_call_id=tool_call_id,
+            status="error",
+        )
+
+    def _worker_budget_denial(
+        self, tool_name: str, tool_call_id: str
+    ):  # -> ToolMessage | None
+        """Phase 6 (W2): deny a tool call past the worker's own cap.
+
+        Only a middleware instance carrying a WorkerBudget enforces
+        this — i.e. only the worker, never the main agent or the GP
+        subagent. The count is this instance's own SharedRunCounters,
+        so the main agent's remaining budget is irrelevant and the
+        worker's spending never touches the main pool. Checked before
+        any defer/budget reservation, so a denied call consumes
+        nothing. Non-worker tools are unaffected (this instance only
+        ever runs worker tools).
+        """
+        if self.worker_budget is None:
+            return None
+        cap = int(getattr(self.worker_budget, "max_tool_calls", 0) or 0)
+        used = self.shared_counters.snapshot_tool_calls()
+        if used < cap:
+            return None
+        message = WORKER_BUDGET_EXHAUSTED_TEMPLATE.format(used=used, cap=cap)
+        logger.info(
+            "Worker budget denied tool call %s: %d/%d calls used "
+            "(execution=%s mission=%s)",
+            tool_name,
+            used,
+            cap,
+            self.execution_id,
+            self.mission_id,
+        )
+        self._record(
+            HookEvent.PRE_TOOL_USE,
+            [HookDecision.deny(message)],
+            tool=tool_name,
+        )
+        return ToolMessage(
+            content=message,
+            tool_call_id=tool_call_id,
+            status="error",
         )
 
     def _record(self, event: HookEvent, decisions, **extra) -> None:
@@ -498,6 +759,24 @@ class HookMiddleware(AgentMiddleware):
         tool_input = dict(tool_call.get("args") or {})
         tool_call_id = str(tool_call.get("id") or "")
 
+        # Layer-2 mission gate (phase 2): before any defer, budget
+        # reservation, or hook dispatch — a denied `task` consumes
+        # nothing and the tool never runs.
+        denied = self._mission_runtime_task_denial(tool_name, tool_call_id)
+        if denied is not None:
+            return denied
+
+        # Phase 6 (W4): the subagent_type must be declared for this
+        # mission; phase 6 (W2): a worker instance enforces its own
+        # call cap. Both sit here, before any defer or reservation —
+        # a denied call consumes nothing.
+        denied = self._task_subagent_type_denial(tool_name, tool_input, tool_call_id)
+        if denied is not None:
+            return denied
+        denied = self._worker_budget_denial(tool_name, tool_call_id)
+        if denied is not None:
+            return denied
+
         # mcp_budget: MCP-origin tools are charged into the same token
         # pool as the YAML-listed tools (they are not in
         # tool_budget.tools since the split — the gate keys on origin,
@@ -665,6 +944,22 @@ class HookMiddleware(AgentMiddleware):
         tool_name = str(tool_call.get("name") or "")
         tool_input = dict(tool_call.get("args") or {})
         tool_call_id = str(tool_call.get("id") or "")
+
+        # Layer-2 mission gate (phase 2) — same check as the sync twin,
+        # before any defer, budget reservation, or hook dispatch.
+        denied = self._mission_runtime_task_denial(tool_name, tool_call_id)
+        if denied is not None:
+            return denied
+
+        # Phase 6 (W4/W2) — same checks as the sync twin: the
+        # subagent_type must be declared, and a worker instance
+        # enforces its own call cap. Both consume nothing when denied.
+        denied = self._task_subagent_type_denial(tool_name, tool_input, tool_call_id)
+        if denied is not None:
+            return denied
+        denied = self._worker_budget_denial(tool_name, tool_call_id)
+        if denied is not None:
+            return denied
 
         is_mcp = tool_registry.is_mcp_tool(tool_name)
 

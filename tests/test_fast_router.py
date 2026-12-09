@@ -379,17 +379,21 @@ def test_rules_pending_cap_forces_execute():
 
 
 def test_model_failure_applies_fallback_decision():
-    """AR-19: no keyword fallback — a failed model call applies the
-    configured ``fallback_decision`` (execute by default)."""
+    """D1 (mission_runtime phase 1, 2026-12-08) — two-tier fail-open.
+
+    Mission NOT determined (no mode/binding) + model failure →
+    ``clarify`` (tier (a)), never execute. A configured
+    ``fallback_decision="hold"`` still holds (F1 hold variant).
+    """
 
     def boom(messages, tool_spec, timeout):
         raise RuntimeError("429 quota")
 
     deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=boom)
     out = understand_node(_state(message_text="xem task của tôi"), deps)
-    assert out["decision"] == "execute"
+    assert out["decision"] == "clarify"
     assert out["flow_id"] is None
-    assert out["fallback"] == "model_unavailable"
+    assert out["fallback"] == "mission_undetermined"
     assert any("429 quota" in e for e in out["errors"])
 
     config = _router_config(fallback_decision="hold")
@@ -472,6 +476,8 @@ def test_agent_tool_call_decision():
 
 
 def test_agent_invalid_flow_reprompts_then_fails_open():
+    """D1(a) (mission_runtime phase 1): an unusable decision with the
+    mission undetermined fails open to clarify, not execute."""
     calls = {"n": 0}
 
     def invoker(messages, tool_spec, timeout):
@@ -487,8 +493,9 @@ def test_agent_invalid_flow_reprompts_then_fails_open():
 
     deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=invoker)
     out = understand_node(_state(message_text="xem task của tôi"), deps)
-    assert out["decision"] == "execute"
+    assert out["decision"] == "clarify"
     assert out["flow_id"] is None
+    assert out["fallback"] == "mission_undetermined"
     assert calls["n"] == 2  # initial + 1 reprompt
 
 
@@ -889,7 +896,8 @@ def test_reprompt_skipped_when_only_0_6s_left(monkeypatch):
         _state(message_text="xem task của tôi", started_at=1000.0), deps
     )
     assert calls["n"] == 1
-    assert out["decision"] == "execute"  # fail-open, no hint
+    # D1(a): mission undetermined + no usable decision → clarify.
+    assert out["decision"] == "clarify"
     assert out["flow_id"] is None
 
 
@@ -921,7 +929,8 @@ def test_agent_skipped_when_first_call_cannot_fit(monkeypatch):
         _state(message_text="xem task của tôi", started_at=1000.0), deps
     )
     assert calls["n"] == 0
-    assert out["decision"] == "execute"
+    # D1(a): mission undetermined + no model call fit → clarify.
+    assert out["decision"] == "clarify"
     assert out["flow_id"] is None
     assert out["agent_used"] is False
 
@@ -953,7 +962,8 @@ def test_reprompt_skipped_when_deadline_reached(monkeypatch):
         _state(message_text="xem task của tôi", started_at=1000.0), deps
     )
     assert calls["n"] == 1
-    assert out["decision"] == "execute"  # fail-open, no hint
+    # D1(a): mission undetermined + no usable decision → clarify.
+    assert out["decision"] == "clarify"
     assert out["flow_id"] is None
 
 

@@ -53,6 +53,10 @@ from urllib.parse import urlparse
 
 from services.lark_frame import platform as platform_io
 from services.lark_frame.routing import (
+    CARD_APPROVAL_MISSING_TEXT,
+    CARD_MISSION_MISMATCH_TEXT,
+    CARD_UNKNOWN_ACTION_TEXT,
+    MISSION_UNDETERMINED_TEXT,
     PLATFORM_DOWN_TEXT,
     RATE_LIMIT_TEXT,
     REFUSAL_TEXT,
@@ -68,6 +72,17 @@ from services.lark_frame.routing import (
 logger = logging.getLogger(__name__)
 
 MISSION_ID = "agent_lark_me_mission"
+
+# Phase 6 (final, F6 hardening): the only card actions the bot knows.
+# Anything else is refused at the card path instead of enqueued as a
+# generic run — an unknown action carries no instruction the agent
+# can act on, and a button value is attacker-controlled text anyone
+# in the group can copy. Incident actions (resolve/assign/escalate)
+# come from the alert card (skills/agent-lark/SKILL.md); todo actions
+# from the F11 approval card (runtime/integrations/lark_card.py).
+CARD_ACTIONS = frozenset(
+    {"resolve", "assign", "escalate", "todo_approve", "todo_reject"}
+)
 
 # A signed request older than this is a replay, not a live event.
 SIGNATURE_MAX_AGE_SECONDS = 300
@@ -114,9 +129,7 @@ class FrameState:
     def __init__(self, config: FrameConfig):
         self.config = config
         self.rate_limiter = RateLimiter()
-        self.seen = SeenSet(
-            config.redis_url, broker_redis_url=config.broker_redis_url
-        )
+        self.seen = SeenSet(config.redis_url, broker_redis_url=config.broker_redis_url)
         self.started_at = time.time()
         self.bot_open_id = config.bot_open_id
         # open_id -> (expires_at, {"name", "email"} | None)
@@ -176,9 +189,7 @@ class FrameState:
         """Learn the bot's own open_id once (for @bot detection)."""
         if self.bot_open_id:
             return
-        self.bot_open_id = platform_io.fetch_bot_open_id(
-            self.config.app_id, self.config.app_secret
-        )
+        self.bot_open_id = platform_io.fetch_bot_open_id(self.config.app_id, self.config.app_secret)
         if self.bot_open_id:
             logger.info("Lark bot open_id resolved")
         else:
@@ -210,9 +221,7 @@ def verify_signature(headers, body: bytes, encrypt_key: str) -> bool:
         return False
     if abs(time.time() - ts) > SIGNATURE_MAX_AGE_SECONDS:
         return False
-    expected = hashlib.sha256(
-        (timestamp + nonce + encrypt_key).encode("utf-8") + body
-    ).hexdigest()
+    expected = hashlib.sha256((timestamp + nonce + encrypt_key).encode("utf-8") + body).hexdigest()
     return hmac.compare_digest(signature, expected)
 
 
@@ -244,7 +253,7 @@ def decrypt_payload(body: dict, encrypt_key: str) -> dict:
     if len(raw) < AES.block_size * 2 or len(raw) % AES.block_size != 0:
         raise ValueError("invalid ciphertext length")
     cipher = AES.new(key, AES.MODE_CBC, raw[: AES.block_size])
-    plain = cipher.decrypt(raw[AES.block_size:])
+    plain = cipher.decrypt(raw[AES.block_size :])
     pad = plain[-1]
     if pad < 1 or pad > AES.block_size or plain[-pad:] != bytes([pad]) * pad:
         raise ValueError("invalid PKCS7 padding")
@@ -321,9 +330,7 @@ def _route_via_router(
             sender=sender,
         )
     except Exception as exc:  # noqa: BLE001 — 5xx/timeout: caller falls back
-        state.log_event(
-            event_id=msg.message_id, decision="router_error", error=str(exc)[:200]
-        )
+        state.log_event(event_id=msg.message_id, decision="router_error", error=str(exc)[:200])
         return None, None
 
 
@@ -351,19 +358,18 @@ def handle_routed_message(
         )
         user_id = synced.get("user_id")
     except platform_io.PlatformError as exc:
-        state.log_event(
-            event_id=msg.message_id, decision="platform_error", error=str(exc)[:200]
-        )
+        state.log_event(event_id=msg.message_id, decision="platform_error", error=str(exc)[:200])
         if state.rate_limiter.allow_platform_down_notice(open_id):
             platform_io.send_or_reply_text(
-                cfg.app_id, cfg.app_secret, chat_id=msg.chat_id,
-                message_id=msg.message_id, text=PLATFORM_DOWN_TEXT
+                cfg.app_id,
+                cfg.app_secret,
+                chat_id=msg.chat_id,
+                message_id=msg.message_id,
+                text=PLATFORM_DOWN_TEXT,
             )
         return 500
     except Exception as exc:  # noqa: BLE001 — the frame must never die here
-        state.log_event(
-            event_id=msg.message_id, decision="error", error=str(exc)[:200]
-        )
+        state.log_event(event_id=msg.message_id, decision="error", error=str(exc)[:200])
         return 500
     session_id = decision.session_id or session_id_for(msg.chat_id, open_id)
     status, resp = _route_via_router(state, msg, session_id, user_id)
@@ -372,8 +378,11 @@ def handle_routed_message(
         if action == "fast_answer":
             reply = resp.get("reply") or ""
             if not platform_io.send_or_reply_text(
-                cfg.app_id, cfg.app_secret, chat_id=msg.chat_id,
-                message_id=msg.message_id, text=reply
+                cfg.app_id,
+                cfg.app_secret,
+                chat_id=msg.chat_id,
+                message_id=msg.message_id,
+                text=reply,
             ):
                 # The reply never went out — do NOT mark seen; 500 so
                 # Lark retries and the turn is answered again.
@@ -423,8 +432,11 @@ def handle_routed_message(
         # Invalid input / mission gone — re-enqueueing fails the same
         # way. One notice, mark seen, 200.
         platform_io.send_or_reply_text(
-            cfg.app_id, cfg.app_secret, chat_id=msg.chat_id,
-                message_id=msg.message_id, text=ROUTER_ERROR_TEXT
+            cfg.app_id,
+            cfg.app_secret,
+            chat_id=msg.chat_id,
+            message_id=msg.message_id,
+            text=ROUTER_ERROR_TEXT,
         )
         state.seen.mark(msg.message_id)
         state.log_event(
@@ -468,22 +480,21 @@ def handle_routed_message(
             user_id=user_id,
         )
     except platform_io.PlatformError as exc:
-        state.log_event(
-            event_id=msg.message_id, decision="platform_error", error=str(exc)[:200]
-        )
+        state.log_event(event_id=msg.message_id, decision="platform_error", error=str(exc)[:200])
         if state.rate_limiter.allow_platform_down_notice(open_id):
             platform_io.send_or_reply_text(
-                cfg.app_id, cfg.app_secret, chat_id=msg.chat_id,
-                message_id=msg.message_id, text=PLATFORM_DOWN_TEXT
+                cfg.app_id,
+                cfg.app_secret,
+                chat_id=msg.chat_id,
+                message_id=msg.message_id,
+                text=PLATFORM_DOWN_TEXT,
             )
         return 500
     except Exception as exc:  # noqa: BLE001 — the frame must never die here
         # A bug in the platform callers (not a platform failure) still
         # means "not enqueued" — 500 so Lark retries, instead of a
         # dropped connection.
-        state.log_event(
-            event_id=msg.message_id, decision="error", error=str(exc)[:200]
-        )
+        state.log_event(event_id=msg.message_id, decision="error", error=str(exc)[:200])
         return 500
     state.seen.mark(msg.message_id)
     state.log_event(
@@ -528,7 +539,7 @@ def handle_message_event(state: FrameState, event: dict) -> int:
             state.config.app_id,
             state.config.app_secret,
             chat_id=msg.chat_id,
-                message_id=msg.message_id,
+            message_id=msg.message_id,
             text=REFUSAL_TEXT,
         )
         state.log_event(event_id=msg.message_id, decision="refuse", reason=decision.reason)
@@ -545,9 +556,7 @@ def handle_message_event(state: FrameState, event: dict) -> int:
             )
         state.log_event(event_id=msg.message_id, decision="rate_limited")
         return 200
-    state.log_event(
-        event_id=msg.message_id, decision="drop", reason=decision.reason
-    )
+    state.log_event(event_id=msg.message_id, decision="drop", reason=decision.reason)
     return 200
 
 
@@ -632,22 +641,24 @@ def handle_card_action(state: FrameState, payload: dict) -> None:
     )
     if decision.action == "refuse":
         platform_io.send_or_reply_text(
-            cfg.app_id, cfg.app_secret, chat_id=chat_id,
-                message_id=open_message_id, text=REFUSAL_TEXT
+            cfg.app_id,
+            cfg.app_secret,
+            chat_id=chat_id,
+            message_id=open_message_id,
+            text=REFUSAL_TEXT,
         )
-        state.log_event(
-            decision="card_refuse", action=action_name, chat_id=chat_id
-        )
+        state.log_event(decision="card_refuse", action=action_name, chat_id=chat_id)
         return
     if decision.action == "rate_limited":
         if state.rate_limiter.allow_rate_notice(open_id):
             platform_io.send_or_reply_text(
-                cfg.app_id, cfg.app_secret, chat_id=chat_id,
-                message_id=open_message_id, text=RATE_LIMIT_TEXT
+                cfg.app_id,
+                cfg.app_secret,
+                chat_id=chat_id,
+                message_id=open_message_id,
+                text=RATE_LIMIT_TEXT,
             )
-        state.log_event(
-            decision="card_rate_limited", action=action_name, chat_id=chat_id
-        )
+        state.log_event(decision="card_rate_limited", action=action_name, chat_id=chat_id)
         return
     if decision.action != "route":
         state.log_event(
@@ -656,6 +667,102 @@ def handle_card_action(state: FrameState, payload: dict) -> None:
             chat_id=chat_id,
             reason=decision.reason,
         )
+        return
+    # Phase 6 (final, F6 hardening — structural checks first, before
+    # any resolve/enqueue): an unknown action is refused, and a todo
+    # approve/reject tap that names no approval id is refused — both
+    # carry no decision the agent can act on, so no execution is
+    # created for them. The binding check below it refuses a card
+    # whose session is bound to another mission (the card belongs to
+    # one mission's runtime, the chat is working under another's).
+    # All three checks are fail-open on missing data except the
+    # action/approval shape itself: Redis down means "no binding",
+    # never "block the card".
+    if action_name not in CARD_ACTIONS:
+        logger.warning("Card action unknown %r — refusing", action_name)
+        platform_io.send_or_reply_text(
+            cfg.app_id,
+            cfg.app_secret,
+            chat_id=chat_id,
+            message_id=open_message_id,
+            text=CARD_UNKNOWN_ACTION_TEXT,
+        )
+        state.log_event(decision="card_unknown_action", action=action_name, chat_id=chat_id)
+        return
+    card_session_id = decision.session_id or session_id_for(chat_id, open_id)
+    if action_name in ("todo_approve", "todo_reject"):
+        approval_ids = list(value.get("approval_ids") or [])
+        if value.get("approval_id") is not None:
+            approval_ids.append(value.get("approval_id"))
+        if not approval_ids:
+            logger.warning(
+                "Card action %r without any approval id — refusing", action_name
+            )
+            platform_io.send_or_reply_text(
+                cfg.app_id,
+                cfg.app_secret,
+                chat_id=chat_id,
+                message_id=open_message_id,
+                text=CARD_APPROVAL_MISSING_TEXT,
+            )
+            state.log_event(
+                decision="card_approval_missing", action=action_name, chat_id=chat_id
+            )
+            return
+    from runtime.router.mission_binding import binding_from_raw, binding_key
+
+    bound = binding_from_raw(state.seen.get_key(binding_key(card_session_id)))
+    if bound is not None and bound.get("mission_id") not in (None, cfg.mission_id):
+        bound_mission = str(bound.get("mission_id"))
+        logger.warning(
+            "Card action %r refused: session bound to mission %r, card is %r",
+            action_name,
+            bound_mission,
+            cfg.mission_id,
+        )
+        platform_io.send_or_reply_text(
+            cfg.app_id,
+            cfg.app_secret,
+            chat_id=chat_id,
+            message_id=open_message_id,
+            text=CARD_MISSION_MISMATCH_TEXT.format(
+                card_mission=cfg.mission_id, bound_mission=bound_mission
+            ),
+        )
+        state.log_event(
+            decision="card_mission_mismatch",
+            action=action_name,
+            chat_id=chat_id,
+            bound_mission=bound_mission,
+        )
+        return
+    # Phase 3 (F6 — minimal gate at the card path, coordinator's
+    # choice): resolve the mission runtime from the card input,
+    # rules-only. A card action carries its mission (cfg.mission_id)
+    # and session, so this is normally determined; an undetermined
+    # card (no mission configured) is refused instead of enqueued.
+    # The slim record rides in the enqueued input so the layer-2 gate
+    # and the todo approval branch can read it without re-deriving.
+    from runtime.mission_runtime import (
+        resolve_run_mission_runtime,
+        slim_runtime_dict,
+    )
+
+    card_runtime = resolve_run_mission_runtime(
+        {"mission_id": cfg.mission_id},
+        {"session_id": card_session_id},
+        {"card_action": action_name, "incident_ref": incident_ref},
+    )
+    if card_runtime is None:
+        logger.warning("Card action %r refused: mission runtime undetermined", action_name)
+        platform_io.send_or_reply_text(
+            cfg.app_id,
+            cfg.app_secret,
+            chat_id=chat_id,
+            message_id=open_message_id,
+            text=MISSION_UNDETERMINED_TEXT,
+        )
+        state.log_event(decision="card_mission_undetermined", action=action_name, chat_id=chat_id)
         return
     profile = state.sender_profile(open_id)
     try:
@@ -668,43 +775,72 @@ def handle_card_action(state: FrameState, payload: dict) -> None:
             contact_email=profile.get("email") or "",
         )
         user_id = synced.get("user_id")
+        todo_approval = None
         if action_name == "resolve":
             text = (
                 f"Vụ việc {incident_ref} đã được xử lý xong. "
                 "Làm retrospective từ history rồi đổi tên group."
             )
+        elif action_name in ("todo_approve", "todo_reject"):
+            # Phase 3 (F11): a tap on a todo approval card. The
+            # decision is applied by the mission graph
+            # (deep_agent_node's approval branch) — this path only
+            # carries it, like the incident actions above.
+            approval_ids = list(value.get("approval_ids") or [])
+            if value.get("approval_id") is not None:
+                approval_ids.append(value.get("approval_id"))
+            approval_decision = "approve" if action_name == "todo_approve" else "reject"
+            verb = "đồng ý" if approval_decision == "approve" else "từ chối"
+            text = f"Đã {verb} thêm việc (phê duyệt {approval_ids})."
+            todo_approval = {
+                "approval_ids": approval_ids,
+                "decision": approval_decision,
+                "chat_id": chat_id,
+            }
         else:
             text = f"Hành động {action_name} cho vụ việc {incident_ref}."
+        input_data = {
+            "message": text,
+            "chat_id": chat_id,
+            "chat_type": "group",
+            "sender_id": operator_id,
+            "message_id": open_message_id,
+            "root_id": "",
+            "action": action_name,
+            "card_action": action_name,
+            "incident_ref": incident_ref,
+            "mission_runtime": slim_runtime_dict(card_runtime),
+        }
+        if todo_approval is not None:
+            input_data["todo_approval"] = todo_approval
         platform_io.enqueue(
             cfg.platform_base_url,
             cfg.platform_api_key,
             mission_id=cfg.mission_id,
-            input_data={
-                "message": text,
-                "chat_id": chat_id,
-                "chat_type": "group",
-                "sender_id": operator_id,
-                "message_id": open_message_id,
-                "root_id": "",
-                "action": action_name,
-                "incident_ref": incident_ref,
-            },
-            session_id=decision.session_id or session_id_for(chat_id, open_id),
+            input_data=input_data,
+            session_id=card_session_id,
             user_id=user_id,
         )
         state.log_event(
-            decision="card_routed", action=action_name, chat_id=chat_id,
+            decision="card_routed",
+            action=action_name,
+            chat_id=chat_id,
             incident_ref=incident_ref,
         )
     except platform_io.PlatformError as exc:
         state.log_event(
-            decision="card_platform_error", action=action_name,
-            chat_id=chat_id, error=str(exc)[:200],
+            decision="card_platform_error",
+            action=action_name,
+            chat_id=chat_id,
+            error=str(exc)[:200],
         )
         if state.rate_limiter.allow_platform_down_notice(open_id):
             platform_io.send_or_reply_text(
-                cfg.app_id, cfg.app_secret, chat_id=chat_id,
-                message_id=open_message_id, text=PLATFORM_DOWN_TEXT
+                cfg.app_id,
+                cfg.app_secret,
+                chat_id=chat_id,
+                message_id=open_message_id,
+                text=PLATFORM_DOWN_TEXT,
             )
 
 
@@ -724,9 +860,7 @@ def dispatch_card_action(state: FrameState, payload: dict) -> str:
         state.log_event(decision="drop", reason="duplicate_card")
         return "duplicate"
     state.seen.mark(dedupe_key)
-    threading.Thread(
-        target=handle_card_action, args=(state, payload), daemon=True
-    ).start()
+    threading.Thread(target=handle_card_action, args=(state, payload), daemon=True).start()
     return "accepted"
 
 
@@ -781,9 +915,7 @@ def make_handler(state: FrameState):
             except ValueError:
                 return None, b""
             if length > MAX_CONTENT_LENGTH:
-                logger.warning(
-                    "lark frame http: body too large (%s bytes)", length
-                )
+                logger.warning("lark frame http: body too large (%s bytes)", length)
                 return None, b""
             raw = self.rfile.read(length) if length > 0 else b""
             if not raw:
@@ -817,9 +949,7 @@ def make_handler(state: FrameState):
                 self._send_json(400, {"error": str(exc)})
                 return
             if body.get("type") == "url_verification":
-                if not _token_matches(
-                    body.get("token") or "", state.config.verification_token
-                ):
+                if not _token_matches(body.get("token") or "", state.config.verification_token):
                     self._send_json(401, {"error": "bad verification token"})
                     return
                 # The challenge must be returned verbatim, within 1s.
@@ -832,9 +962,7 @@ def make_handler(state: FrameState):
             # the signature + token are the authentication.
             header = body.get("header") or {}
             if body.get("type") == "event_callback":
-                if not _token_matches(
-                    header.get("token") or "", state.config.verification_token
-                ):
+                if not _token_matches(header.get("token") or "", state.config.verification_token):
                     state.log_event(decision="drop", reason="bad_token", path=path)
                     self._send_json(401, {"error": "bad verification token"})
                     return
@@ -844,9 +972,7 @@ def make_handler(state: FrameState):
                     self._send_json(401, {"error": "bad app_id"})
                     return
             elif body.get("type") == "card.action.trigger":
-                if not _token_matches(
-                    body.get("token") or "", state.config.verification_token
-                ):
+                if not _token_matches(body.get("token") or "", state.config.verification_token):
                     state.log_event(decision="drop", reason="bad_token", path=path)
                     self._send_json(401, {"error": "bad verification token"})
                     return
@@ -875,14 +1001,8 @@ def make_handler(state: FrameState):
             # Respond first (the card UI waits on it); heavy work runs
             # in a background thread — see dispatch_card_action.
             result = dispatch_card_action(state, body)
-            toast = (
-                "Đã xử lý rồi."
-                if result == "duplicate"
-                else "Đã nhận, bot đang xử lý."
-            )
-            self._send_json(
-                200, {"toast": {"type": "info", "content": toast}}
-            )
+            toast = "Đã xử lý rồi." if result == "duplicate" else "Đã nhận, bot đang xử lý."
+            self._send_json(200, {"toast": {"type": "info", "content": toast}})
 
     return LarkFrameHandler
 
@@ -932,9 +1052,7 @@ def start_health_server(
     host = host if host is not None else state.config.host
     port = port if port is not None else state.config.health_port
     server = ThreadingHTTPServer((host, port), make_health_handler(state))
-    thread = threading.Thread(
-        target=server.serve_forever, daemon=True, name="lark-health"
-    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True, name="lark-health")
     thread.start()
     logger.info(
         "Lark health server listening on %s:%s (transport=%s)",
@@ -961,12 +1079,12 @@ def run_webhook(state: FrameState) -> None:
             "webhook mode — without them event verification is fail-open"
         )
     state.ensure_bot_open_id()
-    server = ThreadingHTTPServer(
-        (state.config.host, state.config.port), make_handler(state)
-    )
+    server = ThreadingHTTPServer((state.config.host, state.config.port), make_handler(state))
     logger.info(
         "Lark webhook frame listening on %s:%s (transport=%s)",
-        state.config.host, state.config.port, state.config.transport,
+        state.config.host,
+        state.config.port,
+        state.config.transport,
     )
     try:
         server.serve_forever()

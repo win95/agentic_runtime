@@ -120,7 +120,11 @@ class RouterHarness(BaseModel):
     scheduled ``mode``, the pending cap) is classified by one fast
     model call (``model``). There is no keyword/regex routing: when the
     model call fails, times out or returns an invalid decision, the
-    router applies ``fallback_decision`` — config, not a keyword match.
+    router applies the two-tier fail-open (D1, mission_runtime phase
+    1): mission already determined by the rules (mode/binding/flush)
+    → ``fallback_decision`` (config, not a keyword match); mission
+    not determined → ``clarify``, never execute (a configured
+    ``hold`` fallback still holds).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -146,9 +150,12 @@ class RouterHarness(BaseModel):
     # Router model. null = ``settings.router_llm_model`` (env
     # ROUTER_LLM_MODEL) when set, else the mission agent's model.
     model: str | None = None
-    # Decision when the model gives no usable answer. ``execute`` lets
-    # the deep agent handle the turn (never drops it); ``hold`` buffers
-    # it for the flush.
+    # Decision when the model gives no usable answer AND the mission
+    # is already determined (tier (b) of the two-tier fail-open, D1).
+    # ``execute`` lets the deep agent handle the turn (never drops it);
+    # ``hold`` buffers it for the flush. When the mission is NOT
+    # determined the turn clarifies instead (tier (a)) — except a
+    # configured ``hold``, which still holds.
     fallback_decision: Literal["execute", "hold"] = "execute"
     canned_replies: dict[str, str] = Field(
         default_factory=lambda: dict(_DEFAULT_CANNED_REPLIES)

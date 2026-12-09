@@ -303,7 +303,19 @@ def build_merged_input(
     thread: dict | None = None,
 ) -> dict:
     """Merged execution input (§10.2): current turn in ``message``,
-    older turns in ``router_prior_turns``, flow hint when executable."""
+    older turns in ``router_prior_turns``, flow hint when executable.
+
+    Phase 2 plumbing: when the router already determined the mission
+    runtime (``resolve_mission`` wrote it into state), the SLIM record
+    rides along under ``mission_runtime`` — identity + provenance
+    only (see ``runtime.mission_runtime.slim_runtime_dict``). The
+    full snapshot would blow the 8 KiB input cap; the slim record is
+    what the mission graph's layer-2 gate reads (via
+    ``get_mission_runtime``). Absent when the mission is undetermined
+    — which is exactly what the layer-1 gate below checks for.
+    """
+    from runtime.mission_runtime import MISSION_RUNTIME_INPUT_KEY, slim_runtime_dict
+
     merged: dict = {
         "message": current_text,
         "chat_id": current_chat_id,
@@ -321,7 +333,52 @@ def build_merged_input(
     catalog = state.get("catalog") or {}
     if flow_id and catalog_flow_executable(catalog, flow_id):
         merged["router_flow"] = flow_id
+    slim = slim_runtime_dict(state.get("mission_runtime"))
+    if slim is not None:
+        merged[MISSION_RUNTIME_INPUT_KEY] = slim
     return merged
+
+
+def _mission_gate_blocked(state: dict) -> dict | None:
+    """Layer-1 mission gate (phase 2, D5 tier 1) — runs in
+    ``execute_node`` right before ``create_execution``.
+
+    Tier 1 checks the MISSION is determined (``mission_resolved`` +
+    a ``mission_runtime`` record naming it); tier 2 (E5,
+    ``task_gate.check_task_confirmation``, already run in
+    ``resolve_mission``) checks the FLOW + required fields. A blocked
+    turn returns a clarify update — F1 default — and NO execution is
+    created. This is defense in depth: the graph routes every
+    ``execute`` through ``resolve_mission`` first, but a direct
+    ``execute_node`` call (or a future edge change) must not be able
+    to create an execution for an undetermined mission either.
+    """
+    from runtime.mission_runtime import mission_runtime_determined
+    from runtime.router.resolve_mission import (
+        _single_mission_catalog,
+        mission_clarify_reply,
+    )
+
+    if state.get("mission_resolved") and mission_runtime_determined(state.get("mission_runtime")):
+        return None
+    logger.info(
+        "Router execute blocked: mission undetermined (mission_resolved=%s, has_runtime=%s)",
+        bool(state.get("mission_resolved")),
+        state.get("mission_runtime") is not None,
+    )
+    return {
+        "decision": "clarify",
+        "mission_resolved": False,
+        "mission_source": None,
+        "mission_confidence": None,
+        "reply": mission_clarify_reply(_single_mission_catalog(state)),
+        "missing_info": ["mission"],
+        "fallback": "mission_undetermined",
+        "gate_blocked": "mission_undetermined",
+        "execution_id": None,
+        "duplicate_suppressed": False,
+        "errors": list(state.get("errors") or []),
+    }
 
 
 def _fit_merged_input(merged: dict) -> dict:
@@ -335,7 +392,12 @@ def _fit_merged_input(merged: dict) -> dict:
 
 
 def execute_node(state: dict, deps) -> dict:
-    """Merge pending + current turn, dedupe, create one execution."""
+    """Merge pending + current turn, dedupe, create one execution.
+
+    The returned update always carries ``fallback`` + ``errors`` (E4):
+    a fail-open execute must look different from normal traffic in
+    both the log line and the endpoint response.
+    """
     from app.services import execution_service
 
     try:
@@ -347,7 +409,12 @@ def execute_node(state: dict, deps) -> dict:
         pending = []
     if state.get("flush"):
         if not pending:
-            return {"execution_id": None, "duplicate_suppressed": False}
+            return {
+                "execution_id": None,
+                "duplicate_suppressed": False,
+                "fallback": state.get("fallback"),
+                "errors": list(state.get("errors") or []),
+            }
         current = pending[-1]
         priors = pending[:-1]
         current_text = current.get("text") or ""
@@ -373,6 +440,12 @@ def execute_node(state: dict, deps) -> dict:
             thread=thread,
         )
     )
+    # Layer-1 mission gate (phase 2, D5 tier 1): no execution for an
+    # undetermined mission — clarify instead, before the dedupe marker
+    # or any dispatch side effect.
+    blocked = _mission_gate_blocked(state)
+    if blocked is not None:
+        return {**blocked, "merged_input": merged}
     marker_claimed = False
     marker_exists = False
     if current_message_id:
@@ -396,6 +469,8 @@ def execute_node(state: dict, deps) -> dict:
             "merged_input": merged,
             "execution_id": None,
             "duplicate_suppressed": True,
+            "fallback": state.get("fallback"),
+            "errors": list(state.get("errors") or []),
         }
     try:
         execution, problems = execution_service.create_execution(
@@ -429,6 +504,8 @@ def execute_node(state: dict, deps) -> dict:
         "merged_input": merged,
         "execution_id": execution.id,
         "duplicate_suppressed": False,
+        "fallback": state.get("fallback"),
+        "errors": list(state.get("errors") or []),
     }
 
 
@@ -455,7 +532,12 @@ async def execute_node_async(state: dict, deps) -> dict:
         pending = []
     if state.get("flush"):
         if not pending:
-            return {"execution_id": None, "duplicate_suppressed": False}
+            return {
+                "execution_id": None,
+                "duplicate_suppressed": False,
+                "fallback": state.get("fallback"),
+                "errors": list(state.get("errors") or []),
+            }
         current = pending[-1]
         priors = pending[:-1]
         current_text = current.get("text") or ""
@@ -481,6 +563,11 @@ async def execute_node_async(state: dict, deps) -> dict:
             thread=thread,
         )
     )
+    # Layer-1 mission gate (phase 2, D5 tier 1) — same check as the
+    # sync twin, before the dedupe marker or any dispatch side effect.
+    blocked = _mission_gate_blocked(state)
+    if blocked is not None:
+        return {**blocked, "merged_input": merged}
     marker_claimed = False
     marker_exists = False
     if current_message_id:
@@ -500,6 +587,8 @@ async def execute_node_async(state: dict, deps) -> dict:
             "merged_input": merged,
             "execution_id": None,
             "duplicate_suppressed": True,
+            "fallback": state.get("fallback"),
+            "errors": list(state.get("errors") or []),
         }
     try:
         db = deps.db if deps is not None else None
@@ -555,4 +644,6 @@ async def execute_node_async(state: dict, deps) -> dict:
         "merged_input": merged,
         "execution_id": execution.id,
         "duplicate_suppressed": False,
+        "fallback": state.get("fallback"),
+        "errors": list(state.get("errors") or []),
     }

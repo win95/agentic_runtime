@@ -24,10 +24,13 @@ the shim runs that write on its own loop.
 D5 documented exception: this module imports
 ``runtime.harness.registry`` (``effective_harness_async``),
 ``runtime.router`` (``RouterDeps``, ``build_router_graph``,
-``initial_state``), ``runtime.router.errors``, ``runtime.tracing``
+``initial_state``), ``runtime.router.errors``, ``runtime.router.metrics``
+(E3 call recording), ``runtime.tracing``
 and ``runtime.security`` — the app -> runtime imports are allowed
 (the router graph, harness config, tracing and input validation live
 in ``runtime/``). No NEW cross-boundary imports were added in Phase 5b.
+Phase 1 (mission_runtime, 2026-12-08) adds ``runtime.router.metrics``
+only — same area as the router graph import above.
 """
 
 from __future__ import annotations
@@ -51,6 +54,7 @@ from app.services import execution_service, mission_service
 from runtime.harness.registry import effective_harness_async
 from runtime.router import RouterDeps, build_router_graph, initial_state
 from runtime.router.errors import RouterDispatchError, RouterValidationError
+from runtime.router.metrics import record_router_call
 from runtime.security import is_valid_session_id
 from runtime.tracing import mlflow_router_trace, set_router_trace_result
 
@@ -81,6 +85,11 @@ class RouteRequest(BaseModel):
     user_id: str | None = None
     message: RouterMessage
     sender: dict = {}
+    # Card action carrying its mission (phase 1: resolve_mission rules
+    # resolve it without a model call). Card actions still arrive via
+    # their own path today (F6 undecided) — this field activates when
+    # they are routed through here.
+    card_action: dict | None = None
 
 
 async def _enqueue_fallback(router_svc, *, mission_id, session_id, user_id, input_data, fallback):
@@ -156,6 +165,7 @@ async def _invoke_router_graph(
         parent_id=req.message.parent_id,
         thread_id=req.message.thread_id,
         sender=req.sender,
+        card_action=req.card_action,
     )
     # One MLflow trace per router turn (fast_answer included —
     # the trace is opened here, not on the model call, so a
@@ -171,6 +181,24 @@ async def _invoke_router_graph(
             ms=(time.monotonic() - started) * 1000,
         )
     return final
+
+
+def _record_route(started: float, final: dict, fallback: str | None = None) -> None:
+    """E3: record one router call (structured log + in-memory aggregate).
+
+    Never raises — measurement must not break routing.
+    """
+    try:
+        record_router_call(
+            decision=final.get("decision") or "execute",
+            latency_ms=(time.monotonic() - started) * 1000,
+            prompt_tokens_est=final.get("router_prompt_tokens_est") or 0,
+            fallback=fallback if fallback is not None else final.get("fallback"),
+            mission_source=final.get("mission_source"),
+            mission_resolved=final.get("mission_resolved"),
+        )
+    except Exception as exc:  # noqa: BLE001 — measurement never breaks routing
+        logger.warning("Router metrics record failed: %s", exc)
 
 
 @router.post("/route")
@@ -190,6 +218,7 @@ async def route(
         mission.id, mission.execution_config
     )).router
     if not router_config.enabled:
+        _record_route(started, {"decision": "execute"}, fallback="router_disabled")
         return await _enqueue_fallback(
             router_svc,
             mission_id=req.mission_id,
@@ -199,6 +228,7 @@ async def route(
             fallback="router_disabled",
         )
     if not check_router_rate_limit(req.mission_id):
+        _record_route(started, {"decision": "execute"}, fallback="router_rate_limited")
         return await _enqueue_fallback(
             router_svc,
             mission_id=req.mission_id,
@@ -224,6 +254,9 @@ async def route(
         logger.warning(
             "Router graph failed, falling back to enqueue: %s", exc, exc_info=True
         )
+        _record_route(
+            started, {"decision": "execute"}, fallback=f"router_error: {exc}"
+        )
         return await _enqueue_fallback(
             router_svc,
             mission_id=req.mission_id,
@@ -233,15 +266,21 @@ async def route(
             fallback=f"router_error: {exc}",
         )
     decision = final.get("decision")
+    # E3: one structured record per routed turn. E4: the log line
+    # carries fallback + errors, so a fail-open execute looks
+    # different from normal traffic.
+    _record_route(started, final)
     logger.info(
         "router route mission=%s session=%s decision=%s execution_id=%s "
-        "flow=%s ms=%.0f",
+        "flow=%s ms=%.0f fallback=%s errors=%s",
         req.mission_id,
         req.session_id,
         decision,
         final.get("execution_id"),
         final.get("flow_id"),
         (time.monotonic() - started) * 1000,
+        final.get("fallback"),
+        final.get("errors") or [],
     )
     if decision in ("fast_answer", "clarify"):
         try:
@@ -269,7 +308,12 @@ async def route(
             )
         except Exception as exc:  # noqa: BLE001 — history is best-effort
             logger.warning("Could not record fast_answer turn: %s", exc)
-        return {"action": "fast_answer", "reply": final.get("reply") or ""}
+        return {
+            "action": "fast_answer",
+            "reply": final.get("reply") or "",
+            "fallback": final.get("fallback"),
+            "errors": list(final.get("errors") or []),
+        }
     if decision == "hold":
         return {
             "action": "hold",
@@ -281,4 +325,6 @@ async def route(
         "execution_id": final.get("execution_id"),
         "flow": final.get("flow_id"),
         "duplicate_suppressed": bool(final.get("duplicate_suppressed")),
+        "fallback": final.get("fallback"),
+        "errors": list(final.get("errors") or []),
     }

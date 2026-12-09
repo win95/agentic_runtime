@@ -50,6 +50,17 @@ celery_app.conf.update(
             "task": "app.worker.tasks.run_due_schedules",
             "schedule": 60.0,
         },
+        # Batch ingest (Option B): pull new files from the inbox and
+        # load them into the four stores. Idempotent + watermarked, so
+        # a beat restart or overlap only re-skips processed files.
+        "run-ingest-batch": {
+            "task": "app.worker.tasks.run_ingest_batch",
+            "schedule": float(settings.ingest_interval_seconds),
+        },
+        "ontology-projection-drain": {
+            "task": "ontology.projection_drain",
+            "schedule": float(settings.projection_drain_interval_seconds),
+        },
         # Sandbox reap (docs/sandbox.md): destroy sandboxes idle
         # longer than the TTL, so dead sessions stop leaking
         # containers. Reap failures stay active for the next run.
@@ -60,6 +71,15 @@ celery_app.conf.update(
         "reap-stale-executions": {
             "task": "app.worker.tasks.reap_stale_executions",
             "schedule": 300.0,
+        },
+        # Active mission runtimes (phase 5, F9+F10/F12): one logical
+        # tick per active runtime — a round when it has open todos,
+        # a setup refresh when its list is empty and the rest is over,
+        # nothing otherwise. The sweep is the loop; no `while True`
+        # lives in any task.
+        "tick-active-mission-runtimes": {
+            "task": "app.worker.tasks.tick_active_runtimes",
+            "schedule": float(settings.mission_runtime_active_tick_minutes) * 60.0,
         },
     },
 )

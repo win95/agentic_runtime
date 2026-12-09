@@ -102,8 +102,10 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
             if execution is None:
                 return {"execution_id": execution_id, "status": "FAILED"}
 
-        if execution.status == "FAILED" and execution.error and "reclaiming" in (
-            execution.error or ""
+        if (
+            execution.status == "FAILED"
+            and execution.error
+            and "reclaiming" in (execution.error or "")
         ):
             execution.status = "QUEUED"
             execution.started_at = None
@@ -136,6 +138,40 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
         # runs inside this same read transaction on purpose: the
         # commit below must end ALL reads before the checkpointer's
         # CREATE INDEX CONCURRENTLY runs (see the deadlock note).
+        # Phase 4 (F5/D8/F8): resolve the session's mission runtime
+        # BEFORE loading history, so (a) a stale session gets its new
+        # generation here (the history load below then reads only the
+        # new generation's turns), (b) the history load is filtered to
+        # this runtime, and (c) the graph runs on the runtime's
+        # per-session thread. Best-effort — a failure leaves the run
+        # with the old unfiltered history + derived thread, exactly as
+        # before; it never fails the execution.
+        _runtime_id: str | None = None
+        _runtime_thread_id: str | None = None
+        if execution.session_id:
+            try:
+                from app.services import mission_runtime_service as _mr_service
+                from runtime.mission_runtime import (
+                    resolve_run_mission_runtime,
+                    setup_todos_from_mission,
+                )
+
+                _worker_runtime = resolve_run_mission_runtime(
+                    mission_dict,
+                    {"session_id": execution.session_id},
+                    execution.input or {},
+                )
+                _row, _outcome = _mr_service.resolve_runtime_for_turn(
+                    db,
+                    mission_id=execution.mission_id,
+                    session_id=execution.session_id,
+                    source=_worker_runtime.source if _worker_runtime else "classify",
+                    setup_todos=setup_todos_from_mission(mission_dict),
+                )
+                _runtime_id = _row.id
+                _runtime_thread_id = _row.thread_id
+            except Exception as exc:  # noqa: BLE001 — runtime resolve never blocks a run
+                logger.warning("Could not resolve mission runtime for %s: %s", execution_id, exc)
         session_history = None
         if execution.session_id:
             try:
@@ -150,11 +186,11 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
                     # agent limits (pinned AgentVersion, then the live
                     # agent row) instead of the global 2,048 tokens.
                     agent_id=execution.agent_id,
+                    # D8: only turns of this runtime generation.
+                    mission_runtime_id=_runtime_id,
                 )
             except Exception as exc:  # noqa: BLE001 — history never blocks a run
-                logger.warning(
-                    "Could not load session history for %s: %s", execution_id, exc
-                )
+                logger.warning("Could not load session history for %s: %s", execution_id, exc)
         # End the read transaction before entering the graph. The
         # Postgres checkpointer's setup() runs CREATE INDEX CONCURRENTLY,
         # which waits for every older transaction — including this
@@ -189,6 +225,9 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
                     session_id=execution.session_id,
                     user_id=execution.user_id,
                     resume_decision=resume_decision,
+                    # F8: the runtime's per-session thread (resolved
+                    # above); None falls back to the slim record / gen-1.
+                    mission_runtime_thread_id=_runtime_thread_id,
                 )
             )
         )
@@ -269,9 +308,7 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
                 session_id=execution.session_id,
             )
         except Exception as exc:  # noqa: BLE001 — artifact storage is best-effort
-            logger.warning(
-                "Could not persist output artifacts for %s: %s", execution_id, exc
-            )
+            logger.warning("Could not persist output artifacts for %s: %s", execution_id, exc)
 
         db.add(
             ExecutionResult(
@@ -283,6 +320,13 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
         )
         execution.status = status
         execution.error = "; ".join(errors) if errors else None
+        # Phase 4 (D8): stamp the runtime generation this execution
+        # ran under, so the next run's history load can filter to
+        # exactly this runtime. Prefer the graph's own answer (the
+        # runtime deep_agent_node actually used); fall back to the row
+        # resolved before the run (capability-only runs never reach
+        # deep_agent_node, so they have no graph answer).
+        execution.mission_runtime_id = final_state.get("mission_runtime_id") or _runtime_id
         # Option C: record which agent version ran and whether the live
         # tools had drifted from it. The version is resolved in
         # run_mission for every execution, so capability-only hybrid
@@ -372,16 +416,11 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
             )
             try:
                 execution = db.get(Execution, execution_id)
-                if (
-                    execution is not None
-                    and execution.status not in ("CANCELLED", "SUCCEEDED")
-                ):
+                if execution is not None and execution.status not in ("CANCELLED", "SUCCEEDED"):
                     execution.status = "QUEUED"
                     execution.started_at = None
                     execution.finished_at = None
-                    execution.updated_at = datetime.now(timezone.utc).replace(
-                        tzinfo=None
-                    )
+                    execution.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
                     db.commit()
             except Exception:  # noqa: BLE001 — retry must still be raised
                 db.rollback()
@@ -434,9 +473,7 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
                         ).notifications.lark_failure_notice,
                     )
                 except Exception as exc:  # noqa: BLE001 — notify never blocks
-                    logger.warning(
-                        "Lark failure notice failed for %s: %s", execution_id, exc
-                    )
+                    logger.warning("Lark failure notice failed for %s: %s", execution_id, exc)
         except Exception:  # noqa: BLE001 — last-resort persistence, never mask
             logger.exception("Could not persist FAILED status for %s", execution_id)
         raise
@@ -501,6 +538,39 @@ def reap_stale_executions() -> dict:
         db.close()
 
 
+@celery_app.task(name="app.worker.tasks.tick_active_runtimes", max_retries=0)
+def tick_active_runtimes() -> dict:
+    """Beat task (every MISSION_RUNTIME_ACTIVE_TICK_MINUTES): one tick
+    per active mission runtime (phase 5, F9+F10/F12).
+
+    Thin wrapper — the logic lives in
+    ``app.services.mission_runtime_service.tick_all_active_runtimes``
+    so it is testable without Celery. No retries here: beat re-fires
+    on the schedule anyway, and one bad runtime never stops the
+    sweep (the service records it in "failed"). This is a LOGICAL
+    loop, not a ``while True``: each beat fire is one tick, each tick
+    dispatches at most one round execution per runtime, and the
+    runtime deactivates itself after MISSION_RUNTIME_ACTIVE_MAX_RUNS
+    rounds or when its setup list is exhausted.
+    """
+    db = SessionLocal()
+    try:
+        from app.services import mission_runtime_service
+
+        summary = mission_runtime_service.tick_all_active_runtimes(db)
+        if summary["rounds"]:
+            logger.info(
+                "Active runtimes ticked: %d round(s) dispatched: %s",
+                len(summary["rounds"]),
+                summary["rounds"],
+            )
+        if summary["failed"]:
+            logger.warning("Active runtime tick failures: %s", summary["failed"])
+        return summary
+    finally:
+        db.close()
+
+
 @celery_app.task(
     bind=True,
     name="app.worker.tasks.flush_router_pending",
@@ -550,9 +620,7 @@ def flush_router_pending(
                 mission_id,
             )
             return {"flushed": False, "reason": "mission_not_found"}
-        router_config = effective_harness(
-            mission.id, mission.execution_config
-        ).router
+        router_config = effective_harness(mission.id, mission.execution_config).router
         if not router_config.enabled:
             logger.warning(
                 "flush_router_pending: router disabled for %s; pending left to TTL",
@@ -577,9 +645,7 @@ def flush_router_pending(
                 # Phase E: the graph's nodes are async — the sync
                 # Celery task runs them via the sync wrapper
                 # (asyncio.run under the hood; no loop runs here).
-                final = invoke_router_graph_sync(
-                    build_router_graph(RouterDeps(db=db)), state
-                )
+                final = invoke_router_graph_sync(build_router_graph(RouterDeps(db=db)), state)
                 set_router_trace_result(
                     trace_span,
                     decision="execute",
@@ -599,22 +665,15 @@ def flush_router_pending(
         except Exception as exc:  # noqa: BLE001 — transient (broker/Redis)
             if self.request.retries < self.max_retries:
                 raise self.retry(exc=exc, countdown=60) from exc
-            logger.error(
-                "flush_router_pending: still failing for %s: %s", session_id, exc
-            )
+            logger.error("flush_router_pending: still failing for %s: %s", session_id, exc)
             raise
-        if final.get("execution_id") is None and not final.get(
-            "duplicate_suppressed"
-        ):
+        if final.get("execution_id") is None and not final.get("duplicate_suppressed"):
             # Pending vanished between the read and the invoke (another
             # flush / turn executed first) — nothing to do.
-            logger.info(
-                "flush_router_pending: nothing to flush for %s", session_id
-            )
+            logger.info("flush_router_pending: nothing to flush for %s", session_id)
             return {"flushed": False, "reason": "empty"}
         logger.info(
-            "flush_router_pending mission=%s session=%s execution_id=%s "
-            "duplicate_suppressed=%s",
+            "flush_router_pending mission=%s session=%s execution_id=%s duplicate_suppressed=%s",
             mission_id,
             session_id,
             final.get("execution_id"),

@@ -153,7 +153,14 @@ def _decision_message(**args):
 
 @pytest.fixture
 def fake_router_model(monkeypatch):
-    """Stub the router's fast-model call; records each call's tool spec."""
+    """Stub the router's fast-model call; records each call's tool spec.
+
+    Phase 2 (F2, rules-only): the graph makes ONE model call for an
+    execute turn — ``select_decision`` (understand). ``resolve_mission``
+    makes no model call anymore (the phase-1 ``select_mission``
+    auto-answer is deleted); execute tests resolve the mission by
+    rules (e.g. ``card_action`` on the request body).
+    """
     calls: list = []
     answers: list = []
 
@@ -258,11 +265,17 @@ def test_route_opens_mlflow_trace_with_session(
 def test_route_execute_creates_execution(client, stub_dispatch, fake_router_model):
     """AR-19: the fast model classifies the turn as execute with no
     flow — the execution is created without a router_flow hint; the
-    in-execution flow router picks the flow."""
+    in-execution flow router picks the flow.
+
+    F2 (phase 2): the mission resolves by rules — the request carries
+    a card_action naming this mission, so resolve_mission determines
+    it without a model call.
+    """
     fake_router_model[0].append(_decision_message(decision="execute"))
     _create_mission(client)
     body = _route_body()
     body["message"]["text"] = "xem task của tôi"
+    body["card_action"] = {"mission_id": MISSION_ID, "action": "resolve"}
     response = client.post("/router/route", json=body)
     assert response.status_code == 200, response.text
     data = response.json()
@@ -270,9 +283,52 @@ def test_route_execute_creates_execution(client, stub_dispatch, fake_router_mode
     assert data["execution_id"]
     assert data["flow"] is None
     assert stub_dispatch == [data["execution_id"]]
+    # E4: a normal execute carries no fallback and no errors.
+    assert data["fallback"] is None
+    assert data["errors"] == []
     # The execution row exists (no flow hint on it).
     got = client.get(f"/executions/{data['execution_id']}")
     assert got.status_code == 200
+    # Phase 2 plumbing: the slim mission_runtime record rides in the
+    # execution input for the layer-2 gate.
+    from app.core.db import SessionLocal
+    from app.models import Execution
+
+    db = SessionLocal()
+    try:
+        row = db.get(Execution, data["execution_id"])
+        assert row is not None
+        runtime = (row.input or {}).get("mission_runtime")
+        assert runtime is not None
+        assert runtime["mission_id"] == MISSION_ID
+        assert runtime["source"] == "card"
+    finally:
+        db.close()
+
+
+def test_route_model_failure_undetermined_clarifies(client, monkeypatch):
+    """D1(a) + E4 at the endpoint: the decision model fails and the
+    mission is undetermined → the response is a clarify fast_answer
+    carrying fallback + errors (not a silent execute)."""
+    _create_mission(client)
+
+    def boom(deps, state, messages, tool_spec, timeout):
+        raise RuntimeError("429 quota")
+
+    async def aboom(deps, state, messages, tool_spec, timeout):
+        raise RuntimeError("429 quota")
+
+    monkeypatch.setattr("runtime.router.understand.invoke_router_model", boom)
+    monkeypatch.setattr("runtime.router.understand.ainvoke_router_model", aboom)
+    body = _route_body()
+    body["message"]["text"] = "xem task của tôi"
+    response = client.post("/router/route", json=body)
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["action"] == "fast_answer"
+    assert data["reply"]
+    assert data["fallback"] == "mission_undetermined"
+    assert any("429 quota" in e for e in data["errors"])
 
 
 def test_route_disabled_router_falls_back_to_enqueue(client, stub_dispatch):

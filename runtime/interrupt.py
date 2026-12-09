@@ -264,6 +264,15 @@ async def interrupt_checkpointer_async():
     yield None
 
 
-def agent_thread_id(execution_id: str) -> str:
-    """Stable thread id for a run's deep agent (pause and resume must match)."""
+def agent_thread_id(execution_id: str, runtime_thread_id: str | None = None) -> str:
+    """Stable thread id for a run's deep agent (pause and resume must match).
+
+    Phase 4 (F8): when the runtime thread is known, the deep agent
+    threads off it (``{runtime_thread}:deep-agent``) so a pause made
+    in one execution of a runtime can be resumed from another
+    execution of the SAME runtime. Without it (legacy callers) the
+    thread stays per-execution (``{execution_id}:deep-agent``).
+    """
+    if runtime_thread_id:
+        return f"{runtime_thread_id}:deep-agent"
     return f"{execution_id}:deep-agent"

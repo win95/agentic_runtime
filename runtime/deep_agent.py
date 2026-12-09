@@ -56,6 +56,7 @@ DEFAULT_SYSTEM_PROMPT = (
     "passage."
 )
 
+
 def get_chat_model():
     """Chat model via the LiteLLM proxy (OpenAI-compatible).
 
@@ -218,6 +219,21 @@ WORKER_RESPONSE_FORMAT = {
 }
 
 
+def _with_todo_middleware(middleware) -> list:
+    """Append TodoListMiddleware once (phase 3, mission-runtime todos).
+
+    Idempotent by type: a caller that already passed one keeps
+    exactly one, so the `write_todos` tool is never registered
+    twice. Returns a new list — the caller's list is not mutated.
+    """
+    from langchain.agents.middleware import TodoListMiddleware
+
+    items = list(middleware or [])
+    if not any(isinstance(m, TodoListMiddleware) for m in items):
+        items.append(TodoListMiddleware())
+    return items
+
+
 def build_deep_agent(
     tools: list,
     system_prompt: str | None = None,
@@ -288,6 +304,17 @@ def build_deep_agent(
         if model_config is not None
         else get_chat_model()
     )
+    # Phase 3 (mission_runtime todos): every deep agent tracks its
+    # work with `write_todos` (TodoListMiddleware, langchain 1.4.9 —
+    # already installed, previously unused). The middleware is the
+    # UPDATE layer only: the todo skeleton is written by code
+    # (router `write_plan`), the model refines it mid-run, and
+    # deep_agent_node persists the final list to the DB. Appended
+    # here — not at the call sites — so the main agent, every flow
+    # agent and the worker subagent (which inherits the main
+    # middleware) all get it, and a caller that already passed one
+    # keeps exactly one.
+    middleware = _with_todo_middleware(middleware)
     subagents = _subagents_inherit_main_middleware(middleware, skills)
     # Extra subagents (e.g. the worker CompiledSubAgent) ride alongside
     # the general-purpose spec — a compiled runnable keeps its own
@@ -328,9 +355,7 @@ def _tool_call_failure(result_message) -> str | None:
     if isinstance(content, dict):
         data = content
     elif isinstance(content, list):
-        text = " ".join(
-            str(part.get("text", "")) for part in content if isinstance(part, dict)
-        )
+        text = " ".join(str(part.get("text", "")) for part in content if isinstance(part, dict))
         try:
             parsed = json.loads(text)
         except ValueError:
@@ -413,9 +438,7 @@ def outcome_from_messages(messages: list, skill_maps: list[SkillMap] | None = No
             if not name:
                 continue
             called_tools.append(name)
-            failure = _tool_call_failure(
-                results_by_id.get(str(call_id)) if call_id else None
-            )
+            failure = _tool_call_failure(results_by_id.get(str(call_id)) if call_id else None)
             if failure is not None:
                 errors.append(f"Tool '{name}' reported failure: {failure}")
                 continue
@@ -520,6 +543,16 @@ def _deep_agent_outcome(result, skill_maps: list[SkillMap] | None = None) -> dic
                 if isinstance(value, str) and value.strip():
                     outcome["summary"] = value
                     break
+    # Mission-runtime todos (phase 3): the agent's final todo list
+    # rides in the outcome so deep_agent_node can persist it to the
+    # runtime's DB table (and the flow subgraph does the same). Only
+    # well-formed {content, status} items survive — see
+    # runtime.mission_runtime.normalize_agent_todos.
+    from runtime.mission_runtime import normalize_agent_todos
+
+    todos = normalize_agent_todos(result.get("todos"))
+    if todos:
+        outcome["todos"] = todos
     # Human-in-the-loop pause: the agent stopped before a gated tool
     # call. The pending calls ride in the outcome so the caller can
     # pause the mission graph on them (docs/interrupt.md).
@@ -533,13 +566,19 @@ def _deep_agent_outcome(result, skill_maps: list[SkillMap] | None = None) -> dic
     return outcome
 
 
-def run_deep_agent(agent, mission: dict, input_data: dict, callbacks=None, files=None,
-                   skill_maps: list[SkillMap] | None = None,
-                   trace_metadata: dict | None = None,
-                   trace_tags: list[str] | None = None,
-                   resume_decision: str | None = None,
-                   resume_request_count: int = 0,
-                   checkpointer_thread_id: str | None = None) -> dict:
+def run_deep_agent(
+    agent,
+    mission: dict,
+    input_data: dict,
+    callbacks=None,
+    files=None,
+    skill_maps: list[SkillMap] | None = None,
+    trace_metadata: dict | None = None,
+    trace_tags: list[str] | None = None,
+    resume_decision: str | None = None,
+    resume_request_count: int = 0,
+    checkpointer_thread_id: str | None = None,
+) -> dict:
     """Invoke the deep agent for one mission input.
 
     Returns {"summary": str, "evidence": [...], "actions_taken": [...],
@@ -587,14 +626,19 @@ def run_deep_agent(agent, mission: dict, input_data: dict, callbacks=None, files
     return _deep_agent_outcome(result, skill_maps)
 
 
-async def run_deep_agent_async(agent, mission: dict, input_data: dict, callbacks=None,
-                               files=None,
-                               skill_maps: list[SkillMap] | None = None,
-                               trace_metadata: dict | None = None,
-                               trace_tags: list[str] | None = None,
-                               resume_decision: str | None = None,
-                               resume_request_count: int = 0,
-                               checkpointer_thread_id: str | None = None) -> dict:
+async def run_deep_agent_async(
+    agent,
+    mission: dict,
+    input_data: dict,
+    callbacks=None,
+    files=None,
+    skill_maps: list[SkillMap] | None = None,
+    trace_metadata: dict | None = None,
+    trace_tags: list[str] | None = None,
+    resume_decision: str | None = None,
+    resume_request_count: int = 0,
+    checkpointer_thread_id: str | None = None,
+) -> dict:
     """Async twin of :func:`run_deep_agent` — same signature, same
     outcome shape, via ``agent.ainvoke`` with the async observability
     fallback.
