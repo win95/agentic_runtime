@@ -301,22 +301,19 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
             execution.finished_at = datetime.now(timezone.utc).replace(tzinfo=None)
         db.commit()
         logger.info("Execution %s finished with status %s", execution_id, status)
-        # Active round (mission runtime phase 5): a SUCCEEDED round
-        # closes the todo it targeted (input target_todo_id); a failed
-        # round leaves it open for the next round. Best-effort.
+        # Active round (mission runtime, cycle chain): when a round
+        # ends, the worker chains the next round for the next open
+        # todo, or completes the cycle when the list is empty. The
+        # todo sync already ran inside the graph (agent-reported
+        # results only). Best-effort, never fails a finished run.
         try:
-            from app.services import mission_runtime_service as _mr_done
+            from app.services import mission_runtime_service as _mr_chain
 
-            _round_outcome = _mr_done.complete_round_todo_for_execution(db, execution, status)
-            if _round_outcome is not None:
-                logger.info(
-                    "Round todo for %s: %s (todo %s)",
-                    execution_id,
-                    _round_outcome,
-                    (execution.input or {}).get("target_todo_id"),
-                )
+            _chain = _mr_chain.chain_after_round(db, execution, status)
+            if _chain.get("action") not in ("skipped", "not_a_round"):
+                logger.info("Round chain for %s: %s", execution_id, _chain)
         except Exception as exc:  # noqa: BLE001 — never fails a finished run
-            logger.warning("Round todo completion skipped for %s: %s", execution_id, exc)
+            logger.warning("Round chain skipped for %s: %s", execution_id, exc)
         # SSE lifecycle event (A.2): terminal status, or INTERRUPTED with
         # the pending gated calls so a listening client learns at once
         # that a human decision waits (docs/interrupt.md).

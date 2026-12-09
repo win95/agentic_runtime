@@ -289,14 +289,17 @@ class Settings(BaseSettings):
     # enforced in phase 4 — phase 3 only records created_at). The
     # active-mode round cap (F9+F10) is enforced in phase 5.
     mission_runtime_todo_max: int = 20
-    mission_runtime_active_max_runs: int = 5
+    mission_runtime_active_max_cycles: int = 5
     mission_runtime_session_max_age_days: int = 1
-    # Active mode (phase 5, F9+F10/F12): beat-driven rounds. tick
-    # minutes is the Celery beat interval between sweeps; refresh
-    # hours is how long an active runtime with an empty todo list
-    # waits before re-seeding its todos from the setup list.
+    # Active mode (cycle model, 2026-12-09): the beat sweeps active
+    # runtimes every tick minutes; a cycle chains rounds until the
+    # todo list is empty, then rests cycle_rest minutes before the
+    # next cycle; max_cycles completed cycles deactivate the runtime,
+    # and max_todos_per_cycle bounds the rounds of one cycle.
+    # Rest 60 min (= 1h) and 20 todos/cycle: tran's decision 2026-12-09.
     mission_runtime_active_tick_minutes: int = 5
-    mission_runtime_active_refresh_hours: int = 1
+    mission_runtime_active_cycle_rest_minutes: int = 60
+    mission_runtime_active_max_todos_per_cycle: int = 20
     # Work-state cap (phase 4, B3 cách (ii)): max JSON size of one
     # runtime's stored leftovers (artifacts + last outcome). The
     # outcome text shrinks first, then the oldest artifacts drop.

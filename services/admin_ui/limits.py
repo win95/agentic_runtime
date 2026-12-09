@@ -13,7 +13,7 @@ from services.admin_ui.sources import load_yaml_dir, load_yaml_file, read_env_fi
 # is read live; the second element is the change/effective note).
 _ENV_LIMIT_VARS: tuple[tuple[str, str, str], ...] = (
     ("MISSION_RUNTIME_TODO_MAX", ".env", "restart service API/worker/beat"),
-    ("MISSION_RUNTIME_ACTIVE_MAX_RUNS", ".env", "restart service API/worker/beat"),
+    ("MISSION_RUNTIME_ACTIVE_MAX_CYCLES", ".env", "restart service API/worker/beat"),
     (
         "MISSION_RUNTIME_SESSION_MAX_AGE_DAYS",
         ".env",
@@ -25,7 +25,12 @@ _ENV_LIMIT_VARS: tuple[tuple[str, str, str], ...] = (
         "restart service beat (chu kỳ tick)",
     ),
     (
-        "MISSION_RUNTIME_ACTIVE_REFRESH_HOURS",
+        "MISSION_RUNTIME_ACTIVE_CYCLE_REST_MINUTES",
+        ".env",
+        "restart service beat/worker",
+    ),
+    (
+        "MISSION_RUNTIME_ACTIVE_MAX_TODOS_PER_CYCLE",
         ".env",
         "restart service beat/worker",
     ),

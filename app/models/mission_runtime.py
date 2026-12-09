@@ -105,15 +105,20 @@ class MissionRuntimeRow(Base):
     # str}. One source of truth per runtime; the checkpointer (F8) is
     # the parallel mechanism for graph state, not a replacement.
     work_state: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
-    # Phase-5 active mode (F9+F10): beat-driven rounds. Prepared here,
-    # used in phase 5 — nothing reads these fields in phase 3.
+    # Phase-5 active mode (F9+F10): beat-driven cycles. One cycle
+    # chains rounds until the todo list is empty, then rests until
+    # the next cycle; the cap counts completed cycles, not rounds.
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     last_tick_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_refresh_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     rounds_completed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    cycles_completed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    cycle_rest_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    cycle_rounds: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     deactivated_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
+    # No onupdate: only _touch() moves this (F5 age clock); the tick never refreshes it.
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
 
 
 class MissionRuntimeTodo(Base):

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -29,9 +29,11 @@ from app.models.mission_runtime import (
     MissionRuntimeTodo,
 )
 from runtime.mission_runtime import (
+    ACTIVE_CHAIN_LOCK_TTL_SECONDS,
     ROUND_MODE,
-    active_max_runs,
-    active_refresh_hours,
+    active_cycle_rest_minutes,
+    active_max_cycles,
+    active_max_todos_per_cycle,
     active_tick_lock_key,
     active_tick_lock_ttl_seconds,
     build_round_input,
@@ -41,6 +43,7 @@ from runtime.mission_runtime import (
     normalize_agent_todos,
     normalize_todo_content,
     normalize_work_state,
+    round_target_todo_id,
     runtime_thread_id,
     session_is_stale,
     session_max_age_days,
@@ -76,7 +79,7 @@ def todo_to_dict(row: MissionRuntimeTodo) -> dict:
 
 
 def runtime_to_dict(row: MissionRuntimeRow, todos: list[dict] | None = None) -> dict:
-    """One runtime row as a plain dict (identity + phase-5 state)."""
+    """One runtime row as a plain dict (identity + cycle state)."""
     return {
         "id": row.id,
         "mission_id": row.mission_id,
@@ -91,6 +94,9 @@ def runtime_to_dict(row: MissionRuntimeRow, todos: list[dict] | None = None) -> 
         "last_tick_at": row.last_tick_at,
         "last_refresh_at": row.last_refresh_at,
         "rounds_completed": row.rounds_completed,
+        "cycles_completed": row.cycles_completed,
+        "cycle_rest_until": row.cycle_rest_until,
+        "cycle_rounds": row.cycle_rounds,
         "deactivated_reason": row.deactivated_reason,
         "todos": list(todos or []),
     }
@@ -208,6 +214,8 @@ def save_work_state(
     last_execution_id: str | None = None,
 ) -> dict:
     """Merge one execution's leftovers into the runtime's work state."""
+    if runtime.status != RUNTIME_STATUS_ACTIVE:
+        return normalize_work_state(runtime.work_state)
     runtime.work_state = merge_work_state(
         runtime.work_state,
         artifacts=artifacts,
@@ -444,10 +452,17 @@ def _apply_agent_priority_order(
         for i, t in enumerate(agent_todos)
         if isinstance(t, dict) and normalize_todo_content(t.get("content"))
     }
-    known = [r for r in rows if r.content_hash in agent_order]
-    unknown = [r for r in rows if r.content_hash not in agent_order]
-    known.sort(key=lambda r: agent_order[r.content_hash])
-    ordered = known + unknown
+    # Only the rows the agent mentioned move — and only among the
+    # slots they already occupy. A partial report (one round's todo)
+    # must not scramble the rows the agent never mentioned.
+    slots = [i for i, r in enumerate(rows) if r.content_hash in agent_order]
+    mentioned = [rows[i] for i in slots]
+    if len(mentioned) < 2:
+        return
+    mentioned.sort(key=lambda r: agent_order[r.content_hash])
+    ordered = list(rows)
+    for slot, row in zip(slots, mentioned):
+        ordered[slot] = row
     changed = False
     for priority, row in enumerate(ordered):
         if int(row.priority or 0) != priority:
@@ -571,6 +586,8 @@ def sync_todos_from_agent(
     send_card=None,
 ) -> dict:
     """Reconcile the agent's final todo list with the DB (end of run)."""
+    if runtime.status != RUNTIME_STATUS_ACTIVE:
+        return {"updated": [], "added": [], "pending_approval": [], "cards_sent": 0}
     normalized = normalize_agent_todos(agent_todos)
     existing = [
         todo_to_dict(r) for r in list_todos(db, runtime.id) if r.status != TODO_STATUS_REJECTED
@@ -713,48 +730,13 @@ def apply_approval(
 
 
 #
-# An active runtime is a beat-driven loop, NOT a ``while True`` in a
-# Celery task (task timeout + visibility timeout + the reaper failing
-# stale RUNNING executions after 7200s make a real infinite task
-# unworkable — see docs/mission-runtime.md §B5). Runner choice: (b)
-# ONE beat task sweeping every active runtime every
-# ``MISSION_RUNTIME_ACTIVE_TICK_MINUTES`` minutes (the thin Celery
-# task ``app.worker.tasks.tick_active_runtimes`` calls
-# :func:`tick_all_active_runtimes` here). Option (a) — one Schedule
-# row per runtime — was rejected: a Schedule dispatches an execution
-# directly, so "skip this tick / refresh instead / deactivate" would
-# still need a second decision mechanism in front of it, plus a
-# Schedule-row lifecycle (create on activate, delete on deactivate)
-# that the sweep gets for free from the ``is_active`` flag.
+# An active runtime runs in CYCLES, not rounds (2026-12-09): one
+# cycle chains rounds until the todo list is empty, then completes
+# (recorded output only) and rests until the next cycle; the cap
+# counts completed cycles. See docs/mission-runtime.md §"Triển khai
+# pha 5 (chu kỳ)" for the runner choice, the tick order, and the
+# guards (Redis lock, in-flight check, F5 expiry without tick touch).
 #
-# One tick, per runtime (see :func:`tick_runtime` for the exact
-# order): lock (Redis SET NX) -> stale/expired? -> cap reached? ->
-# open todos? round : refresh-due? refresh : idle. ``last_tick_at``
-# moves on every tick that looks at the runtime, including ticks
-# that do nothing. ``rounds_completed`` counts DISPATCHED rounds (a
-# round execution runs async in Celery; the tick cannot wait for its
-# result — so the cap is enforced on dispatch, and the deactivation
-# itself is observed at the next tick: the 5th round still runs in
-# its own runtime, and the tick after it deactivates).
-#
-# Two guards keep ticks from piling up: the Redis lock (two ticks
-# never decide for one runtime at the same time) and the in-flight
-# check (a new round is not dispatched while the previous round's
-# execution is still QUEUED/RUNNING). The in-flight check looks
-# ONLY at round executions (``mode == active_round``): per F12 a
-# round does NOT wait for a user turn in the same session — both
-# write to the same todo list and the F12 merge keeps it consistent.
-# The residual risk (round + user turn picking the same todo at the
-# same time) is accepted: the second sync marks it completed
-# idempotently, and each run loads the todo list fresh at start.
-#
-# F5 note: a tick writes ``last_tick_at``, and any UPDATE to the row
-# also moves ``updated_at`` (``onupdate``) — the F5 age clock. So an
-# active runtime does NOT expire by age while the beat is running;
-# its lifetime is bounded by the 5-round cap and setup exhaustion
-# instead. The stale check in the tick is the safety net for a beat
-# outage longer than a day (or a runtime re-activated late): then
-# the tick expires it instead of running a round on stale work.
 
 
 def get_runtime_by_id(db: Session, runtime_id: str) -> MissionRuntimeRow | None:
@@ -788,6 +770,9 @@ def activate_runtime(db: Session, runtime_id: str) -> tuple[MissionRuntimeRow | 
     row.status = RUNTIME_STATUS_ACTIVE
     row.deactivated_reason = None
     row.rounds_completed = 0
+    row.cycles_completed = 0
+    row.cycle_rounds = 0
+    row.cycle_rest_until = None
     ensure_todos(db, row, list(row.setup_todos or []), origin=TODO_ORIGIN_SETUP)
     _touch(row)
     db.commit()
@@ -807,13 +792,14 @@ def deactivate_runtime(
     if row.status == RUNTIME_STATUS_ACTIVE:
         row.status = RUNTIME_STATUS_DEACTIVATED
     row.deactivated_reason = reason or "manual"
+    row.cycle_rest_until = None
     _touch(row)
     db.commit()
     return row, "deactivated"
 
 
-def _latest_chat_id(db: Session, session_id: str) -> str | None:
-    """Best-effort chat_id for a session, from its latest execution."""
+def _latest_message_context(db: Session, session_id: str) -> dict:
+    """Best-effort reply context for a session (chat/message/sender)."""
     rows = list(
         db.execute(
             select(Execution)
@@ -824,11 +810,24 @@ def _latest_chat_id(db: Session, session_id: str) -> str | None:
         .scalars()
         .all()
     )
+    chat_id = message_id = sender_id = None
     for row in rows:
-        chat_id = (row.input or {}).get("chat_id")
-        if isinstance(chat_id, str) and chat_id:
-            return chat_id
-    return None
+        data = row.input or {}
+        if chat_id is None:
+            candidate = data.get("chat_id")
+            if isinstance(candidate, str) and candidate:
+                chat_id = candidate
+        if message_id is None:
+            candidate = data.get("message_id")
+            if isinstance(candidate, str) and candidate:
+                message_id = candidate
+        if sender_id is None:
+            candidate = data.get("sender_id")
+            if isinstance(candidate, dict) and candidate.get("open_id"):
+                sender_id = candidate
+        if chat_id and message_id and sender_id:
+            break
+    return {"chat_id": chat_id, "message_id": message_id, "sender_id": sender_id}
 
 
 def has_inflight_round(db: Session, runtime: MissionRuntimeRow) -> bool:
@@ -847,58 +846,190 @@ def has_inflight_round(db: Session, runtime: MissionRuntimeRow) -> bool:
     return any((r.input or {}).get("mode") == ROUND_MODE for r in rows)
 
 
-def refresh_todos_from_setup(
+def start_new_cycle(
     db: Session, runtime: MissionRuntimeRow, *, now: datetime | None = None
 ) -> dict:
-    """Re-seed a runtime's todos from its setup list (F11 refresh rule)."""
+    """Generate a fresh todo list from the mission setup (cycle start)."""
     from app.models.base import _utcnow
 
     now = now or _utcnow()
+    reopened_contents: list[str] = []
+    if not list_open_todos(db, runtime.id):
+        setup_set = {normalize_todo_content(c) for c in (runtime.setup_todos or [])}
+        reopened = []
+        for row in list_todos(db, runtime.id):
+            if (
+                row.status == TODO_STATUS_COMPLETED
+                and normalize_todo_content(row.content) in setup_set
+            ):
+                row.status = TODO_STATUS_PENDING
+                reopened.append(row)
+        reopened_contents = [row.content for row in reopened]
+        if reopened:
+            db.commit()
     existing = [todo_to_dict(r) for r in list_todos(db, runtime.id)]
     to_add = setup_items_to_refresh(runtime.setup_todos, existing)
     if to_add:
         ensure_todos(db, runtime, to_add, origin=TODO_ORIGIN_SETUP)
     runtime.last_refresh_at = now
-    _touch(runtime)
+    runtime.cycle_rest_until = None
+    runtime.cycle_rounds = 0
     db.commit()
-    return {"added": to_add, "added_count": len(to_add)}
+    return {"reopened": reopened_contents, "added": to_add, "open": list_open_todos(db, runtime.id)}
 
 
-def complete_round_todo(
-    db: Session, runtime_id: str | None, todo_id: int | None
-) -> str:
-    """Close the todo an active round targeted (the round SUCCEEDED)."""
-    if not runtime_id or not isinstance(todo_id, int) or isinstance(todo_id, bool):
-        return "not_found"
-    todo = db.get(MissionRuntimeTodo, todo_id)
-    if todo is None or todo.runtime_id != runtime_id:
-        return "not_found"
-    if todo.status == TODO_STATUS_COMPLETED:
-        return "already_done"
-    if todo.status not in (TODO_STATUS_PENDING, TODO_STATUS_IN_PROGRESS):
-        return "not_open"
-    todo.status = TODO_STATUS_COMPLETED
+def complete_cycle(
+    db: Session,
+    runtime: MissionRuntimeRow,
+    *,
+    now: datetime | None = None,
+    ended: str = "exhausted",
+) -> dict:
+    """Record one finished cycle (recorded output only, no Lark message)."""
+    from app.models.base import _utcnow
+
+    now = now or _utcnow()
+    cycles = int(runtime.cycles_completed or 0) + 1
+    runtime.cycles_completed = cycles
+    if cycles >= active_max_cycles():
+        runtime.is_active = False
+        runtime.status = RUNTIME_STATUS_DEACTIVATED
+        runtime.deactivated_reason = "max_cycles_reached"
+        runtime.cycle_rest_until = None
+        db.commit()
+        return {
+            "action": "deactivated",
+            "reason": "max_cycles_reached",
+            "cycles_completed": cycles,
+            "ended": ended,
+        }
+    runtime.cycle_rest_until = now + timedelta(minutes=active_cycle_rest_minutes())
     db.commit()
-    return "completed"
+    return {
+        "action": "cycle_complete",
+        "cycles_completed": cycles,
+        "cycle_rest_until": runtime.cycle_rest_until,
+        "ended": ended,
+    }
 
 
-def complete_round_todo_for_execution(db: Session, execution, status: str) -> str | None:
-    """Worker hook: close the round's target todo when the run SUCCEEDED."""
-    from runtime.mission_runtime import round_target_todo_id
+def _dispatch_round_locked(db: Session, row: MissionRuntimeRow) -> dict:
+    """Dispatch one round for the first open todo (caller holds the lock)."""
+    if not row.is_active or row.status != RUNTIME_STATUS_ACTIVE:
+        return {"action": "not_active"}
+    if has_inflight_round(db, row):
+        return {"action": "in_flight"}
+    open_todos = list_open_todos(db, row.id)
+    if not open_todos:
+        return {"action": "no_open_todos"}
+    if int(row.cycle_rounds or 0) >= active_max_todos_per_cycle():
+        return {"action": "cycle_capped"}
+    context = _latest_message_context(db, row.session_id)
+    input_data = build_round_input(
+        runtime_to_dict(row),
+        chat_id=context["chat_id"],
+        target_todo=open_todos[0],
+        message_id=context["message_id"],
+        sender_id=context["sender_id"],
+    )
+    from app.services import execution_service
 
-    if status != "SUCCEEDED":
-        return None
-    input_data = execution.input or {}
-    todo_id = round_target_todo_id(input_data)
-    if todo_id is None:
-        return None
-    runtime_id = input_data.get("mission_runtime_id") or execution.mission_runtime_id
+    execution, problems = execution_service.create_execution(
+        db,
+        row.mission_id,
+        input_data,
+        session_id=row.session_id,
+        user_id=None,
+    )
+    if execution is None:
+        return {"action": "round_failed", "problems": list(problems or [])}
+    row.cycle_rounds = int(row.cycle_rounds or 0) + 1
+    row.rounds_completed = int(row.rounds_completed or 0) + 1
+    return {
+        "action": "round",
+        "execution_id": execution.id,
+        "rounds_completed": int(row.rounds_completed),
+        "cycle_rounds": int(row.cycle_rounds),
+    }
+
+
+def dispatch_round(db: Session, row: MissionRuntimeRow, *, redis_client=None) -> dict:
+    """Dispatch one round, taking the tick lock (the worker chain's entry)."""
+    lock_key = active_tick_lock_key(row.id)
+    lock_token = f"chain-{uuid.uuid4().hex[:12]}"
     try:
-        return complete_round_todo(db, runtime_id, todo_id)
-    except Exception as exc:  # noqa: BLE001 — never fails a finished run
-        logger.warning("Round todo completion failed for %s: %s", execution.id, exc)
-        db.rollback()
-        return None
+        if redis_client is None:
+            from runtime.router.pending import broker_redis
+
+            redis_client = broker_redis()
+        acquired = redis_client.set(
+            lock_key, lock_token, nx=True, ex=ACTIVE_CHAIN_LOCK_TTL_SECONDS
+        )
+    except Exception as exc:  # noqa: BLE001 — Redis down: fail closed
+        logger.warning("Active runtime chain %s: lock unavailable: %s", row.id, exc)
+        return {"action": "lock_unavailable", "error": str(exc)}
+    if not acquired:
+        return {"action": "locked"}
+    try:
+        outcome = _dispatch_round_locked(db, row)
+        if outcome.get("action") == "round":
+            db.commit()
+        return outcome
+    finally:
+        try:
+            redis_client.delete(lock_key)
+        except Exception:  # noqa: BLE001 — lock release is best-effort (TTL backs it)
+            logger.debug("Active runtime chain %s: lock release failed", row.id)
+
+
+def chain_after_round(
+    db: Session, execution, status: str, *, redis_client=None, now: datetime | None = None
+) -> dict:
+    """Worker hook: chain the next round, or complete the cycle."""
+    from app.models.base import _utcnow
+
+    now = now or _utcnow()
+    if status not in ("SUCCEEDED", "FAILED"):
+        return {"action": "skipped", "reason": f"status_{status}"}
+    input_data = execution.input or {}
+    if round_target_todo_id(input_data) is None:
+        return {"action": "not_a_round"}
+    runtime_id = input_data.get("mission_runtime_id") or execution.mission_runtime_id
+    if not runtime_id:
+        return {"action": "not_a_round"}
+    row = db.get(MissionRuntimeRow, runtime_id)
+    if row is None or not row.is_active or row.status != RUNTIME_STATUS_ACTIVE:
+        return {"action": "skipped", "reason": "runtime_not_active"}
+    if row.status == RUNTIME_STATUS_EXPIRED or session_is_stale(row.updated_at):
+        row.status = RUNTIME_STATUS_EXPIRED
+        row.is_active = False
+        row.deactivated_reason = "session_expired"
+        db.commit()
+        return {"action": "expired"}
+    if list_open_todos(db, row.id):
+        if int(row.cycle_rounds or 0) >= active_max_todos_per_cycle():
+            return complete_cycle(db, row, now=now, ended="cycle_todo_limit")
+        return dispatch_round(db, row, redis_client=redis_client)
+    return complete_cycle(db, row, now=now)
+
+
+def _start_cycle_and_dispatch(db: Session, row: MissionRuntimeRow, *, now: datetime) -> dict:
+    """Start a new cycle (fresh list), then dispatch its first round."""
+    started = start_new_cycle(db, row, now=now)
+    if started["open"]:
+        return _dispatch_round_locked(db, row)
+    waiting = list_todos(db, row.id, statuses=(TODO_STATUS_PENDING_APPROVAL,))
+    if waiting:
+        # Nothing to work but a human decision is pending: wait out
+        # one rest, then try again instead of spinning every tick.
+        row.cycle_rest_until = now + timedelta(minutes=active_cycle_rest_minutes())
+        db.commit()
+        return {"action": "idle", "waiting_approval": True}
+    row.is_active = False
+    row.status = RUNTIME_STATUS_COMPLETED
+    row.deactivated_reason = "setup_exhausted"
+    db.commit()
+    return {"action": "setup_exhausted", "added": []}
 
 
 def tick_runtime(
@@ -908,7 +1039,7 @@ def tick_runtime(
     redis_client=None,
     now: datetime | None = None,
 ) -> dict:
-    """One beat tick for one active runtime (phase 5)."""
+    """One beat tick for one active runtime (cycle model)."""
     from app.models.base import _utcnow
 
     now = now or _utcnow()
@@ -920,33 +1051,32 @@ def tick_runtime(
 
     def _done(action: str, **extra) -> dict:
         row.last_tick_at = now
-        _touch(row)
         db.commit()
         return {"action": action, "runtime_id": row.id, **extra}
 
     # F5: a session idle longer than the limit stops ticking. The
-    # check reads updated_at BEFORE this tick touches the row (a
-    # touch here would make it fresh again by definition).
+    # check reads updated_at BEFORE this tick touches the row — and
+    # the tick never refreshes updated_at (no _touch, no onupdate),
+    # so an active runtime still expires by age.
     if row.status == RUNTIME_STATUS_EXPIRED or session_is_stale(row.updated_at):
         row.status = RUNTIME_STATUS_EXPIRED
         row.is_active = False
         row.deactivated_reason = "session_expired"
         return _done("expired")
 
-    # F9+F10: the cap is enforced at the START of the tick, so the
-    # 5th round — dispatched by the previous tick — still runs in
-    # its own runtime, and THIS tick switches the runtime off.
-    if int(row.rounds_completed or 0) >= active_max_runs():
+    # F9+F10: the cap counts COMPLETED cycles, checked at tick start
+    # (the chain deactivates at completion; this is the safety net).
+    if int(row.cycles_completed or 0) >= active_max_cycles():
         row.is_active = False
         row.status = RUNTIME_STATUS_DEACTIVATED
-        row.deactivated_reason = "max_rounds_reached"
-        return _done("deactivated", rounds_completed=int(row.rounds_completed or 0))
+        row.deactivated_reason = "max_cycles_reached"
+        return _done("deactivated", cycles_completed=int(row.cycles_completed or 0))
 
-    # One round at a time per runtime: Redis SET NX, TTL one tick
-    # interval + margin. The lock covers the decide+dispatch below
-    # (fast DB work, far inside the TTL); the round itself runs
-    # async in Celery and is guarded separately by the in-flight
-    # check. A crashed tick releases the lock by TTL expiry.
+    # One decision at a time per runtime: Redis SET NX. The lock
+    # covers the decide+dispatch below (fast DB work, far inside the
+    # TTL); the round itself runs async in Celery and is guarded
+    # separately by the in-flight check. A crashed tick releases the
+    # lock by TTL expiry.
     lock_key = active_tick_lock_key(row.id)
     lock_token = f"tick-{uuid.uuid4().hex[:12]}"
     try:
@@ -965,66 +1095,31 @@ def tick_runtime(
     try:
         if has_inflight_round(db, row):
             return _done("in_flight")
-
+        # Resting between cycles: idle, even with open todos (a user
+        # turn works those directly; the next cycle picks up the rest).
+        if row.cycle_rest_until is not None and now < row.cycle_rest_until:
+            return _done("idle")
         open_todos = list_open_todos(db, row.id)
         if open_todos:
-            # One ROUND: one execution in this runtime — same
-            # (session_id, mission_id, generation), the runtime's
-            # per-session thread (resolved by the worker before the
-            # run, phase 4), the slim runtime record for the layer-2
-            # gate, through the normal execution path so every
-            # gate/limit applies. rounds_completed counts the
-            # dispatch; the run itself is async.
-            from app.services import execution_service
-
-            # The round's target: the first open todo (priority
-            # order). Its id rides in the input; the worker closes it
-            # when the round succeeds (complete_round_todo).
-            input_data = build_round_input(
-                runtime_to_dict(row),
-                chat_id=_latest_chat_id(db, row.session_id),
-                target_todo=open_todos[0],
-            )
-            execution, problems = execution_service.create_execution(
-                db,
-                row.mission_id,
-                input_data,
-                session_id=row.session_id,
-                user_id=None,
-            )
-            if execution is None:
-                return _done("round_failed", problems=list(problems or []))
-            row.rounds_completed = int(row.rounds_completed or 0) + 1
-            return _done(
-                "round",
-                execution_id=execution.id,
-                rounds_completed=int(row.rounds_completed),
-            )
-
-        # Todo empty: rest until the refresh is due. The first
-        # refresh (last_refresh_at None) is always due — a runtime
-        # whose setup todos were all finished still gets one
-        # re-seed attempt before anything else happens.
-        refresh_due = (
-            row.last_refresh_at is None
-            or (now - (row.last_refresh_at or now)).total_seconds() >= active_refresh_hours() * 3600
-        )
-        if not refresh_due:
-            return _done("idle")
-        refreshed = refresh_todos_from_setup(db, row, now=now)
-        if not refreshed["added"]:
-            waiting_approval = list_todos(db, row.id, statuses=(TODO_STATUS_PENDING_APPROVAL,))
-            if not waiting_approval:
-                # Every setup item is done (or was refused) and
-                # nothing waits for a human: no work will ever come
-                # from this runtime again. Switch it off as
-                # completed instead of ticking an empty list forever
-                # (docs §B5: "tự tắt khi hết setup todo").
-                row.is_active = False
-                row.status = RUNTIME_STATUS_COMPLETED
-                row.deactivated_reason = "setup_exhausted"
-                return _done("setup_exhausted", added=[])
-        return _done("refreshed", added=refreshed["added"])
+            # Rest over (or mid-cycle after a skipped chain): resume
+            # the list. A rest-over resume starts a new cycle.
+            if row.cycle_rest_until is not None:
+                row.cycle_rest_until = None
+                row.cycle_rounds = 0
+                db.commit()
+            if int(row.cycle_rounds or 0) >= active_max_todos_per_cycle():
+                return _done(**complete_cycle(db, row, now=now, ended="cycle_todo_limit"))
+            return _done(**_dispatch_round_locked(db, row))
+        # No open todos.
+        if row.cycle_rest_until is not None:
+            # Rest over: start a new cycle (fresh list from the mission).
+            return _done(**_start_cycle_and_dispatch(db, row, now=now))
+        if list_todos(db, row.id):
+            # The cycle ended without a recorded completion (chain
+            # skipped, or a user turn emptied the list): record it.
+            return _done(**complete_cycle(db, row, now=now))
+        # Never had any todos: first cycle (fresh list from the mission).
+        return _done(**_start_cycle_and_dispatch(db, row, now=now))
     finally:
         try:
             redis_client.delete(lock_key)
@@ -1043,7 +1138,7 @@ def tick_all_active_runtimes(
     summary: dict = {
         "ticked": 0,
         "rounds": [],
-        "refreshed": [],
+        "cycles": [],
         "idle": 0,
         "skipped": {},
         "failed": [],
@@ -1059,8 +1154,8 @@ def tick_all_active_runtimes(
         action = outcome.get("action")
         if action == "round":
             summary["rounds"].append(outcome.get("execution_id"))
-        elif action in ("refreshed", "setup_exhausted"):
-            summary["refreshed"].append(runtime.id)
+        elif action in ("cycle_complete", "setup_exhausted"):
+            summary["cycles"].append(runtime.id)
         elif action == "idle":
             summary["idle"] += 1
         elif action in ("locked", "lock_unavailable", "in_flight", "expired", "deactivated"):

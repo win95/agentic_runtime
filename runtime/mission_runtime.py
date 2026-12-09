@@ -449,30 +449,21 @@ def render_work_state_block(work_state: dict | None) -> str:
 
 
 #
-# An active runtime is a beat-driven loop, NOT a ``while True`` in a
-# Celery task (a task has a timeout, a visibility timeout, and the
-# reaper fails a RUNNING execution stale after 7200s — an infinite
-# task would be reaped and restarted from scratch forever). The loop
-# is logical: one Celery beat task sweeps every active runtime every
-# ``MISSION_RUNTIME_ACTIVE_TICK_MINUTES`` minutes (choice (b) — see
-# ``app/services/mission_runtime_service.tick_all_active_runtimes``;
-# one Schedule row per runtime was rejected because a Schedule
-# dispatches an execution directly and cannot express "skip this
-# tick / refresh instead / deactivate", so the tick decision would
-# have needed a second mechanism anyway).
+# An active runtime is a beat-driven CYCLE loop, NOT a ``while True``
+# in a Celery task — see docs/mission-runtime.md §"Triển khai pha 5
+# (chu kỳ)" for the runner choice and the per-tick order.
 #
-# One tick, per runtime (see the service for the full order):
-# lock (Redis SET NX) -> stale/expired? -> cap reached? -> open todos?
-# round : refresh-due? refresh : idle. ``last_tick_at`` moves on
-# every tick that looks at the runtime, including ticks that do
-# nothing — it is the "last time the loop considered this runtime"
-# stamp, not a "last time it worked" stamp.
+# One cycle: the worker chains rounds (one todo per round) until the
+# todo list is empty, then the cycle completes (recorded output only,
+# no Lark message) and rests until the next cycle. The 5-minute beat
+# only starts cycles and guards them; it never paces todos.
 
 #: The scheduled input mode of one active round. It must be listed in
 #: the mission YAML ``input_schema.properties.mode.enum`` (the
 #: ``anyOf`` scheduled branch accepts ``{mode}`` alone, so a round
-#: needs no ``message``/``chat_id`` to pass Layer 1 — ``chat_id`` is
-#: attached best-effort when the session's history knows it).
+#: needs no ``message``/``chat_id`` to pass Layer 1 — ``chat_id``,
+#: ``message_id`` and ``sender_id`` are attached best-effort from the
+#: session's latest message so the round can reply and check freebusy).
 ROUND_MODE = "active_round"
 
 #: Tick-lock margin: the lock lives one tick interval plus this, so a
@@ -480,13 +471,18 @@ ROUND_MODE = "active_round"
 #: never blocks the next sweep for longer than one interval + margin.
 ACTIVE_TICK_LOCK_MARGIN_SECONDS = 60
 
+#: Chain-lock TTL: the worker chain holds the tick lock only while it
+#: decides + dispatches one round (fast DB work), so a crashed chain
+#: never blocks the next sweep for longer than this.
+ACTIVE_CHAIN_LOCK_TTL_SECONDS = 60
 
-def active_max_runs() -> int:
-    """The F9+F10 auto-deactivate cap from config (default 5)."""
+
+def active_max_cycles() -> int:
+    """The F9+F10 auto-deactivate cap, in completed cycles (default 5)."""
     try:
         from app.config import settings
 
-        return int(getattr(settings, "mission_runtime_active_max_runs", 5) or 5)
+        return int(getattr(settings, "mission_runtime_active_max_cycles", 5) or 5)
     except Exception:  # noqa: BLE001 — config unreadable: safe default
         return 5
 
@@ -501,14 +497,24 @@ def active_tick_minutes() -> float:
         return 5.0
 
 
-def active_refresh_hours() -> float:
-    """The empty-todo rest before a setup refresh, from config (default 1h)."""
+def active_cycle_rest_minutes() -> float:
+    """The rest between cycles, from config (default 60 minutes)."""
     try:
         from app.config import settings
 
-        return float(getattr(settings, "mission_runtime_active_refresh_hours", 1) or 1)
+        return float(getattr(settings, "mission_runtime_active_cycle_rest_minutes", 60) or 60)
     except Exception:  # noqa: BLE001 — config unreadable: safe default
-        return 1.0
+        return 60.0
+
+
+def active_max_todos_per_cycle() -> int:
+    """The per-cycle todo cap from config (default 20, never hard-coded)."""
+    try:
+        from app.config import settings
+
+        return int(getattr(settings, "mission_runtime_active_max_todos_per_cycle", 20) or 20)
+    except Exception:  # noqa: BLE001 — config unreadable: safe default
+        return 20
 
 
 def active_tick_lock_key(runtime_id: str) -> str:
@@ -523,8 +529,10 @@ def active_tick_lock_ttl_seconds(tick_minutes: float | None = None) -> int:
 
 
 # Input key a round carries: the id of the todo this round works on.
-# The tick picks it (first open todo, priority order) and the worker
-# closes exactly that row when the round SUCCEEDS — no text matching.
+# The dispatcher picks it (first open todo, priority order); the row
+# closes only when the agent reports it done in its returned todo
+# list — never just because the round succeeded. The key also marks
+# an execution as a round (see round_target_todo_id).
 ROUND_TARGET_TODO_KEY = "target_todo_id"
 
 
@@ -543,6 +551,8 @@ def build_round_input(
     *,
     chat_id: str | None = None,
     target_todo: dict | None = None,
+    message_id: str | None = None,
+    sender_id: dict | None = None,
 ) -> dict:
     """The execution input for one active round."""
     slim = slim_runtime_dict(runtime)
@@ -573,6 +583,13 @@ def build_round_input(
         input_data[ROUND_TARGET_TODO_KEY] = target_id
     if chat_id:
         input_data["chat_id"] = chat_id
+    # Reply context from the session's latest message (same shape as
+    # an interactive turn's input): message_id for in-thread replies,
+    # sender_id dict {open_id, user_id, union_id} for freebusy scope.
+    if message_id:
+        input_data["message_id"] = message_id
+    if isinstance(sender_id, dict) and sender_id.get("open_id"):
+        input_data["sender_id"] = dict(sender_id)
     return input_data
 
 

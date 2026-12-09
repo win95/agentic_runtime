@@ -66,7 +66,7 @@ curl -sS -X POST -H "X-API-Key: $API_KEY" \
   "$PLATFORM_BASE_URL/mission-runtimes/<runtime_id>/activate"
 ```
 
-3. Beat tick ~5 phút/lần, tối đa 5 round (`MISSION_RUNTIME_ACTIVE_MAX_RUNS`), refresh setup todo sau 1h khi list rỗng.
+3. Beat tick ~5 phút/lần, tối đa 5 chu kỳ hoàn thành (`MISSION_RUNTIME_ACTIVE_MAX_CYCLES`), mỗi chu kỳ tối đa 20 todo, nghỉ 1h giữa các chu kỳ rồi check lại mission từ đầu.
 
 4. Theo dõi: `mission_runtime_todos`, `mission_runtimes.work_state`, executions `input.mode == active_round`.
 
