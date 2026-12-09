@@ -1,11 +1,11 @@
 # Agentic Runtime — DEV compose for the Lark frame + user service.
 #
 # Standalone file (not an override of docker-compose.yml): it runs the
-# Lark frame, the user service and the MLflow server in containers,
-# against the platform API, Postgres, Redis and MinIO that already run
-# on the host. The main compose is the full stack; this file is for the
-# host-run dev flow where the platform (uvicorn :8000) stays outside
-# Docker.
+# Lark frame, the user service, the admin UI and the MLflow server in
+# containers, against the platform API, Postgres, Redis and MinIO that
+# already run on the host. The main compose is the full stack; this file
+# is for the host-run dev flow where the platform (uvicorn :8000) stays
+# outside Docker.
 #
 # Prerequisites on the host before `up` (start order matters):
 #   - Postgres on :5432 and MinIO on :9000 must be UP before `up` —
@@ -37,6 +37,9 @@
 #   curl localhost:8003/healthz   # frame health (WS mode, own port)
 #   curl localhost:8001/health    # user service health
 #   curl localhost:8003/readyz    # 503 until the platform answers :8000
+#   curl localhost:8004/api/health  # admin UI health (read-only monitor)
+#   open http://localhost:8004    # admin UI — needs platform :8000,
+#                                 # Postgres :5432 and Redis :6379 on host
 #   curl localhost:5000/health    # mlflow health
 #   open http://localhost:5000    # mlflow UI — an experiment should
 #                                 # appear once the host platform logs a run
@@ -136,6 +139,60 @@ services:
       - "host.docker.internal:host-gateway"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8003/healthz')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # Admin UI (kỳ 1: read-only monitor) — standalone FastAPI service that
+  # serves services/admin_ui/static/index.html at / and the read-only
+  # API at /api/*. It only READS: SELECT on Postgres, GET/SCAN on Redis,
+  # GET on the platform API (server-side API key), mission YAMLs,
+  # .env/.env.example and runtime constants. No login of its own in kỳ 1,
+  # so the host port is bound to loopback only (127.0.0.1:8004) — never
+  # publish it publicly. Port 8004 is free (8000 api, 8001 user-service,
+  # 8002 rag-mcp-server, 8003 lark-frame health).
+  # This file is the dev compose: the platform API, Postgres and Redis
+  # run on the HOST, so the URLs below point at host.docker.internal,
+  # not at compose service names (there is no postgres/redis/api service
+  # in this file). No depends_on: the host services must already be up
+  # before `up` (see header prerequisites).
+  admin-ui:
+    build:
+      context: .
+      dockerfile: services/admin_ui/Dockerfile
+    environment:
+      <<: *no-lark-app-secret
+      ADMIN_UI_HOST: 0.0.0.0
+      ADMIN_UI_PORT: 8004
+      # Host Postgres, reached through the host gateway — the container
+      # cannot see the host's localhost.
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@host.docker.internal:5432/${POSTGRES_DB:-agentic_runtime}
+      # Redis DB 0 — the router keys (bindings/pending) live in the API
+      # broker's Redis DB 0 (same as lark-frame's CELERY_BROKER_URL).
+      CELERY_BROKER_URL: redis://host.docker.internal:6379/0
+      # The platform runs on the host, not in this compose network.
+      ADMIN_UI_API_BASE_URL: http://host.docker.internal:8000
+    env_file:
+      - path: .env
+        required: false
+      - path: .env.admin-ui
+        required: false
+    ports:
+      - "127.0.0.1:${ADMIN_UI_PORT:-8004}:8004"
+    volumes:
+      # Read-only: the UI reads the live repo files (mission YAMLs,
+      # .env.example, runtime constants) — restart the service after
+      # editing instead of rebuilding the image (same pattern as
+      # lark-frame above); otherwise the UI would show the YAMLs baked
+      # into the image at build time.
+      - ./services/admin_ui:/app/services/admin_ui:ro
+      - ./runtime:/app/runtime:ro
+      - ./seeds:/app/seeds:ro
+      - ./.env.example:/app/.env.example:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8004/api/health')"]
       interval: 10s
       timeout: 5s
       retries: 10

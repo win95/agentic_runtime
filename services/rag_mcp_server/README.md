@@ -161,8 +161,8 @@ curl localhost:6333/collections/technical_documents | python3 -c "import json,sy
   `depends_on` is `service_started`; the seed script polls `GET
   /health` itself (60s).
 - **Dead platform seed code.** `seeds/seed_ontology_demo.py` (plus
-  `seed_qdrant_demo` / `seed_graph_demo` in `seeds/demo_data.py` and
-  `seeds/seed_edge_cases.py`) imports platform `ontology.*` /
+  `seed_qdrant_demo` / `seed_graph_demo` in `seeds/demo_data.py`)
+  imports platform `ontology.*` /
   `infra.qdrant_client` / `runtime.retrieval_linking` that PR #21
   moved into the rag service — it cannot even be imported on a
   post-PR-21 checkout. Delete it (and its tests) once `seed-rag` is

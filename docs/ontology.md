@@ -422,9 +422,6 @@ python -m scripts.project_ontology_queue
 curl -X POST http://localhost:8000/ontology/internal/project-drain \
   -H "X-API-Key: $API_KEY"
 
-# Opt-in edge-case seed (NOT in `make seed`): plant one poisoned
-# projection row; drain 5 times and it goes dead:
-make seed-edge
 python -m scripts.project_ontology_queue  # repeat 5x, or wait for 5 beats
 ```
 

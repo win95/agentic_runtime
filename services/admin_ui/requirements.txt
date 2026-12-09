@@ -1,0 +1,10 @@
+# Admin UI — self-contained requirements, pinned to the same versions
+# as the platform's requirements.txt. No new dependency.
+fastapi==0.162.2
+uvicorn==0.54.0
+SQLAlchemy==2.1.8
+python-dotenv==1.2.4
+PyYAML==6.0.3
+httpx==0.28.1
+redis==5.3.1
+psycopg[binary]==3.3.8

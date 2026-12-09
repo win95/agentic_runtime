@@ -191,16 +191,6 @@ sử (1 SUCCEEDED + 1 FAILED cho `fault_analysis`, 1 SUCCEEDED cho
 `system_admin`). Execution được seed KHÔNG gửi Slack notification —
 notifier chỉ chạy trong `run_execution` thật (xem §22).
 
-Edge-case seed (không nằm trong `make seed`, chỉ khi cần thử đường
-poison/dead của projection drain):
-
-```bash
-make seed-edge
-# trồng đúng 1 projection row bị poison (subject_ref không parse
-# được); chạy drain 5 lần thì row đó chuyển dead. Chạy lại không
-# trồng thêm.
-```
-
 Seed là idempotent — chạy lại không nhân đôi dữ liệu. Qdrant cần
 LiteLLM proxy để embedding tài liệu (thiếu key/proxy thì phần Qdrant
 được bỏ qua với cảnh báo, chạy lại sau khi sửa). Sau này thay dữ liệu
