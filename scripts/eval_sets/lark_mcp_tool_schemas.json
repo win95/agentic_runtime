@@ -1,5 +1,5 @@
 {
- "captured_at": "2026-11-29T21:36:23+07:00",
+ "captured_at": "2026-12-09T14:07:53+07:00",
  "servers": {
   "lark": {
    "capability_map": {
@@ -37,9 +37,212 @@
      "read_only": true,
      "timeout_seconds": 60,
      "requires_approval": false
+    },
+    "bitable_v1_appTable_list": {
+     "capability": "lark_base",
+     "as": "lark_list_base_tables",
+     "read_only": true,
+     "timeout_seconds": 60,
+     "requires_approval": false
+    },
+    "bitable_v1_appTableRecord_search": {
+     "capability": "lark_base",
+     "as": "lark_search_base_records",
+     "read_only": true,
+     "timeout_seconds": 60,
+     "requires_approval": false
     }
    },
    "tools": {
+    "bitable_v1_appTable_list": {
+     "description": "[Feishu/Lark]-Docs-Base-Table-List all tables-According to app_token, get all tables under app",
+     "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+       "params": {
+        "type": "object",
+        "properties": {
+         "page_token": {
+          "type": "string",
+          "description": "Page identifier. It is not filled in the first request, indicating traversal from the beginning when there will be more groups, the new page_token will be returned at the same time, and the next traversal can use the page_token to get more groups"
+         },
+         "page_size": {
+          "type": "number",
+          "description": "paging size"
+         }
+        }
+       },
+       "path": {
+        "type": "object",
+        "properties": {
+         "app_token": {
+          "type": "string",
+          "description": "Base unique App identifier"
+         }
+        },
+        "required": [
+         "app_token"
+        ]
+       },
+       "useUAT": {
+        "type": "boolean",
+        "description": "Use user access token, otherwise use tenant access token"
+       }
+      },
+      "required": [
+       "path"
+      ]
+     }
+    },
+    "bitable_v1_appTableRecord_search": {
+     "description": "[Feishu/Lark]-Docs-Base-Record-Search records-This api is used to query existing records in the table. A maximum of 500 rows of records can be queried at a time, and paging is supported",
+     "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+       "data": {
+        "type": "object",
+        "properties": {
+         "view_id": {
+          "type": "string",
+          "description": "Base unique view identifier"
+         },
+         "field_names": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          },
+          "description": "field_names"
+         },
+         "sort": {
+          "type": "array",
+          "items": {
+           "type": "object",
+           "properties": {
+            "field_name": {
+             "type": "string",
+             "description": "field_name"
+            },
+            "desc": {
+             "type": "boolean",
+             "description": "desc"
+            }
+           }
+          },
+          "description": "Data validation rules"
+         },
+         "filter": {
+          "type": "object",
+          "properties": {
+           "conjunction": {
+            "type": "string",
+            "enum": [
+             "and",
+             "or"
+            ],
+            "description": "Conjunction. This parameter is required and please ignore the \"No\" in the Required column Options:and(ConjunctionAnd meeting all of the conditions),or(ConjunctionOr meeting any of the conditions)"
+           },
+           "conditions": {
+            "type": "array",
+            "items": {
+             "type": "object",
+             "properties": {
+              "field_name": {
+               "type": "string",
+               "description": "field_name"
+              },
+              "operator": {
+               "type": "string",
+               "enum": [
+                "is",
+                "isNot",
+                "contains",
+                "doesNotContain",
+                "isEmpty",
+                "isNotEmpty",
+                "isGreater",
+                "isGreaterEqual",
+                "isLess",
+                "isLessEqual",
+                "like",
+                "in"
+               ],
+               "description": "operator Options:is(OperatorIs is),isNot(OperatorIsNot is not. This value does not support date fields. To learn how to query date fields, refer to [Date Field Entry Guide].),contains(OperatorContains contains. This value does not support date fields.),doesNotContain(OperatorDoesNotContain does not contain. This value does not support date fields.),isEmpty(OperatorIsEmpty is empty),isNotEmpty(OperatorIsNotEmpty is not empty),isGreater(OperatorIsGreater greater than.),isGreaterEqual(OperatorIsGreaterEqual greater than or equal to. This value does not support date fields.),isLess(OperatorIsLess less than),isLessEqual(OperatorIsLessEqual less than or equal to. This value does not support date fields.),like(OperatorLike LIKE operator. Not supported yet),in(OperatorIn IN operator. Not supported yet)"
+              },
+              "value": {
+               "type": "array",
+               "items": {
+                "type": "string"
+               },
+               "description": "value[Record filter development guide]"
+              }
+             },
+             "required": [
+              "field_name",
+              "operator"
+             ]
+            },
+            "description": "conditions"
+           }
+          },
+          "description": "Refer to the [Record Filter Parameter Filling Guide] to learn how to fill in the filter"
+         },
+         "automatic_fields": {
+          "type": "boolean",
+          "description": "Whether to automatically calculate and return the four types of fields: creation time (`created_time`), modification time (`last_modified_time`), creator (`created_by`), and modifier (`last_modified_by`). The default is false, indicating they will not be returned"
+         }
+        }
+       },
+       "params": {
+        "type": "object",
+        "properties": {
+         "user_id_type": {
+          "type": "string",
+          "enum": [
+           "open_id",
+           "union_id",
+           "user_id"
+          ],
+          "description": "User ID type"
+         },
+         "page_token": {
+          "type": "string",
+          "description": "Page identifier. It is not filled in the first request, indicating traversal from the beginning when there will be more groups, the new page_token will be returned at the same time, and the next traversal can use the page_token to get more groups"
+         },
+         "page_size": {
+          "type": "number",
+          "description": "Page size. The maximum value is 500"
+         }
+        }
+       },
+       "path": {
+        "type": "object",
+        "properties": {
+         "app_token": {
+          "type": "string",
+          "description": "Base unique App identifier"
+         },
+         "table_id": {
+          "type": "string",
+          "description": "Base unique table identifier"
+         }
+        },
+        "required": [
+         "app_token",
+         "table_id"
+        ]
+       },
+       "useUAT": {
+        "type": "boolean",
+        "description": "Use user access token, otherwise use tenant access token"
+       }
+      },
+      "required": [
+       "path"
+      ]
+     }
+    },
     "im_v1_chat_get": {
      "description": "[Feishu/Lark]-Group Chat-Group management-Obtain group information-Obtains basic information such as group name, description, profile photo, and owner ID",
      "args_schema": {
@@ -257,6 +460,159 @@
       "required": [
        "path"
       ]
+     }
+    }
+   }
+  },
+  "rag": {
+   "capability_map": {
+    "rag_hybrid_search": {
+     "capability": "documents",
+     "read_only": true,
+     "requires_approval": false
+    },
+    "rag_vector_search": {
+     "capability": "documents",
+     "read_only": true,
+     "requires_approval": false
+    },
+    "search_worker_documents": {
+     "capability": "worker_rag",
+     "read_only": true,
+     "requires_approval": false
+    }
+   },
+   "tools": {
+    "rag_hybrid_search": {
+     "description": "Hybrid document retrieval (Qdrant + graph fusion).",
+     "args_schema": {
+      "properties": {
+       "query": {
+        "title": "Query",
+        "type": "string"
+       },
+       "limit": {
+        "default": 6,
+        "title": "Limit",
+        "type": "integer"
+       },
+       "collection_name": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "default": null,
+        "title": "Collection Name"
+       },
+       "query_plan": {
+        "default": false,
+        "title": "Query Plan",
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "query"
+      ],
+      "title": "rag_hybrid_searchArguments",
+      "type": "object"
+     }
+    },
+    "rag_vector_search": {
+     "description": "Vector-only document search against a Qdrant collection.",
+     "args_schema": {
+      "properties": {
+       "query": {
+        "title": "Query",
+        "type": "string"
+       },
+       "limit": {
+        "default": 10,
+        "title": "Limit",
+        "type": "integer"
+       },
+       "collection_name": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "default": null,
+        "title": "Collection Name"
+       }
+      },
+      "required": [
+       "query"
+      ],
+      "title": "rag_vector_searchArguments",
+      "type": "object"
+     }
+    },
+    "search_worker_documents": {
+     "description": "Search the worker RAG collection (alias: search_worker_documents).",
+     "args_schema": {
+      "properties": {
+       "query": {
+        "title": "Query",
+        "type": "string"
+       },
+       "limit": {
+        "default": 5,
+        "title": "Limit",
+        "type": "integer"
+       }
+      },
+      "required": [
+       "query"
+      ],
+      "title": "rag_search_worker_collectionArguments",
+      "type": "object"
+     }
+    },
+    "rag_ingest_batch": {
+     "description": "Run one inbox batch ingest pass.",
+     "args_schema": {
+      "properties": {
+       "force": {
+        "default": false,
+        "title": "Force",
+        "type": "boolean"
+       },
+       "dry_run": {
+        "default": false,
+        "title": "Dry Run",
+        "type": "boolean"
+       }
+      },
+      "title": "rag_ingest_batchArguments",
+      "type": "object"
+     }
+    },
+    "rag_project_drain": {
+     "description": "Drain pending ontology projections to Neo4j.",
+     "args_schema": {
+      "properties": {
+       "limit": {
+        "anyOf": [
+         {
+          "type": "integer"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "default": null,
+        "title": "Limit"
+       }
+      },
+      "title": "rag_project_drainArguments",
+      "type": "object"
      }
     }
    }

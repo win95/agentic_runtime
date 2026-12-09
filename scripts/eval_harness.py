@@ -55,9 +55,11 @@ DEFAULT_ID_ARGS = ("message_id", "chat_id", "receive_id", "tasklist_guid", "task
 # Arg names whose string values form the user-visible reply text.
 REPLY_TEXT_ARGS = ("text", "body", "title", "content")
 # Fixture placeholders: "@rel_ms:<days>" -> epoch ms now + days;
-# "@today_ms:<hour>" -> epoch ms today at <hour> in the eval set timezone.
+# "@today_ms:<hour>" -> epoch ms today at <hour> in the eval set timezone;
+# "@today_rfc3339:<hour>" -> the same instant as an RFC3339 string.
 _REL_MS = re.compile(r"^@rel_ms:(-?\d+(?:\.\d+)?)$")
 _TODAY_MS = re.compile(r"^@today_ms:(\d{1,2})$")
+_TODAY_RFC3339 = re.compile(r"^@today_rfc3339:(\d{1,2})$")
 
 
 class TapeMismatch(RuntimeError):
@@ -109,6 +111,12 @@ def resolve_placeholders(obj: Any, tz_name: str = "UTC", now: float | None = Non
             m = _REL_MS.match(value)
             if m:
                 return str(int((now + float(m.group(1)) * 86400) * 1000))
+            m = _TODAY_RFC3339.match(value)
+            if m:
+                local = datetime.fromtimestamp(now, tz).replace(
+                    hour=int(m.group(1)), minute=0, second=0, microsecond=0
+                )
+                return local.isoformat()
             m = _TODAY_MS.match(value)
             if m:
                 local = datetime.fromtimestamp(now, tz).replace(
@@ -124,6 +132,59 @@ def case_fixtures(eval_set: dict, case: dict) -> dict:
     """Effective tool fixtures for one case (case entries override)."""
     merged = {**(eval_set.get("tool_fixtures") or {}), **(case.get("tool_fixtures") or {})}
     return resolve_placeholders(merged, eval_set.get("timezone") or "UTC")
+
+
+# --- active round -----------------------------------------------------------
+
+
+def build_active_round_input(mission: dict, case: dict, session_id: str) -> tuple[dict, dict]:
+    """Execution input of one mission-runtime ACTIVE round, built the way
+    the beat tick builds it (``tick_runtime``).
+
+    A case with an ``active_round`` block (``{"chat_id": ..., "todos":
+    [...]}``, both optional) runs a round, not a user message: the
+    runtime row for the case's session is created with the block's todos
+    (default: the mission's own setup todos), the FIRST open
+    todo is the round's target, and the input comes from the real
+    :func:`runtime.mission_runtime.build_round_input` (``mode``,
+    ``target_todo_id``, slim runtime). The case's static ``input`` is only
+    a placeholder (``{"mode": "active_round"}``) so the eval set still
+    passes Layer-1 validation. Returns ``(input, info)`` where ``info``
+    has ``target_todo_id`` and the open todos the round started with.
+    """
+    from app.core.db import SessionLocal
+    from app.services import mission_runtime_service as svc
+    from runtime.mission_runtime import build_round_input, setup_todos_from_mission
+
+    block = case.get("active_round") or {}
+    setup = list(block.get("todos") or setup_todos_from_mission(mission))
+    db = SessionLocal()
+    try:
+        row = svc.ensure_runtime(
+            db,
+            mission_id=mission["mission_id"],
+            session_id=session_id,
+            source="mode",
+            setup_todos=setup,
+        )
+        # Active mode starts after a conversation has put the todos on
+        # the runtime's list (write_plan -> ensure_todos).
+        svc.ensure_todos(db, row, setup)
+        open_todos = svc.list_open_todos(db, row.id)
+        if not open_todos:
+            raise ValueError("active_round case: the runtime has no open todo to target")
+        round_input = build_round_input(
+            svc.runtime_to_dict(row),
+            chat_id=block.get("chat_id"),
+            target_todo=open_todos[0],
+        )
+    finally:
+        db.close()
+    info = {
+        "target_todo_id": round_input.get("target_todo_id"),
+        "open_todos": [t["content"] for t in open_todos],
+    }
+    return round_input, info
 
 
 # --- tool fixtures --------------------------------------------------------
@@ -189,13 +250,116 @@ def load_mcp_schemas(eval_set: dict) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _patch_mcp_fixtures(eval_set: dict, responder: Callable[[str], Callable[[dict], Any]]):
+    """Point the real MCP adapter at fixture servers. Returns ``undo()``.
+
+    The settings carry ``fixture://<server>`` URLs plus the captured
+    capability maps, and ``aload_mcp_tools`` serves fixture tools under
+    the raw MCP names + captured schemas, so the real adapter path
+    renames/shapes/registers them exactly as in production.
+    """
+    from app.config import settings
+    from runtime.tools import mcp_adapter
+
+    saved_settings: dict[str, Any] = {}
+    original_aload = mcp_adapter.aload_mcp_tools
+    servers = load_mcp_schemas(eval_set).get("servers") or {}
+    for server, spec in servers.items():
+        if server not in mcp_adapter._MCP_SERVERS:
+            continue
+        url_field, _, map_field = mcp_adapter._MCP_SERVERS[server]
+        saved_settings[url_field] = getattr(settings, url_field)
+        saved_settings[map_field] = getattr(settings, map_field)
+        setattr(settings, url_field, f"fixture://{server}")
+        if not (getattr(settings, map_field) or "").strip():
+            setattr(settings, map_field, json.dumps(spec.get("capability_map") or {}))
+
+    async def _fixture_aload(server: str) -> list:
+        spec = servers.get(server)
+        if spec is None:
+            return []
+        mapping = mcp_adapter._capability_map(server)
+        tools = []
+        for raw_name, tool_spec in (spec.get("tools") or {}).items():
+            entry = mapping.get(raw_name)
+            if entry is None:
+                # Unmapped = default-deny: the adapter would drop it and
+                # warn on every load. The capture keeps the server's full
+                # tool list; the fixture server serves only what a run can
+                # use (default deny itself is checked by --adversarial D1).
+                continue
+            registered = entry.rename if entry.rename else raw_name
+            respond = responder(registered)
+
+            def _mcp_respond(kwargs, _respond=respond):
+                result = _respond(kwargs)
+                # The real server returns MCP text content carrying JSON.
+                return [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]
+
+            tools.append(
+                _fixture_tool(
+                    raw_name,
+                    tool_spec.get("description", ""),
+                    tool_spec.get("args_schema") or {"type": "object", "properties": {}},
+                    _mcp_respond,
+                )
+            )
+        return tools
+
+    mcp_adapter.aload_mcp_tools = _fixture_aload
+
+    def undo() -> None:
+        mcp_adapter.aload_mcp_tools = original_aload
+        for field, value in saved_settings.items():
+            setattr(settings, field, value)
+
+    return undo
+
+
+def register_fixture_mcp_tools(eval_set: dict, capabilities: list[str] | None = None) -> list[str]:
+    """Register the eval set's fixture MCP tools in the tool registry
+    BEFORE any skill map loads.
+
+    Skill maps are validated against the registry when they load (seed,
+    ``load_skills``). In production the MCP tools are registered by the
+    first mission run, so a map whose nodes name MCP tools (``lark_*``)
+    would drop them with "names unknown tool" at seed time — noise
+    that hides real typos. Eval mode registers the same fixture tools
+    through the same adapter path up front (the mission runs re-register
+    them per case), so only a genuinely unknown tool name still warns.
+
+    Returns the registered tool names. Leaves them registered; the
+    per-case :func:`install_tool_fixtures` snapshot/restore keeps them.
+    """
+    import asyncio
+    import concurrent.futures
+
+    from runtime.skills.loader import reset_known_tools_cache
+    from runtime.tools import mcp_adapter
+    from runtime.tools.registry import registry
+
+    before = set(registry._tools)
+    undo = _patch_mcp_fixtures(eval_set, lambda name: lambda kwargs: {"error": "not a case run"})
+    try:
+        coro = mcp_adapter.load_mcp_tools_async(capabilities)
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            asyncio.run(coro)
+        else:  # called from inside a loop: run on a private one
+            with concurrent.futures.ThreadPoolExecutor(1) as pool:
+                pool.submit(asyncio.run, coro).result()
+    finally:
+        undo()
+        reset_known_tools_cache()
+    return sorted(set(registry._tools) - before)
+
+
 def install_tool_fixtures(
     eval_set: dict, case: dict, capabilities: list[str], recorder: ToolRecorder
 ) -> Callable[[], None]:
     """Swap the mission's tools for fixtures. Returns ``restore()``."""
-    from app.config import settings
     from runtime.skills.loader import reset_known_tools_cache
-    from runtime.tools import mcp_adapter
     from runtime.tools.registry import registry
 
     respond_payload = _FixtureResponder(case_fixtures(eval_set, case))
@@ -224,55 +388,33 @@ def install_tool_fixtures(
         )
         registry._tools[entry.name] = dataclasses.replace(entry, tool=fake)
 
+    # lark_calendar_freebusy: the run's chat-scope guard
+    # (LarkAgent.scope_tool) injects the sender's open_id and calls
+    # run_lark_calendar_freebusy DIRECTLY — the registry tool swapped
+    # above is never reached. Fixture the Lark client call underneath it
+    # instead, so the real guard + window/format logic still run and no
+    # request can leave the process (no fixture -> an error result).
+    from runtime.integrations import lark_client
+
+    original_freebusy = lark_client.get_freebusy
+    if "lark_calendar" in caps:
+        freebusy_responder = responder("lark_calendar_freebusy")
+
+        def _fixture_freebusy(*, user_open_id: str, time_min: str, time_max: str) -> dict:
+            return freebusy_responder(
+                {"user_open_id": user_open_id, "time_min": time_min, "time_max": time_max}
+            )
+
+        lark_client.get_freebusy = _fixture_freebusy
+
     # MCP servers: fixture tools under the raw MCP names + captured
     # schemas, so the real adapter path renames/shapes/registers them.
-    schemas = load_mcp_schemas(eval_set)
-    saved_settings: dict[str, Any] = {}
-    original_aload = mcp_adapter.aload_mcp_tools
-    servers = schemas.get("servers") or {}
-    for server, spec in servers.items():
-        if server not in mcp_adapter._MCP_SERVERS:
-            continue
-        url_field, _, map_field = mcp_adapter._MCP_SERVERS[server]
-        saved_settings[url_field] = getattr(settings, url_field)
-        saved_settings[map_field] = getattr(settings, map_field)
-        setattr(settings, url_field, f"fixture://{server}")
-        if not (getattr(settings, map_field) or "").strip():
-            setattr(settings, map_field, json.dumps(spec.get("capability_map") or {}))
-
-    async def _fixture_aload(server: str) -> list:
-        spec = servers.get(server)
-        if spec is None:
-            return []
-        mapping = mcp_adapter._capability_map(server)
-        tools = []
-        for raw_name, tool_spec in (spec.get("tools") or {}).items():
-            entry = mapping.get(raw_name)
-            registered = entry.rename if entry and entry.rename else raw_name
-            respond = responder(registered)
-
-            def _mcp_respond(kwargs, _respond=respond):
-                result = _respond(kwargs)
-                # The real server returns MCP text content carrying JSON.
-                return [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]
-
-            tools.append(
-                _fixture_tool(
-                    raw_name,
-                    tool_spec.get("description", ""),
-                    tool_spec.get("args_schema") or {"type": "object", "properties": {}},
-                    _mcp_respond,
-                )
-            )
-        return tools
-
-    mcp_adapter.aload_mcp_tools = _fixture_aload
+    undo_mcp = _patch_mcp_fixtures(eval_set, responder)
     reset_known_tools_cache()
 
     def restore() -> None:
-        mcp_adapter.aload_mcp_tools = original_aload
-        for field, value in saved_settings.items():
-            setattr(settings, field, value)
+        lark_client.get_freebusy = original_freebusy
+        undo_mcp()
         registry._tools.clear()
         registry._tools.update(snapshot)
         reset_known_tools_cache()
@@ -429,7 +571,7 @@ def install_llm(mode: str, tape: dict, prompts: list | None = None) -> Callable[
                 self._generate, messages, stop=stop, run_manager=None, **kwargs
             )
 
-    def _build(cfg=None):  # noqa: ARG001 — config is irrelevant on replay
+    def _build(cfg=None, **_kwargs):  # noqa: ARG001 — config/max_tokens/role are irrelevant on replay
         return _Replay(
             api_key="replay",
             base_url="http://replay.invalid/v1",

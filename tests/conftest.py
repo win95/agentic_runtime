@@ -37,8 +37,8 @@ os.environ["HARNESS_SOURCE"] = "seed"
 # to fill the live `agentic-runtime` experiment with test executions).
 # Tests that exercise MLflow opt in with their own sqlite URI.
 os.environ["MLFLOW_TRACING_ENABLED"] = "false"
-os.environ["MLFLOW_TRACKING_URI"] = (
-    "sqlite:///" + os.path.join(tempfile.mkdtemp(prefix="pytest-mlflow-"), "mlflow.db")
+os.environ["MLFLOW_TRACKING_URI"] = "sqlite:///" + os.path.join(
+    tempfile.mkdtemp(prefix="pytest-mlflow-"), "mlflow.db"
 )
 
 # Every external endpoint / credential a dev .env may carry.
@@ -53,6 +53,12 @@ NEUTRALIZED_ENV = {
     "EMBEDDING_API_BASE": UNREACHABLE_HTTP,
     "EMBEDDING_API_KEY": "",
     "ANTHROPIC_API_KEY": "",
+    "OPENAI_API_KEY": "",
+    "RAG_SERVICE_API_KEY": "",
+    # GenAI eval judge routing (scripts/eval_mission.py): a dev .env must
+    # not point a test at a real judge provider/model.
+    "JUDGE_PROVIDER": "",
+    "JUDGE_MODEL": "",
     "LANGSMITH_API_KEY": "",
     "LANGSMITH_ENDPOINT": UNREACHABLE_HTTP,
     "TAVILY_API_KEY": "",
