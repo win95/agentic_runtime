@@ -284,3 +284,64 @@ def test_build_route_instruction_keeps_full_catalog_when_history_is_long():
     assert long_when[:40] in text, "catalog must keep full task-query when text"
     assert cal_when[:30] in text, "catalog must keep calendar-query when text"
     assert "...task-query: input có mode == remi" not in text
+
+def test_build_route_instruction_includes_open_todos_only():
+    """Mission runtime: the open todos are routing context (an active
+    round has no user message to route on). Completed todos are not
+    work and never render; no open todos -> no block."""
+    flows = derive_flows(FLOW_MAP)
+    when = {b.goto: b.when for b in FLOW_MAP.node_by_id("route").branches}
+    todos = [
+        {"content": "Collect the task details for room 201", "status": "pending"},
+        {"content": "Already done step", "status": "completed"},
+    ]
+    text = build_route_instruction({"input_data": {}, "visited": [], "todos": todos}, flows, when)
+    assert "Collect the task details for room 201" in text
+    assert "Already done step" not in text
+    plain = build_route_instruction({"input_data": {}, "visited": []}, flows, when)
+    assert "open_todos" not in plain
+    assert (
+        route_instruction_token_count(
+            {"input_data": {}, "visited": [], "todos": todos * 200}, flows, when
+        )
+        <= ROUTE_INSTRUCTION_TOKENS
+    )
+
+
+def test_active_round_routes_to_flow_from_open_todo():
+    """Live finding 2026-12-09: an active round (input mode
+    active_round, no user message) ended with "Turn ended without
+    executing any flow" because the route model never saw the open
+    todos. A route model that can only decide from what the prompt
+    shows now reaches the todo's flow."""
+    seen: list[str] = []
+
+    def route_invoker(messages, tool_spec, config):  # noqa: ARG001
+        prompt = str(messages[-1].content)
+        seen.append(prompt)
+        if "find" in [str(m.content) for m in messages if isinstance(m, AIMessage)]:
+            return _tool_call("END")
+        return _tool_call("find" if "task details" in prompt else "WAIT")
+
+    def flow_executor(flow, state, messages):  # noqa: ARG001
+        return messages + [AIMessage(content=f"ran {flow.id}")]
+
+    compiled = build_flow_subgraph(
+        FLOW_MAP,
+        tools=[],
+        system_prompt="base",
+        flow_executor=flow_executor,
+        route_invoker=route_invoker,
+    )
+    out = run_flow_subgraph(
+        compiled,
+        {"mission_id": "test", "objective": "test"},
+        {"mode": "active_round", "message": "automatic round"},
+        skill_maps=[FLOW_MAP],
+        todos=[{"content": "Collect the task details for room 201", "status": "pending"}],
+    )
+    assert "Collect the task details for room 201" in seen[0]
+    assert "find" in (out.get("visited_nodes") or [])
+    assert not any(
+        "Turn ended without executing any flow" in e for e in out.get("errors") or []
+    )

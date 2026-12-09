@@ -100,6 +100,7 @@ from typing_extensions import TypedDict
 from runtime.builtin_tools import BUILTIN_TOOL_NAMES
 from runtime.context_budget import (
     ROUTE_INSTRUCTION_TOKENS,
+    ROUTE_TODO_TOKENS,
     estimate_tokens,
     trim_text_to_token_budget,
 )
@@ -639,6 +640,19 @@ def build_route_instruction(
         "only what is still unhandled.",
         f"Execution input:\n{wrap_data('execution_input', input_json)}",
     ]
+    # Mission runtime: the run's open todos are routing context. A
+    # run that is not a user message (an active round) has nothing
+    # else to route on — the skill's route goal says to pick the flow
+    # from the open todos, so the router must see them. Budgeted
+    # (ROUTE_TODO_TOKENS) so the flow catalog keeps its share; no
+    # open todos -> no block, the prompt is unchanged.
+    from runtime.mission_runtime import normalize_agent_todos, render_todo_block
+
+    todo_block = render_todo_block(normalize_agent_todos(state.get("todos")))
+    if todo_block:
+        prefix_lead.append(
+            wrap_data("open_todos", trim_text_to_token_budget(todo_block, ROUTE_TODO_TOKENS))
+        )
     visited = state.get("visited") or []
     suffix = [
         "Already visited this turn: "
