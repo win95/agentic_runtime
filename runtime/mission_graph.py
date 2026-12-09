@@ -2637,6 +2637,7 @@ async def run_mission_async(
                 "recursion_limit": app_settings.graph_recursion_limit,
             }
             resume = False
+            prior_turn_on_thread = False
             if checkpointer:
                 # Phase 4 (F8): the thread is the RUNTIME's thread
                 # (per-session), not the execution's — resolved once
@@ -2664,7 +2665,25 @@ async def run_mission_async(
                         snapshot = await aget_tuple(config)
                     else:
                         snapshot = checkpointer.get_tuple(config)
-                    resume = snapshot is not None and snapshot.checkpoint is not None
+                    # Phase 4 (F8): the thread is shared by every
+                    # execution of the runtime, so "a checkpoint exists"
+                    # no longer means "this run was interrupted". Only
+                    # a checkpoint written by THIS execution (redelivery
+                    # or an interrupt resume) is resumed; a checkpoint
+                    # left by an earlier turn means a new turn, which
+                    # must run from START with its own input — resuming
+                    # it would replay the previous turn's final state.
+                    snap_meta = (getattr(snapshot, "metadata", None) or {}) if snapshot else {}
+                    resume = (
+                        snapshot is not None
+                        and snapshot.checkpoint is not None
+                        and snap_meta.get("execution_id") == execution_id
+                    )
+                    prior_turn_on_thread = (
+                        snapshot is not None
+                        and snapshot.checkpoint is not None
+                        and not resume
+                    )
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("Could not read checkpoint for %s: %s", execution_id, exc)
             if resume_decision is not None:
@@ -2680,7 +2699,12 @@ async def run_mission_async(
                     graph, Command(resume=resume_decision), config=config
                 )
             else:
-                graph_input = None if resume else initial_state
+                if resume:
+                    graph_input = None
+                elif prior_turn_on_thread:
+                    graph_input = fresh_turn_input(initial_state)
+                else:
+                    graph_input = initial_state
                 final_state = await _graph_ainvoke(graph, graph_input, config=config)
             # A pause on interrupt_on surfaces as __interrupt__ in the
             # returned state (updates made before interrupt() are NOT
@@ -2695,6 +2719,41 @@ async def run_mission_async(
                     "interrupt": interrupt_payload(requests),
                 }
     return dict(final_state)
+
+
+def fresh_turn_input(initial_state: dict) -> dict:
+    """Graph input for a NEW turn on a thread that already has a checkpoint.
+
+    Phase 4 (F8) shares one checkpointer thread across every execution
+    of a mission runtime, but ``MissionState`` is per execution. A
+    fresh ``ainvoke(initial_state)`` on that thread MERGES the input
+    into the previous turn's channels: the ``add``-reducer channels
+    (``errors``, ``evidence``, ``notes``, ``plan``, ``hook_events``)
+    append to every earlier turn's values — so one failed turn made
+    every later turn on the thread fail with the old errors — and the
+    plain channels this input does not set (``todos``,
+    ``mission_runtime_id``, ``interrupt``) keep the previous turn's
+    values. This returns the input that starts the turn from the same
+    state a brand-new thread would: reducer channels are overwritten
+    (``langgraph.types.Overwrite`` bypasses the reducer), every other
+    ``MissionState`` channel is set from ``initial_state`` or cleared
+    to None (nodes read them with ``state.get(...) or default``).
+    """
+    import typing
+
+    from langgraph.types import Overwrite
+
+    hints = typing.get_type_hints(MissionState, include_extras=True)
+    out: dict = {}
+    for key, hint in hints.items():
+        has_reducer = typing.get_origin(hint) is typing.Annotated and any(
+            callable(m) for m in getattr(hint, "__metadata__", ())
+        )
+        value = initial_state.get(key)
+        out[key] = Overwrite(list(value or [])) if has_reducer else value
+    for key, value in initial_state.items():
+        out.setdefault(key, value)
+    return out
 
 
 def run_mission(

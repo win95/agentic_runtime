@@ -609,10 +609,27 @@ def active_tick_lock_ttl_seconds(tick_minutes: float | None = None) -> int:
     return int(interval * 60) + ACTIVE_TICK_LOCK_MARGIN_SECONDS
 
 
+# Input key a round carries: the id of the todo this round works on.
+# The tick picks it (first open todo, priority order) and the worker
+# closes exactly that row when the round SUCCEEDS — no text matching.
+ROUND_TARGET_TODO_KEY = "target_todo_id"
+
+
+def round_target_todo_id(input_data: dict | None) -> int | None:
+    """The todo id an active round targets, or None (not a round / no target)."""
+    if not isinstance(input_data, dict) or input_data.get("mode") != ROUND_MODE:
+        return None
+    value = input_data.get(ROUND_TARGET_TODO_KEY)
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
 def build_round_input(
     runtime: dict | MissionRuntime,
     *,
     chat_id: str | None = None,
+    target_todo: dict | None = None,
 ) -> dict:
     """The execution input for one active round.
 
@@ -626,7 +643,11 @@ def build_round_input(
     generation for the history filter (D8). ``chat_id`` rides along
     only when the session's history knows it — without it the agent
     works the todos and records results in work state instead of
-    replying in chat.
+    replying in chat. ``target_todo`` (a todo dict with an int
+    ``id``) is the one todo THIS round works on: its id rides in the
+    input (``target_todo_id``) and the message names it, so the agent
+    does that one todo and the worker closes it when the round
+    succeeds. A round without a target (no id) closes nothing.
     """
     slim = slim_runtime_dict(runtime)
     if slim is None:
@@ -640,12 +661,20 @@ def build_round_input(
         "của runtime), cập nhật todo khi xong, rồi sắp xếp lại todo cho vòng sau. "
         "Chỉ trả lời trong chat khi input có chat_id."
     )
+    target_id = target_todo.get("id") if isinstance(target_todo, dict) else None
+    target_content = normalize_todo_content((target_todo or {}).get("content"))
+    if isinstance(target_id, int) and not isinstance(target_id, bool) and target_content:
+        message += f" Todo của vòng này (làm đúng việc này): #{target_id} — {target_content}"
+    else:
+        target_id = None
     input_data: dict = {
         "mode": ROUND_MODE,
         "message": message,
         "mission_runtime": slim,
         "mission_runtime_id": runtime_id,
     }
+    if target_id is not None:
+        input_data[ROUND_TARGET_TODO_KEY] = target_id
     if chat_id:
         input_data["chat_id"] = chat_id
     return input_data

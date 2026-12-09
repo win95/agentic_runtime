@@ -18,6 +18,12 @@ RUN pip install --upgrade pip && pip install -r requirements.txt
 COPY runtime/__init__.py ./runtime/__init__.py
 COPY runtime/env_secrets.py ./runtime/env_secrets.py
 COPY runtime/router_budget.py ./runtime/router_budget.py
+# Card-action gate (mission runtime F6/F11): stdlib-only modules the
+# frame imports lazily. runtime/router/ has no __init__.py here on
+# purpose (the real one pulls in the LangGraph router) — Python treats
+# it as a namespace package.
+COPY runtime/mission_runtime.py ./runtime/mission_runtime.py
+COPY runtime/router/mission_binding.py ./runtime/router/mission_binding.py
 COPY services/__init__.py ./services/__init__.py
 COPY services/lark_frame ./services/lark_frame
 

@@ -338,6 +338,22 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
             execution.finished_at = datetime.now(timezone.utc).replace(tzinfo=None)
         db.commit()
         logger.info("Execution %s finished with status %s", execution_id, status)
+        # Active round (mission runtime phase 5): a SUCCEEDED round
+        # closes the todo it targeted (input target_todo_id); a failed
+        # round leaves it open for the next round. Best-effort.
+        try:
+            from app.services import mission_runtime_service as _mr_done
+
+            _round_outcome = _mr_done.complete_round_todo_for_execution(db, execution, status)
+            if _round_outcome is not None:
+                logger.info(
+                    "Round todo for %s: %s (todo %s)",
+                    execution_id,
+                    _round_outcome,
+                    (execution.input or {}).get("target_todo_id"),
+                )
+        except Exception as exc:  # noqa: BLE001 — never fails a finished run
+            logger.warning("Round todo completion skipped for %s: %s", execution_id, exc)
         # SSE lifecycle event (A.2): terminal status, or INTERRUPTED with
         # the pending gated calls so a listening client learns at once
         # that a human decision waits (docs/interrupt.md).

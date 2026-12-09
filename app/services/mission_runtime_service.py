@@ -641,6 +641,57 @@ def send_approval_card(
     return dict(result or {})
 
 
+def _default_card_updater(message_id: str, card_json: str) -> dict:
+    """Update one sent card in place (system-side). Never raises."""
+    try:
+        from runtime.integrations import lark_client
+
+        return lark_client.update_card(message_id=message_id, card_json=card_json)
+    except Exception as exc:  # noqa: BLE001 — card update is best-effort
+        logger.warning("Todo approval card update failed: %s", exc)
+        return {"error": str(exc)}
+
+
+def update_approval_card(
+    *,
+    approval: MissionRuntimeTodo,
+    outcome: str,
+    updater=None,
+) -> dict | None:
+    """Replace the F11 card with its decided state (no buttons).
+
+    The WS card callback is acknowledged with an empty response by the
+    Lark SDK before the decision is applied, so the card cannot be
+    updated from the callback response; the worker updates it here
+    after :func:`apply_approval` commits. Only "approved"/"rejected"
+    change the card (other outcomes leave the row pending, so the
+    buttons must stay). Returns the update result, or None when
+    nothing was sent (no card on record / outcome not final).
+    """
+    if outcome not in ("approved", "rejected") or not approval.card_message_id:
+        return None
+    from runtime.integrations import lark_card
+
+    approved = outcome == "approved"
+    body = (
+        f"**{approval.content}**\n\n"
+        + (
+            "Đã đồng ý — việc này đã vào todo list."
+            if approved
+            else "Đã từ chối — việc này không được thêm."
+        )
+    )
+    card_json, problem = lark_card.build_card(
+        "Đã đồng ý thêm việc" if approved else "Đã từ chối thêm việc",
+        body,
+        template="green" if approved else "grey",
+    )
+    if problem:
+        return {"error": problem}
+    result = (updater or _default_card_updater)(str(approval.card_message_id), card_json)
+    return dict(result or {})
+
+
 def sync_todos_from_agent(
     db: Session,
     runtime: MissionRuntimeRow,
@@ -770,8 +821,13 @@ def apply_approval(
     *,
     note: str | None = None,
     expected_chat_id: str | None = None,
+    update_card=None,
 ) -> tuple[MissionRuntimeTodo | None, str]:
     """Apply a human decision to a pending approval.
+
+    After a final decision ("approved"/"rejected") the sent card is
+    updated in place via :func:`update_approval_card` (``update_card``
+    is ``(message_id, card_json) -> dict``, fake-able in tests).
 
     Returns ``(row, outcome)`` where outcome is "approved" (row is
     now ``pending`` in the active list), "rejected" (row kept as
@@ -819,6 +875,7 @@ def apply_approval(
         row.status = TODO_STATUS_REJECTED
         row.decision_note = note or "user từ chối trên card"
         db.commit()
+        update_approval_card(approval=row, outcome="rejected", updater=update_card)
         return row, "rejected"
     if decision != "approve":
         return row, "not_pending"
@@ -835,6 +892,7 @@ def apply_approval(
     row.origin = TODO_ORIGIN_APPROVED
     row.decision_note = note or "user đồng ý trên card"
     db.commit()
+    update_approval_card(approval=row, outcome="approved", updater=update_card)
     return row, "approved"
 
 
@@ -1034,6 +1092,61 @@ def refresh_todos_from_setup(
     return {"added": to_add, "added_count": len(to_add)}
 
 
+def complete_round_todo(
+    db: Session, runtime_id: str | None, todo_id: int | None
+) -> str:
+    """Close the todo an active round targeted (the round SUCCEEDED).
+
+    Returns "completed" | "already_done" | "not_open" | "not_found".
+    Idempotent: a todo that is already completed (the agent's own
+    sync, a redelivered task, a second call) stays as it is and
+    reports "already_done". Only an open todo (pending/in_progress)
+    of THIS runtime is closed — a pending_approval or rejected row is
+    owned by the approval flow and is never touched ("not_open"), and
+    a todo of another runtime is "not_found". The caller decides when
+    a round counts as successful; a FAILED round never calls this, so
+    its todo stays open for the next round.
+    """
+    if not runtime_id or not isinstance(todo_id, int) or isinstance(todo_id, bool):
+        return "not_found"
+    todo = db.get(MissionRuntimeTodo, todo_id)
+    if todo is None or todo.runtime_id != runtime_id:
+        return "not_found"
+    if todo.status == TODO_STATUS_COMPLETED:
+        return "already_done"
+    if todo.status not in (TODO_STATUS_PENDING, TODO_STATUS_IN_PROGRESS):
+        return "not_open"
+    todo.status = TODO_STATUS_COMPLETED
+    db.commit()
+    return "completed"
+
+
+def complete_round_todo_for_execution(db: Session, execution, status: str) -> str | None:
+    """Worker hook: close the round's target todo when the run SUCCEEDED.
+
+    ``execution`` is the finished Execution row. Returns the
+    :func:`complete_round_todo` outcome, or None when this was not a
+    successful active round with a target (user turns, scheduled runs,
+    FAILED/INTERRUPTED rounds). Never raises — a failure here must not
+    turn a finished run into a failed one.
+    """
+    from runtime.mission_runtime import round_target_todo_id
+
+    if status != "SUCCEEDED":
+        return None
+    input_data = execution.input or {}
+    todo_id = round_target_todo_id(input_data)
+    if todo_id is None:
+        return None
+    runtime_id = input_data.get("mission_runtime_id") or execution.mission_runtime_id
+    try:
+        return complete_round_todo(db, runtime_id, todo_id)
+    except Exception as exc:  # noqa: BLE001 — never fails a finished run
+        logger.warning("Round todo completion failed for %s: %s", execution.id, exc)
+        db.rollback()
+        return None
+
+
 def tick_runtime(
     db: Session,
     runtime_id: str,
@@ -1128,9 +1241,13 @@ def tick_runtime(
             # dispatch; the run itself is async.
             from app.services import execution_service
 
+            # The round's target: the first open todo (priority
+            # order). Its id rides in the input; the worker closes it
+            # when the round succeeds (complete_round_todo).
             input_data = build_round_input(
                 runtime_to_dict(row),
                 chat_id=_latest_chat_id(db, row.session_id),
+                target_todo=open_todos[0],
             )
             execution, problems = execution_service.create_execution(
                 db,

@@ -48,11 +48,14 @@ def build_card(
     ``action_buttons`` is a list of ``{"text": str, "value": dict}``
     callback buttons (phase 3, F11 approval cards): tapping one
     sends the value back to the frame's card-action callback
-    (``services/lark_frame/webhook.py`` parses it as JSON). The value
-    is stored as a JSON string — that is the shape the callback
-    already parses for the incident card's resolve/assign/escalate
-    buttons (``skills/agent-lark/SKILL.md``). Link + action buttons
-    together count towards the 4-button cap.
+    (``services/lark_frame/webhook.py`` accepts a dict or a JSON
+    string). The value is sent as a JSON OBJECT: the Lark SDK that
+    receives card.action.trigger over the WS channel only accepts
+    object-type values — a string value fails in the SDK before the
+    frame sees it and the client shows error 200671 (Lark "Event Card
+    FAQ"). A JSON-string value (legacy shape) is parsed to an object
+    here. Link + action buttons together count towards the 4-button
+    cap.
     """
     title = (title or "").strip()
     body = (body or "").strip()
@@ -99,15 +102,21 @@ def build_card(
             if not text or len(text) > MAX_BUTTON_TEXT_CHARS:
                 return None, f"button text must be 1-{MAX_BUTTON_TEXT_CHARS} chars"
             value = b.get("value")
-            if isinstance(value, dict):
+            if isinstance(value, str) and value.strip():
                 try:
-                    value_json = json.dumps(value, ensure_ascii=False)
-                except (TypeError, ValueError):
-                    return None, "action button value must be JSON-serializable"
-            elif isinstance(value, str) and value.strip():
-                value_json = value
-            else:
-                return None, "action button value must be a dict or non-empty string"
+                    value = json.loads(value)
+                except ValueError:
+                    return None, "action button value string must be a JSON object"
+            if not isinstance(value, dict) or not value:
+                return None, (
+                    "action button value must be a non-empty object "
+                    "(or JSON object string)"
+                )
+            try:
+                json.dumps(value, ensure_ascii=False)
+            except (TypeError, ValueError):
+                return None, "action button value must be JSON-serializable"
+            value_obj = value
             btn_type = str(b.get("type") or "primary")
             if btn_type not in ("default", "primary", "danger"):
                 return None, "action button type must be default, primary or danger"
@@ -116,7 +125,7 @@ def build_card(
                     "tag": "button",
                     "text": {"tag": "plain_text", "content": text},
                     "type": btn_type,
-                    "value": value_json,
+                    "value": value_obj,
                 }
             )
     if len(actions) > MAX_BUTTONS:
@@ -124,8 +133,15 @@ def build_card(
     if actions:
         elements.append({"tag": "action", "actions": actions})
 
+    config: dict = {"wide_screen_mode": True}
+    if action_buttons:
+        # Callback cards are later updated in place (approved/rejected)
+        # through PATCH /im/v1/messages/:message_id, which only works
+        # on shared cards — Lark requires "update_multi": true in the
+        # card config ("Update the message card sent by the app").
+        config["update_multi"] = True
     card = {
-        "config": {"wide_screen_mode": True},
+        "config": config,
         "header": {
             "title": {"tag": "plain_text", "content": title},
             "template": template,
