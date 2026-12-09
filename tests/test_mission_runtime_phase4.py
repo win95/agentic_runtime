@@ -745,3 +745,144 @@ def _version(tmp_path):
         return conn.execute("SELECT version_num FROM alembic_version_agentic_runtime").fetchall()
     finally:
         conn.close()
+
+
+def test_run_mission_new_turn_on_shared_thread_runs_fresh(monkeypatch):
+    """F8 regression (live smoke 2026-12-09): with a per-session thread,
+    a checkpoint left by an EARLIER execution must not turn the next
+    turn into a resume (ainvoke(None) replays the saved final state).
+    Only a checkpoint written by the same execution is resumed."""
+    MISSION = {"mission_id": MISSION_ID, "name": "Lark Me"}
+    INPUT = {"message": "hi"}
+
+    class _Snap:
+        def __init__(self, execution_id):
+            self.checkpoint = {"id": "cp"}
+            self.metadata = {"execution_id": execution_id}
+
+    class _Saver:
+        async def aget_tuple(self, config):
+            return _Snap("exec-earlier-turn")
+
+    @contextmanager
+    def _stub_checkpointer():
+        yield _Saver()
+
+    monkeypatch.setattr(mission_graph, "get_checkpointer", _stub_checkpointer)
+    monkeypatch.setattr(mission_graph, "_checkpointer_setup_done", False)
+
+    class _FakeGraph:
+        def __init__(self):
+            self.inputs: list = []
+
+        async def ainvoke(self, graph_input, config=None):
+            self.inputs.append(graph_input)
+            return {
+                "status": "SUCCEEDED",
+                "result": {"answer": "ok"},
+                "errors": [],
+                "evidence": [],
+                "notes": [],
+                "hook_events": [],
+            }
+
+    fake = _FakeGraph()
+    monkeypatch.setattr(mission_graph, "build_mission_graph", lambda checkpointer=None: fake)
+
+    thread = "lark-abc:agent_lark_me_mission"
+    mission_graph.run_mission(MISSION, INPUT, "exec-new-turn", mission_runtime_thread_id=thread)
+    assert fake.inputs[-1] is not None  # fresh run with the new turn's input
+    mission_graph.run_mission(
+        MISSION, INPUT, "exec-earlier-turn", mission_runtime_thread_id=thread
+    )
+    assert fake.inputs[-1] is None  # same execution's checkpoint -> resume
+
+
+def test_new_turn_on_shared_thread_does_not_inherit_previous_turn_state():
+    """F8 regression (live beat test 2026-12-09): every active round on
+    the runtime's shared thread FAILED with the earlier rounds' errors
+    ("Turn ended without executing any flow" x N) because a fresh
+    ainvoke on an existing thread merges into the old channels — the
+    ``add`` reducers appended to every earlier turn. A new turn must
+    start from the state a brand-new thread would have."""
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.graph import END, START, StateGraph
+
+    from runtime.state import MissionState
+
+    def node(state):
+        msg = (state.get("input") or {}).get("message")
+        return {"errors": [f"error of {msg}"], "evidence": [msg], "todos": [msg]}
+
+    g = StateGraph(MissionState)
+    g.add_node("n", node)
+    g.add_edge(START, "n")
+    g.add_edge("n", END)
+    graph = g.compile(checkpointer=InMemorySaver())
+    cfg = {"configurable": {"thread_id": "lark-abc:agent_lark_me_mission"}}
+
+    first = {"execution_id": "e1", "input": {"message": "t1"}, "errors": [], "evidence": []}
+    graph.invoke(first, cfg)
+    second = {"execution_id": "e2", "input": {"message": "t2"}, "errors": [], "evidence": []}
+    out = graph.invoke(mission_graph.fresh_turn_input(second), cfg)
+    assert out["errors"] == ["error of t2"]
+    assert out["evidence"] == ["t2"]
+    assert out["todos"] == ["t2"]
+    assert out["execution_id"] == "e2"
+
+    # Without the fresh-turn input the old values leak (documents the bug).
+    third = {"execution_id": "e3", "input": {"message": "t3"}, "errors": [], "evidence": []}
+    leaked = graph.invoke(third, cfg)
+    assert leaked["errors"] == ["error of t2", "error of t3"]
+
+
+def test_run_mission_new_turn_on_shared_thread_resets_accumulators(monkeypatch):
+    """run_mission feeds a NEW turn on a thread with an earlier turn's
+    checkpoint through fresh_turn_input (reducers overwritten, stale
+    plain channels cleared); a brand-new thread keeps the plain input."""
+    from langgraph.types import Overwrite
+
+    MISSION = {"mission_id": MISSION_ID, "name": "Lark Me"}
+    INPUT = {"message": "hi"}
+
+    class _Snap:
+        checkpoint = {"id": "cp"}
+        metadata = {"execution_id": "exec-earlier-turn"}
+
+    snaps: list = [_Snap()]
+
+    class _Saver:
+        async def aget_tuple(self, config):
+            return snaps[0]
+
+    @contextmanager
+    def _stub_checkpointer():
+        yield _Saver()
+
+    monkeypatch.setattr(mission_graph, "get_checkpointer", _stub_checkpointer)
+    monkeypatch.setattr(mission_graph, "_checkpointer_setup_done", False)
+
+    class _FakeGraph:
+        def __init__(self):
+            self.inputs: list = []
+
+        async def ainvoke(self, graph_input, config=None):
+            self.inputs.append(graph_input)
+            return {"status": "SUCCEEDED", "result": {"answer": "ok"}, "errors": [],
+                    "evidence": [], "notes": [], "hook_events": []}
+
+    fake = _FakeGraph()
+    monkeypatch.setattr(mission_graph, "build_mission_graph", lambda checkpointer=None: fake)
+    thread = "lark-abc:agent_lark_me_mission"
+
+    mission_graph.run_mission(MISSION, INPUT, "exec-new-turn", mission_runtime_thread_id=thread)
+    sent = fake.inputs[-1]
+    for key in ("errors", "evidence", "notes", "plan", "hook_events"):
+        assert isinstance(sent[key], Overwrite), key
+    assert sent["todos"] is None and sent["mission_runtime_id"] is None
+    assert sent["interrupt"] is None
+    assert sent["input"] == INPUT and sent["execution_id"] == "exec-new-turn"
+
+    snaps[0] = None  # brand-new thread: plain input, no Overwrite needed
+    mission_graph.run_mission(MISSION, INPUT, "exec-first", mission_runtime_thread_id=thread)
+    assert not isinstance(fake.inputs[-1]["errors"], Overwrite)
