@@ -151,6 +151,40 @@ def send_message(
     }
 
 
+def update_card(*, message_id: str, card_json: str) -> dict:
+    """PATCH /open-apis/im/v1/messages/:message_id — update a card in place.
+
+    Only shared cards (``config.update_multi: true``) sent by this app
+    within 14 days can be updated (Lark "Update the message card sent
+    by the app"). Returns ``{"message_id"}`` on success, or
+    ``{"error": ...}``; never raises.
+    """
+    if not message_id or not message_id.strip():
+        return {"error": "message_id must not be empty"}
+    if not card_json:
+        return {"error": "card_json must not be empty"}
+    try:
+        client = get_client()
+        from lark_oapi.api.im.v1 import model
+    except RuntimeError as exc:
+        return {"error": str(exc)}
+    req = (
+        model.PatchMessageRequest.builder()
+        .message_id(message_id.strip())
+        .request_body(model.PatchMessageRequestBody.builder().content(card_json).build())
+        .build()
+    )
+    try:
+        resp = client.im.v1.message.patch(req)
+    except Exception as exc:  # noqa: BLE001 — provider failure is data
+        logger.warning("Lark update_card raised: %s", exc)
+        return {"error": f"lark update_card raised: {exc}"[:500]}
+    err = _check(resp, what="update_card")
+    if err is not None:
+        return err
+    return {"message_id": message_id.strip()}
+
+
 def reply_message(
     *,
     message_id: str,

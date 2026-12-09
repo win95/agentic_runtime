@@ -444,7 +444,9 @@ def test_sync_todos_from_agent_updates_and_gates_with_card(db_session):
     assert sent[0][0] == "oc_test"
     buttons = card["elements"][1]["actions"]
     assert [b["text"]["content"] for b in buttons] == ["Đồng ý", "Từ chối"]
-    approve_value = json.loads(buttons[0]["value"])
+    # Lark SDK only accepts object-type values (error 200671 otherwise).
+    assert isinstance(buttons[0]["value"], dict)
+    approve_value = buttons[0]["value"]
     assert approve_value["action"] == "todo_approve"
     assert approve_value["chat_id"] == "oc_test"
     approval_id = approve_value["approval_id"]
@@ -499,6 +501,53 @@ def test_approval_closed_loop_approve_and_reject(db_session):
     assert service.apply_approval(db_session, 999999, "approve") == (None, "not_found")
 
 
+def test_approval_updates_sent_card_in_place(db_session):
+    """Live finding 2026-12-09: the WS callback is acked empty by the
+    SDK, so the card only changes when the worker PATCHes it after the
+    decision. Final decisions update the card (no buttons left); a
+    duplicate tap or a capped approve does not."""
+    from app.services import mission_runtime_service as service
+
+    runtime = _runtime(db_session)
+    service.ensure_todos(db_session, runtime, SETUP[:2])
+    row_a, _ = service.add_todo(db_session, runtime, "Việc A ngoài setup")
+    row_b, _ = service.add_todo(db_session, runtime, "Việc B ngoài setup")
+    row_a.card_message_id = "om_a"
+    row_b.card_message_id = "om_b"
+    db_session.commit()
+    updates: list = []
+
+    def fake_update(message_id, card_json):
+        updates.append((message_id, json.loads(card_json)))
+        return {"message_id": message_id}
+
+    _, outcome = service.apply_approval(db_session, row_a.id, "approve", update_card=fake_update)
+    assert outcome == "approved"
+    _, outcome2 = service.apply_approval(db_session, row_a.id, "approve", update_card=fake_update)
+    assert outcome2 == "not_pending"
+    _, outcome3 = service.apply_approval(db_session, row_b.id, "reject", update_card=fake_update)
+    assert outcome3 == "rejected"
+    assert [m for m, _ in updates] == ["om_a", "om_b"]  # duplicate tap: no update
+    approved_card, rejected_card = updates[0][1], updates[1][1]
+    assert approved_card["header"]["template"] == "green"
+    assert rejected_card["header"]["template"] == "grey"
+    for card in (approved_card, rejected_card):
+        assert all(e.get("tag") != "action" for e in card["elements"])  # buttons gone
+    assert "Việc A ngoài setup" in approved_card["elements"][0]["text"]["content"]
+
+
+def test_action_card_is_shared_for_in_place_update():
+    from runtime.integrations import lark_card
+
+    card_json, err = lark_card.build_card(
+        "t", "b", "orange", action_buttons=[{"text": "x", "value": {"action": "todo_approve"}}]
+    )
+    assert err is None
+    assert json.loads(card_json)["config"]["update_multi"] is True
+    plain_json, _ = lark_card.build_card("t", "b", "blue")
+    assert "update_multi" not in json.loads(plain_json)["config"]
+
+
 def test_approval_capped_when_list_full(db_session, monkeypatch):
     from app.config import settings
     from app.services import mission_runtime_service as service
@@ -535,7 +584,8 @@ def test_send_approval_card_builds_action_buttons():
     assert out["message_id"] == "om_9"
     assert seen["card"]["header"]["template"] == "orange"
     assert "Việc ngoài setup" in seen["card"]["elements"][0]["text"]["content"]
-    values = [json.loads(b["value"]) for b in seen["card"]["elements"][1]["actions"]]
+    values = [b["value"] for b in seen["card"]["elements"][1]["actions"]]
+    assert all(isinstance(v, dict) for v in values)  # object, never a JSON string
     assert values[0] == {
         "action": "todo_approve",
         "chat_id": "oc_test",
@@ -762,13 +812,13 @@ def test_build_card_action_buttons():
     assert err is None
     card = json.loads(card_json)
     buttons = card["elements"][1]["actions"]
-    assert json.loads(buttons[0]["value"]) == {
+    assert buttons[0]["value"] == {
         "action": "todo_approve",
         "chat_id": "oc_x",
         "approval_id": 7,
     }
     assert buttons[0]["type"] == "primary"
-    assert json.loads(buttons[1]["value"])["action"] == "todo_reject"
+    assert buttons[1]["value"]["action"] == "todo_reject"
     # Link + action cộng chung vào cap 4 nút.
     _, err2 = lark_card.build_card(
         "t",
@@ -783,6 +833,15 @@ def test_build_card_action_buttons():
     assert err2
     _, err3 = lark_card.build_card("t", "b", "blue", action_buttons=[{"text": "b", "value": 42}])
     assert err3
+    legacy_json, err4 = lark_card.build_card(
+        "t", "b", "blue", action_buttons=[{"text": "b", "value": '{"action": "resolve"}'}]
+    )
+    assert err4 is None
+    assert json.loads(legacy_json)["elements"][1]["actions"][0]["value"] == {"action": "resolve"}
+    _, err5 = lark_card.build_card(
+        "t", "b", "blue", action_buttons=[{"text": "b", "value": "not json"}]
+    )
+    assert err5
 
 
 def test_lark_send_card_action_buttons(monkeypatch):
@@ -810,7 +869,7 @@ def test_lark_send_card_action_buttons(monkeypatch):
     assert out["message_id"] == "om_card"
     assert seen["msg_type"] == "interactive"
     card = json.loads(seen["text"])
-    assert json.loads(card["elements"][1]["actions"][0]["value"])["approval_id"] == 3
+    assert card["elements"][1]["actions"][0]["value"]["approval_id"] == 3
 
 
 # --- F6 gate + todo action ở đường card action ----------------------------

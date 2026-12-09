@@ -641,6 +641,57 @@ def send_approval_card(
     return dict(result or {})
 
 
+def _default_card_updater(message_id: str, card_json: str) -> dict:
+    """Update one sent card in place (system-side). Never raises."""
+    try:
+        from runtime.integrations import lark_client
+
+        return lark_client.update_card(message_id=message_id, card_json=card_json)
+    except Exception as exc:  # noqa: BLE001 — card update is best-effort
+        logger.warning("Todo approval card update failed: %s", exc)
+        return {"error": str(exc)}
+
+
+def update_approval_card(
+    *,
+    approval: MissionRuntimeTodo,
+    outcome: str,
+    updater=None,
+) -> dict | None:
+    """Replace the F11 card with its decided state (no buttons).
+
+    The WS card callback is acknowledged with an empty response by the
+    Lark SDK before the decision is applied, so the card cannot be
+    updated from the callback response; the worker updates it here
+    after :func:`apply_approval` commits. Only "approved"/"rejected"
+    change the card (other outcomes leave the row pending, so the
+    buttons must stay). Returns the update result, or None when
+    nothing was sent (no card on record / outcome not final).
+    """
+    if outcome not in ("approved", "rejected") or not approval.card_message_id:
+        return None
+    from runtime.integrations import lark_card
+
+    approved = outcome == "approved"
+    body = (
+        f"**{approval.content}**\n\n"
+        + (
+            "Đã đồng ý — việc này đã vào todo list."
+            if approved
+            else "Đã từ chối — việc này không được thêm."
+        )
+    )
+    card_json, problem = lark_card.build_card(
+        "Đã đồng ý thêm việc" if approved else "Đã từ chối thêm việc",
+        body,
+        template="green" if approved else "grey",
+    )
+    if problem:
+        return {"error": problem}
+    result = (updater or _default_card_updater)(str(approval.card_message_id), card_json)
+    return dict(result or {})
+
+
 def sync_todos_from_agent(
     db: Session,
     runtime: MissionRuntimeRow,
@@ -770,8 +821,13 @@ def apply_approval(
     *,
     note: str | None = None,
     expected_chat_id: str | None = None,
+    update_card=None,
 ) -> tuple[MissionRuntimeTodo | None, str]:
     """Apply a human decision to a pending approval.
+
+    After a final decision ("approved"/"rejected") the sent card is
+    updated in place via :func:`update_approval_card` (``update_card``
+    is ``(message_id, card_json) -> dict``, fake-able in tests).
 
     Returns ``(row, outcome)`` where outcome is "approved" (row is
     now ``pending`` in the active list), "rejected" (row kept as
@@ -819,6 +875,7 @@ def apply_approval(
         row.status = TODO_STATUS_REJECTED
         row.decision_note = note or "user từ chối trên card"
         db.commit()
+        update_approval_card(approval=row, outcome="rejected", updater=update_card)
         return row, "rejected"
     if decision != "approve":
         return row, "not_pending"
@@ -835,6 +892,7 @@ def apply_approval(
     row.origin = TODO_ORIGIN_APPROVED
     row.decision_note = note or "user đồng ý trên card"
     db.commit()
+    update_approval_card(approval=row, outcome="approved", updater=update_card)
     return row, "approved"
 
 
