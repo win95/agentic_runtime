@@ -1092,6 +1092,61 @@ def refresh_todos_from_setup(
     return {"added": to_add, "added_count": len(to_add)}
 
 
+def complete_round_todo(
+    db: Session, runtime_id: str | None, todo_id: int | None
+) -> str:
+    """Close the todo an active round targeted (the round SUCCEEDED).
+
+    Returns "completed" | "already_done" | "not_open" | "not_found".
+    Idempotent: a todo that is already completed (the agent's own
+    sync, a redelivered task, a second call) stays as it is and
+    reports "already_done". Only an open todo (pending/in_progress)
+    of THIS runtime is closed — a pending_approval or rejected row is
+    owned by the approval flow and is never touched ("not_open"), and
+    a todo of another runtime is "not_found". The caller decides when
+    a round counts as successful; a FAILED round never calls this, so
+    its todo stays open for the next round.
+    """
+    if not runtime_id or not isinstance(todo_id, int) or isinstance(todo_id, bool):
+        return "not_found"
+    todo = db.get(MissionRuntimeTodo, todo_id)
+    if todo is None or todo.runtime_id != runtime_id:
+        return "not_found"
+    if todo.status == TODO_STATUS_COMPLETED:
+        return "already_done"
+    if todo.status not in (TODO_STATUS_PENDING, TODO_STATUS_IN_PROGRESS):
+        return "not_open"
+    todo.status = TODO_STATUS_COMPLETED
+    db.commit()
+    return "completed"
+
+
+def complete_round_todo_for_execution(db: Session, execution, status: str) -> str | None:
+    """Worker hook: close the round's target todo when the run SUCCEEDED.
+
+    ``execution`` is the finished Execution row. Returns the
+    :func:`complete_round_todo` outcome, or None when this was not a
+    successful active round with a target (user turns, scheduled runs,
+    FAILED/INTERRUPTED rounds). Never raises — a failure here must not
+    turn a finished run into a failed one.
+    """
+    from runtime.mission_runtime import round_target_todo_id
+
+    if status != "SUCCEEDED":
+        return None
+    input_data = execution.input or {}
+    todo_id = round_target_todo_id(input_data)
+    if todo_id is None:
+        return None
+    runtime_id = input_data.get("mission_runtime_id") or execution.mission_runtime_id
+    try:
+        return complete_round_todo(db, runtime_id, todo_id)
+    except Exception as exc:  # noqa: BLE001 — never fails a finished run
+        logger.warning("Round todo completion failed for %s: %s", execution.id, exc)
+        db.rollback()
+        return None
+
+
 def tick_runtime(
     db: Session,
     runtime_id: str,
@@ -1186,9 +1241,13 @@ def tick_runtime(
             # dispatch; the run itself is async.
             from app.services import execution_service
 
+            # The round's target: the first open todo (priority
+            # order). Its id rides in the input; the worker closes it
+            # when the round succeeds (complete_round_todo).
             input_data = build_round_input(
                 runtime_to_dict(row),
                 chat_id=_latest_chat_id(db, row.session_id),
+                target_todo=open_todos[0],
             )
             execution, problems = execution_service.create_execution(
                 db,

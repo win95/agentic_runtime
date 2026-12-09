@@ -31,6 +31,7 @@ from runtime.mission_runtime import (
     ROUND_MODE,
     active_tick_lock_key,
     build_round_input,
+    round_target_todo_id,
     setup_items_to_refresh,
 )
 
@@ -746,3 +747,186 @@ def test_active_config_defaults():
     assert settings.mission_runtime_active_tick_minutes == 5
     assert settings.mission_runtime_active_refresh_hours == 1
     assert settings.mission_runtime_active_max_runs == 5
+
+
+# --- Option (b): a SUCCEEDED round closes the todo it targeted ---------------
+
+
+def _round_exec(db_session, outcome):
+    return [e for e in _executions(db_session) if e.id == outcome["execution_id"]][0]
+
+
+def _todo(db_session, row, content):
+    db_session.expire_all()
+    return [t for t in service.list_todos(db_session, row.id) if t.content == content][0]
+
+
+def test_round_input_carries_target_todo_id_and_names_it():
+    runtime = {
+        "id": "rt-1",
+        "mission_id": MISSION_ID,
+        "session_id": SESSION_ID,
+        "thread_id": f"{SESSION_ID}:{MISSION_ID}",
+        "source": "mode",
+    }
+    data = build_round_input(runtime, target_todo={"id": 7, "content": "Việc A"})
+    assert data["target_todo_id"] == 7
+    assert "#7" in data["message"] and "Việc A" in data["message"]
+    assert round_target_todo_id(data) == 7
+    # No target / unusable id -> no key: such a round closes nothing.
+    for bad in (None, {"content": "Việc A"}, {"id": "7", "content": "x"}, {"id": True, "content": "x"}):
+        assert "target_todo_id" not in build_round_input(runtime, target_todo=bad)
+    assert round_target_todo_id({"mode": "remind_tasks", "target_todo_id": 7}) is None
+    assert round_target_todo_id({"mode": ROUND_MODE, "target_todo_id": "7"}) is None
+
+
+def test_tick_round_targets_first_open_todo(db_session, dispatcher):
+    _make_mission(db_session)
+    row = _make_runtime(db_session)
+    service.activate_runtime(db_session, row.id)
+
+    outcome = service.tick_runtime(db_session, row.id, redis_client=FakeRedis())
+
+    first = _todo(db_session, row, SETUP[0])
+    assert _round_exec(db_session, outcome).input["target_todo_id"] == first.id
+    assert SETUP[0] in _round_exec(db_session, outcome).input["message"]
+
+
+def test_complete_round_todo_is_idempotent_and_scoped(db_session):
+    _make_mission(db_session)
+    row = _make_runtime(db_session)
+    other = _make_runtime(db_session, setup=["Việc Z"], ensure=True)  # same session -> same row
+    target = _todo(db_session, row, SETUP[0])
+
+    assert service.complete_round_todo(db_session, row.id, target.id) == "completed"
+    assert _todo(db_session, row, SETUP[0]).status == "completed"
+    # Second call (redelivery / the agent already closed it): no change.
+    assert service.complete_round_todo(db_session, row.id, target.id) == "already_done"
+    assert _todo(db_session, row, SETUP[0]).status == "completed"
+    # Unknown id, wrong runtime, missing args.
+    assert service.complete_round_todo(db_session, row.id, 99999) == "not_found"
+    assert service.complete_round_todo(db_session, "other-runtime", target.id) == "not_found"
+    assert service.complete_round_todo(db_session, row.id, None) == "not_found"
+    assert other.id == row.id
+
+
+def test_complete_round_todo_never_touches_approval_rows(db_session):
+    _make_mission(db_session)
+    row = _make_runtime(db_session)
+    service.sync_todos_from_agent(
+        db_session, row, [{"content": "Ngoài setup", "status": "pending"}]
+    )
+    waiting = _todo(db_session, row, "Ngoài setup")
+    assert waiting.status == "pending_approval"
+    assert service.complete_round_todo(db_session, row.id, waiting.id) == "not_open"
+    assert _todo(db_session, row, "Ngoài setup").status == "pending_approval"
+
+
+def test_round_todo_closes_only_when_round_succeeded(db_session, dispatcher):
+    _make_mission(db_session)
+    row = _make_runtime(db_session)
+    service.activate_runtime(db_session, row.id)
+    outcome = service.tick_runtime(db_session, row.id, redis_client=FakeRedis())
+    execution = _round_exec(db_session, outcome)
+
+    for status in ("FAILED", "INTERRUPTED", "CANCELLED"):
+        assert service.complete_round_todo_for_execution(db_session, execution, status) is None
+        assert _todo(db_session, row, SETUP[0]).status == "pending"
+    assert (
+        service.complete_round_todo_for_execution(db_session, execution, "SUCCEEDED")
+        == "completed"
+    )
+    assert _todo(db_session, row, SETUP[0]).status == "completed"
+    # Redelivered success: idempotent.
+    assert (
+        service.complete_round_todo_for_execution(db_session, execution, "SUCCEEDED")
+        == "already_done"
+    )
+
+
+def test_user_turn_and_scheduled_run_close_no_todo(db_session):
+    _make_mission(db_session)
+    row = _make_runtime(db_session)
+    first = _todo(db_session, row, SETUP[0])
+    for payload in (
+        {"message": "hi", "chat_id": "c1", "target_todo_id": first.id},  # user turn
+        {"mode": "remind_tasks", "target_todo_id": first.id},  # scheduled run
+    ):
+        execution, _ = execution_service.create_execution(
+            db_session, MISSION_ID, payload, session_id=SESSION_ID
+        )
+        assert service.complete_round_todo_for_execution(db_session, execution, "SUCCEEDED") is None
+    assert _todo(db_session, row, SETUP[0]).status == "pending"
+
+
+def test_rounds_close_their_todos_then_refresh_exhausts_naturally(db_session, dispatcher):
+    """No manual closing: each SUCCEEDED round closes its target, the
+    list empties, then the refresh finds nothing new -> setup_exhausted."""
+    _make_mission(db_session)
+    row = _make_runtime(db_session)
+    service.activate_runtime(db_session, row.id)
+    targets = []
+    for _ in SETUP:
+        outcome = service.tick_runtime(db_session, row.id, redis_client=FakeRedis())
+        assert outcome["action"] == "round"
+        execution = _round_exec(db_session, outcome)
+        targets.append(execution.input["target_todo_id"])
+        # The round finishes: the earlier round's execution is no longer in flight.
+        execution.status = "SUCCEEDED"
+        db_session.commit()
+        assert service.complete_round_todo_for_execution(db_session, execution, "SUCCEEDED") == "completed"
+    assert len(set(targets)) == len(SETUP)  # each round worked a DIFFERENT todo
+    assert service.list_open_todos(db_session, row.id) == []
+
+    outcome = service.tick_runtime(db_session, row.id, redis_client=FakeRedis())
+    assert outcome["action"] == "setup_exhausted"
+    assert _refresh(db_session, row).deactivated_reason == "setup_exhausted"
+
+
+def test_failed_round_leaves_todo_open_and_next_round_retargets_it(db_session, dispatcher):
+    _make_mission(db_session)
+    row = _make_runtime(db_session)
+    service.activate_runtime(db_session, row.id)
+    first = service.tick_runtime(db_session, row.id, redis_client=FakeRedis())
+    execution = _round_exec(db_session, first)
+    execution.status = "FAILED"
+    db_session.commit()
+    assert service.complete_round_todo_for_execution(db_session, execution, "FAILED") is None
+
+    second = service.tick_runtime(db_session, row.id, redis_client=FakeRedis())
+    assert (
+        _round_exec(db_session, second).input["target_todo_id"]
+        == execution.input["target_todo_id"]
+    )
+
+
+def test_worker_closes_target_todo_only_for_succeeded_round(db_session, dispatcher, monkeypatch):
+    """run_execution end to end with a canned graph result (no LLM)."""
+    from app.worker.tasks import run_execution
+
+    _make_mission(db_session)
+    row = _make_runtime(db_session)
+    service.activate_runtime(db_session, row.id)
+
+    def _run_round(canned_status):
+        outcome = service.tick_runtime(db_session, row.id, redis_client=FakeRedis())
+        assert outcome["action"] == "round"
+
+        async def _fake(*a, **k):
+            return {
+                "status": canned_status,
+                "result": {"answer": "ok"},
+                "evidence": [],
+                "errors": [] if canned_status == "SUCCEEDED" else ["boom"],
+                "notes": [],
+            }
+
+        monkeypatch.setattr("runtime.mission_graph.run_mission_async", _fake)
+        run_execution.apply(args=[outcome["execution_id"]]).get()
+        db_session.expire_all()
+
+    _run_round("FAILED")
+    assert _todo(db_session, row, SETUP[0]).status == "pending"
+    _run_round("SUCCEEDED")
+    assert _todo(db_session, row, SETUP[0]).status == "completed"
+    assert _todo(db_session, row, SETUP[1]).status == "pending"
