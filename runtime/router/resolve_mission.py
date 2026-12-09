@@ -9,14 +9,30 @@ this node. Only ``execute`` decisions arrive here.
 Resolution is RULES ONLY (F2, tran 2026-12-08 — overrides the phase-1
 hybrid): form-determined rules (scheduled ``mode`` in the catalog
 ``mode_map``, a cached chat→mission binding, a card action carrying
-its mission, or a flush whose decision was already made when the turn
-was held). No model call, no confidence threshold from a model: a rule
-hit determines the mission with confidence 1.0 (form-determined =
-certain), and no rule hit is "undetermined" → clarify (F1), never a
-guess. The phase-1 model classify (``select_mission`` tool spec,
+its mission, a flush whose decision was already made when the turn
+was held, or the single-mission rule below). No model call, no
+confidence threshold from a model: a rule hit determines the mission
+with confidence 1.0 (form-determined = certain), and no rule hit is
+"undetermined" → clarify (F1), never a guess. The phase-1 model
+classify (``select_mission`` tool spec,
 ``build_mission_instruction`` / ``parse_mission_classification``,
 ``MISSION_CONFIDENCE_THRESHOLD``) was deleted in phase 2 — the
 ``runtime/router/prompt.py`` mission-classify block went with it.
+
+Single-mission rule (tran 2026-12-09, "sửa luôn" — cold-start fix):
+when the run's mission catalog holds exactly ONE mission — the
+mission already loaded for this run — resolve straight to it
+(``source="single_mission"``). This is NOT a default fallback and
+does NOT contradict F7 ("no separate default fallback"): F7 forbids
+resolving to a *different, fallback* mission when the mission is
+unknown; here there is nothing unknown — the frame/endpoint already
+decided the mission upstream by loading exactly one mission dict
+before the graph runs, and the rule only CONFIRMS that loaded
+mission. The guard is ``len(catalog) == 1``: as soon as a second
+mission exists, the rule stops firing and an undetermined turn
+clarifies as before. It is also rules-only (no model call), so F2
+still holds, and it runs AFTER mode/flush/card/binding, so a binding
+for a different mission still clarifies and names it (F5c).
 
 Phase-1 boundary (stated plainly, not hidden): the endpoint/frame
 still loads ONE mission dict before the graph runs, so this node can
@@ -68,7 +84,14 @@ def resolve_mission_by_rules(state: dict, deps) -> dict | None:
     the cached chat→mission lookup. A binding for a DIFFERENT mission
     than the one loaded for this run does not count — phase 1 cannot
     switch missions mid-graph (see the module docstring); it is
-    logged so the mismatch is visible instead of silent.
+    logged so the mismatch is visible instead of silent. Last,
+    ``single_mission``: when the run's mission catalog holds exactly
+    one mission — the one already loaded — resolve to it (tran
+    2026-12-09; see the module docstring for why this is a
+    confirmation of the upstream-loaded mission, not an F7 default
+    fallback). The catalog is ``state["mission_catalog"]`` when a
+    caller supplies it (list of mission entries, DB-catalog shape),
+    else the single mission already loaded for this run.
     """
     mission_id = state.get("mission_id") or ""
     catalog = state.get("catalog") or {}
@@ -108,6 +131,25 @@ def resolve_mission_by_rules(state: dict, deps) -> dict | None:
                 "source": "binding",
                 "other_mission_id": bound,
             }
+    # Single-mission rule (tran 2026-12-09, cold-start fix): the
+    # binding cold-start — ``set_binding`` only runs AFTER a
+    # successful resolve, so a new session's first turn could never
+    # create its own binding and clarified forever. When the run's
+    # mission catalog has exactly ONE mission, that mission is the
+    # one already loaded upstream, so confirm it instead of asking
+    # the user to pick from a list of one. Guard is strict
+    # (``len == 1`` + the single entry IS the loaded mission): with
+    # a second mission the rule does not fire and the turn clarifies
+    # as before. Runs after mode/flush/card/binding, so none of
+    # those is shadowed — a binding for another mission still
+    # clarifies and names it (F5c, returned above).
+    mission_catalog = state.get("mission_catalog") or _single_mission_catalog(state)
+    if (
+        len(mission_catalog) == 1
+        and mission_id
+        and str(mission_catalog[0].get("mission_id") or "") == mission_id
+    ):
+        return {"mission_id": mission_id, "source": "single_mission"}
     return None
 
 
@@ -209,8 +251,15 @@ def _finish_resolution(state: dict, deps, mission_id: str, source: str) -> dict:
             source,
             client=getattr(deps, "redis_client", None) if deps is not None else None,
         )
-    except Exception:  # noqa: BLE001 — binding is advisory
-        pass
+    except Exception as exc:  # noqa: BLE001 — binding is advisory
+        # Never silent: a binding that fails to cache re-creates the
+        # cold-start on the next turn, so log it (2026-12-09 fix —
+        # the old ``pass`` hid Redis outages entirely).
+        logger.warning(
+            "Router resolve: set_binding failed for session %s: %s",
+            state.get("session_id"),
+            exc,
+        )
     try:
         runtime = resolve_mission_runtime(
             mission_id,

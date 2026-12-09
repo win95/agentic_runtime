@@ -306,10 +306,20 @@ def test_route_execute_creates_execution(client, stub_dispatch, fake_router_mode
         db.close()
 
 
-def test_route_model_failure_undetermined_clarifies(client, monkeypatch):
+def test_route_model_failure_undetermined_clarifies(client, monkeypatch, stub_dispatch):
     """D1(a) + E4 at the endpoint: the decision model fails and the
     mission is undetermined → the response is a clarify fast_answer
-    carrying fallback + errors (not a silent execute)."""
+    carrying fallback + errors (not a silent execute).
+
+    2026-12-09 (F7 mới, single-mission rule — REWRITTEN, assertion
+    changed, not just setup): the endpoint loads exactly ONE mission
+    and the request carries no way to supply a 2-mission catalog, so
+    the single-mission rule now resolves it and the model failure
+    fails open to D1(b) ``execute`` with ``fallback=model_unavailable``
+    instead of clarifying. The test keeps checking the endpoint
+    fail-open surface (fallback + errors visible, execution created
+    and dispatched) under the new behaviour; the D1(a) clarify tier
+    is still covered by the unit tests with a 2-mission catalog."""
     _create_mission(client)
 
     def boom(deps, state, messages, tool_spec, timeout):
@@ -325,9 +335,11 @@ def test_route_model_failure_undetermined_clarifies(client, monkeypatch):
     response = client.post("/router/route", json=body)
     assert response.status_code == 200, response.text
     data = response.json()
-    assert data["action"] == "fast_answer"
-    assert data["reply"]
-    assert data["fallback"] == "mission_undetermined"
+    assert data["action"] == "execute"
+    assert data["execution_id"]
+    assert data["flow"] is None
+    assert stub_dispatch == [data["execution_id"]]
+    assert data["fallback"] == "model_unavailable"
     assert any("429 quota" in e for e in data["errors"])
 
 

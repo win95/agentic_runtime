@@ -19,6 +19,7 @@ import runtime.tools.lark_tools  # noqa: F401 — registers the messaging tools
 from runtime.harness.schema import RouterHarness
 from runtime.router import RouterDeps, build_router_graph, initial_state
 from runtime.router.catalog import build_router_catalog
+from runtime.router.mission_catalog import mission_entry
 from runtime.router.model import router_model_name, router_trace_config
 from runtime.router.pending import (
     append_turn,
@@ -54,6 +55,24 @@ def _mission_dict():
         "capabilities": data.get("capabilities") or [],
         "agent_id": (data.get("execution") or {}).get("agent_id"),
     }
+
+
+def _two_mission_catalog():
+    """Catalog with 2 missions — disables the single-mission rule so
+    the old "undetermined → clarify" path is exercised (tran
+    2026-12-09, F7 mới: the single-mission rule only CONFIRMS the one
+    mission already loaded upstream; with a 2nd mission present, a
+    turn with no rule match must still clarify)."""
+    return [
+        mission_entry(_mission_dict()),
+        mission_entry(
+            {
+                "mission_id": "system_admin",
+                "name": "System Admin",
+                "objective": "Administer the agentic-runtime platform.",
+            }
+        ),
+    ]
 
 
 def _router_config(**overrides):
@@ -384,13 +403,24 @@ def test_model_failure_applies_fallback_decision():
     Mission NOT determined (no mode/binding) + model failure →
     ``clarify`` (tier (a)), never execute. A configured
     ``fallback_decision="hold"`` still holds (F1 hold variant).
+
+    2026-12-09 (F7 mới, single-mission rule): the state carries a
+    2-mission catalog, so the single-mission rule does not fire and
+    the mission stays undetermined — this test keeps checking the
+    D1(a) tier, which now only applies with >1 mission.
     """
 
     def boom(messages, tool_spec, timeout):
         raise RuntimeError("429 quota")
 
     deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=boom)
-    out = understand_node(_state(message_text="xem task của tôi"), deps)
+    out = understand_node(
+        _state(
+            message_text="xem task của tôi",
+            mission_catalog=_two_mission_catalog(),
+        ),
+        deps,
+    )
     assert out["decision"] == "clarify"
     assert out["flow_id"] is None
     assert out["fallback"] == "mission_undetermined"
@@ -398,7 +428,12 @@ def test_model_failure_applies_fallback_decision():
 
     config = _router_config(fallback_decision="hold")
     out = understand_node(
-        _state(message_text="xem task của tôi", router_config=config), deps
+        _state(
+            message_text="xem task của tôi",
+            router_config=config,
+            mission_catalog=_two_mission_catalog(),
+        ),
+        deps,
     )
     assert out["decision"] == "hold"
 
@@ -477,7 +512,13 @@ def test_agent_tool_call_decision():
 
 def test_agent_invalid_flow_reprompts_then_fails_open():
     """D1(a) (mission_runtime phase 1): an unusable decision with the
-    mission undetermined fails open to clarify, not execute."""
+    mission undetermined fails open to clarify, not execute.
+
+    2026-12-09 (F7 mới, single-mission rule): the state carries a
+    2-mission catalog, so the single-mission rule does not fire and
+    the mission stays undetermined — the reprompt-then-fail-open
+    behaviour is still checked on the D1(a) tier, which now only
+    applies with >1 mission."""
     calls = {"n": 0}
 
     def invoker(messages, tool_spec, timeout):
@@ -492,7 +533,13 @@ def test_agent_invalid_flow_reprompts_then_fails_open():
         )
 
     deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=invoker)
-    out = understand_node(_state(message_text="xem task của tôi"), deps)
+    out = understand_node(
+        _state(
+            message_text="xem task của tôi",
+            mission_catalog=_two_mission_catalog(),
+        ),
+        deps,
+    )
     assert out["decision"] == "clarify"
     assert out["flow_id"] is None
     assert out["fallback"] == "mission_undetermined"
@@ -870,7 +917,12 @@ def test_reprompt_uses_remaining_deadline(monkeypatch):
 def test_reprompt_skipped_when_only_0_6s_left(monkeypatch):
     """#3 round 2: first call consumed 5.4s, leaving 0.6s — the old
     code started a reprompt with a 1s floored HTTP timeout and landed
-    ~0.5s past the deadline. Now the reprompt is skipped."""
+    ~0.5s past the deadline. Now the reprompt is skipped.
+
+    2026-12-09 (F7 mới, single-mission rule): the state carries a
+    2-mission catalog, so the mission stays undetermined and the
+    unusable decision still fails open to clarify (D1(a)) — the
+    reprompt-skip itself is what this test measures."""
     import types
 
     from runtime.router import understand as understand_mod
@@ -893,7 +945,12 @@ def test_reprompt_skipped_when_only_0_6s_left(monkeypatch):
 
     deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=invoker)
     out = understand_node(
-        _state(message_text="xem task của tôi", started_at=1000.0), deps
+        _state(
+            message_text="xem task của tôi",
+            started_at=1000.0,
+            mission_catalog=_two_mission_catalog(),
+        ),
+        deps,
     )
     assert calls["n"] == 1
     # D1(a): mission undetermined + no usable decision → clarify.
@@ -904,7 +961,12 @@ def test_reprompt_skipped_when_only_0_6s_left(monkeypatch):
 def test_agent_skipped_when_first_call_cannot_fit(monkeypatch):
     """#3 round 2: the turn arrived with only 1.4s of budget left
     (slow history/catalog load) — 1s floor + 0.5s margin do not fit,
-    so the agent is not called at all."""
+    so the agent is not called at all.
+
+    2026-12-09 (F7 mới, single-mission rule): the state carries a
+    2-mission catalog, so the mission stays undetermined and the
+    no-call turn still fails open to clarify (D1(a)) — the
+    agent-skip itself is what this test measures."""
     import types
 
     from runtime.router import understand as understand_mod
@@ -926,7 +988,12 @@ def test_agent_skipped_when_first_call_cannot_fit(monkeypatch):
 
     deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=invoker)
     out = understand_node(
-        _state(message_text="xem task của tôi", started_at=1000.0), deps
+        _state(
+            message_text="xem task của tôi",
+            started_at=1000.0,
+            mission_catalog=_two_mission_catalog(),
+        ),
+        deps,
     )
     assert calls["n"] == 0
     # D1(a): mission undetermined + no model call fit → clarify.
@@ -936,7 +1003,12 @@ def test_agent_skipped_when_first_call_cannot_fit(monkeypatch):
 
 
 def test_reprompt_skipped_when_deadline_reached(monkeypatch):
-    """#3: with <0.5s left the reprompt does not run at all."""
+    """#3: with <0.5s left the reprompt does not run at all.
+
+    2026-12-09 (F7 mới, single-mission rule): the state carries a
+    2-mission catalog, so the mission stays undetermined and the
+    unusable decision still fails open to clarify (D1(a)) — the
+    reprompt-skip itself is what this test measures."""
     import types
 
     from runtime.router import understand as understand_mod
@@ -959,7 +1031,12 @@ def test_reprompt_skipped_when_deadline_reached(monkeypatch):
 
     deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=invoker)
     out = understand_node(
-        _state(message_text="xem task của tôi", started_at=1000.0), deps
+        _state(
+            message_text="xem task của tôi",
+            started_at=1000.0,
+            mission_catalog=_two_mission_catalog(),
+        ),
+        deps,
     )
     assert calls["n"] == 1
     # D1(a): mission undetermined + no usable decision → clarify.

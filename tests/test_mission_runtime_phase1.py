@@ -42,6 +42,7 @@ from runtime.router.mission_binding import (
 from runtime.router.mission_catalog import (
     build_mission_catalog,
     check_mission_catalog_drift,
+    mission_entry,
 )
 from runtime.router.resolve_mission import (
     RULES_DETERMINED_CONFIDENCE,
@@ -68,6 +69,24 @@ def _mission_dict():
         "capabilities": data.get("capabilities") or [],
         "agent_id": (data.get("execution") or {}).get("agent_id"),
     }
+
+
+def _two_mission_catalog():
+    """Catalog with 2 missions — disables the single-mission rule so
+    the old "undetermined → clarify" path is exercised (tran
+    2026-12-09, F7 mới: the single-mission rule only CONFIRMS the one
+    mission already loaded upstream; with a 2nd mission present, a
+    turn with no rule match must still clarify)."""
+    return [
+        mission_entry(_mission_dict()),
+        mission_entry(
+            {
+                "mission_id": "system_admin",
+                "name": "System Admin",
+                "objective": "Administer the agentic-runtime platform.",
+            }
+        ),
+    ]
 
 
 def _router_config(**overrides):
@@ -356,12 +375,23 @@ def test_resolve_no_rule_clarifies_with_decision_call_only(monkeypatch):
     classify call anymore, so "undetermined" means no rule hit. The
     turn clarifies with one model call total (understand's decision)
     and no execution is created.
+
+    2026-12-09 (F7 mới, single-mission rule): the graph's RouterState
+    has no ``mission_catalog`` key, so a 2-mission catalog cannot be
+    carried through ``ainvoke`` — instead the catalog SOURCE is
+    stubbed to 2 missions, so the single-mission rule does not fire
+    and this test keeps checking the "no rule → clarify" path, which
+    now only applies when more than one mission exists.
     """
     calls: list = []
     created: list = []
     invoker = _decision_invoker(
         _decision_message(decision="execute", flow_id="task-query"),
         calls,
+    )
+    monkeypatch.setattr(
+        "runtime.router.resolve_mission._single_mission_catalog",
+        lambda state: _two_mission_catalog(),
     )
     monkeypatch.setattr(
         "app.services.execution_service.create_execution",
@@ -411,6 +441,11 @@ def test_resolve_node_makes_no_model_call_even_when_invoker_would_fail(monkeypat
     execute) when no rule matches.
 
     Replaces the old classify-error test (D1 tier (a)).
+
+    2026-12-09 (F7 mới, single-mission rule): the state carries a
+    2-mission catalog, so the single-mission rule does not fire —
+    this test keeps checking that resolve_mission itself never calls
+    the model, on the path where no rule matches.
     """
     created: list = []
 
@@ -423,7 +458,12 @@ def test_resolve_node_makes_no_model_call_even_when_invoker_would_fail(monkeypat
     )
     deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=boom)
     out = resolve_mission_node(
-        {**_state(), "decision": "execute", "catalog": {"mode_map": {}}},
+        {
+            **_state(),
+            "decision": "execute",
+            "catalog": {"mode_map": {}},
+            "mission_catalog": _two_mission_catalog(),
+        },
         deps,
     )
     assert out["decision"] == "clarify"
@@ -454,13 +494,26 @@ def test_greeting_never_reaches_resolve():
 
 
 def test_understand_model_failure_undetermined_clarifies():
-    """D1(a): no mode/binding + model failure → clarify, not execute."""
+    """D1(a): no mode/binding + model failure → clarify, not execute.
+
+    2026-12-09 (F7 mới, single-mission rule): the state carries a
+    2-mission catalog, so the single-mission rule does not fire and
+    the mission stays undetermined — this test keeps checking the
+    D1(a) tier (fail-open to clarify when the mission is NOT
+    determined), which now only applies with >1 mission.
+    """
 
     def boom(messages, tool_spec, timeout):
         raise RuntimeError("429 quota")
 
     deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=boom)
-    out = understand_node(_state(message_text="xem task của tôi"), deps)
+    out = understand_node(
+        _state(
+            message_text="xem task của tôi",
+            mission_catalog=_two_mission_catalog(),
+        ),
+        deps,
+    )
     assert out["decision"] == "clarify"
     assert out["fallback"] == "mission_undetermined"
     assert out["reply"]

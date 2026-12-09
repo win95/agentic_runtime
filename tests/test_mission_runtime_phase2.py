@@ -23,6 +23,7 @@ from runtime.mission_runtime import (
     slim_runtime_dict,
 )
 from runtime.router import RouterDeps, build_router_graph, initial_state
+from runtime.router.mission_catalog import mission_entry
 from runtime.router.nodes import build_merged_input, execute_node, execute_node_async
 from runtime.subgraph.flow import (
     build_flow_subgraph,
@@ -52,6 +53,24 @@ def _mission_dict():
         "capabilities": ["lark_messaging"],
         "agent_id": "agent_lark_me",
     }
+
+
+def _two_mission_catalog():
+    """Catalog with 2 missions — disables the single-mission rule so
+    the old "undetermined → clarify" path is exercised (tran
+    2026-12-09, F7 mới: the single-mission rule only CONFIRMS the one
+    mission already loaded upstream; with a 2nd mission present, a
+    turn with no rule match must still clarify)."""
+    return [
+        mission_entry(_mission_dict()),
+        mission_entry(
+            {
+                "mission_id": "system_admin",
+                "name": "System Admin",
+                "objective": "Administer the agentic-runtime platform.",
+            }
+        ),
+    ]
 
 
 def _runtime_dict(**overrides):
@@ -283,10 +302,23 @@ def test_layer1_async_twin_blocks_undetermined(monkeypatch):
 
 def test_layer1_gate_covers_full_graph_without_rules(monkeypatch):
     """End to end through the router graph: decision execute + no rule
-    → clarify, 0 executions (F2: no model call classifies missions)."""
+    → clarify, 0 executions (F2: no model call classifies missions).
+
+    2026-12-09 (F7 mới, single-mission rule): the graph's RouterState
+    has no ``mission_catalog`` key, so a 2-mission catalog cannot be
+    carried through ``ainvoke`` — instead the catalog SOURCE is
+    stubbed to 2 missions, so the single-mission rule does not fire
+    and this test keeps checking that the layer-1 gate sees an
+    undetermined mission and blocks the execution, which now only
+    applies when more than one mission exists.
+    """
     from runtime.harness.schema import RouterHarness
 
     created: list = []
+    monkeypatch.setattr(
+        "runtime.router.resolve_mission._single_mission_catalog",
+        lambda state: _two_mission_catalog(),
+    )
     monkeypatch.setattr(
         "app.services.execution_service.create_execution",
         lambda db, mid, merged, **kw: (created.append(merged), (_FakeExecution(), []))[1],
