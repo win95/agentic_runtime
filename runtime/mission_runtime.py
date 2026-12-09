@@ -511,6 +511,44 @@ def merge_work_state(
     return state
 
 
+MISSIONS_RUNTIME_MISSION_ID = "missions_runtime_mission"
+
+
+def render_base_config_block(mission: dict | None) -> str:
+    """Lark Base binding for missions_runtime — injected beside history.
+
+    Only ``missions_runtime_mission`` carries ``execution.base_config``
+    in YAML; other missions get an empty block.
+    """
+    if not mission or mission.get("mission_id") != MISSIONS_RUNTIME_MISSION_ID:
+        return ""
+    base_config = (mission.get("execution") or {}).get("base_config")
+    if not isinstance(base_config, dict) or not base_config:
+        return ""
+    app_token = base_config.get("app_token") or ""
+    table_name = base_config.get("primary_table_name") or ""
+    tz = base_config.get("timezone") or ""
+    base_url = base_config.get("base_url") or ""
+    lines = [
+        "Cấu hình Lark Base (mission missions_runtime — dùng cho mọi "
+        "lark_list_base_tables / lark_search_base_records):",
+    ]
+    if app_token:
+        lines.append(f"- app_token: {app_token}")
+    if table_name:
+        lines.append(
+            f"- Bảng ưu tiên: {table_name} (resolve table_id qua list tables nếu chưa biết)"
+        )
+    if tz:
+        lines.append(f"- timezone: {tz}")
+    if base_url:
+        lines.append(f"- base_url: {base_url}")
+    lines.append(
+        "- Chỉ đọc Base; không tạo/sửa/xóa record. Không đoán app_token."
+    )
+    return "\n".join(lines)
+
+
 def render_work_state_block(work_state: dict | None) -> str:
     """The work-state block a prompt carries (previous run's leftovers).
 

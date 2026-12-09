@@ -1177,12 +1177,19 @@ async def deep_agent_node(state: MissionState) -> dict:
         # todos never appear here — work state carries artifacts +
         # outcome only; the active todo list is loaded separately and
         # already excludes them (F11).
-        from runtime.mission_runtime import render_work_state_block
+        from runtime.mission_runtime import render_base_config_block, render_work_state_block
 
         _work_state_block = render_work_state_block(runtime_work_state)
         if _work_state_block:
             history_block = (
                 f"{history_block}\n\n{_work_state_block}" if history_block else _work_state_block
+            )
+        _base_config_block = render_base_config_block(mission)
+        if _base_config_block:
+            history_block = (
+                f"{history_block}\n\n{_base_config_block}"
+                if history_block
+                else _base_config_block
             )
         # Hooks (in-agent half): one middleware instance per run, over
         # the same registry the node already dispatched UserPromptSubmit
