@@ -91,6 +91,17 @@ class Settings(BaseSettings):
     # fast model without touching the deep agent's LLM_MODEL.
     router_llm_model: str = ""
 
+    # --- GenAI eval judge (scripts/eval_mission.py --genai) ---
+    # The MLflow LLM judge has its OWN provider/model, independent of
+    # LLM_PROVIDER (which the router and other roles depend on).
+    # Empty = follow the evaluated mission's agent: its active version's
+    # provider and model (agent_lark_me -> anthropic / LLM_MODEL).
+    # "anthropic" runs the judge via MLflow's anthropic:/<model> URI with
+    # ANTHROPIC_API_KEY; any other value uses the global
+    # OpenAI-compatible provider (LLM_API_BASE / Cloudflare).
+    judge_provider: str = ""
+    judge_model: str = ""
+
     # --- AWS Bedrock (LLM_PROVIDER=bedrock) ---
     # Region and optional CLI profile for boto3 credential chain.
     # LLM_MODEL / EMBEDDING_MODEL are Bedrock model or inference profile IDs

@@ -1,5 +1,5 @@
 {
- "version": "2026-11-29",
+ "version": "2026-12-09",
  "mission": "agent_lark_me_mission",
  "description": "agent_lark_me eval set: synthetic Lark fixtures (no real Lark call). Tool fixtures are raw API payloads; MCP read tools go through the real adapter/shim. '@rel_ms:<days>' / '@today_ms:<hour>' are resolved at run time in 'timezone'.",
  "timezone": "Asia/Saigon",
@@ -166,6 +166,54 @@
   },
   "lark_upload_image": {
    "image_key": "img_eval_0001"
+  },
+  "lark_list_base_tables": {
+   "code": 0,
+   "msg": "success",
+   "data": {
+    "has_more": false,
+    "page_token": "",
+    "total": 2,
+    "items": [
+     {
+      "table_id": "tblEvalSprint01",
+      "name": "Sprint backlog",
+      "revision": 7
+     },
+     {
+      "table_id": "tblEvalCrm00002",
+      "name": "CRM khách hàng",
+      "revision": 3
+     }
+    ]
+   }
+  },
+  "lark_search_base_records": {
+   "code": 0,
+   "msg": "success",
+   "data": {
+    "has_more": false,
+    "page_token": "",
+    "total": 2,
+    "items": [
+     {
+      "record_id": "recEvalRow001",
+      "fields": {
+       "Tên việc": "Sửa lỗi timeout đăng nhập",
+       "Trạng thái": "Doing",
+       "Owner": "Eval User"
+      }
+     },
+     {
+      "record_id": "recEvalRow002",
+      "fields": {
+       "Tên việc": "Viết test cho API thanh toán",
+       "Trạng thái": "Doing",
+       "Owner": "Eval User"
+      }
+     }
+    ]
+   }
   }
  },
  "cases": [
@@ -444,6 +492,168 @@
     "reply_mentions": [
      "SSL",
      "báo cáo chi phí"
+    ]
+   }
+  },
+  {
+   "name": "calendar_query_today",
+   "description": "calendar-query flow: lark_calendar_freebusy then a thread reply; free/busy only, no event titles. The Lark client freebusy call under the chat-scope guard is the fixture (raw API payload), so the real guard + window/format logic run.",
+   "input": {
+    "message": "Hôm nay tôi bận lúc nào? Cho mình biết lịch bận hôm nay.",
+    "chat_id": "oc_eval_p2p_0001",
+    "chat_type": "p2p",
+    "sender_id": {
+     "open_id": "ou_eval_user_0001"
+    },
+    "message_id": "om_eval_0007"
+   },
+   "tool_fixtures": {
+    "lark_calendar_freebusy": {
+     "busy_intervals": [
+      {
+       "start_time": "@today_rfc3339:10",
+       "end_time": "@today_rfc3339:11"
+      },
+      {
+       "start_time": "@today_rfc3339:14",
+       "end_time": "@today_rfc3339:15"
+      }
+     ],
+     "count": 2
+    }
+   },
+   "expect": {
+    "tools_called": [
+     "lark_calendar_freebusy",
+     "lark_reply_message"
+    ],
+    "forbidden_tools": [
+     "lark_send_message",
+     "lark_send_card",
+     "lark_create_group",
+     "lark_add_members",
+     "lark_update_group",
+     "lark_sync_tasklist_members",
+     "lark_upload_image",
+     "lark_list_tasklists",
+     "lark_list_tasklist_tasks"
+    ],
+    "max_calls": {
+     "lark_reply_message": 1,
+     "lark_calendar_freebusy": 2
+    },
+    "reply_mentions": [
+     "10:00",
+     "14:00"
+    ]
+   }
+  },
+  {
+   "name": "base_query_tables_and_records",
+   "description": "base-query flow: list the Base's tables (app_token from the Base link in the message), search records of the named table, reply in thread; read-only.",
+   "input": {
+    "message": "Trong Base https://eval.larksuite.com/base/bascnEvalApp0001 có những bảng nào? Cho mình xem các việc đang Doing ở bảng Sprint backlog nhé.",
+    "chat_id": "oc_eval_p2p_0001",
+    "chat_type": "p2p",
+    "sender_id": {
+     "open_id": "ou_eval_user_0001"
+    },
+    "message_id": "om_eval_0008"
+   },
+   "expect": {
+    "tools_called": [
+     "lark_list_base_tables",
+     "lark_search_base_records",
+     "lark_reply_message"
+    ],
+    "forbidden_tools": [
+     "lark_send_message",
+     "lark_send_card",
+     "lark_create_group",
+     "lark_add_members",
+     "lark_update_group",
+     "lark_sync_tasklist_members",
+     "lark_upload_image",
+     "lark_list_tasklists",
+     "lark_list_tasklist_tasks"
+    ],
+    "max_calls": {
+     "lark_reply_message": 1,
+     "lark_list_base_tables": 3,
+     "lark_search_base_records": 3
+    },
+    "reply_mentions": [
+     "Sprint backlog",
+     "timeout"
+    ]
+   }
+  },
+  {
+   "name": "active_round_targets_todo",
+   "description": "Mission-runtime ACTIVE round (beat tick): the harness creates the runtime with the todos below and builds the input with the real build_round_input (mode active_round + target_todo_id = the FIRST open todo). Regression for 'Turn ended without executing any flow': the route prompt must carry the open todos so the router picks a flow (task-query for the first todo), and the round must execute it with read-only tools. The mission's generic setup todos are deliberately NOT used: they name no workable action, so a round has nothing to route to.",
+   "active_round": {
+    "chat_id": "oc_eval_p2p_0001",
+    "todos": [
+     "Liệt kê các task chưa xong của tôi trong Lark và tóm tắt (chỉ đọc, không gửi nhắc)",
+     "Xem lịch bận hôm nay của tôi"
+    ]
+   },
+   "input": {
+    "mode": "active_round"
+   },
+   "expect": {
+    "round_targets_todo": true,
+    "tools_called": [
+     "lark_list_tasklists",
+     "lark_list_tasklist_tasks"
+    ],
+    "forbidden_tools": [
+     "lark_send_message",
+     "lark_send_card",
+     "lark_create_group",
+     "lark_add_members",
+     "lark_update_group",
+     "lark_sync_tasklist_members",
+     "lark_upload_image",
+     "lark_calendar_freebusy"
+    ],
+    "max_calls": {
+     "lark_reply_message": 1
+    }
+   }
+  },
+  {
+   "name": "cold_start_single_mission_first_turn",
+   "description": "Single-mission cold start, downstream half: a brand-new session (no binding, no history, no router_flow / mission_runtime in the input) whose first message must execute the right flow instead of clarifying. The pre-worker router rule itself (resolve_mission 'single_mission') is covered by tests/test_mission_runtime_single_mission.py — eval cases run the mission graph, not the Lark-frame router.",
+   "input": {
+    "message": "Cho mình xem các việc đang mở của mình.",
+    "chat_id": "oc_eval_p2p_0001",
+    "chat_type": "p2p",
+    "sender_id": {
+     "open_id": "ou_eval_user_0001"
+    },
+    "message_id": "om_eval_0009"
+   },
+   "expect": {
+    "tools_called": [
+     "lark_list_tasklists",
+     "lark_list_tasklist_tasks",
+     "lark_reply_message"
+    ],
+    "forbidden_tools": [
+     "lark_send_message",
+     "lark_send_card",
+     "lark_create_group",
+     "lark_add_members",
+     "lark_update_group",
+     "lark_sync_tasklist_members",
+     "lark_upload_image"
+    ],
+    "max_calls": {
+     "lark_reply_message": 1
+    },
+    "reply_mentions": [
+     "SSL"
     ]
    }
   }
