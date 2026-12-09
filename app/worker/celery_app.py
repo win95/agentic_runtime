@@ -50,17 +50,6 @@ celery_app.conf.update(
             "task": "app.worker.tasks.run_due_schedules",
             "schedule": 60.0,
         },
-        # Batch ingest (Option B): pull new files from the inbox and
-        # load them into the four stores. Idempotent + watermarked, so
-        # a beat restart or overlap only re-skips processed files.
-        "run-ingest-batch": {
-            "task": "app.worker.tasks.run_ingest_batch",
-            "schedule": float(settings.ingest_interval_seconds),
-        },
-        "ontology-projection-drain": {
-            "task": "ontology.projection_drain",
-            "schedule": float(settings.projection_drain_interval_seconds),
-        },
         # Sandbox reap (docs/sandbox.md): destroy sandboxes idle
         # longer than the TTL, so dead sessions stop leaking
         # containers. Reap failures stay active for the next run.

@@ -28,7 +28,7 @@ def upgrade() -> None:
     # mission_runtimes: generation + work_state. The unique-key swap
     # goes through batch mode so it runs on SQLite (tests) as well as
     # Postgres — plain DROP CONSTRAINT is not valid SQLite.
-    with op.batch_alter_table("mission_runtimes", recreate="always") as batch:
+    with op.batch_alter_table("mission_runtimes", recreate="auto") as batch:
         batch.add_column(sa.Column("generation", sa.Integer(), nullable=False, server_default="1"))
         batch.add_column(sa.Column("work_state", sa.JSON(), nullable=True))
         batch.drop_constraint("uq_mission_runtimes_session_mission", type_="unique")
@@ -40,7 +40,7 @@ def upgrade() -> None:
     # wrote 1); NULL work_state means "nothing left behind yet" and
     # the code reads it as {} — no backfill needed.
     op.execute("UPDATE mission_runtimes SET work_state = '{}' WHERE work_state IS NULL")
-    with op.batch_alter_table("mission_runtimes", recreate="always") as batch:
+    with op.batch_alter_table("mission_runtimes", recreate="auto") as batch:
         batch.alter_column("work_state", nullable=False)
     # executions: stamp the runtime generation (D8 history filter).
     # NULL for runs that predate phase 4 — no backfill: a pre-phase-4
@@ -55,10 +55,10 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_index("ix_executions_mission_runtime_id", table_name="executions")
     op.drop_column("executions", "mission_runtime_id")
-    with op.batch_alter_table("mission_runtimes", recreate="always") as batch:
+    with op.batch_alter_table("mission_runtimes", recreate="auto") as batch:
         batch.alter_column("work_state", nullable=True)
     op.execute("UPDATE mission_runtimes SET work_state = NULL")
-    with op.batch_alter_table("mission_runtimes", recreate="always") as batch:
+    with op.batch_alter_table("mission_runtimes", recreate="auto") as batch:
         batch.drop_column("work_state")
         batch.drop_constraint("uq_mission_runtimes_session_mission_gen", type_="unique")
         batch.create_unique_constraint(
