@@ -1,11 +1,4 @@
-"""Async repository providers (Phase 5a DI layer).
-
-One provider per async repository class. Each takes the request-scoped
-``AsyncSession`` from ``get_async_db`` and returns a repository bound
-to it. Providers are plain functions (not async) — constructing a
-repository does no I/O. No service providers here: see
-``app/dependencies/__init__.py`` for why they are deferred to Phase 5b.
-"""
+"""Async repository providers (Phase 5a DI layer)."""
 
 from __future__ import annotations
 

@@ -1,9 +1,4 @@
-"""Single source for the local mock hotel MCP port and default URL.
-
-``MOCK_HOTEL_MCP_PORT`` overrides the listen port (server, docs, compose).
-``HOTEL_MCP_SERVER_URL`` is the runtime client URL — when unset, manual scripts
-fall back to :func:`mock_hotel_mcp_url` on localhost.
-"""
+"""Single source for the local mock hotel MCP port and default URL."""
 
 from __future__ import annotations
 

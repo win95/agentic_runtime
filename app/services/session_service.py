@@ -1,24 +1,4 @@
-"""Session service — Option B sessions (docs/sessions.md).
-
-A session is the conversation of one agent: executions that share a
-``session_id`` are bound to the agent + mission of the session's
-first execution. This module owns the session reads — grouping,
-summary, binding check, and the prior-turn history the worker loads
-before a run — but never runs the agent itself.
-
-Phase 5b (D1b): the DB implementations are async (``<name>_async``,
-``AsyncSession`` + Phase 5a async repositories); every public DB
-function keeps its sync name + signature as a sync-compat wrapper
-around the async implementation (see ``app.services.mission_service``
-for the shim contract). ``new_session_id`` is pure and stays sync.
-
-D5 documented exception: ``load_session_history`` calls
-``runtime.long_term_memory.encode_texts`` and the module imports
-``runtime.session_history`` (``cap_turns`` / ``render_turn`` /
-``summarize_turn``) — the app -> runtime import is an allowed
-exception (history rendering/encoding lives in ``runtime/``). No NEW
-cross-boundary imports were added in Phase 5b.
-"""
+"""Session service — Option B sessions (docs/sessions.md)."""
 
 from __future__ import annotations
 
@@ -47,11 +27,7 @@ def new_session_id() -> str:
 
 
 async def list_session_executions_async(db: AsyncSession, session_id: str) -> list[Execution]:
-    """All executions in one session, oldest first (conversation order).
-
-    ``created_at`` ties (same-second creates) break on the id so the
-    order is deterministic.
-    """
+    """All executions in one session, oldest first (conversation order)."""
     return await AsyncSessionRepository(db).list_for_session(session_id)
 
 
@@ -61,12 +37,7 @@ def list_session_executions(db: Session, session_id: str) -> list[Execution]:
 
 
 async def get_session_summary_async(db: AsyncSession, session_id: str) -> dict | None:
-    """Summary of one session, or None when it has no executions.
-
-    The first execution defines the session's agent + mission; the
-    summary carries the executions (oldest first) so one call reads a
-    whole conversation.
-    """
+    """Summary of one session, or None when it has no executions."""
     executions = await list_session_executions_async(db, session_id)
     if not executions:
         return None
@@ -90,14 +61,7 @@ def get_session_summary(db: Session, session_id: str) -> dict | None:
 async def check_session_ownership_async(
     db: AsyncSession, session_id: str, user_id: str | None
 ) -> str | None:
-    """Ownership check for a user joining a session.
-
-    Returns a problem string when the session holds executions owned
-    by a different user, else None. Service-key calls (user_id None)
-    are unrestricted, as in ``require_own_execution``. Executions
-    with user_id NULL are pre-user legacy rows (seed/demo, service-key
-    runs) and do not bind the session to anyone.
-    """
+    """Ownership check for a user joining a session."""
     if user_id is None:
         return None
     owners = await AsyncSessionRepository(db).distinct_owners(session_id)
@@ -133,15 +97,7 @@ def list_user_sessions(db: Session, user_id: str) -> list[dict]:
 async def check_session_binding_async(
     db: AsyncSession, session_id: str, mission_id: str, agent_id: str | None
 ) -> str | None:
-    """Binding check for a new execution joining a session.
-
-    Returns a problem string when the session's first execution ran a
-    different mission or agent, else None. A session with no
-    executions yet binds freely (this execution becomes its first).
-    Best-effort, not a transactional guarantee: two concurrent
-    creates in a brand-new session can both pass (documented in
-    docs/sessions.md).
-    """
+    """Binding check for a new execution joining a session."""
     prior = await AsyncSessionRepository(db).first_for_session(session_id)
     if prior is None:
         return None
@@ -164,13 +120,7 @@ def check_session_binding(
 async def _resolve_agent_limits_async(
     db: AsyncSession, agent_id: str | None
 ) -> SessionHistoryLimits:
-    """Best-effort per-agent session_history limits for one agent.
-
-    Same precedence as ``runtime.mission_graph.deep_agent_node``:
-    pinned AgentVersion first, then the live agent row, then the
-    global caps. Never raises: any failure (or no agent / no stored
-    limits) means the caller falls back to the global caps.
-    """
+    """Best-effort per-agent session_history limits for one agent."""
     if not agent_id:
         return SessionHistoryLimits()
     try:
@@ -202,37 +152,7 @@ async def load_session_history_async(
     limits: SessionHistoryLimits | dict | None = None,
     mission_runtime_id: str | None = None,
 ) -> dict:
-    """Prior turns of a session, capped, for the next run's agent.
-
-    Only TERMINAL executions (SUCCEEDED / FAILED / CANCELLED) count:
-    QUEUED / RUNNING rows are still in flight and their results do
-    not exist yet. The current execution itself is excluded. Returns
-    ``{"turns": [...], "omitted": int, "total_prior": int}`` — turns
-    are oldest first, already capped (see
-    ``runtime/session_history.py::cap_turns``).
-
-    ``user_id`` scopes the load to the caller's own turns plus
-    pre-user (NULL-owner) rows; a turn owned by another user is never
-    shown to this run's agent. None means unfiltered (the pre-user
-    behaviour — the worker passes the execution's owner).
-
-    C13 (2026-12-08): the load-time cap honours the agent's own
-    limits instead of always using the global defaults (10 turns /
-    2,048 tokens) — otherwise a pinned 4,096-token limit (e.g.
-    ``agent_lark_me``) could never take effect, because turns dropped
-    here are gone before ``deep_agent_node`` re-caps. Precedence:
-    explicit ``limits`` (a ``SessionHistoryLimits`` or a raw
-    ``{"max_turns", "max_tokens"}`` dict) wins; else the limits are
-    resolved from ``agent_id`` (pinned AgentVersion, then the live
-    agent row); else the global caps apply. Callers that do not know
-    the agent pass neither and keep the old behaviour.
-
-    D8 (phase 4, 2026-12-09): ``mission_runtime_id`` narrows the load
-    to one runtime generation — a session can hold several generations
-    after F5 expiries, and history must not leak across them. The cap
-    (C13, pin 4096 per-agent) is unchanged: the filter only selects
-    WHICH turns count, never how many tokens they may use.
-    """
+    """Prior turns of a session, capped, for the next run's agent."""
     priors = await AsyncSessionRepository(db).list_prior_turns(
         session_id,
         exclude_execution_id,

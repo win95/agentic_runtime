@@ -1,53 +1,4 @@
-"""Document Management service — MinIO objects + Postgres metadata + ACL.
-
-Storage: one MinIO object per version (immutable — a new upload is a
-new object, never an overwrite), one ``documents`` row per version,
-ACL grants in ``document_acls``. The latest version of a document is
-its highest ``version``.
-
-Access is fail-closed and leak-free, following the platform's
-ownership pattern (``require_own_execution`` returns 404, never
-403):
-
-- A JWT user reads/writes a document when they own it
-  (``owner_user_id`` == JWT ``sub``) or hold an explicit grant
-  (a ``write`` grant implies ``read``).
-- A service-key call (no JWT user) reads/writes only service-owned
-  documents (``owner_user_id`` IS NULL). There is no wildcard
-  principal and no service bypass for user-owned documents.
-- Missing and denied are indistinguishable: every getter returns
-  ``None`` for both, so the API never confirms that another
-  principal's document exists.
-
-``store`` is the MinIO access object (default: ``infra.minio_client``);
-tests pass a fake. MinIO is written BEFORE the DB row, so a MinIO
-failure leaves no row pointing at a missing object; a DB failure
-after the put leaves an orphan object that is unreachable without
-its row (no cleanup in the base).
-
-D5 (infra, Phase 6): the ``infra.minio_client`` default is an
-allowed exception, not ported. The storage boundary already exists:
-every upload/download takes an explicit ``store=`` parameter, so
-callers and tests inject a fake without touching ``infra``; the
-lazy import only supplies the production default. Moving the MinIO
-client under ``app/`` would move a shared infra module (also used
-by the worker and scripts) for no behaviour change. No NEW
-``infra`` imports were added in Phase 6.
-
-NOT in the base: no ingest wiring (inbox JSON documents still go
-straight to Qdrant), no retrieval ACL enforcement (the retrieval
-hook does not check document ACLs yet), no presigned URLs, no
-grant revocation endpoint (grants are additive only).
-
-Phase 5b (D1b): the DB implementations are async (``<name>_async``,
-``AsyncSession`` + Phase 5a async repositories); every public DB
-function keeps its sync name + signature as a sync-compat wrapper
-around the async implementation (see ``app.services.mission_service``
-for the shim contract). The MinIO ``store`` calls stay sync (the
-client is sync in production and in tests); they run inline in the
-async implementations, as the old sync service did. ``new_doc_id`` /
-``object_key`` are pure and stay sync.
-"""
+"""Document Management service — MinIO objects + Postgres metadata + ACL."""
 
 from __future__ import annotations
 
@@ -345,13 +296,7 @@ async def grant_access_async(
     principal_user_id: str,
     permission: str = READ,
 ) -> bool:
-    """Grant ``permission`` on a document to a principal.
-
-    Only the owner may grant (service-key calls only for
-    service-owned documents). Returns False when missing, denied,
-    or the permission is unknown. Grants are additive only — the
-    base has no revocation.
-    """
+    """Grant ``permission`` on a document to a principal."""
     if permission not in _PERMISSIONS or not principal_user_id:
         return False
     row = await _latest_row_async(db, doc_id)

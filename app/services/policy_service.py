@@ -1,17 +1,4 @@
-"""Policy service — CRUD over access-policy rows.
-
-Extracted from ``app/routers/policies.py`` (Phase 3): the router did
-full CRUD inline; the service now owns the unit of work (pre-check,
-commit, IntegrityError mapping) and the router only maps domain
-errors to HTTP.
-
-Phase 5b (D1b): the implementations are async (``<name>_async``,
-``AsyncSession`` + Phase 5a async repositories); every public function
-keeps its sync name + signature as a sync-compat wrapper around the
-async implementation (see ``app.services.mission_service`` for the
-shim contract: the wrapper runs the async implementation on a fresh
-``AsyncSession`` and cannot see uncommitted caller state).
-"""
+"""Policy service — CRUD over access-policy rows."""
 
 from __future__ import annotations
 
@@ -25,8 +12,7 @@ from app.services._sync_compat import run_sync_service
 
 
 class PolicyAlreadyExistsError(ValueError):
-    """A policy with this id already exists. The API maps this to 409
-    Conflict."""
+    """A policy with this id already exists. The API maps this to 409"""
 
     def __init__(self, policy_id: str):
         super().__init__(f"Policy {policy_id} already exists")
@@ -34,10 +20,7 @@ class PolicyAlreadyExistsError(ValueError):
 
 
 async def create_policy_async(db: AsyncSession, data: dict) -> Policy:
-    """Insert a policy. Raises PolicyAlreadyExistsError (409) when the
-    id is taken — the pre-check gives the friendly error and the
-    IntegrityError catch below is the safety net for a concurrent
-    insert between the check and the commit."""
+    """Insert a policy. Raises PolicyAlreadyExistsError (409) when the"""
     if await AsyncPolicyRepository(db).get(data["id"]) is not None:
         raise PolicyAlreadyExistsError(data["id"])
     policy = Policy(**data)

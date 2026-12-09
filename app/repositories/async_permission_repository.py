@@ -1,15 +1,4 @@
-"""Async permission-request repository — ``PermissionRequest`` rows.
-
-Async mirror of ``app.repositories.permission_repository``: same
-methods and semantics, ``select()`` / Core ``update()`` API only.
-No commit here — services own it.
-
-``expire_stale`` and ``claim_approval`` keep their bulk-update
-semantics: the service commits after the call and checks the
-rows-affected count for the atomic claim. The Core ``update()``
-used here does not synchronize in-session objects (same caveat as
-the sync ``Query.update(..., synchronize_session=False)``).
-"""
+"""Async permission-request repository — ``PermissionRequest`` rows."""
 
 from __future__ import annotations
 

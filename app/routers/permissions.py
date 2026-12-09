@@ -1,11 +1,4 @@
-"""Human approval for destructive tool calls (Option C, docs/hooks.md).
-
-The ``request_permission`` hook denies ``delete_mission`` /
-``cancel_execution`` until a human approves the pending request here.
-Approving marks the request approved (single-use, 60-minute window)
-and re-dispatches the original execution, so the agent retries the
-call with the approval in place. Denying ends it: no re-dispatch.
-"""
+"""Human approval for destructive tool calls (Option C, docs/hooks.md)."""
 
 from __future__ import annotations
 
@@ -76,17 +69,7 @@ async def approve(
     svc: SimpleNamespace = Depends(get_permission_service),
     exec_svc: SimpleNamespace = Depends(get_execution_service),
 ):
-    """Approve a pending request and re-dispatch the original execution.
-
-    The approval is single-use with a 60-minute window; the re-run
-    claims it when the agent retries the destructive call. The
-    re-dispatched execution keeps the original execution's owner, so
-    the user who started it can still read its result. When the
-    original execution cannot be re-dispatched (execution gone,
-    mission deleted, input no longer valid, broker down) this returns
-    an error naming the cause — the approval still stands, so
-    re-dispatch manually within the window instead of approving again.
-    """
+    """Approve a pending request and re-dispatch the original execution."""
     row = require_found(
         await svc.get_request(request_id),
         "Permission request not found",

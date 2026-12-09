@@ -1,19 +1,4 @@
-"""Harness-limits lookup — one merged table from the three real sources.
-
-Sources (never hard-coded — every value is read fresh at request time):
-
-- (a) mission YAML ``harness.*`` (+ ``runtime/harness/defaults.yaml``)
-  — change = edit the YAML, effective after re-seed;
-- (b) ``.env`` (live env, with ``.env.example`` as the default) —
-  change = edit ``.env``, effective after restart;
-- (c) code constants (``runtime/context_budget.py``,
-  ``runtime/tool_call_enforcement.py``) — change = edit code,
-  effective after deploy.
-
-Each row carries ``change_where`` + ``effective_when`` so the UI can
-never suggest "edit here and it just works". A value this service
-cannot establish is ``null`` with a ``note`` — never an invented 0.
-"""
+"""Harness-limits lookup — one merged table from the three real sources."""
 
 from __future__ import annotations
 

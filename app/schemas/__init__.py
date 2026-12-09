@@ -1,10 +1,4 @@
-"""Pydantic schemas for the Platform API (request/response shapes).
-
-This package is the split of the former ``app/schemas.py``. Every schema
-remains importable from ``app.schemas`` (this module re-exports them all),
-so ``from app.schemas import X`` and ``from app import schemas`` keep
-working.
-"""
+"""Pydantic schemas for the Platform API (request/response shapes)."""
 
 from __future__ import annotations
 

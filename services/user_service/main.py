@@ -1,9 +1,4 @@
-"""User service app — FastAPI entrypoint.
-
-Run locally: ``uvicorn services.user_service.main:app --port 8001``
-(in the repo root, with the user-service requirements installed).
-In Docker: the ``user-service`` container in docker-compose.yml.
-"""
+"""User service app — FastAPI entrypoint."""
 
 from __future__ import annotations
 

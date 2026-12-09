@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class WritePipeline:
-    """quote -> (confirm) -> automated write, declared under map.pipelines."""
+    """Gọi từ: runtime/write_pipeline_runner.py::parse_pipelines"""
 
     id: str
     quote_tools: list[str] = field(default_factory=list)
@@ -193,14 +193,7 @@ def make_confirm_tool(
     tool_name: str,
     description: str,
 ) -> StructuredTool:
-    """The session-scoped confirm tool for one pipeline.
-
-    The name comes from the agent (pipeline-id-based); this factory
-    only builds the tool. Real instances are per flow agent — the
-    registry holds only a stub under the same name (see
-    :func:`ensure_confirm_tool_registered`), so the L2 call-time gate
-    knows the tool.
-    """
+    """Gọi từ: runtime/agents/base.py::confirm_tool"""
 
     def _confirm() -> str:
         payload = mark_pipeline_confirmed(session_id, pipeline_id)
@@ -214,7 +207,7 @@ def make_confirm_tool(
 
 
 def confirm_tool_stub(tool_name: str, description: str) -> StructuredTool:
-    """Registry stub; real instances are session-scoped per flow agent."""
+    """Gọi từ: runtime/write_pipeline_runner.py::ensure_confirm_tool_registered"""
 
     def _missing() -> str:
         return json.dumps(
@@ -232,13 +225,7 @@ def confirm_tool_stub(tool_name: str, description: str) -> StructuredTool:
 
 
 def ensure_confirm_tool_registered(tool_name: str, description: str) -> None:
-    """Register the confirm stub (idempotent) so ``enforce_layer`` knows it.
-
-    The stub is registered under every guest-output capability from
-    the harness (``HARNESS_SOURCE``) — the same set the old
-    import-time stub used. The per-session tool itself is never
-    registered; only the stub is.
-    """
+    """Gọi từ: runtime/agents/base.py::confirm_tool"""
     from runtime.harness.registry import guest_output_capabilities
     from runtime.tools.registry import registry
 
@@ -256,14 +243,7 @@ def build_write_args(
     session_id: str,
     field_resolvers: dict | None = None,
 ) -> dict | None:
-    """Assemble the write tool's args from the quoted data.
-
-    Per field, in order: an agent-supplied ``field_resolvers`` entry
-    (a ``tools -> value`` function — e.g. the hotel agent resolving
-    ``room_type`` from the rate row the guest asked for), the map's
-    ``arg_paths``, then a scan of the quoted tool results for a field
-    of the same name. The engine knows no field names of its own.
-    """
+    """Gọi từ: runtime/write_pipeline_runner.py::try_automated_write"""
     tools = (pending_payload or {}).get("tools") or {}
     args: dict = {}
     if "guest_id" in pipeline.write_arg_fields:
@@ -313,16 +293,7 @@ def try_automated_write(
     confirm_tool_name: str | None = None,
     success_template: str | None = None,
 ) -> tuple[str, list[str], dict | None]:
-    """Run the pipeline write tool from pending state. Returns (answer, errors, raw).
-
-    ``agent`` (when the caller has one) is passed through to the
-    write preconditions, so the booking-ownership check runs through
-    the agent's policy. ``field_resolvers`` / ``confirm_tool_name`` /
-    ``success_template`` are the agent's flavour: the engine's
-    defaults are neutral (no hotel nouns), the hotel agent supplies
-    the room-type resolver, its pipeline-id confirm name and the
-    guest-facing booking answer.
-    """
+    """Gọi từ: runtime/agents/base.py::write_pipeline"""
     errors: list[str] = []
     pending = get_pending(session_id, pipeline.id)
     if pending is None:
@@ -414,7 +385,6 @@ def _success_answer(success_template: str | None, booking_id: str | None) -> str
     ref = f" (reference {booking_id})" if booking_id else ""
     return template.format(ref=ref)
 
-# --- Async twins (Phase F) -------------------------------------------------
 # Same contracts as the sync functions above, for the async flow
 # path (``runtime/subgraph/flow.py::_run_flow``). Pending reads /
 # writes go through the async session helpers (Phase D) and the
@@ -430,12 +400,7 @@ async def abuild_write_args(
     session_id: str,
     field_resolvers: dict | None = None,
 ) -> dict | None:
-    """Async twin of :func:`build_write_args` (Phase F).
-
-    Identical assembly; only the bound-guest read is async
-    (``aget_bound_guest_id``). Field resolvers are pure callables
-    and run inline.
-    """
+    """Async twin of :func:`build_write_args` (Phase F)."""
     tools = (pending_payload or {}).get("tools") or {}
     args: dict = {}
     if "guest_id" in pipeline.write_arg_fields:
@@ -513,13 +478,7 @@ async def atry_automated_write(
     confirm_tool_name: str | None = None,
     success_template: str | None = None,
 ) -> tuple[str, list[str], dict | None]:
-    """Async twin of :func:`try_automated_write` (Phase F).
-
-    Same refusals, same idempotence (a second call replays the
-    stored result — one DB row), same success answer. Pending
-    reads/writes, the preconditions check and the tool call are
-    all async; the arg assembly awaits the bound-guest read.
-    """
+    """Async twin of :func:`try_automated_write` (Phase F)."""
     errors: list[str] = []
     pending = await aget_pending(session_id, pipeline.id)
     if pending is None:

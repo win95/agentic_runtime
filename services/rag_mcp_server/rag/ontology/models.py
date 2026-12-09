@@ -1,12 +1,4 @@
-"""Canonical ontology ORM — shares app.models.Base for Alembic.
-
-L1 is state-only (design 2026-11-17 §3): the tables keep identity +
-state (status, version, trace/provenance, projection state) and NO
-object data. ``properties`` and ``state_hash`` are gone (object data
-lives on Neo4j; change detection compares against the Neo4j node),
-and the ``ontology_versions`` snapshot table is gone entirely (tran's
-decision 2 — audit of WHAT-changed is lost by design).
-"""
+"""Canonical ontology ORM — shares app.models.Base for Alembic."""
 
 from __future__ import annotations
 

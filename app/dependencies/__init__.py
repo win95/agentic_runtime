@@ -1,12 +1,4 @@
-"""Dependency-injection providers for the async path (Phase 5a + 5b).
-
-``get_async_db`` is the async-session provider (re-exported from
-``app.core.db``); ``get_*_repository`` providers build one async
-repository per ``AsyncSession``; ``get_*_service`` providers (Phase
-5b) bind one async service's implementations to the request session.
-Routers depend on these instead of constructing repositories (or
-services) themselves.
-"""
+"""Dependency-injection providers for the async path (Phase 5a + 5b)."""
 
 from __future__ import annotations
 

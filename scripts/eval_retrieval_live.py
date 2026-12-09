@@ -1,43 +1,4 @@
-"""Phase 5 live retrieval eval — golden set against the REAL stores.
-
-Unlike the Phase 0–4 evals (fake BoW / code-blurred setups, no live
-servers), this script runs the golden set (archive/agents/fault_investigator/
-scripts/golden_set_fault_analysis.json, 36 cases — ``--golden-set``
-for another) against the real Qdrant
-collection + the real Neo4j graph, with the real LiteLLM query
-embeddings. It reports the same aggregate + sibling-confusion tables
-as the Phase 1 eval (``runtime/retrieval_harness.format_results_table``)
-plus a store-inventory preamble (Qdrant collection + point count,
-Neo4j reachable + a probe result, embedding model names resolved
-from settings).
-
-Preflight, fail fast (exit code 2), in order:
-  (i)   embedding config present (``require_embedding_config``) —
-        the fix names ``EMBEDDING_MODEL`` in ``.env``;
-  (ii)  Qdrant reachable AND the collection exists AND holds >= 1
-        point — the fix names Qdrant and the seed step;
-  (ii-b) the embedding endpoint answers HTTP at all (any status —
-        a 401/404 still proves it is up) — the fix names the endpoint
-        (scheme://host only, never a key or account path) and
-        EMBEDDING_API_BASE;
-  (iii) Neo4j reachable — BUT this one does NOT hard-fail: a missing
-        graph is a legitimate live state (guardrail 3), so the run
-        degrades to a vector-only live run with a clear warning and
-        ``graph_missing`` reported throughout.
-
-No grid search: live grid re-runs are the user's call (report §11.5).
-The PASS/FAIL verdict uses the same exit criterion as Phase 1
-(hybrid nDCG@6 > baseline, Recall@6 >= baseline, sibling nDCG@6 >
-baseline) but is INFORMATIONAL live — the corpus is small and real
-embeddings retain code signal, so a live FAIL is printed, not treated
-as a code failure, and the script still exits 0 once the eval
-completes. Exit code 2 means the preflight failed, before any
-retrieval.
-
-Usage:
-    python -m scripts.eval_retrieval_live [--tracking-uri URI] [--output FILE]
-    make eval-retrieval-live
-"""
+"""Phase 5 live retrieval eval — golden set against the REAL stores."""
 
 from __future__ import annotations
 
@@ -66,12 +27,7 @@ class LivePreflightError(RuntimeError):
 
 
 def _count_points(client, collection_name: str) -> int:
-    """Point count for the collection.
-
-    Prefers the client's ``count`` (real QdrantClient); falls back to
-    a full scroll for clients without it (test stand-ins). Raises
-    RuntimeError naming Qdrant when the store cannot be read.
-    """
+    """Point count for the collection."""
     count_fn = getattr(client, "count", None)
     if count_fn is not None:
         try:
@@ -95,8 +51,7 @@ def _count_points(client, collection_name: str) -> int:
 
 
 def _endpoint_label(url: str) -> str:
-    """``scheme://host[:port]`` of a URL — never its path (which may
-    carry an account id) or credentials."""
+    """``scheme://host[:port]`` of a URL — never its path (which may"""
     parts = urlsplit(url or "")
     host = parts.hostname or "?"
     port = f":{parts.port}" if parts.port else ""
@@ -105,10 +60,7 @@ def _endpoint_label(url: str) -> str:
 
 def probe_embedding_endpoint(base_url: str | None = None,
                              timeout: float = EMBEDDING_PROBE_TIMEOUT_SECONDS) -> None:
-    """Raise ``LivePreflightError`` when the embedding endpoint does not
-    answer HTTP. Any HTTP status counts as reachable (no auth is sent,
-    so a 401/404 is expected); only a transport failure (refused,
-    DNS, timeout) fails. No embedding call is made."""
+    """Raise ``LivePreflightError`` when the embedding endpoint does not"""
     import httpx
 
     base = (base_url if base_url is not None else settings.resolved_embedding_api_base) or ""
@@ -129,13 +81,7 @@ def probe_embedding_endpoint(base_url: str | None = None,
 
 
 def _probe_graph(store) -> tuple[bool, int | None]:
-    """Neo4j health probe. Returns ``(reachable, node_count_or_None)``.
-
-    ``is_healthy()`` decides reachability when the store has it;
-    otherwise a one-row ``run_query`` probe does. The node count is
-    best-effort inventory — a failed count never flips reachability.
-    Never raises: an unreachable graph degrades, it does not fail.
-    """
+    """Neo4j health probe. Returns ``(reachable, node_count_or_None)``."""
     if hasattr(store, "is_healthy"):
         try:
             reachable = bool(store.is_healthy())
@@ -160,16 +106,7 @@ def _probe_graph(store) -> tuple[bool, int | None]:
 
 
 def preflight_live_stores(*, client=None, graph_store=None) -> dict:
-    """Check the live stores in order; fail fast on (i)/(ii), degrade on (iii).
-
-    Returns the store inventory: Qdrant URL/collection/dim/point count,
-    resolved embedding model names, Neo4j reachability + probe result,
-    and ``graph_missing`` (True when the run must go vector-only).
-    Raises ``LivePreflightError`` (exit code 2) when the embedding
-    config or Qdrant is missing — the message names the store and the
-    fix. Accepts injected ``client`` / ``graph_store`` so tests can
-    call it directly with mocked stores.
-    """
+    """Check the live stores in order; fail fast on (i)/(ii), degrade on (iii)."""
     from infra.qdrant_client import get_client, get_collection_dim
     from runtime.llm_factory import require_embedding_config
 
@@ -242,13 +179,7 @@ def preflight_live_stores(*, client=None, graph_store=None) -> dict:
 
 
 def build_live_baseline_retriever(limit: int = 20, *, embeddings=None, client=None):
-    """Plain-vector live baseline — ``search_documents``, no graph arm.
-
-    A small ``retrieve(question)`` closure over the real Qdrant
-    client and the real query-time embeddings. Accepts injected
-    ``embeddings`` / ``client`` so tests can build it against
-    mocked stores.
-    """
+    """Plain-vector live baseline — ``search_documents``, no graph arm."""
     from infra.qdrant_client import get_client, search_documents
     from runtime.llm_factory import build_embeddings
 

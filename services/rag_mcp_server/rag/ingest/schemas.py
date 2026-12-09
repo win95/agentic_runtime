@@ -1,13 +1,4 @@
-"""Row schemas for batch-ingest files (Option B).
-
-One JSON file holds one type of row; the file name decides the type:
-``faults.json``, ``faults-2026-11.json``, ``sensor_readings.json``, ...
-(the part before the first ``-`` in the stem). Every row is validated
-here before any loader touches a store: ids, the ``asset_id`` allowlist,
-string length caps and control-character stripping all reuse the
-Layer 1 rules in ``runtime/security.py``. Validators raise ValueError
-(never ``assert``) so validation survives ``python -O``.
-"""
+"""Row schemas for batch-ingest files (Option B)."""
 
 from __future__ import annotations
 

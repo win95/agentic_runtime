@@ -1,9 +1,4 @@
-"""Auth dependencies for the user service's own routes.
-
-Bearer JWT -> User row (must exist and be active). Admin routes add a
-role check on top. A disabled user fails auth the same way an unknown
-token does — no information leaks about which one it was.
-"""
+"""Auth dependencies for the user service's own routes."""
 
 from __future__ import annotations
 
@@ -48,16 +43,7 @@ def require_admin(user: User = Depends(get_current_user)) -> User:
 def require_service_key(
     x_service_key: str | None = Header(default=None),
 ) -> None:
-    """Service-to-service auth for the platform (agent_lark_me sync).
-
-    The platform calls the user service with a shared service key
-    (``X-Service-Key: <USER_SERVICE_API_KEY>``) — NOT a minted admin
-    JWT: ``get_current_user`` requires the JWT ``sub`` to be an
-    existing User row, and the platform cannot know an admin's id.
-    The key is fail-closed: an empty ``USER_SERVICE_API_KEY`` refuses
-    every call, in every environment. The value must match in both
-    services' env, like JWT_SECRET.
-    """
+    """Service-to-service auth for the platform (agent_lark_me sync)."""
     expected = settings.service_api_key
     if not expected:
         raise HTTPException(

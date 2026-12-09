@@ -1,13 +1,4 @@
-"""Reconcile one canonical relationship state row against its Neo4j edge.
-
-Same contract as ``project_entity``: converge status/version on the
-edge, delete it when L1 says inactive, raise
-``UnrecoverableDriftError`` when L1 says active but the edge is gone.
-The missing-edge + endpoint-gone case (an endpoint was deleted in
-L1, so the edge is invalid rather than drifted) is decided by the
-engine, which owns the L1 reads — this handler only sees edges whose
-endpoints are still valid.
-"""
+"""Reconcile one canonical relationship state row against its Neo4j edge."""
 
 from __future__ import annotations
 

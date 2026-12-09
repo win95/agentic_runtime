@@ -1,8 +1,4 @@
-"""Base repository — shared session helpers.
-
-Repositories never commit: the calling service owns the unit of work
-and commits at exactly the points it did before this layer existed.
-"""
+"""Base repository — shared session helpers."""
 
 from __future__ import annotations
 

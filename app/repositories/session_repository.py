@@ -1,13 +1,4 @@
-"""Session repository — execution rows read as sessions.
-
-A session has no row of its own: it is the set of executions sharing
-a ``session_id``. This repository owns those grouped reads.
-
-D5 documented exception: this module imports ``TERMINAL_STATUSES``
-from ``runtime.session_history`` — the terminal-status set is defined
-with the history renderer in ``runtime/``. No NEW cross-boundary
-imports were added in Phase 5b.
-"""
+"""Session repository — execution rows read as sessions."""
 
 from __future__ import annotations
 
@@ -50,11 +41,7 @@ class SessionRepository(BaseRepository):
         }
 
     def list_user_sessions(self, user_id: str) -> list[tuple]:
-        """Per-(session, mission) aggregates for one user, newest first.
-
-        Returns raw rows ``(session_id, mission_id, count,
-        last_created_at)``; the service maps them to dicts.
-        """
+        """Per-(session, mission) aggregates for one user, newest first."""
         return (
             self.db.query(
                 Execution.session_id,
@@ -77,15 +64,7 @@ class SessionRepository(BaseRepository):
         *,
         mission_runtime_id: str | None = None,
     ) -> list[Execution]:
-        """Terminal executions of a session, oldest first, excluding one.
-
-        Only TERMINAL executions count (QUEUED / RUNNING rows are still
-        in flight). ``user_id`` scopes the load to the caller's own
-        turns plus pre-user (NULL-owner) rows; None means unfiltered.
-
-        Phase 4 (D8): ``mission_runtime_id`` narrows the load to one
-        runtime generation (same contract as the async twin).
-        """
+        """Terminal executions of a session, oldest first, excluding one."""
         query = (
             self.db.query(Execution)
             .filter(Execution.session_id == session_id)

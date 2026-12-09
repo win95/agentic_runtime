@@ -1,9 +1,4 @@
-"""Async schedule repository — ``Schedule`` rows.
-
-Async mirror of ``app.repositories.schedule_repository``: same methods
-and semantics, ``select()`` / Core ``update()``-free reads only.
-No commit here — services own it.
-"""
+"""Async schedule repository — ``Schedule`` rows."""
 
 from __future__ import annotations
 

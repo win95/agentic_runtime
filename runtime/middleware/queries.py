@@ -1,8 +1,4 @@
-"""Read helpers for the middleware tables (token usage + audit log).
-
-The admin bot and any future cost view use these — no HTTP endpoints
-are added in this change.
-"""
+"""Read helpers for the middleware tables (token usage + audit log)."""
 
 from __future__ import annotations
 
@@ -25,11 +21,7 @@ def get_usage_for_execution(db: Session, execution_id: str) -> list[models.LLMUs
 def get_usage_totals(
     db: Session, mission_id: str | None = None, tenant: str | None = None
 ) -> dict:
-    """Summed tokens across matching usage rows (0 when there are none).
-
-    Only rows with provider-reported usage are summed; rows with
-    ``usage_source="missing"`` contribute NULL and are ignored by SUM.
-    """
+    """Summed tokens across matching usage rows (0 when there are none)."""
     query = db.query(
         func.coalesce(func.sum(models.LLMUsage.prompt_tokens), 0).label("prompt_tokens"),
         func.coalesce(func.sum(models.LLMUsage.completion_tokens), 0).label(

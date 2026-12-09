@@ -1,26 +1,4 @@
-"""``write_plan`` node (phase 3, F3/F4): todo skeleton after resolve.
-
-Sits in the router graph between ``resolve_mission`` and ``execute``:
-the mission is determined (rules-only, F2), so this node writes the
-plan for it — upsert the ``MissionRuntimeRow`` for
-``(session_id, mission_id)`` and ensure its todo skeleton in the DB
-(``mission_runtime_todos``), before any execution exists. A later
-execution in the same session loads the same row + open todos instead
-of starting from scratch.
-
-The skeleton is RULES ONLY (v1, no model call — same stance as F2):
-the mission's setup list first (``execution.setup_todos`` from the
-mission YAML), then one step naming the matched flow, then the
-closing verify + reply steps; padded to at least 3 steps, capped at
-7. The model refines this skeleton mid-run with ``write_todos``
-(``TodoListMiddleware``); the skeleton is the starting point, not a
-hard order.
-
-Best-effort by design (like the P1 fast-answer record): no DB on
-this path (``deps.db`` is None in some tests) or any DB failure means
-"no plan persisted" — the turn still executes, only without a
-persisted todo list. Nothing here ever raises.
-"""
+"""``write_plan`` node (phase 3, F3/F4): todo skeleton after resolve."""
 
 from __future__ import annotations
 
@@ -72,13 +50,7 @@ def build_todo_skeleton(
     setup_todos: list[str] | None = None,
     max_steps: int = MAX_SKELETON_STEPS,
 ) -> list[str]:
-    """Todo skeleton (3–7 steps) from rules only — no model call.
-
-    Order: setup list (the mission's own plan) → the turn's intent →
-    the matched flow's step → verify → reply. ``mode`` (a scheduled
-    run) is covered by the flow step via the catalog ``mode_map`` —
-    it adds no step of its own. Deterministic for the same inputs.
-    """
+    """Todo skeleton (3–7 steps) from rules only — no model call."""
     steps: list[str] = []
     seen: set[str] = set()
 
@@ -112,13 +84,7 @@ def build_todo_skeleton(
 
 
 async def write_plan_node_async(state: dict, deps) -> dict:
-    """Router node: persist the runtime row + todo skeleton (async).
-
-    Only runs for a determined mission (``resolve_mission`` already
-    ran — the graph routes clarify turns away before this node).
-    ``deps.db`` None means "no DB on this path": return {} and let
-    the turn execute without a persisted plan.
-    """
+    """Router node: persist the runtime row + todo skeleton (async)."""
     if not state.get("mission_resolved"):
         return {}
     if deps is None or getattr(deps, "db", None) is None:
@@ -167,11 +133,7 @@ async def write_plan_node_async(state: dict, deps) -> dict:
 
 
 def write_plan_node(state: dict, deps) -> dict:
-    """Sync twin (direct unit tests): same contract, sync session.
-
-    An ``AsyncSession`` db is served by running the async node on a
-    fresh loop (sync callers never run inside one).
-    """
+    """Sync twin (direct unit tests): same contract, sync session."""
     if not state.get("mission_resolved"):
         return {}
     if deps is None or getattr(deps, "db", None) is None:

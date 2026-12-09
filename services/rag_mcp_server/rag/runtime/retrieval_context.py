@@ -1,26 +1,4 @@
-"""Context assembly — Phase 1 (report §5).
-
-Best-first fill within a fixed token budget, deduped, with graph
-facts as short verbalised triples — never raw JSON. Two blocks:
-``## Relevant documents`` (chunks, best-first, headed ``[D1] title —
-doc_id``) and ``## Related facts from the asset graph`` (verbalised
-triples, each with its source doc id in brackets).
-
-Token counting: a cheap estimator, ``chars / 4`` (``estimate_tokens``).
-It is an approximation — documented as such; no tokenizer dependency
-is added in Phase 1. Live serving must re-measure with the real
-tokenizer before trusting the budget edge.
-
-Rules (all enforced here):
-- total budget 3,000 tokens; ~200-token / <=20-triple graph reserve
-  (triples are filled from the reserve, documents from the rest);
-- dedup by chunk_id, then near-dup by normalised text hash;
-- at most 2 chunks per document_id;
-- truncate the lowest-ranked candidates first; never truncate the
-  top-1 chunk mid-sentence — chunks are dropped whole, and the top-1
-  chunk is always included whole even if it alone exceeds the doc
-  budget (it never does on this corpus: ~60 tokens each).
-"""
+"""Context assembly — Phase 1 (report §5)."""
 
 from __future__ import annotations
 
@@ -74,13 +52,7 @@ def assemble_context(
     graph_reserve_tokens: int = GRAPH_RESERVE_TOKENS,
     max_triples: int = MAX_TRIPLES,
 ) -> dict:
-    """Assemble the LLM context for ranked candidates + graph triples.
-
-    Candidates need ``doc_id`` (== chunk_id on this corpus),
-    ``title`` and ``content``. Triples need ``subject`` / ``relation``
-    / ``object`` / ``source_doc_id``. Returns ``{"text", "tokens",
-    "n_documents", "n_triples", "truncated", "doc_ids"}``.
-    """
+    """Assemble the LLM context for ranked candidates + graph triples."""
     doc_budget = total_budget_tokens - graph_reserve_tokens
     seen_chunks: set[str] = set()
     seen_texts: set[str] = set()

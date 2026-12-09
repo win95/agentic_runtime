@@ -1,14 +1,4 @@
-"""Retrieval metrics — pure functions, no infra (Phase 0, report §6).
-
-Binary relevance: a ranked id is relevant iff it is in the gold set.
-All metrics return floats in [0, 1]. Edge cases:
-
-- empty ranking -> 0.0
-- empty gold set -> 0.0 (callers exclude unanswerable cases from means
-  instead; see runtime/retrieval_harness.py)
-- k > len(ranked) -> the whole ranking is used
-- duplicate ids in the ranking count once, at first occurrence
-"""
+"""Retrieval metrics — pure functions, no infra (Phase 0, report §6)."""
 
 from __future__ import annotations
 
@@ -41,16 +31,7 @@ def recall_at_k(ranked_ids: list[str], gold_ids: list[str], k: int) -> float:
 
 
 def precision_at_k(ranked_ids: list[str], gold_ids: list[str], k: int) -> float:
-    """Precision@k: fraction of the top-k ranking that is gold (binary).
-
-    Denominator is ``k`` (the context size), not the number of gold
-    ids — so on this corpus a single-gold case scores at most 1/6.
-    That makes Precision@6 a *set* metric here (did the top-6 keep
-    the gold docs and exclude distractors), complementary to
-    Recall@6 (same numerator, denominator = |gold|). Edge cases
-    mirror the other metrics: empty ranking / empty gold / k <= 0
-    -> 0.0; duplicates count once, at first occurrence.
-    """
+    """Precision@k: fraction of the top-k ranking that is gold (binary)."""
     if not gold_ids or k <= 0:
         return 0.0
     top_k = _dedup(ranked_ids)[:k]

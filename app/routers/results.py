@@ -1,10 +1,4 @@
-"""Result Manager — retrieve the result of a finished execution.
-
-D5 documented exception: this module imports ``runtime.guest_result``
-(guest-result projection) — the app -> runtime import is allowed
-(guest projection lives in ``runtime/``). No NEW cross-boundary
-imports were added in Phase 5b.
-"""
+"""Result Manager — retrieve the result of a finished execution."""
 
 from __future__ import annotations
 

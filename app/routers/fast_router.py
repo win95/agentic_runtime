@@ -1,37 +1,4 @@
-"""Fast pre-worker router — POST /router/route.
-
-Service-key only (the frame calls it). Invokes the router graph
-in-process (API process, no worker, no execution) and returns one of
-``fast_answer`` / ``hold`` / ``execute``. Fail-open: any router
-failure falls back to a direct enqueue with the same input
-``POST /executions`` would receive — the router is an optimization,
-never a gate.
-
-Phase 5b: the endpoint is ``async``. The mission read, the fallback
-enqueue and the fast-answer history write go through the async
-services — except the two test patch points, which keep resolving at
-their old names (see below). Phase E: the router graph itself is
-async runtime code (``runtime/router``): the endpoint awaits
-``_invoke_router_graph`` directly on its ``AsyncSession`` — no
-threadpool, no sync ``SessionLocal``. The graph's nodes use the async
-service impls on that session; the sync ``run_mission``-style wrapper
-for the graph lives in ``runtime.router`` (``invoke_router_graph_sync``)
-for the flush Celery task. The P1 fast-answer history write still
-goes through the sync ``record_fast_answer_turn`` name via
-``run_sync`` (its patch point in ``test_router_fast_answer_history``);
-the shim runs that write on its own loop.
-
-D5 documented exception: this module imports
-``runtime.harness.registry`` (``effective_harness_async``),
-``runtime.router`` (``RouterDeps``, ``build_router_graph``,
-``initial_state``), ``runtime.router.errors``, ``runtime.router.metrics``
-(E3 call recording), ``runtime.tracing``
-and ``runtime.security`` — the app -> runtime imports are allowed
-(the router graph, harness config, tracing and input validation live
-in ``runtime/``). No NEW cross-boundary imports were added in Phase 5b.
-Phase 1 (mission_runtime, 2026-12-08) adds ``runtime.router.metrics``
-only — same area as the router graph import above.
-"""
+"""Fast pre-worker router — POST /router/route."""
 
 from __future__ import annotations
 
@@ -93,14 +60,7 @@ class RouteRequest(BaseModel):
 
 
 async def _enqueue_fallback(router_svc, *, mission_id, session_id, user_id, input_data, fallback):
-    """Fail-open enqueue, mapping the service's domain errors to HTTP.
-
-    ``router_service.enqueue_fallback`` raises ``DispatchFailedError``
-    (→ 502) / ``FallbackInvalidInputError`` (→ 422); ``raise_mapped``
-    converts them, byte-identical to the ``HTTPException``s the
-    service raised before Phase 6. Unknown exceptions pass through
-    unchanged (``raise_mapped`` re-raises them).
-    """
+    """Fail-open enqueue, mapping the service's domain errors to HTTP."""
     try:
         return await router_svc.enqueue_fallback(
             mission_id=mission_id,
@@ -139,16 +99,7 @@ async def _invoke_router_graph(
     started: float,
     db: AsyncSession,
 ) -> dict:
-    """Invoke the async router graph on the endpoint's event loop.
-
-    Phase E: the graph's nodes are ``async def`` — ``ainvoke`` awaits
-    them directly, no threadpool. ``deps.db`` is the endpoint's
-    ``AsyncSession``, so the nodes use the async service impls
-    (history load, version resolve, execution create) on that
-    session. ``mlflow_router_trace`` / ``set_router_trace_result`` /
-    ``build_router_graph`` resolve as module globals here, so the
-    test patches on ``app.routers.fast_router`` still apply.
-    """
+    """Invoke the async router graph on the endpoint's event loop."""
     deps = RouterDeps(db=db)
     state = initial_state(
         mission_id=req.mission_id,
@@ -184,10 +135,7 @@ async def _invoke_router_graph(
 
 
 def _record_route(started: float, final: dict, fallback: str | None = None) -> None:
-    """E3: record one router call (structured log + in-memory aggregate).
-
-    Never raises — measurement must not break routing.
-    """
+    """E3: record one router call (structured log + in-memory aggregate)."""
     try:
         record_router_call(
             decision=final.get("decision") or "execute",

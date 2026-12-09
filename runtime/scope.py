@@ -1,26 +1,4 @@
-"""Layer enforcement — execution scope helpers (L0/L1/L3).
-
-The scope is what one execution may touch, fixed once at the start:
-the input ``asset_id`` (fault missions), the session's guest (hotel —
-guest identity is the session), and the tenant. Reads stay open so
-the agent can build context; the *data* is what gets scoped, never
-the tool name:
-
-- L1: the scope wrappers in ``runtime/tools/registry.py`` refuse or
-  withhold out-of-scope data at the tool boundary (asset wrapper for
-  ``asset_id`` tools, guest wrapper for guest/booking tools).
-- L3: :func:`scope_violations_in_evidence` lets ``validate_results``
-  fail a run whose collected evidence names data outside the scope.
-
-The session -> guest binding lives in ``session_guest_scopes``
-(``app/services/session_scope_service.py``). Access here is
-best-effort, but a scope-store failure is NOT the same as "unbound":
-:func:`get_bound_guest_id` returns the ``SCOPE_UNKNOWN`` sentinel so
-callers can tell the difference. Guest WRITE tools refuse when the
-scope is unknown (a store outage must not let a write land for a
-guest the session cannot prove); reads keep the unbound behaviour,
-and L3 validation skips the guest check when the scope is unknown.
-"""
+"""Layer enforcement — execution scope helpers (L0/L1/L3)."""
 
 from __future__ import annotations
 
@@ -36,8 +14,7 @@ SCOPE_UNKNOWN = object()
 
 
 def get_bound_guest_id(session_id: str) -> str | None | object:
-    """Guest id bound to one session, None when unbound, or
-    ``SCOPE_UNKNOWN`` when the store lookup failed."""
+    """Guest id bound to one session, None when unbound, or"""
     if not session_id:
         return None
     try:
@@ -56,14 +33,7 @@ def get_bound_guest_id(session_id: str) -> str | None | object:
 
 
 async def aget_bound_guest_id(session_id: str) -> str | None | object:
-    """Async twin of :func:`get_bound_guest_id` — same contract,
-    async repo read (Phase D, R4a).
-
-    Used on the async path (``validate_results``, the async write
-    preconditions). The sync twin stays for sync callers
-    (``guest_output``, ``tool_preconditions`` sync path,
-    ``write_pipeline_runner``).
-    """
+    """Async twin of :func:`get_bound_guest_id` — same contract,"""
     if not session_id:
         return None
     try:
@@ -113,8 +83,7 @@ async def abind_guest(
     guest_phone: str | None = None,
     mission_id: str | None = None,
 ) -> str | None:
-    """Async twin of :func:`bind_guest` — same first-sight-wins
-    contract, async repo write (Phase D, R4a)."""
+    """Async twin of :func:`bind_guest` — same first-sight-wins"""
     if not session_id or not guest_id:
         return None
     try:
@@ -172,14 +141,7 @@ def scope_violations_in_evidence(
     asset_id: str | None = None,
     guest_id: str | None = None,
 ) -> list[dict]:
-    """Out-of-scope data in collected evidence (L3, pure function).
-
-    An evidence item violates the scope when its data names an
-    ``asset_id`` different from the execution's, or a ``guest_id``
-    different from the session's bound guest. Returns one violation
-    per offending item (empty = in scope). Only the evidence *data*
-    is checked — the prose answer is not scanned.
-    """
+    """Out-of-scope data in collected evidence (L3, pure function)."""
     violations: list[dict] = []
     for item in evidence or []:
         if not isinstance(item, dict):

@@ -1,20 +1,4 @@
-"""WebSocket frame for agent_lark_me (Step 2, D-LARK-15).
-
-Same routing + sync + enqueue as the webhook frame — only the
-transport differs. The SDK channel (``lark_oapi.channel.FeishuChannel``)
-owns the connection: outbound WS (no public URL needed, runs local /
-behind NAT), auto-reconnect (``reconnecting`` / ``reconnected`` events),
-and its own Deduper on top of the frame's seen-set. Card callbacks
-arrive on the same connection as ``cardAction`` events — no
-``/lark/card`` URL, no 1s HTTP challenge, no hand-rolled SHA1. Health
-(D-LARK-18) runs on a separate health-only server
-(``FRAME_HEALTH_PORT``, default 8003) started before ``connect()``,
-so ``/healthz`` answers even while the WS is down.
-
-The channel SDK is legacy (supported until 2027-06-02); its successor
-is the standalone ``lark-channel-sdk`` (import ``lark_channel``) — that
-swap is unverified (README claim only) and NOT done here.
-"""
+"""WebSocket frame for agent_lark_me (Step 2, D-LARK-15)."""
 
 from __future__ import annotations
 

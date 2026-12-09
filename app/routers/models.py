@@ -1,16 +1,4 @@
-"""Model Registry — which LLM models the runtime is configured to use.
-
-Models go through the provider selected by LLM_PROVIDER (OpenAI-compatible):
-``litellm`` (default) is the user's LiteLLM proxy; ``cloudflare`` is
-Cloudflare Workers AI via its /ai/v1 endpoint. The provider, base URL, key
-and model names come from env (see docs/cloudflare-workers-ai.md).
-``anthropic`` is the direct Anthropic Messages API (no proxy) via
-langchain-anthropic — needs ANTHROPIC_API_KEY; see
-docs/anthropic-direct.md. It is selected globally by LLM_PROVIDER or
-per-agent by the agent YAML ``provider:`` field (agent_lark_me /
-agent_lark_worker run Claude direct while admin_bot stays on the global
-provider); this endpoint only reports the GLOBAL provider + models.
-"""
+"""Model Registry — which LLM models the runtime is configured to use."""
 
 from __future__ import annotations
 

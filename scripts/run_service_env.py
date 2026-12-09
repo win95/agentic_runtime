@@ -1,20 +1,4 @@
-"""Env-file loader for scripts/run-service.sh (do not call directly).
-
-Merges the repo-root shared ``.env`` and the per-service ``.env.<service>``
-into the child process environment, then execs the command.
-
-Precedence (highest first): real shell environment > ``.env.<service>`` >
-shared ``.env``. This matches pydantic-settings, which the app Settings
-classes use (init args > real env > .env file > code default).
-
-Missing files are a silent no-op, so behaviour is identical to today
-when no per-service file exists yet. Values are parsed with
-python-dotenv (handles quoted values and one-line JSON such as
-LARK_MCP_TOOL_CAPABILITIES) when it is importable; otherwise a stdlib
-fallback parser is used. No secret value is ever printed or hard-coded
-here; LARK_APP_SECRET must stay out of the per-service files (compose
-blanks it via the x-no-lark-app-secret anchors).
-"""
+"""Env-file loader for scripts/run-service.sh (do not call directly)."""
 
 import os
 import sys
@@ -41,11 +25,7 @@ def _unescape_double_quoted(value):
 
 
 def _stdlib_parse(path):
-    """Minimal .env parser (fallback when python-dotenv is unavailable).
-
-    Handles `export ` prefixes, single/double quotes, and unquoted values
-    (including one-line JSON — the whole rest of the line is the value).
-    """
+    """Minimal .env parser (fallback when python-dotenv is unavailable)."""
     sq, dq = chr(39), chr(34)
     values = {}
     with open(path, encoding="utf-8") as f:

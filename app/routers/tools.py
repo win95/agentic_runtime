@@ -1,14 +1,4 @@
-"""Tool Registry API — list the tools the runtime can call.
-
-The registry is the source of the callable tools (see runtime/tools);
-the DB rows hold the registered metadata. Runtime permission is enforced
-per execution context (mission/tenant), not by this listing.
-
-D5 documented exception: this module imports
-``runtime.tools.registry`` (the callable tool set) — the app ->
-runtime import is allowed (the tool registry lives in ``runtime/``).
-No NEW cross-boundary imports were added in Phase 5b.
-"""
+"""Tool Registry API — list the tools the runtime can call."""
 
 from __future__ import annotations
 

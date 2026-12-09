@@ -1,41 +1,4 @@
-"""Generic MCP client adapter (Layer 5).
-
-Loads tools from MCP servers configured ONLY by environment — one
-URL/transport/capability map per server
-(``<NAME>_MCP_SERVER_URL``, ``<NAME>_MCP_TRANSPORT``,
-``<NAME>_MCP_TOOL_CAPABILITIES``; today ``lark``, ``hotel``, and
-``rag``). No
-hardcoded URL or token. Returns an empty list when no server is
-configured or unreachable — MCP tools are an optional extension,
-never a hard requirement.
-
-Layer 4 (prompt-injection defense): MCP tools go through the same
-registry permission check as built-in tools. Each MCP tool must be
-mapped to a business capability in its server's
-``<NAME>_MCP_TOOL_CAPABILITIES`` map (a JSON object {"tool_name":
-"capability"} or {"tool_name": {"capability": ..., "read_only": ...,
-"timeout_seconds": ..., "requires_approval": ...,
-"destructive_target_args": [...]}}); a tool with no mapping is DENIED
-and never handed to an agent, because an MCP server's tool descriptions
-are untrusted prompt content (tool-description poisoning). A plain
-string mapping registers the tool as a write (read_only=False) since
-its side effects are unknown to this codebase; an object mapping may
-declare read_only (and the other registry metadata) explicitly. An
-object mapping may also carry an "as" field: the name the tool is
-registered under in OUR registry (the official Lark MCP server's
-snake-case names, e.g. ``task_v2_tasklist_list``, differ from our
-``lark_*`` names, so the mapping renames them on load).
-
-Sync entry point: langchain-mcp-adapters tools are async-only (no sync
-``func``), but the sync callers of this runtime invoke the agent
-synchronously (``run_deep_agent`` -> ``agent.invoke``; the async path
-uses ``run_deep_agent_async`` -> ``agent.ainvoke`` since Phase B), so a
-bare MCP tool raises
-``NotImplementedError: StructuredTool does not support sync
-invocation`` on first use. ``load_mcp_tools()`` therefore wraps each
-tool with a sync ``func`` (fresh event loop per call) while keeping
-the async coroutine for async callers.
-"""
+"""Generic MCP client adapter (Layer 5)."""
 
 from __future__ import annotations
 
@@ -56,15 +19,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class _ToolMapping:
-    """One MCP tool's registry metadata, from a server's
-    ``<NAME>_MCP_TOOL_CAPABILITIES`` map.
-
-    A plain string mapping becomes a mapping with defaults (a write,
-    60s timeout, approval required) — the old behavior. An object
-    mapping may override any of these fields. ``rename`` ("as") is the
-    name the tool registers under in our registry; None keeps the
-    served name.
-    """
+    """One MCP tool's registry metadata, from a server's"""
 
     capability: str
     read_only: bool = False
@@ -168,8 +123,7 @@ def _parse_mapping_value(name: str, value: object) -> _ToolMapping | None:
 
 
 def _run_sync(coro):
-    """Run a coroutine from sync code: a fresh event loop when none is
-    running, else a worker thread with its own loop."""
+    """Run a coroutine from sync code: a fresh event loop when none is"""
     try:
         asyncio.get_running_loop()
     except RuntimeError:
@@ -191,14 +145,7 @@ def _run_sync(coro):
 
 
 def _as_sync_tool(mcp_tool, name: str | None = None):
-    """Wrap an async-only MCP tool so the sync agent can call it.
-
-    ``name`` overrides the registered name (the "as" rename); the
-    underlying tool object is still invoked, so its args schema and
-    description travel with the rename. Results pass through
-    ``_shape_result`` (P1 shim — restores the in-process result
-    contract for the Lark READ tools).
-    """
+    """Wrap an async-only MCP tool so the sync agent can call it."""
     tool_name = name or mcp_tool.name
 
     async def _coro(**kwargs):
@@ -240,16 +187,7 @@ _SHAPED_TOOLS = frozenset(
 
 
 def _decode_mcp_result(raw):
-    """Decode an MCP tool result into the JSON object it carries.
-
-    ``langchain-mcp-adapters`` hands a tool call back as MCP content:
-    a list of ``{"type": "text", "text": "<json>"}`` blocks (or a plain
-    string). The official Lark server puts the API response as JSON in
-    that text. Return the parsed dict so the shim and the agent's scope
-    guards see a mapping; anything that is not a JSON object is returned
-    unchanged. A non-zero Lark ``code`` without an ``error`` key gets
-    one, so callers can tell failure from an empty result.
-    """
+    """Decode an MCP tool result into the JSON object it carries."""
     if isinstance(raw, tuple) and raw:
         raw = raw[0]
     texts = None
@@ -278,7 +216,6 @@ def _decode_mcp_result(raw):
     return parsed
 
 
-# --- P1 result shim (Lark READ tools) -------------------------------------
 # The official MCP server returns raw Lark API results, but the skill
 # flows were written against the in-process tools' contract
 # (runtime/integrations/lark_client.py). The shim restores the parts of
@@ -308,14 +245,7 @@ _SHIM_TOKEN_BUDGET = 4000  # same budget as the in-process lark_get_history (D-L
 
 
 def _shim_list_payload(result: dict, keys: tuple[str, ...]) -> list | None:
-    """The list inside a result dict, any raw shape.
-
-    Looks at the top level, then one level of "data" nesting, for a
-    list under any of ``keys``. The keys are per tool: a tasklist list
-    is searched under "tasklists"/"items" — never "tasks", so the
-    tasklists are not aliased to a task list the skill would read as
-    tasks.
-    """
+    """The list inside a result dict, any raw shape."""
     containers = [result]
     data = result.get("data")
     if isinstance(data, dict):
@@ -329,11 +259,7 @@ def _shim_list_payload(result: dict, keys: tuple[str, ...]) -> list | None:
 
 
 def _set_list_contract(result: dict, items: list, alias: str) -> None:
-    """Add count/truncated/visibility_note for one list result.
-
-    ``alias`` is the tool's own list key ("tasks" or "tasklists");
-    set only when the result does not already carry it.
-    """
+    """Add count/truncated/visibility_note for one list result."""
     if alias not in result:
         result[alias] = items
     if "count" not in result:
@@ -349,13 +275,7 @@ def _set_list_contract(result: dict, items: list, alias: str) -> None:
 
 
 def _normalize_task_due(task: dict) -> None:
-    """Add ISO due + due_ms to one raw task dict (in place, additive only).
-
-    The raw API returns due as {"timestamp": "<ms>", "is_all_day": bool}
-    (or a bare ms number); the skill contract is due (ISO string) +
-    due_ms (int ms). Keys already present are left alone; a due that is
-    already a string is left alone.
-    """
+    """Add ISO due + due_ms to one raw task dict (in place, additive only)."""
     if not isinstance(task, dict) or "error" in task:
         return
     due = task.get("due")
@@ -423,12 +343,7 @@ def _truncate_messages(messages: list[dict]) -> tuple[list[dict], bool]:
 
 
 def _shape_result(name: str, result) -> object:
-    """Restore the in-process result contract for one MCP tool call.
-
-    Additive only: adds tasks/count/truncated/visibility_note (task
-    lists), due/due_ms (tasks), messages/count/truncated/note
-    (history). Returns the result unchanged on any unexpected shape.
-    """
+    """Restore the in-process result contract for one MCP tool call."""
     if not isinstance(result, dict) or "error" in result:
         return result
     try:
@@ -512,8 +427,7 @@ _MCP_SERVER_AUTH: dict[str, tuple[str, str]] = {
 
 
 def mcp_connection(server: str, url: str, transport: str) -> dict:
-    """langchain-mcp-adapters connection dict for one named server,
-    with its auth header when one is configured (never logged)."""
+    """langchain-mcp-adapters connection dict for one named server,"""
     connection: dict = {"url": url, "transport": transport}
     auth = _MCP_SERVER_AUTH.get(server)
     if auth is not None:
@@ -535,15 +449,7 @@ def _server_config(server: str) -> tuple[str, str, str]:
 
 
 def _capability_map(server: str) -> dict[str, _ToolMapping]:
-    """Parse one server's ``<NAME>_MCP_TOOL_CAPABILITIES`` map into
-    {tool_name: _ToolMapping}.
-
-    Each value is a capability string (old form) or an object with a
-    "capability" plus optional registry metadata (see
-    ``_parse_mapping_value``). A malformed per-tool value denies that
-    tool only; malformed JSON or a non-dict top level denies
-    everything (fail-closed, as before).
-    """
+    """Parse one server's ``<NAME>_MCP_TOOL_CAPABILITIES`` map into"""
     _, _, raw = _server_config(server)
     map_field = _MCP_SERVERS[server][2].upper()
     raw = (raw or "").strip()
@@ -594,14 +500,7 @@ KNOWN_MCP_TOOL_NAMES = frozenset(
 
 
 def known_mcp_tool_names() -> set[str]:
-    """Every MCP tool name a mission may legitimately cap.
-
-    Union of the fallback list above and the names in the
-    configured ``<NAME>_MCP_TOOL_CAPABILITIES`` maps (rename if
-    present, else the served name) — so a tool added to a map
-    validates even before this list is updated, and a tool in the
-    list validates even when its map is unconfigured in .env.
-    """
+    """Every MCP tool name a mission may legitimately cap."""
     names = set(KNOWN_MCP_TOOL_NAMES)
     for server in _MCP_SERVERS:
         for served_name, mapping in _capability_map(server).items():
@@ -610,13 +509,7 @@ def known_mcp_tool_names() -> set[str]:
 
 
 def mission_uses_mcp_tools(capabilities: list[str] | None) -> bool:
-    """True when any of the mission's capabilities is backed by an MCP
-    tool mapping on ANY server (capabilities of ``_capability_map()``
-    across servers). The deep-agent node gates ``load_mcp_tools()`` on
-    this, so a mission whose capabilities never intersect any MCP
-    mapping skips the round-trip to the MCP servers entirely — no
-    warning when a server is down, no tools to filter out later.
-    """
+    """True when any of the mission's capabilities is backed by an MCP"""
     if not capabilities:
         return False
     mapped = {
@@ -628,34 +521,7 @@ def mission_uses_mcp_tools(capabilities: list[str] | None) -> bool:
 
 
 def effective_mcp_capabilities(mission: dict | None) -> list[str]:
-    """Mission capabilities, plus the worker-only ``worker_rag``
-    capability when the run needs the RAG MCP server even though no
-    mission capability maps to it (option b — expand the gate).
-
-    A mission needs the RAG MCP server when it declares a worker
-    subagent (``execution.subagents`` — the worker is built with
-    ``worker_rag`` as an extra capability so it can call
-    ``search_worker_documents``) or a retrieval block whose sources
-    include ``documents`` (``execution.retrieval`` — the run reads
-    worker documents; a sources-less block counts too, since the
-    default sources include documents). Neither is a mission-level
-    ``capabilities`` entry, so the plain capability ∩ MCP-map gate
-    would skip the rag server entirely — e.g. agent_lark_me declares
-    only lark_* capabilities, so the rag server never loaded and the
-    worker only ever saw the built-in direct-Qdrant
-    ``search_worker_documents``, never the MCP-served one the rag
-    service owns after the RAG extract.
-
-    The union is LOAD-ONLY: the returned list is passed to the load
-    gate and to ``load_mcp_tools_async`` so the server connects and
-    registers its tools. It is NOT written back to the mission and
-    NOT added to any agent context, so the registry permission check
-    still decides per agent — the parent never gains ``worker_rag``
-    (or ``documents``), and the worker gains them only through its
-    own extra capabilities at build time. A mission with neither
-    subagents nor a documents retrieval gets its bare capabilities
-    back, and the rag server stays skipped exactly as before.
-    """
+    """Mission capabilities, plus the worker-only ``worker_rag``"""
     caps = list(((mission or {}).get("capabilities") or []))
     execution = (mission or {}).get("execution") or {}
     subs = execution.get("subagents") or []
@@ -691,12 +557,7 @@ async def aload_mcp_tools(server: str) -> list:
 
 
 def _register_server_tools(server: str, tools: list, mapping: dict[str, _ToolMapping]):
-    """Register one server's tools in the registry (default deny for
-    unmapped names). Shared by :func:`load_mcp_tools` (sync) and
-    :func:`load_mcp_tools_async` so the two paths cannot drift apart.
-
-    Returns ``(registered, registered_names, denied_names)``.
-    """
+    """Register one server's tools in the registry (default deny for"""
     map_field = _MCP_SERVERS[server][2].upper()
     registered = []
     registered_names: list[str] = []
@@ -728,9 +589,7 @@ def _register_server_tools(server: str, tools: list, mapping: dict[str, _ToolMap
 
 def _log_mcp_inventory(server: str, url: str, tools: list,
                        registered_names: list[str], denied_names: list[str]) -> None:
-    """One inventory line per server load (loud by design: the YAML
-    never lists MCP tools, so this line is the only place a missing
-    mapping surfaces)."""
+    """One inventory line per server load (loud by design: the YAML"""
     map_field = _MCP_SERVERS[server][2].upper()
     if denied_names:
         logger.warning(
@@ -750,8 +609,7 @@ def _log_mcp_inventory(server: str, url: str, tools: list,
 
 
 def _reset_skill_tool_cache() -> None:
-    """Drop the skill loader's cached tool set after the registry
-    gained tools (see :func:`load_mcp_tools`)."""
+    """Drop the skill loader's cached tool set after the registry"""
     try:
         from runtime.skills.loader import reset_known_tools_cache
 
@@ -761,16 +619,7 @@ def _reset_skill_tool_cache() -> None:
 
 
 async def load_mcp_tools_async(capabilities: list[str] | None = None) -> list:
-    """Async twin of :func:`load_mcp_tools` — same servers, same
-    capability filter, same registration, but the per-server load is
-    ``await aload_mcp_tools(server)`` instead of ``asyncio.run(...)``.
-
-    The sync ``load_mcp_tools`` cannot run inside the async mission
-    graph: ``asyncio.run`` raises inside a running event loop, and
-    the ``except`` in the sync version would swallow it and silently
-    run the mission with no MCP tools. The async deep-agent node
-    calls this instead.
-    """
+    """Async twin of :func:`load_mcp_tools` — same servers, same"""
     registered = []
     for server in _MCP_SERVERS:
         url, _, _ = _server_config(server)
@@ -797,19 +646,7 @@ async def load_mcp_tools_async(capabilities: list[str] | None = None) -> list:
 
 
 def load_mcp_tools(capabilities: list[str] | None = None) -> list:
-    """Load MCP tools and register the mapped ones in the registry.
-
-    Loads only the servers whose capability map intersects
-    ``capabilities`` (when given); with no capabilities given it loads
-    every configured server. Returns the tools that were registered.
-    Tools with no capability mapping are skipped (default deny) with a
-    warning — they are never handed to an agent — and every server
-    load logs one inventory line (served / registered / denied names),
-    so a missing mapping surfaces here instead of later as a missing
-    tool at runtime. The caller must then use
-    ``registry.get_langchain_tools(context)`` so the registry
-    permission check decides which of them a mission may actually use.
-    """
+    """Load MCP tools and register the mapped ones in the registry."""
     registered = []
     for server in _MCP_SERVERS:
         url, _, _ = _server_config(server)

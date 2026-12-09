@@ -1,32 +1,4 @@
-"""Central domain-exception → HTTP mapping.
-
-Services raise domain exceptions (never HTTP); routers used to repeat
-the same try/except translation in every file. The mapping lives here
-now — one place, byte-identical status codes and detail messages to
-what the routers raised before.
-
-Notes on the mappings:
-- ``InvalidCronError`` / ``ScheduleMissionNotFoundError`` map to 400,
-  not 422 — that is what the schedules router always raised, and the
-  contract is unchanged.
-- The deliberate 404-instead-of-403 ownership rule is untouched: it
-  lives in ``app/core/security.py`` (``require_own_execution`` /
-  ``require_mission_for_role``), not here.
-- ``require_found`` covers the other half of the not-found story: the
-  ``obj is None → 404`` checks services return None for.
-- Only mappings identical across routers today are centralized. The
-  documents router's ``ValueError → 400`` stays local (it is a
-  single-file mapping, not a shared one), and the lark / fast-router
-  helpers that raise ``HTTPException`` directly moved verbatim into
-  their services (see those modules) instead of being remapped here.
-- Phase 6: the lark / fast-router helpers no longer raise
-  ``HTTPException`` — they raise the domain exceptions below
-  (``UserServiceError`` family, ``DispatchFailedError``,
-  ``FallbackInvalidInputError``) and the routers map them here via
-  ``raise_mapped``. Status codes and detail strings are byte-identical
-  to the ``HTTPException``s they replace (verified by the mapping
-  probes in phase6.md).
-"""
+"""Central domain-exception → HTTP mapping."""
 
 from __future__ import annotations
 
@@ -55,14 +27,7 @@ T = TypeVar("T")
 
 
 class UserServiceError(Exception):
-    """The user service (an HTTP dependency of the lark sync) failed.
-
-    Carries the exact HTTP status + detail the endpoint used to raise
-    directly, so the mapping below is byte-identical. Subclasses fix
-    the status/detail per failure mode; the base class itself is never
-    raised. ``update_profile`` catches this base class (it never
-    raises — any user-service failure means "profile not stored").
-    """
+    """The user service (an HTTP dependency of the lark sync) failed."""
 
     def __init__(self, status_code: int, detail: str):
         super().__init__(detail)
@@ -92,11 +57,7 @@ class UserAccountDisabledError(UserServiceError):
 
 
 class UserServiceOperationError(UserServiceError):
-    """A user-service call returned a non-success status → 502.
-
-    ``operation`` is ``lookup`` / ``create`` / ``link``; the detail
-    names the upstream status, exactly as the old raise did.
-    """
+    """A user-service call returned a non-success status → 502."""
 
     def __init__(self, operation: str, upstream_status: int):
         super().__init__(
@@ -107,12 +68,7 @@ class UserServiceOperationError(UserServiceError):
 
 
 class DispatchFailedError(Exception):
-    """A dispatch/enqueue failed (broker down etc.) → 502.
-
-    Raised by ``router_service.enqueue_fallback`` (and, via the same
-    detail string, by the execution create path) when the broker call
-    raises. ``detail`` is the full ``"dispatch failed: <exc>"`` string.
-    """
+    """A dispatch/enqueue failed (broker down etc.) → 502."""
 
     def __init__(self, exc: Exception):
         detail = f"dispatch failed: {exc}"
@@ -121,11 +77,7 @@ class DispatchFailedError(Exception):
 
 
 class FallbackInvalidInputError(Exception):
-    """The fallback enqueue input failed validation → 422.
-
-    ``problems`` is the ``create_execution`` problems list; the mapped
-    detail formats it exactly as the old raise did.
-    """
+    """The fallback enqueue input failed validation → 422."""
 
     def __init__(self, problems: list[str]):
         super().__init__(f"Invalid execution input: {problems}")
@@ -133,12 +85,7 @@ class FallbackInvalidInputError(Exception):
 
 
 def domain_exception_to_http(exc: Exception) -> HTTPException | None:
-    """Map a known domain exception to its HTTP error.
-
-    Returns None for unknown exceptions — the caller re-raises those
-    unchanged. Status codes and detail messages are byte-identical to
-    what the routers raised before this mapping existed.
-    """
+    """Map a known domain exception to its HTTP error."""
     if isinstance(exc, MissionAlreadyExistsError):
         return HTTPException(
             status_code=409, detail=f"Mission {exc.mission_id} already exists"
@@ -198,8 +145,7 @@ def domain_exception_to_http(exc: Exception) -> HTTPException | None:
 
 
 def raise_mapped(exc: Exception) -> NoReturn:
-    """Raise the mapped HTTP error for a domain exception, or re-raise
-    the original exception unchanged when it has no mapping."""
+    """Raise the mapped HTTP error for a domain exception, or re-raise"""
     mapped = domain_exception_to_http(exc)
     if mapped is not None:
         raise mapped from exc
@@ -207,27 +153,19 @@ def raise_mapped(exc: Exception) -> NoReturn:
 
 
 def require_found(obj: T | None, detail: str) -> T:
-    """Return ``obj`` or raise 404 — the get-or-404 shared by routers
-    for service calls that return None when the row does not exist."""
+    """Return ``obj`` or raise 404 — the get-or-404 shared by routers"""
     if obj is None:
         raise HTTPException(status_code=404, detail=detail)
     return obj
 
 
 def not_found(detail: str) -> NoReturn:
-    """Raise 404 — for service calls that return False when the row
-    does not exist (deletes)."""
+    """Raise 404 — for service calls that return False when the row"""
     raise HTTPException(status_code=404, detail=detail)
 
 
 def execution_problems_http(problems: list[str]) -> HTTPException:
-    """HTTP error for a failed ``create_execution`` call: the mission
-    sentinel maps to 404, any other validation problem to 422.
-
-    Shared by the executions and threads routers (identical messages);
-    the guest router keeps its own variant — its mission-not-found
-    detail names the mission id.
-    """
+    """HTTP error for a failed ``create_execution`` call: the mission"""
     if problems == ["__mission_not_found__"]:
         return HTTPException(status_code=404, detail="Mission not found")
     return HTTPException(

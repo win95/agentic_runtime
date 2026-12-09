@@ -1,22 +1,4 @@
-"""RAG MCP service — FastAPI REST + MCP tools (streamable HTTP).
-
-MCP is served at exactly ``settings.mcp_mount_path`` (default ``/mcp``,
-the ``RAG_MCP_SERVER_URL`` the platform calls). It is NOT mounted as a
-sub-app: ``app.mount("/mcp", mcp.streamable_http_app())`` stacks the
-sub-app's own ``/mcp`` route under the mount (real path ``/mcp/mcp``;
-``/mcp`` answers 307 -> ``/mcp/`` -> 404), and a mounted sub-app's
-lifespan never runs, so the session manager's task group is never
-started ("Task group is not initialized"). Instead one route serves the
-transport and the FastAPI lifespan runs a fresh session manager per
-app start.
-
-Auth: the MCP route requires the service API key (``RAG_SERVICE_API_KEY``,
-falling back to ``API_KEY`` — ``settings.api_key``) as ``X-API-Key``, the
-same header the REST routes check (``dependencies.require_api_key``);
-``Authorization: Bearer <key>`` is accepted too. Same empty-key rule as
-REST: refused outside ENVIRONMENT=dev, open (with one warning) in dev.
-``/health`` stays open.
-"""
+"""RAG MCP service — FastAPI REST + MCP tools (streamable HTTP)."""
 
 from __future__ import annotations
 

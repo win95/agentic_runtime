@@ -1,26 +1,4 @@
-"""Tasklist membership sync tool (option A) — write synced membership to the user service.
-
-Capability: ``lark_sync``. The agent calls it once per tasklist in a
-``mode == sync_membership`` run, after reading that tasklist's tasks:
-``tasklist_guid`` from ``lark_list_tasklists`` in this run, and the
-member open_ids harvested from the tasklist's tasks in this run. The
-user service replaces the stored member set for that tasklist
-(replace-set: members no longer listed are removed, ``last_seen_at``
-is refreshed for the rest).
-
-The service key is read from the environment inside the call — it is
-never a tool argument, so it never reaches the prompt, the tool-call
-JSON, or the result. Fail-closed when the key or the URL is not
-configured: the tool returns an error dict, it never raises and never
-sends an unauthenticated request. The call is a plain HTTP POST with
-the same 5-second timeout the platform uses for its user-service
-calls (``app/routers/lark.py``).
-
-Authorization lives in ``LarkAgent.scope_tool``, not here: the tool
-itself trusts its caller. The guard only lets a sync-mode run call
-it, only for a tasklist guid this run listed, and only for member
-ids this run read from that tasklist's tasks.
-"""
+"""Tasklist membership sync tool (option A) — write synced membership to the user service."""
 
 from __future__ import annotations
 
@@ -105,20 +83,7 @@ def run_lark_sync_tasklist_members(
 def lark_sync_tasklist_members(
     tasklist_guid: str, member_open_ids: list[str]
 ) -> dict:
-    """Replace the synced member list of one Lark tasklist in the user service.
-
-    Only for a ``mode == sync_membership`` run: ``tasklist_guid`` must
-    come from ``lark_list_tasklists`` in this run, and
-    ``member_open_ids`` must be the member ids harvested from that
-    tasklist's tasks in this run — never invented. One call per
-    tasklist. An empty list syncs to empty only when nothing is
-    stored for the tasklist (a no-op); when members are stored, the
-    user service refuses the empty replace (409) — a single empty
-    read cannot prove the tasklist is empty — and the refusal is
-    returned here as an error dict, so the run's result records it.
-    Returns added/removed/kept/member_count for the tasklist. Never
-    sends a message to anyone.
-    """
+    """Replace the synced member list of one Lark tasklist in the user service."""
     return run_lark_sync_tasklist_members(
         tasklist_guid=tasklist_guid, member_open_ids=member_open_ids
     )

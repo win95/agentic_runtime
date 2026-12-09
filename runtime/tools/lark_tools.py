@@ -1,26 +1,4 @@
-"""Lark tools (Layer 5) — for the agent_lark_me agent.
-
-Native Lark messaging via the official ``lark-oapi`` SDK, wrapped by
-``runtime/integrations/lark_client.py``. The client is imported lazily
-and the App ID / Secret are read from the environment at call time, so
-importing this module never fails when the SDK or the credentials are
-missing — the agent gets a structured error dict instead, per the
-codebase's tool-failure pattern.
-
-Capability: ``lark_messaging``. These are the 7 WRITE tools only —
-they are NOT read-only. The 2 reads (``lark_get_group``,
-``lark_get_history``) are served by the official Lark MCP server
-(P1) and registered under the same names by
-``runtime/tools/mcp_adapter.py`` — they no longer live here.
-``lark_update_group`` renames a group, so it carries
-``destructive_target_args=("chat_id",)`` — the guard hook still
-checks the target (input chat or a group this run created) — but NOT
-human approval (``requires_approval=False``): a Lark user has no way
-to approve on the platform, and the guard + agent scope are the
-authorization (P1-2). ``lark_create_group`` and ``lark_add_members``
-carry no destructive target args, so they were never approval-gated
-in the first place.
-"""
+"""Lark tools (Layer 5) — for the agent_lark_me agent."""
 
 from __future__ import annotations
 
@@ -47,11 +25,7 @@ def lark_create_group(
     description: str = "",
     user_id_list: list[str] | None = None,
 ) -> dict:
-    """Create a Lark group chat for an incident alert.
-
-    Returns {"chat_id", "name"} — the new group's id, needed to send
-    the alert card into it and to rename it when resolved.
-    """
+    """Create a Lark group chat for an incident alert."""
     result = lark_client.create_group(name=name, description=description, user_id_list=user_id_list)
     if "error" in result:
         return _err("lark_create_group", result)
@@ -65,13 +39,7 @@ def lark_send_message(
     msg_type: str = "text",
     text: str = "",
 ) -> dict:
-    """Send a Lark message to a chat or user.
-
-    ``receive_id_type`` is chat_id / user_id / open_id; ``msg_type`` is
-    text or interactive (card — ``text`` is then the full card JSON
-    string). Text is capped at 4000 chars so one call cannot flood the
-    chat. Returns {"message_id", "chat_id", "root_id"}.
-    """
+    """Send a Lark message to a chat or user."""
     if len(text or "") > _MAX_TEXT_CHARS:
         return {
             "error": f"text is too long ({len(text)} chars, max {_MAX_TEXT_CHARS})",
@@ -100,18 +68,7 @@ def lark_send_card(
     buttons: list[dict] | None = None,
     action_buttons: list[dict] | None = None,
 ) -> dict:
-    """Send a Lark interactive card built from structured fields.
-
-    ``title`` is the card header, ``body`` is markdown (lark_md),
-    ``template`` the header colour (blue, green, orange, red, ...),
-    ``buttons`` up to 4 link buttons ``{"text", "url": "https://..."}``.
-    ``action_buttons`` (phase 3, F11) is a list of callback buttons
-    ``{"text", "value": {...}}`` — tapping one sends the value back
-    to the frame's card-action callback. Leave ``receive_id`` empty
-    to send to the person this run is talking to (their open_id); a
-    chat_id / open_id outside this run's scope is refused. Returns
-    {"message_id", "chat_id", "root_id"}.
-    """
+    """Send a Lark interactive card built from structured fields."""
     card_json, problem = lark_card.build_card(
         title, body, template, buttons, action_buttons=action_buttons
     )
@@ -135,12 +92,7 @@ def lark_send_card(
 
 @tool
 def lark_upload_image(image_base64: str, image_type: str = "message") -> dict:
-    """Upload an image to Lark for use in a card.
-
-    ``image_base64`` is the image bytes as base64. Returns
-    {"image_key"} — the key to put in the card JSON. Only needed when
-    a card carries an image; plain cards skip this tool.
-    """
+    """Upload an image to Lark for use in a card."""
     import base64
 
     try:
@@ -164,13 +116,7 @@ def lark_add_members(
     member_ids: list[str],
     member_id_type: str = "open_id",
 ) -> dict:
-    """Add members to a Lark group chat.
-
-    ``member_ids`` are open_ids (default) / user_ids / union_ids — the
-    roster in skill `agent-lark` maps a team name to open_ids. Returns
-    {"chat_id", "invalid_id_list"}; a partially-invalid list still
-    succeeds and reports the invalid ids.
-    """
+    """Add members to a Lark group chat."""
     result = lark_client.add_members(
         chat_id=chat_id, member_ids=member_ids, member_id_type=member_id_type
     )
@@ -186,12 +132,7 @@ def lark_reply_message(
     text: str = "",
     reply_in_thread: bool = True,
 ) -> dict:
-    """Reply to a Lark message, in its thread by default.
-
-    Use for the ask-answer flow: reply to the exact message the user
-    sent (``root_id`` threads the reply). Returns
-    {"message_id", "root_id"}.
-    """
+    """Reply to a Lark message, in its thread by default."""
     if len(text or "") > _MAX_TEXT_CHARS:
         return {
             "error": f"text is too long ({len(text)} chars, max {_MAX_TEXT_CHARS})",
@@ -216,12 +157,7 @@ def lark_update_group(
     name: str | None = None,
     description: str | None = None,
 ) -> dict:
-    """Rename / edit a Lark group chat (marks an incident resolved).
-
-    Returns {"chat_id", "ok": True}. The agent may only rename a group
-    this run created — enforced by LarkAgent.scope_tool, not by this
-    tool alone.
-    """
+    """Rename / edit a Lark group chat (marks an incident resolved)."""
     result = lark_client.update_group(chat_id=chat_id, name=name, description=description)
     if "error" in result:
         return _err("lark_update_group", result)

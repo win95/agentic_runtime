@@ -1,7 +1,4 @@
-"""Tools (Layer 5) — small callable actions for agents and graph nodes.
-
-Importing this package registers the built-in tools in the Tool Registry.
-"""
+"""Tools (Layer 5) — small callable actions for agents and graph nodes."""
 
 from runtime.tools import (  # noqa: F401
     admin_tools,

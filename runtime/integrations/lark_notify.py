@@ -1,23 +1,4 @@
-"""Worker-side failure notifier for Lark executions (D-LARK-16).
-
-When a Lark-origin execution ends FAILED, the user otherwise gets
-silence — the agent only replies when the run succeeds. The worker
-sends one short error message via the Lark client (the same client
-the tools use — NOT a tool call, the run is already over).
-
-Rules:
-- Only for ``mission_id == "agent_lark_me_mission"`` with a
-  ``chat_id`` in the execution input (other missions never get a Lark
-  message, even if their input happens to carry a chat_id) AND only
-  when the mission's harness opts in
-  (``notifications.lark_failure_notice`` — the worker passes the
-  flag from ``effective_harness``, like the Slack admin-action flag).
-- Only for status FAILED (not CANCELLED; INTERRUPTED is HITL, not an
-  error).
-- Best-effort, never raises, never blocks the worker; a failed send
-  is only logged.
-- No retry of the execution, no error details to the user.
-"""
+"""Worker-side failure notifier for Lark executions (D-LARK-16)."""
 
 from __future__ import annotations
 

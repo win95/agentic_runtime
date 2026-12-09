@@ -51,7 +51,7 @@ def parse_diagnostic_line(line: str) -> ExecutionDiagnostic | None:
 
 
 def classify_agent_failure(exc: BaseException) -> ExecutionDiagnostic:
-    """Map an exception raised during agent/deep-agent setup or invoke."""
+    """Gọi từ: runtime/mission_graph.py::deep_agent_node"""
     try:
         from openai import APIConnectionError, APITimeoutError, RateLimitError
     except ImportError:  # pragma: no cover

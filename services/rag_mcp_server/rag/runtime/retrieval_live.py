@@ -1,21 +1,4 @@
-"""Live hybrid retrieval for production call sites (Seams A + B).
-
-One shared helper — ``hybrid_documents`` — over the hybrid retriever:
-build the retriever, optionally build a QueryPlan, retrieve, and fetch
-the ranked docs' payloads. Both production call sites use it:
-
-- the ``retrieval_context`` hook (Seam A): the documents section of
-  the pre-retrieval block, assembled with ``assemble_context``;
-- the ``knowledge_retrieval`` capability node (Seam B): the document
-  evidence rows.
-
-The helper raises on ANY failure (bad embedding config, Qdrant down,
-...). It never falls back and never invents docs — the callers decide:
-the hook falls back to plain vector search, the capability node
-records error evidence. No plan is built unless ``query_plan=True``
-(the capability node never passes it: the deterministic spine holds
-no LLM call).
-"""
+"""Live hybrid retrieval for production call sites (Seams A + B)."""
 
 from __future__ import annotations
 
@@ -43,7 +26,6 @@ from services.rag_mcp_server.rag.runtime.retrieval_query_plan import abuild_quer
 logger = logging.getLogger(__name__)
 
 
-# --- One retriever per execution (B2) --------------------------------
 # Both retrieval seams run in the same worker process for one
 # execution — the capability node first (hybrid mode: the flow
 # reaches the capability graph before the deep agent) or the
@@ -68,14 +50,7 @@ _MAX_EXECUTION_RETRIEVERS = settings.retrieval_max_execution_retrievers
 
 
 def get_execution_retriever(execution_id: str | None, collection_name: str | None = None):
-    """The stashed retriever for one execution, building it on first use.
-
-    Stashed per (execution_id, collection): two collections in one
-    execution get two retrievers (the worker collection's substrate
-    cache must never serve the technical corpus, or vice versa).
-    The collection is only passed to the factory when set, so the
-    default call shape stays unchanged for existing callers.
-    """
+    """The stashed retriever for one execution, building it on first use."""
     if not execution_id:
         return build_hybrid_retriever(
             **({"collection_name": collection_name} if collection_name else {})
@@ -96,14 +71,7 @@ def get_execution_retriever(execution_id: str | None, collection_name: str | Non
 async def aget_execution_retriever(
     execution_id: str | None, collection_name: str | None = None
 ):
-    """Async twin of :func:`get_execution_retriever` (Phase F, R9a).
-
-    Builds through ``build_hybrid_retriever_async`` (native
-    ``AsyncQdrantClient``). The lock is held only around the dict
-    ops, never across the awaited build: two tasks racing the
-    same key may each build once, but only the first stored wins
-    and the stashed instance is what both seams share afterwards.
-    """
+    """Async twin of :func:`get_execution_retriever` (Phase F, R9a)."""
     if not execution_id:
         return await build_hybrid_retriever_async(
             **({"collection_name": collection_name} if collection_name else {})
@@ -126,17 +94,7 @@ async def aget_execution_retriever(
 
 
 def get_stashed_execution_retriever(execution_id: str | None):
-    """The stashed retriever for one execution, or None (B8).
-
-    Unlike ``get_execution_retriever`` this NEVER builds one:
-    the hook's relations section only reuses an expansion the
-    documents section already built — when nothing is stashed
-    it falls back to Neo4j instead of building a retriever
-    (which would touch Qdrant) just to look for an expansion.
-    The default collection's retriever is preferred; any stashed
-    retriever for the execution will do (the expansion is graph
-    data, not collection data).
-    """
+    """The stashed retriever for one execution, or None (B8)."""
     if not execution_id:
         return None
     with _EXECUTION_RETRIEVERS_LOCK:
@@ -159,13 +117,7 @@ def drop_execution_retriever(execution_id: str | None) -> None:
 
 
 def triples_from_expansion(expansion: dict, doc_links: dict) -> list[dict]:
-    """Verbalisable triples from a 1-hop expansion.
-
-    One triple per expanded edge (seed ``-rel->`` node). The source
-    doc is the first document linked to either endpoint; when neither
-    endpoint has a linked doc the key is omitted and
-    ``assemble_context`` falls back to the subject key.
-    """
+    """Verbalisable triples from a 1-hop expansion."""
     node_to_docs: dict[str, list[str]] = {}
     for doc_id, node_ids in (doc_links or {}).items():
         for node_id in node_ids or []:
@@ -196,22 +148,7 @@ def hybrid_documents(
     execution_id: str | None = None,
     collection_name: str | None = None,
 ) -> dict:
-    """One hybrid retrieval + payload fetch. Returns ``{"docs",
-    "ranked", "trace", "plan", "triples"}``.
-
-    ``docs`` are rows shaped like ``repositories.search_documents``
-    (``doc_id`` / ``title`` / ``content``) so existing consumers keep
-    their contract. ``triples`` is non-empty only on the plan path
-    (the no-plan path never builds an expansion to source them from).
-    Raises on any failure — the caller decides the fallback.
-    B2: when ``retriever`` is not given and ``execution_id`` is,
-    the execution's stashed retriever is reused (built on first
-    use); without an execution_id a fresh retriever is built,
-    exactly as before. ``collection_name`` selects the Qdrant
-    collection (default ``settings.qdrant_collection``); when a
-    ``retriever`` is passed explicitly it only affects the payload
-    fetch for ranked ids missing from the retriever's rows.
-    """
+    """One hybrid retrieval + payload fetch. Returns ``{"docs","""
     live_retriever = retriever or get_execution_retriever(
         execution_id, collection_name=collection_name
     )
@@ -306,19 +243,7 @@ async def ahybrid_documents(
     execution_id: str | None = None,
     collection_name: str | None = None,
 ) -> dict:
-    """Async twin of :func:`hybrid_documents` (Phase F, R9a).
-
-    Same ``{"docs", "ranked", "trace", "plan", "triples"}``
-    contract, same raise-on-failure rule (the caller decides the
-    fallback). The retriever comes from ``aget_execution_retriever``
-    (native ``AsyncQdrantClient``) unless one is passed in — a
-    passed-in retriever must be async-built (its ``aretrieve`` /
-    async substrate callables); the hook passes none, so the
-    async factory always builds it. Expansion, live adjacency,
-    plan and payload fetches all await their async twins; the
-    expansion-only adjacency fallback and the triple assembly
-    are pure and run inline.
-    """
+    """Async twin of :func:`hybrid_documents` (Phase F, R9a)."""
     if retriever is not None:
         live_retriever = retriever
     else:

@@ -1,24 +1,4 @@
-"""Inbox sources for batch ingest (Option B).
-
-Two sources, one interface — ``list_files()`` returns
-``[(name, content_bytes)]`` sorted by name:
-
-- :class:`LocalDirSource`: ``*.json`` files in a directory. This is the
-  default and what ``make ingest`` uses.
-- :class:`MinioInboxSource`: objects in the ``ingest-inbox`` bucket.
-  Files stay in the bucket after a run; the watermark (one
-  ``IngestRun`` per file, see ``ingest/run.py``) is what stops a
-  re-run from reprocessing them, so clean the bucket up on your own
-  retention schedule.
-- :class:`DocumentStoreSource`: the managed document store
-  (``app.services.document_service``) as an inbox — one
-  ``documents-*.json`` file per document version, chunked into
-  ``DocumentRow`` rows. This is the upload→RAG bridge (B3, D6): a
-  file uploaded to the document store (by hand, or by the Lark Base /
-  Docs ingest in ``app.services.lark_ingest_service``) reaches the
-  worker's Qdrant collection through the normal batch path, with no
-  second copy of the file anywhere.
-"""
+"""Inbox sources for batch ingest (Option B)."""
 
 from __future__ import annotations
 
@@ -35,11 +15,7 @@ WORKER_CHUNK_CHARS = 8000
 
 
 def chunk_text(text: str, *, chunk_chars: int = WORKER_CHUNK_CHARS) -> list[str]:
-    """Split text into <= ``chunk_chars`` chunks on paragraph boundaries.
-
-    Paragraphs longer than one chunk are hard-split. Empty text
-    yields no chunks; a short text yields exactly one chunk.
-    """
+    """Split text into <= ``chunk_chars`` chunks on paragraph boundaries."""
     paragraphs = [p for p in (text or "").split("\n\n")]
     chunks: list[str] = []
     current = ""
@@ -66,25 +42,7 @@ def chunk_text(text: str, *, chunk_chars: int = WORKER_CHUNK_CHARS) -> list[str]
 
 
 class DocumentStoreSource:
-    """Read the managed document store as ingest files (upload→RAG bridge).
-
-    One ``documents-<prefix>-<doc_id>-v<version>.json`` file per
-    document's latest version, each row one chunk
-    (``id`` = ``<doc_id>#v<version>#c<n>``) with provenance
-    (``source_doc_id`` / ``source_version`` / ``source`` /
-    ``source_ref``) so retrieval can link a hit back to its original
-    and a re-ingest of a new version can drop the old version's
-    chunks. The file name carries the version, so the watermark skips
-    unchanged documents and reprocesses a new version exactly once.
-
-    Only service-owned documents are read (``user=None`` — the
-    service-key view): a user's private upload never enters the
-    shared worker collection. Non-text content (bytes that do not
-    decode as UTF-8) is skipped with a warning — v1 ingests text
-    only. Listing downloads every latest version's bytes on each
-    run; the watermark still skips the embed/upsert work for
-    unchanged files.
-    """
+    """Read the managed document store as ingest files (upload→RAG bridge)."""
 
     def __init__(self, db, *, user: dict | None = None,
                  filename_prefix: str = "documents-lark-worker") -> None:

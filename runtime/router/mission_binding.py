@@ -1,17 +1,4 @@
-"""Chat/user → mission binding store (Redis, F2).
-
-After the first successful resolve, the binding is cached so later
-turns resolve by lookup instead of another model call. One key per
-session — the session id already encodes ``(chat, user)``
-(``lark-<sha1(chat_id|open_id)>``), so no separate chat/user key is
-needed. Same broker Redis and lazy-client pattern as the pending store
-(``runtime/router/pending.py``).
-
-TTL is 7 days: long enough to cover a multi-day conversation, short
-enough that a stale binding (user moved on to another mission) fades
-on its own. A wrong binding is always overridable — a later
-high-confidence classify for a different mission overwrites it.
-"""
+"""Chat/user → mission binding store (Redis, F2)."""
 
 from __future__ import annotations
 
@@ -37,12 +24,7 @@ def _client(client):
 
 
 def binding_from_raw(raw) -> dict | None:
-    """Parse a stored binding value, or None (never raises).
-
-    Split out of :func:`get_binding` so the card path (which reads
-    the key through the frame's SeenSet client, not this module's
-    broker client) can parse the same value with the same rules.
-    """
+    """Parse a stored binding value, or None (never raises)."""
     if not raw:
         return None
     try:

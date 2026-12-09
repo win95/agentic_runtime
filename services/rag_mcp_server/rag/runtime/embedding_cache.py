@@ -1,26 +1,4 @@
-"""Process-level embedding cache (B13).
-
-Embeddings are a deterministic function of (model, text), but the
-same text is embedded several times per execution through different
-paths — the hook query vs the agent re-searching the same question,
-the plan path's intent scoring vs the vector search. Each repeat is
-a LiteLLM call (latency + tokens) for a vector already computed.
-
-This module caches query/document vectors in-process, keyed by
-(model, text), with a short TTL and a bounded size. The cache store
-is global so different wrapper objects built from the same model
-share hits; the wrapper itself is thin.
-
-Rules:
-- Key includes the model name: vectors are NEVER served across a
-  model change. An embeddings object with no readable model name
-  is not cached at all (test fakes take this path — their call
-  counts stay exact).
-- TTL 300 s, max 512 entries (LRU). Expired entries are purged
-  lazily on access; the cache never grows without bound.
-- Thread-safe (one lock): the worker serves concurrent executions
-  in-process.
-"""
+"""Process-level embedding cache (B13)."""
 
 from __future__ import annotations
 
@@ -73,11 +51,7 @@ def cached_embed_query(
 def cached_embed_documents(
     embeddings, texts: list[str], *, model: str | None = None
 ) -> list[list[float]]:
-    """Embed documents, reusing cached vectors per text.
-
-    Only the cache-missing texts are embedded, in one call, in
-    order — the result order always matches the input order.
-    """
+    """Embed documents, reusing cached vectors per text."""
     name = _model_name(embeddings, model)
     if name is None:
         return embeddings.embed_documents(list(texts))
@@ -108,16 +82,7 @@ def cached_embed_documents(
 async def acached_embed_query(
     embeddings, text: str, *, model: str | None = None
 ) -> list[float]:
-    """Async twin of :func:`cached_embed_query` (Phase F, R9a).
-
-    Same (model, text) cache, same TTL. The vector comes from
-    ``embeddings.aembed_query`` when the object has one
-    (``OpenAIEmbeddings`` does); otherwise the sync ``embed_query``
-    runs off-loop via ``to_thread`` (test fakes take this path —
-    their call counts stay exact). The cache lookup/store is sync
-    dict work held under the same lock; no ``await`` happens while
-    the lock is held.
-    """
+    """Async twin of :func:`cached_embed_query` (Phase F, R9a)."""
     import asyncio
 
     name = _model_name(embeddings, model)
@@ -150,12 +115,7 @@ async def acached_embed_query(
 async def acached_embed_documents(
     embeddings, texts: list[str], *, model: str | None = None
 ) -> list[list[float]]:
-    """Async twin of :func:`cached_embed_documents` (Phase F, R9a).
-
-    Same per-text cache: only the cache-missing texts are embedded,
-    in one call, in order. ``aembed_documents`` when present, else
-    ``to_thread`` around the sync ``embed_documents``.
-    """
+    """Async twin of :func:`cached_embed_documents` (Phase F, R9a)."""
     import asyncio
 
     name = _model_name(embeddings, model)
@@ -195,12 +155,7 @@ async def acached_embed_documents(
 
 
 class CachedEmbeddings:
-    """Thin caching proxy over any embeddings object.
-
-    ``embed_query`` / ``embed_documents`` go through the shared
-    process cache; every other attribute passes through unchanged
-    (``__getattr__``), so the proxy is a drop-in replacement.
-    """
+    """Thin caching proxy over any embeddings object."""
 
     def __init__(self, embeddings, *, model: str | None = None) -> None:
         object.__setattr__(self, "_embeddings", embeddings)

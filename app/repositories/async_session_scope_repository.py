@@ -1,9 +1,4 @@
-"""Async session-guest-scope repository — ``SessionGuestScope`` rows.
-
-Async mirror of ``app.repositories.session_scope_repository``: same
-methods and semantics, ``select()`` API only. No commit here — services
-own it.
-"""
+"""Async session-guest-scope repository — ``SessionGuestScope`` rows."""
 
 from __future__ import annotations
 

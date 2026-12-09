@@ -1,37 +1,4 @@
-"""Lark user sync — POST /lark/users/sync (agent_lark_me, D-LARK-11).
-
-The Lark frame calls this for every allowlisted sender (after the
-allowlist check, before enqueue): the sender's Lark identity is
-resolved to a platform user, creating + linking one on first contact
-(lazy sync — no bulk import, no pre-fetch of the Lark user list).
-The frame then passes the returned ``user_id`` into POST /executions,
-so the run is owned by the right Lark user.
-
-Auth: service API key only (``X-API-Key``) — a JWT user must never be
-able to sync an arbitrary Lark identity to an arbitrary user.
-
-The platform talks to the user service with a shared service key
-(``X-Service-Key: <USER_SERVICE_API_KEY>``), not a minted admin JWT:
-the user service requires a JWT ``sub`` to be an existing User row,
-and the platform cannot know an admin's id.
-
-The ``union_id`` is the tenant-stable identity (the same human keeps
-it across Lark apps of the tenant); the ``open_id`` changes per app.
-When the frame sends it, resolution is union first, then open_id —
-and whichever identity resolved the user gets the other one linked to
-it (POST /admin/users/{id}/identities), so the user_id stays stable
-across an app switch instead of coming back as a brand-new user.
-
-Phase 5b: the endpoint is ``async`` and the user-service helpers are
-async (``httpx.AsyncClient`` — see ``app.services.lark_sync_service``).
-The router still re-exports them under their legacy private names,
-and every call goes through ``_call_mapped`` (which awaits via
-``_maybe_await`` and maps the service's domain errors to HTTP):
-tests monkeypatch these
-module globals with SYNC fakes (``tests/test_lark_sync.py``,
-``tests/test_lark_thread_identity.py``), so the endpoint must accept
-both a plain return value and a coroutine.
-"""
+"""Lark user sync — POST /lark/users/sync (agent_lark_me, D-LARK-11)."""
 
 from __future__ import annotations
 
@@ -64,30 +31,14 @@ router = APIRouter(
 
 
 async def _maybe_await(result):
-    """Await a helper result only when it is awaitable.
-
-    The real ``lark_sync_service`` helpers are async; the test fakes
-    patched onto this module are sync. Both shapes must work at the
-    same call sites.
-    """
+    """Await a helper result only when it is awaitable."""
     if inspect.isawaitable(result):
         return await result
     return result
 
 
 async def _call_mapped(fn):
-    """Call a user-service helper and map its domain errors to HTTP.
-
-    ``fn`` is a zero-arg callable so the call itself (not just the
-    await) happens inside the try — the sync fakes tests patch onto
-    this module execute on call, while the real async helpers only
-    build a coroutine. ``lark_sync_service`` raises
-    ``UserServiceError`` (→ 502/503/403); ``raise_mapped`` converts
-    those, byte-identical to the ``HTTPException``s raised before
-    Phase 6. Unknown exceptions pass through unchanged. The
-    ``_store_profile`` call does NOT go through here — it swallows
-    every failure itself (profile storage never breaks sync).
-    """
+    """Call a user-service helper and map its domain errors to HTTP."""
     try:
         return await _maybe_await(fn())
     except Exception as exc:  # noqa: BLE001 — map domain errors, pass others through
@@ -95,17 +46,7 @@ async def _call_mapped(fn):
 
 
 async def _store_profile(user: dict, display_name: str, contact_email: str) -> dict:
-    """Store the profile the frame read from the Lark contact API.
-
-    The frame (which holds the Lark app secret) does the lookup and
-    sends name / email with the sync; this side only stores what
-    changed. Nothing sent (scope missing) → the user is returned
-    unchanged, exactly the pre-profile behaviour. Never raises.
-
-    Stays in the router (not in ``lark_sync_service``) because tests
-    monkeypatch ``app.routers.lark._user_service_update_profile`` and
-    this function must resolve that name in this module.
-    """
+    """Store the profile the frame read from the Lark contact API."""
     try:
         display_name = " ".join((display_name or "").split())
         contact_email = (contact_email or "").strip().lower()
@@ -143,17 +84,7 @@ def _sync_read(user: dict, *, created: bool) -> LarkUserSyncRead:
     response_model_exclude_none=True,
 )
 async def sync_lark_user(payload: LarkUserSyncCreate):
-    """Resolve a Lark sender to a platform user (lazy, idempotent).
-
-    The union_id is the tenant-stable identity (same human, any Lark
-    app of the tenant); the open_id changes per app. Resolution order
-    is union first, then open_id, and whichever identity resolved the
-    user gets the other one linked to it — unless that identity
-    already belongs to a different user (the split left by an app
-    switch): then the link is skipped with a warning and the sync
-    still serves the resolved user. Without a union_id the flow is
-    exactly the old open_id-only one.
-    """
+    """Resolve a Lark sender to a platform user (lazy, idempotent)."""
     provider = (payload.provider or "").strip()
     external_id = (payload.external_id or "").strip()
     if provider != "lark":

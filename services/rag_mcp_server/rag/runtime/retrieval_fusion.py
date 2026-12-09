@@ -1,45 +1,4 @@
-"""Deterministic fusion — Phase 1 (report §4.7, locked decisions).
-
-No reranker model in Phase 1: the "reranker" is this formula, with
-the vector score as the text arm and ``graph_score`` (G1/G2/G4/G5,
-``runtime/retrieval_graph.py``) as the ontology arm.
-
-EXACT Phase 1 formula (as built)::
-
-    z(x)      = per-query z-score of x over the fused candidates,
-                clipped to [-2, 2] (std 0 -> z = 0 for all)
-    final     = 0.50 * z(vec) + 0.40 * z(graph_score) + 0.10 * exact
-    exact     = 1 if a gazetteer code from the question appears verbatim
-                in the candidate's title/content, else 0
-
-``graph_score`` enters via its per-query z-score, exactly as §4.7's
-``graph_score`` (itself a z-combination) enters the original
-``0.50*z(ce) + 0.30*graph_score + 0.15*z(vec) + 0.05*exact`` — with
-the cross-encoder arm removed (no model in Phase 1) and its weight
-moved to the graph arm (0.30 -> 0.40, locked decision).
-
-Pipeline per query: candidates = Qdrant top-40 dense UNION Neo4j
-1-hop linked docs; RRF (k=60) over vector rank + graph rank ->
-top-30; fusion -> guardrails -> top-6.
-
-Guardrails (hard post-fusion rules, §4.7, adapted to the no-CE
-Phase 1 — "ce in the top half" becomes "vector score in the top
-half", guardrail 1 reworded per the locked decisions):
-1. Direct-link floor: direct=1 and vec in the top half of the fused
-   30 can never fall below rank 6 — implemented as a swap with the
-   lowest-ranked non-qualifying doc in the top-6, so promoting one
-   qualifier never displaces another qualifier.
-2. Generic-path cap: a candidate whose best path uses ONLY
-   RELATED_TO (or only LOCATED_IN through a hub) can never enter
-   the top-3.
-3. Graph-missing fallback: no seeds linked, or expansion empty ->
-   graph_score = 0 for all, weights renormalise over the remaining
-   arms: vec 0.50/0.60 = 0.833, exact 0.10/0.60 = 0.167; the query
-   is flagged ``graph_missing=true``. The system degrades to
-   vector-only, never fails.
-4. Per-document cap: at most 2 chunks from the same document_id in
-   the final 6.
-"""
+"""Deterministic fusion — Phase 1 (report §4.7, locked decisions)."""
 
 from __future__ import annotations
 
@@ -108,16 +67,7 @@ def fuse_candidates(
     w_exact: float = W_EXACT,
     graph_missing: bool = False,
 ) -> list[dict]:
-    """Score + order candidates, applying guardrails 1, 2 and 4.
-
-    Each candidate needs ``doc_id``, ``vec_score``, ``graph_score``,
-    ``exact`` (0/1), ``g5_direct``, ``best_path_rels`` and
-    ``document_id`` (for the per-doc cap; defaults to ``doc_id``).
-    Returns the candidates sorted by final score, each with
-    ``final_score`` and ``rank`` (1-based). Guardrail 3 (fallback
-    weights) is applied by the caller via ``graph_missing=True``,
-    which renormalises the weights before scoring.
-    """
+    """Score + order candidates, applying guardrails 1, 2 and 4."""
     if not candidates:
         return []
     if graph_missing:
@@ -206,11 +156,7 @@ def _apply_guardrails(ranked: list[dict]) -> list[dict]:
 
 
 def rrf_prefusion(candidates: list[dict]) -> list[dict]:
-    """RRF over vector rank + graph rank -> top-30 (pre-fusion cut).
-
-    Candidates need ``doc_id``, ``vec_score``, ``graph_score``.
-    Ties break by doc_id for determinism.
-    """
+    """RRF over vector rank + graph rank -> top-30 (pre-fusion cut)."""
     if not candidates:
         return []
     vec_ranked = [c["doc_id"] for c in sorted(

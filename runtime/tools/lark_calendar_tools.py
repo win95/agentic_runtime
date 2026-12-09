@@ -1,16 +1,4 @@
-"""Lark Calendar tools (Layer 5) — read-only free/busy for agent_lark_me.
-
-Capability: ``lark_calendar``. Only ``lark_calendar_freebusy`` is
-exposed; it queries the Lark Calendar freebusy API via
-``runtime/integrations/lark_client.get_freebusy``. The model never
-computes calendar windows — ``range`` / optional ``start``+``end`` are
-interpreted deterministically in ``timezone`` (default Asia/Saigon).
-
-The queried user is **not** a tool parameter: ``LarkAgent.scope_tool``
-injects the run's sender ``open_id`` (primary calendar of the user
-chatting with the bot). Free/busy returns busy intervals only — no
-event titles or descriptions.
-"""
+"""Lark Calendar tools (Layer 5) — read-only free/busy for agent_lark_me."""
 
 from __future__ import annotations
 
@@ -74,10 +62,7 @@ def compute_freebusy_window(
     timezone: str = "Asia/Saigon",
     now: datetime | None = None,
 ) -> dict:
-    """Resolve ``range`` into RFC3339 ``time_min`` / ``time_max`` in ``timezone``.
-
-    Returns ``{"time_min", "time_max", "window": {...}}`` or ``{"error": ...}``.
-    """
+    """Resolve ``range`` into RFC3339 ``time_min`` / ``time_max`` in ``timezone``."""
     if range_name not in _ALLOWED_RANGES:
         return {"error": f"unknown range '{range_name}'"}
     tz = _load_tz(timezone)
@@ -219,14 +204,7 @@ def lark_calendar_freebusy(
     end: str | None = None,
     timezone: str = "Asia/Saigon",
 ) -> dict:
-    """Read the sender's Lark calendar busy/free intervals for a time window.
-
-    Read-only. ``range`` is one of today|tomorrow|this_week|next_7_days|custom
-    (custom requires ``start`` and ``end`` as RFC3339). ``timezone`` sets how
-    the window and busy times are formatted (default Asia/Saigon). Returns
-    busy intervals only — no event titles or details — plus the resolved
-    window. Only the chatting user's own calendar is queried (scope_tool).
-    """
+    """Read the sender's Lark calendar busy/free intervals for a time window."""
     return run_lark_calendar_freebusy(
         user_open_id="",
         range_name=range,

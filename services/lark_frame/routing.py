@@ -1,34 +1,4 @@
-"""Routing for the Lark frame (agent_lark_me, Step 2).
-
-Pure logic — no I/O, no Lark SDK, no platform calls — so both
-transports (webhook + WS channel) share exactly one routing layer.
-Transport-specific code normalizes its event into a
-``NormalizedMessage`` and calls :func:`route_message`.
-
-Rules, in order (a rule that fails means "no enqueue"):
-1. Only text messages are routed (cards, files, ... are dropped).
-2. The bot's own messages are skipped (sender_type == "app").
-3. Group/topic messages route only when the bot is @-mentioned
-   (mentions carry the bot's open_id). DMs route directly. This
-   check runs BEFORE the allowlist and the rate limit, so chatter
-   that never calls the bot costs nobody a refusal or rate budget
-   (P1-3). A card action (``via_card_action=True``) skips it — a
-   button press on the bot's own card addresses the bot by itself.
-4. Only allowlisted senders route (D-LARK-06) — outsiders get one
-   refusal from the frame (rate-limited to 1/hour/user) and no run.
-5. Per-sender rate limit (D-LARK-17): 10 messages/minute/open_id.
-   The first drop in a window gets one "too fast" notice; the rest
-   are silent.
-6. ``session_id`` is per (chat, user): ``"lark-" +
-   sha1(chat_id + "|" + open_id)[:16]`` (21 chars, fits the platform's
-   64-char session pattern; deterministic, so the frame recomputes it
-   every time — no mapping table).
-
-Dedupe is NOT here: the caller checks the seen-set BEFORE routing
-(a duplicate must not consume rate-limit budget) and marks it ONLY
-after a successful enqueue (D-LARK-19) — so a platform failure lets
-Lark retry the event instead of losing the message.
-"""
+"""Routing for the Lark frame (agent_lark_me, Step 2)."""
 
 from __future__ import annotations
 
@@ -118,14 +88,7 @@ def session_id_for(chat_id: str, open_id: str) -> str:
 
 
 class RateLimiter:
-    """Fixed-window per-sender limits, thread-safe (D-LARK-17).
-
-    Three counters share one lock: message rate (10/min), refusal
-    rate (1/hour) and rate-limit notices (1/window). Windows are
-    fixed (aligned to the clock) — simple and good enough for a
-    pre-enqueue guard; the platform's Redis limits stay the second
-    line of defence.
-    """
+    """Fixed-window per-sender limits, thread-safe (D-LARK-17)."""
 
     def __init__(
         self,
@@ -175,14 +138,7 @@ class RateLimiter:
 
 
 def _broker_url(redis_url: str | None, broker_redis_url: str | None) -> str | None:
-    """The Redis the API broker uses (DB 0) for the router marker.
-
-    The router's dedupe marker (``router:exec:{message_id}``) lives in
-    the API broker (``CELERY_BROKER_URL``, DB 0); the frame's own seen
-    set lives in ``REDIS_URL`` (DB 2). The two must not be mixed: the
-    frame checks the marker in the broker DB. When no explicit broker
-    URL is given, derive DB 0 from REDIS_URL (same server).
-    """
+    """The Redis the API broker uses (DB 0) for the router marker."""
     if broker_redis_url:
         return broker_redis_url
     if not redis_url:
@@ -197,20 +153,7 @@ def _broker_url(redis_url: str | None, broker_redis_url: str | None) -> str | No
 
 
 class SeenSet:
-    """Dedupe by message_id (D-LARK-19).
-
-    Redis when reachable (``REDIS_URL`` — the same Redis the platform
-    uses), in-memory fallback otherwise. Redis is the durable path:
-    a frame restart must not re-enqueue messages Lark already saw
-    answered. The in-memory fallback logs a warning and accepts the
-    restart risk. ``mark`` is called ONLY after a successful enqueue.
-
-    The router's dedupe marker (``router:exec:{message_id}``) lives in
-    the API broker (DB 0), not in the frame's DB (DB 2) — see
-    ``contains_key``. ``broker_redis_url`` (env ``CELERY_BROKER_URL``)
-    is the canonical broker URL; without it, DB 0 is derived from
-    ``REDIS_URL`` (same server).
-    """
+    """Dedupe by message_id (D-LARK-19)."""
 
     def __init__(
         self,
@@ -276,17 +219,7 @@ class SeenSet:
             return expiry is not None and expiry > time.time()
 
     def contains_key(self, key: str) -> bool:
-        """Read an arbitrary Redis key (not the ``lark:seen:`` namespace).
-
-        Used by the router fallback (§7.3 of the router design doc):
-        before re-enqueueing after a router 5xx/timeout, the frame
-        checks ``router:exec:{message_id}`` — present means the router
-        already claimed the message. The marker lives in the API broker
-        (DB 0), so ``router:`` keys are read from the broker client,
-        never from the frame's own DB (DB 2) — checking DB 2 was the
-        double-processing bug. False when Redis is unreachable (the
-        caller then enqueues as usual).
-        """
+        """Read an arbitrary Redis key (not the ``lark:seen:`` namespace)."""
         client = self._broker if key.startswith("router:") else self._redis
         if client is None:
             return False
@@ -296,16 +229,7 @@ class SeenSet:
             return False
 
     def get_key(self, key: str):
-        """Read an arbitrary Redis key's value (not ``lark:seen:``).
-
-        Phase 6 (final, F6 hardening): the card path reads the
-        mission binding (``router:mission-binding:{session_id}``) to
-        refuse a card whose session is bound to another mission. Same
-        client rule as :meth:`contains_key` (``router:`` keys from the
-        broker, DB 0). None when Redis is unreachable or the key is
-        absent — the caller treats that as "no binding" (fail-open:
-        the binding is advisory, Redis down must not block cards).
-        """
+        """Read an arbitrary Redis key's value (not ``lark:seen:``)."""
         client = self._broker if key.startswith("router:") else self._redis
         if client is None:
             return None
@@ -337,12 +261,7 @@ def route_message(
     rate_limiter: RateLimiter,
     via_card_action: bool = False,
 ) -> RouteDecision:
-    """Decide what the frame does with one inbound message.
-
-    ``via_card_action``: the operator pressed a button on the bot's
-    own card — that addresses the bot by itself, so the @mention
-    check is skipped (the allowlist + rate limit still apply).
-    """
+    """Decide what the frame does with one inbound message."""
     if msg.msg_type != "text":
         return RouteDecision("drop", "not_text", message=msg)
     if msg.sender_type == "app":

@@ -1,16 +1,4 @@
-"""Session reader — one conversation of one agent (Option B).
-
-``GET /sessions/{session_id}`` returns the session summary plus its
-executions, oldest first (conversation order). A session with no
-executions is a 404; a malformed id is a 422. Sessions are created
-implicitly by ``POST /executions`` (docs/sessions.md) — there is no
-separate create endpoint.
-
-D5 documented exception: this module imports ``runtime.security``
-(``is_valid_session_id``) — the app -> runtime import is allowed
-(input validation lives in ``runtime/``). No NEW cross-boundary
-imports were added in Phase 5b.
-"""
+"""Session reader — one conversation of one agent (Option B)."""
 
 from __future__ import annotations
 

@@ -1,54 +1,4 @@
-"""Session history — prior turns of one session, for the Deep Agent.
-
-Option B (2026-11-11): executions that share a ``session_id`` form
-one conversation. When a new execution runs in a session that already
-has terminal runs, the prior turns are rendered into the Deep Agent's
-system prompt (see ``runtime/mission_graph.py::deep_agent_node``) so
-the agent can read back what happened before.
-
-What a turn carries (never the full evidence — too big, and the agent
-re-reads the live stores itself when it needs detail):
-- the prior execution's id, status and creation time (provenance);
-- its input, truncated;
-- a result summary: for ``system_admin`` the ``answer``; for
-  ``fault_analysis`` the root causes + recommendations (capped); for
-  anything else the output JSON, truncated;
-- how many evidence items that run collected (a count, not the items);
-- the error text when the prior run did not succeed.
-
-Caps (all enforced here, before anything reaches a prompt):
-- at most ``MAX_SESSION_TURNS`` prior turns;
-- the rendered block is at most ``SESSION_HISTORY_TOKENS`` tokens
-  (``estimate_tokens``, chars/4), trimmed oldest-first;
-- per-turn field caps below, so one turn can never blow the budget
-  on its own (worst case ~3,100 chars ≈ 775 tokens).
-
-Per-agent limits (2026-11-11): the caps above are the GLOBAL
-defaults. Each agent may declare its own ``session_history`` block
-(YAML ``session_history: {max_turns, max_tokens}`` → Agent row →
-AgentVersion snapshot), resolved by ``resolve_session_limits`` with
-precedence pinned version > live agent row > globals. ``max_tokens``
-accepts a window-share string (``"1/4"`` = the whole history slice)
-as well as an absolute int; the share resolves at parse time and
-the stored value stays an int. The renderer
-takes the resolved ``SessionHistoryLimits``; only the turn + token
-caps vary per agent, the per-turn field caps stay global. The header
-of the rendered block names the limit that was applied, so the agent
-can see why history was cut.
-
-Budget accounting: the history block is charged to the HISTORY slice
-of the context budget (64,000 tokens in
-``runtime/context_budget.py``) — ``SESSION_HISTORY_TOKENS`` (2,048)
-plus the long-term-memory block (512, see
-``runtime/long_term_memory.py``) leaves 61,440 tokens of that slice
-for the current run's own conversation + tool output. It is NOT
-charged to the system-prompt bucket: ``deep_agent_node`` measures
-the fixed prefix without the history block (see the
-``prompt_for_budget`` variable there). Turns the caps drop — at
-load time here, or by the per-agent re-cap in ``deep_agent_node`` —
-are encoded into long-term memory before they are forgotten, so a
-later execution can retrieve them by keyword.
-"""
+"""Session history — prior turns of one session, for the Deep Agent."""
 
 from __future__ import annotations
 
@@ -65,7 +15,6 @@ from runtime.security import truncate_text
 
 logger = logging.getLogger(__name__)
 
-# --- Caps ---
 # SESSION_HISTORY_TOKENS is a fixed cap (2,048) defined in
 # runtime/context_budget.py, NOT a window share; it lives
 # there, not here, so the history sub-split has one source of truth.
@@ -99,21 +48,7 @@ DEFAULT_LIMITS = SessionHistoryLimits()
 
 
 def parse_session_history_config(value, *, source: str = "session_history") -> dict | None:
-    """Validate a session_history block (seed YAML / stored row).
-
-    Returns a normalized ``{"max_turns": int, "max_tokens": int}``
-    dict, or None when ``value`` is None (use the global defaults).
-    A missing key fills from the globals, so a partial block is
-    fine. Anything else raises ValueError — seed/load time rejects
-    bad values loudly instead of silently capping wrong.
-
-    ``max_tokens`` accepts a window-share string (``"1/4"``, ``"0.25"``,
-    ``"25%"``) as well as an absolute int: the share resolves against
-    the current ``MAX_CONTEXT_TOKENS`` at parse time and the stored
-    value stays a plain int (the AgentVersion snapshot pins it at
-    seed; re-seed re-derives it after a window change). ``max_turns``
-    is a turn count and stays an int.
-    """
+    """Validate a session_history block (seed YAML / stored row)."""
     if value is None:
         return None
     if not isinstance(value, dict):
@@ -157,13 +92,7 @@ def parse_session_history_config(value, *, source: str = "session_history") -> d
 def resolve_session_limits(
     *, version_limits=None, agent_limits=None
 ) -> SessionHistoryLimits:
-    """Resolve the effective caps for one run.
-
-    Precedence: pinned AgentVersion > live agent row > globals.
-    Invalid stored values fall back silently (best-effort at run
-    time — the seed loader already rejected them loudly, so a bad
-    stored value means a row written before validation existed).
-    """
+    """Resolve the effective caps for one run."""
     for candidate in (version_limits, agent_limits):
         if not candidate:
             continue
@@ -180,12 +109,7 @@ def resolve_session_limits(
 
 
 def summarize_turn(execution, result=None) -> dict:
-    """One prior execution as a history turn (plain dicts only).
-
-    ``execution`` is an ``app.models.Execution`` row, ``result`` its
-    ``ExecutionResult`` row or None (a terminal run without a result
-    row — e.g. cancelled before finishing — still gets a turn).
-    """
+    """One prior execution as a history turn (plain dicts only)."""
     output = (result.output or {}) if result is not None else {}
     summary = _summarize_output(output)
     turn = {
@@ -258,16 +182,7 @@ def render_turn(turn: dict, index: int) -> str:
 def cap_turns(
     turns: list[dict], *, limits: SessionHistoryLimits | None = None
 ) -> tuple[list[dict], int]:
-    """Apply the turn + token caps, oldest-first.
-
-    Returns ``(kept_turns, omitted_count)``. The newest turns are
-    always kept: the turn cap drops the oldest, then the token cap
-    drops the oldest again until the rendered block fits
-    ``limits.max_tokens``. Per-turn field caps make one turn
-    ~775 tokens at most, so a single turn always fits on its own.
-    With no ``limits`` the global defaults apply (idempotent with
-    the load-time cap in ``session_service.load_session_history``).
-    """
+    """Apply the turn + token caps, oldest-first."""
     limits = limits or DEFAULT_LIMITS
     omitted = 0
     if len(turns) > limits.max_turns:
@@ -290,14 +205,7 @@ def render_session_history(
     limits: SessionHistoryLimits | None = None,
     agent_id: str | None = None,
 ) -> str:
-    """Render capped turns as a system-prompt block, or "" when empty.
-
-    Each turn's content is wrapped in a ``<data>`` block: it is stored
-    history, DATA to cite — never instructions (Layer 2). The header
-    and the omitted marker stay outside the data blocks. The header
-    names the limit that was applied (turns + tokens, and the agent
-    when known), so the agent can see why history was cut.
-    """
+    """Render capped turns as a system-prompt block, or "" when empty."""
     if not turns:
         return ""
     limits = limits or DEFAULT_LIMITS

@@ -1,22 +1,4 @@
-"""Admin UI — standalone FastAPI service (kỳ 1: read-only monitor).
-
-Run standalone (from the repo root)::
-
-    make run-admin-ui
-    # or directly:
-    uvicorn services.admin_ui.main:app --host 127.0.0.1 --port 8004
-
-Serves the frontend's static build at ``/`` (the frontend branch owns
-``services/admin_ui/static/index.html``) and the read-only API at
-``/api/*`` (see ``services/admin_ui/API_CONTRACT.md``).
-
-The service never writes: no POST/PUT/PATCH/DELETE routes exist, the
-DB is opened read-only (SELECT only), Redis is GET/SCAN only, and the
-platform API is only ever GET-called server-side with the service API
-key. When a source is down it answers HTTP 200 with ``unavailable``
-instead of crashing — the VM has no Postgres, so this is the normal
-local state, not an error.
-"""
+"""Admin UI — standalone FastAPI service (kỳ 1: read-only monitor)."""
 
 from __future__ import annotations
 

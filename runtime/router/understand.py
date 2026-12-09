@@ -1,30 +1,4 @@
-"""Understand node: validate → structural rules → fast-model classification.
-
-Steps 1 and 2 are pure (no LLM): input validation, then the structural
-rules — a scheduled ``mode`` that maps to a flow, and the pending cap.
-Neither reads the user's words — except for one narrow, form-determined
-exception: a message that is nothing but a greeting (``_is_bare_greeting``)
-is answered from the canned ``greeting`` reply with no model call.
-That exception is tran's decision of 2026-12-08 (E1/C1), overriding
-AR-19 (PR #15) for bare greetings only; it is NOT keyword routing for
-tasks. Every other turn goes to step 3: one classification call on the
-router's fast model (``router.model`` / ROUTER_LLM_MODEL) — +1 reprompt
-only when the decision fails to parse. When the model gives no usable
-decision (error, timeout, invalid output, or no time left), the
-two-tier fail-open (D1, mission_runtime phase 1) applies: mission
-already determined by the rules (mode/binding/flush) → the configured
-``router.fallback_decision``; mission not determined → ``clarify``,
-never execute (a configured ``hold`` fallback still holds).
-
-The node resolves, in order: the agent version (``allowed_tools`` for
-catalog filtering), the skill-driven catalog, the session history, and
-the pending turns — each best-effort (a failure degrades to an empty
-catalog / history / pending list with a warning, never to a dropped
-turn).
-
-Flush mode (``state["flush"]``) short-circuits straight to ``execute``:
-the decision was already made when the turn was held.
-"""
+"""Understand node: validate → structural rules → fast-model classification."""
 
 from __future__ import annotations
 
@@ -102,12 +76,7 @@ def _expand_canned_reply(reply: str, catalog: dict) -> str:
 
 
 def _normalize_greeting_text(text: str) -> str:
-    """Lowercase, de-accented, punctuation-free form of ``text``.
-
-    Vietnamese diacritics are stripped (``chào`` → ``chao``,
-    ``đ`` → ``d``) so ``Chào!``, ``CHAO`` and ``chào`` all match the
-    same entry. Punctuation and extra whitespace are dropped.
-    """
+    """Lowercase, de-accented, punctuation-free form of ``text``."""
     lowered = (text or "").strip().lower()
     decomposed = unicodedata.normalize("NFD", lowered)
     stripped = "".join(
@@ -143,14 +112,7 @@ _BARE_GREETINGS = frozenset(
 
 
 def _is_bare_greeting(text: str) -> bool:
-    """True when the whole message is a lone greeting — nothing else.
-
-    A trailing ``bot`` only addresses the bot (``"chào bot"``) and is
-    not a request, so it is stripped before matching. A greeting plus
-    a real question (``"chào bạn, task nào quá hạn?"``) normalizes to
-    a longer string that is not in ``_BARE_GREETINGS`` and returns
-    False — the turn goes to the model.
-    """
+    """True when the whole message is a lone greeting — nothing else."""
     normalized = _normalize_greeting_text(text)
     if normalized.endswith(" bot"):
         normalized = normalized[: -len(" bot")].strip()
@@ -158,16 +120,7 @@ def _is_bare_greeting(text: str) -> bool:
 
 
 def apply_rules(state: dict, catalog: dict, pending_turns: list[dict]) -> dict | None:
-    """Structural rules (§4.2). Returns a decision update, or None.
-
-    Only signals that are not the user's words: the scheduled ``mode``
-    (R2, mapped through the skill map) and the pending cap (R6).
-    Validation (R1) already ran in the node. Everything else is the
-    fast model's call — except a bare greeting (see ``_is_bare_greeting``),
-    tran's 2026-12-08 decision (E1/C1) overriding AR-19 for that one
-    form-determined case only: it answers from the canned ``greeting``
-    reply with no model call and no execution.
-    """
+    """Structural rules (§4.2). Returns a decision update, or None."""
     config = state["router_config"]
     mode = state.get("mode")
     if mode and mode in (catalog.get("mode_map") or {}):
@@ -228,17 +181,7 @@ def _fallback(config, intent: str) -> dict:
 def _fallback_or_clarify(
     config, intent: str, mission_resolved: bool, errors: list[str]
 ) -> dict:
-    """Two-tier fail-open (D1, mission_runtime phase 1).
-
-    (b) Mission already determined (rules: mode/binding/flush) but the
-    model gave no usable decision → the configured
-    ``fallback_decision`` applies, as before (execute by default).
-    (a) Mission NOT determined → fail-open to ``clarify``, never to
-    execute — an undetermined turn must not become a worker execution.
-    The one exception is a configured ``fallback_decision == "hold"``:
-    holding is also a sanctioned F1 outcome ("hold when the next turn
-    may clarify"), so it applies in both tiers.
-    """
+    """Two-tier fail-open (D1, mission_runtime phase 1)."""
     if mission_resolved or config.fallback_decision == "hold":
         return {**_fallback(config, intent), "errors": errors}
     return {
@@ -286,14 +229,7 @@ def _load_history(deps, state: dict) -> tuple[dict, str]:
 
 
 async def _load_history_async(deps, state: dict) -> tuple[dict, str]:
-    """Async twin of :func:`_load_history` (Phase E, R4a/R9a).
-
-    ``AsyncSession`` (endpoint) goes straight to the async repo; a
-    sync ``Session`` (flush task, via the sync wrapper) goes through
-    the sync wrapper in a threadpool — the wrapper blocks on the
-    shim's dedicated loop and must never run on the event loop
-    thread. Same best-effort contract.
-    """
+    """Async twin of :func:`_load_history` (Phase E, R4a/R9a)."""
     empty: dict = {"turns": [], "omitted": 0, "total_prior": 0, "prior_actions": []}
     if deps is None or getattr(deps, "db", None) is None:
         return empty, ""
@@ -347,13 +283,7 @@ def _load_pending(deps, state: dict) -> list[dict]:
 
 
 async def _load_pending_async(deps, state: dict) -> list[dict]:
-    """Async twin of :func:`_load_pending` (Phase E).
-
-    The pending store is a sync Redis client (network I/O), so the
-    read runs in a threadpool even though it is usually a fast
-    local call — same ``to_thread`` ceiling as the Lark/MinIO SDKs
-    (R3a). Same best-effort contract.
-    """
+    """Async twin of :func:`_load_pending` (Phase E)."""
     if deps is None:
         return []
     try:
@@ -378,18 +308,7 @@ def _run_agent(
     deadline: float,
     history_turns: list[dict] | None = None,
 ) -> tuple[dict | None, list[str]]:
-    """One classification call (+1 reprompt when the decision is invalid).
-
-    Both calls share one deadline (monotonic): the reprompt only gets
-    the time left, never a fresh full timeout, so the node can never
-    exceed the frame's 5s budget (3s + 3s = 6s was the old bug).
-
-    The session history goes in whenever there is one: whether the
-    turn refers to earlier messages is the model's call, not a
-    keyword list's (AR-19). The router renders it compactly from the
-    structured turns, within ``router.history_turns`` /
-    ``router.history_tokens`` (AR-21).
-    """
+    """One classification call (+1 reprompt when the decision is invalid)."""
     config = state["router_config"]
     reply_keys = sorted((config.canned_replies or {}).keys())
     messages = build_router_instruction(
@@ -459,11 +378,7 @@ async def _run_agent_async(
     deadline: float,
     history_turns: list[dict] | None = None,
 ) -> tuple[dict | None, list[str]]:
-    """Async twin of :func:`_run_agent` (Phase E).
-
-    Same single call + 1 reprompt sharing one deadline; only the
-    model call awaits :func:`runtime.router.model.ainvoke_router_model`.
-    """
+    """Async twin of :func:`_run_agent` (Phase E)."""
     config = state["router_config"]
     reply_keys = sorted((config.canned_replies or {}).keys())
     messages = build_router_instruction(
@@ -709,15 +624,7 @@ def understand_node(state: dict, deps) -> dict:
 
 
 async def understand_node_async(state: dict, deps) -> dict:
-    """Async twin of :func:`understand_node` (Phase E, R2a).
-
-    Same validate → rules → agent flow. The catalog build reads
-    skill files from disk, so it runs in a threadpool; history and
-    version resolution go through the async twins (direct async on
-    an ``AsyncSession``, ``to_thread`` on a sync ``Session``).
-    Validation, rules, prompt building and decision parsing are
-    pure — they run inline.
-    """
+    """Async twin of :func:`understand_node` (Phase E, R2a)."""
     started_at = state.get("started_at") or time.monotonic()
     errors = list(state.get("errors") or [])
     base: dict = {"started_at": started_at}

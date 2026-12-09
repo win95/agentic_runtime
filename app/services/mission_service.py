@@ -1,23 +1,4 @@
-"""Mission service — CRUD over Mission config rows.
-
-A Mission is a versioned configuration document. The service stores the
-latest version per mission id; `get_mission` is what the execution path
-uses (it snapshots the version into the Execution row).
-
-Phase 5b (D1b): the implementations are async (``<name>_async``, taking
-an ``AsyncSession`` and using the async repositories from Phase 5a).
-Every public function keeps its sync name + signature as a thin
-sync-compat wrapper around the async implementation, so ``runtime/``,
-the worker, ``seeds/``/``scripts/`` and the tests keep calling it
-synchronously. A wrapper runs the async implementation on a fresh
-``AsyncSession`` in a worker thread (``app.services._sync_compat``);
-the ``db`` argument it receives is accepted for call-site
-compatibility and ignored — the implementation never sees the
-caller's session. Consequence (documented, verified by the Phase 5b
-shared-cache probe): a wrapper cannot see UNCOMMITTED state on the
-caller's session; callers must commit first. Committed state is
-always visible (both engines share one database).
-"""
+"""Mission service — CRUD over Mission config rows."""
 
 from __future__ import annotations
 
@@ -33,8 +14,7 @@ from app.services._sync_compat import run_sync_service
 
 
 class MissionAlreadyExistsError(ValueError):
-    """A mission with this id already exists. The API maps this to 409
-    Conflict; use update (upsert) to change it."""
+    """A mission with this id already exists. The API maps this to 409"""
 
     def __init__(self, mission_id: str):
         super().__init__(f"Mission {mission_id} already exists")
@@ -42,12 +22,7 @@ class MissionAlreadyExistsError(ValueError):
 
 
 class MissionHasExecutionsError(Exception):
-    """A mission with executions cannot be deleted (would break the
-    executions_mission_id_fkey foreign key and destroy run history).
-
-    The API maps this to 409 Conflict; callers should delete or archive
-    the executions first if the mission really must go.
-    """
+    """A mission with executions cannot be deleted (would break the"""
 
     def __init__(self, mission_id: str, execution_count: int):
         super().__init__(
@@ -58,10 +33,7 @@ class MissionHasExecutionsError(Exception):
 
 
 class MissionHasSchedulesError(Exception):
-    """A mission with schedules cannot be deleted (would break the
-    schedules_mission_id_fkey foreign key). The API maps this to 409
-    Conflict; delete the schedules first if the mission really must go.
-    """
+    """A mission with schedules cannot be deleted (would break the"""
 
     def __init__(self, mission_id: str, schedule_count: int):
         super().__init__(
@@ -72,10 +44,7 @@ class MissionHasSchedulesError(Exception):
 
 
 async def create_mission_async(db: AsyncSession, data: dict) -> Mission:
-    """Insert a mission. Raises MissionAlreadyExistsError (409) when the
-    id is taken — the pre-check gives the friendly error and the
-    IntegrityError catch below is the safety net for a concurrent
-    insert between the check and the commit."""
+    """Insert a mission. Raises MissionAlreadyExistsError (409) when the"""
     if await AsyncMissionRepository(db).get(data["id"]) is not None:
         raise MissionAlreadyExistsError(data["id"])
     mission = Mission(**data)
@@ -130,16 +99,7 @@ def get_mission(db: Session, mission_id: str) -> Mission | None:
 
 
 async def delete_mission_async(db: AsyncSession, mission_id: str) -> bool:
-    """Delete a mission. Returns False when it does not exist.
-
-    Raises MissionHasExecutionsError (mapped to 409 by the router) when
-    the mission still has executions, and MissionHasSchedulesError when
-    it still has schedules (same 409 mapping). The count checks run
-    first so the failure is deterministic on every backend (SQLite does
-    not enforce foreign keys by default); the IntegrityError catch below
-    is the safety net for an execution or schedule created between the
-    check and the commit.
-    """
+    """Delete a mission. Returns False when it does not exist."""
     mission = await AsyncMissionRepository(db).get(mission_id)
     if mission is None:
         return False
@@ -170,9 +130,7 @@ def delete_mission(db: Session, mission_id: str) -> bool:
 
 
 def mission_to_dict(mission: Mission) -> dict:
-    """Plain-dict snapshot of a mission (stored on the Execution row and
-    passed to the LangGraph runtime — the graph never reads the DB for the
-    mission definition itself). Pure (no DB) — stays sync."""
+    """Plain-dict snapshot of a mission (stored on the Execution row and"""
     return {
         "mission_id": mission.id,
         "name": mission.name,

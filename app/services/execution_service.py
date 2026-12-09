@@ -1,42 +1,4 @@
-"""Execution service — create an Execution and dispatch it to Celery.
-
-The API only validates, persists the Execution record and enqueues the
-execution id. It never runs the agent itself (HTTP lifecycle != agent
-lifecycle). The worker (app/worker/tasks.py) does the actual run.
-
-Phase 5b (D1b): the DB implementations are async (``<name>_async``,
-``AsyncSession`` + Phase 5a async repositories); every public DB
-function keeps its sync name + signature as a sync-compat wrapper
-around the async implementation (see ``app.services.mission_service``
-for the shim contract). Pure helpers (``new_execution_id``,
-``validate_execution_input``, ``queue_for_mission``,
-``dispatch_execution`` / ``dispatch_resume``,
-``execution_stale_threshold_seconds`` / ``execution_is_stale``) stay
-sync — ``dispatch_*`` are also test patch points
-(``tests/test_fast_router_endpoint.py`` etc. patch
-``execution_service.dispatch_execution``), so they must stay plain
-module-level sync functions.
-
-Phase 6: dispatch goes through an injectable ``Dispatcher`` (see
-below). The module-level ``dispatch_execution`` / ``dispatch_resume``
-keep their EXACT signatures (2-arg / 3-arg — the mission id selects
-the Celery queue, and the 1-arg test stubs fail at baseline by
-design) and stay the patch points; they now delegate to the current
-dispatcher. The default dispatcher lazy-imports ``app.worker.tasks``
-at call time, exactly as before, so there is still no import-time
-service↔worker cycle. A test or caller can inject a fake with
-``set_dispatcher`` (or by monkeypatching ``execution_service._dispatcher``)
-without touching ``app.worker.tasks``; ``set_dispatcher(None)``
-restores the default.
-
-D5 documented exception: this module imports ``runtime.security``
-(``is_valid_session_id``, ``sanitize_input_value``,
-``validate_execution_input_data``) and ``runtime.events``
-(``publish_execution_event`` in ``cancel_execution``) — the app ->
-runtime imports are allowed exceptions (input validation and event
-transport live in ``runtime/``), not layering violations to "fix" by
-duplication. No NEW cross-boundary imports were added in Phase 5b.
-"""
+"""Execution service — create an Execution and dispatch it to Celery."""
 
 from __future__ import annotations
 
@@ -72,12 +34,7 @@ def new_execution_id() -> str:
 
 
 def validate_execution_input(mission: Mission, input_data: dict) -> list[str]:
-    """Validate one execution input (Layer 1 of the prompt-injection
-    defense). Returns a list of problems (empty = valid): missing
-    required fields, oversized input, overlong string fields, an
-    ``asset_id`` outside the allowlist, or malformed/out-of-order dates.
-    Pure (no DB) — stays sync.
-    """
+    """Validate one execution input (Layer 1 of the prompt-injection"""
     mission_dict = {
         "input_schema": mission.input_schema or {},
     }
@@ -100,15 +57,7 @@ def queue_for_mission(mission_id: str | None) -> str:
 
 
 class Dispatcher(Protocol):
-    """Enqueue executions for the worker (Phase 6 seam).
-
-    The service layer depends on this protocol, not on
-    ``app.worker.tasks`` directly — the worker is sync Celery code
-    and the service must not import it at module load time (that
-    would close the service↔worker import cycle). Any object with
-    these two methods is a dispatcher (a ``SimpleNamespace`` fake
-    works — no ``isinstance`` check is ever made).
-    """
+    """Enqueue executions for the worker (Phase 6 seam)."""
 
     def dispatch_execution(
         self, execution_id: str, mission_id: str | None = None
@@ -120,13 +69,7 @@ class Dispatcher(Protocol):
 
 
 class _CeleryDispatcher:
-    """Default dispatcher: Celery, via a lazy import at call time.
-
-    The ``app.worker.tasks`` import happens inside each method (not
-    at module load) so importing this service never needs a live
-    broker or the worker module — exactly the behaviour the old
-    module-level ``dispatch_*`` functions had.
-    """
+    """Default dispatcher: Celery, via a lazy import at call time."""
 
     def dispatch_execution(
         self, execution_id: str, mission_id: str | None = None
@@ -155,37 +98,20 @@ _dispatcher: Dispatcher = _CeleryDispatcher()
 
 
 def set_dispatcher(dispatcher: Dispatcher | None) -> None:
-    """Inject the dispatcher used by ``dispatch_execution`` /
-    ``dispatch_resume`` (Phase 6 seam).
-
-    Pass a fake (any object with the two ``Dispatcher`` methods) to
-    enqueue without a broker; pass ``None`` to restore the default
-    Celery dispatcher. Callers (routers, worker) need no change —
-    they keep calling the module-level ``dispatch_*`` functions,
-    which delegate here.
-    """
+    """Inject the dispatcher used by ``dispatch_execution`` /"""
     global _dispatcher
     _dispatcher = dispatcher if dispatcher is not None else _CeleryDispatcher()
 
 
 def dispatch_execution(execution_id: str, mission_id: str | None = None) -> None:
-    """Enqueue only the execution id, on the queue for its mission.
-
-    Delegates to the current dispatcher (default: Celery, lazy
-    ``app.worker.tasks`` import at call time, so the API process
-    does not need a live broker at import time). Tests monkeypatch
-    this function to assert the dispatch without a broker.
-    """
+    """Enqueue only the execution id, on the queue for its mission."""
     _dispatcher.dispatch_execution(execution_id, mission_id)
 
 
 def dispatch_resume(
     execution_id: str, decision: str, mission_id: str | None = None
 ) -> None:
-    """Enqueue a resume of an INTERRUPTED execution with a human decision
-    (docs/interrupt.md). Same delegation pattern as dispatch_execution:
-    tests monkeypatch this function to assert the dispatch without a broker.
-    """
+    """Enqueue a resume of an INTERRUPTED execution with a human decision"""
     _dispatcher.dispatch_resume(execution_id, decision, mission_id)
 
 
@@ -196,20 +122,7 @@ async def create_execution_async(
     session_id: str | None = None,
     user_id: str | None = None,
 ) -> tuple[Execution | None, list[str]]:
-    """Create a QUEUED execution. Returns (execution, problems).
-
-    If the mission does not exist, returns (None, ["__mission_not_found__"]).
-    If the input fails Layer 1 validation, returns (None, problems).
-    Control characters are stripped from the stored input before it is
-    persisted or handed to the agent.
-
-    Sessions (Option B, docs/sessions.md): ``session_id`` is optional
-    and client-supplied — omitted means a fresh ``sess_`` id is
-    generated, so the run gets its own one-turn session and behaves
-    exactly as before. A supplied id must match the session allowlist,
-    and the session must not already belong to a different agent or
-    mission (the first execution in a session binds both).
-    """
+    """Create a QUEUED execution. Returns (execution, problems)."""
     mission = await mission_service.get_mission_async(db, mission_id)
     if mission is None:
         return None, ["__mission_not_found__"]
@@ -269,13 +182,7 @@ def create_execution(
     session_id: str | None = None,
     user_id: str | None = None,
 ) -> tuple[Execution | None, list[str]]:
-    """Sync-compat wrapper (D1b) — see the module docstring.
-
-    NOTE: tests monkeypatch this name (``tests/test_lark_sync.py``),
-    and the executions/threads/guest/permissions routers call this
-    public name (not ``create_execution_async``) so the patch still
-    applies — see ``app/routers/executions.py``.
-    """
+    """Sync-compat wrapper (D1b) — see the module docstring."""
     return run_sync_service(
         create_execution_async, db,
         mission_id,
@@ -296,24 +203,7 @@ async def record_fast_answer_turn_async(
     reply: str,
     chat_id: str | None = None,
 ) -> str | None:
-    """Record one router fast_answer/clarify turn as a terminal Execution.
-
-    Session history is built only from terminal Execution rows
-    (``session_service.load_session_history``), so a turn the router
-    answers directly would otherwise be invisible to the next turn's
-    router and agent. This writes it as a SUCCEEDED execution whose
-    result is ``{"answer": <reply>}``, so ``summarize_turn`` picks it
-    up like any other turn. No dispatch, no Celery task — the turn is
-    already answered; this is only the history record.
-
-    Best-effort and fail-open: any failure is logged and swallowed and
-    the function returns None — a history write must never break a
-    reply. The row id is deterministic (``fast-<message_id>``) so a
-    Lark retry of the same message upserts the same row instead of
-    duplicating the turn. With no message_id the id falls back to a
-    uuid (retry idempotency is then lost, but there is no retry key
-    either). A blank reply is not a turn and is skipped.
-    """
+    """Record one router fast_answer/clarify turn as a terminal Execution."""
     if not (reply or "").strip():
         # A fast_answer with no reply text is not a turn worth
         # remembering (e.g. an empty clarify); skip silently.
@@ -372,13 +262,7 @@ def record_fast_answer_turn(
     reply: str,
     chat_id: str | None = None,
 ) -> str | None:
-    """Sync-compat wrapper (D1b) — see the module docstring.
-
-    The ``mission`` may belong to the caller's sync session, so its
-    attributes are touched here, on the calling thread, before the
-    object crosses into the worker thread (the wrapper thread never
-    touches the caller's session).
-    """
+    """Sync-compat wrapper (D1b) — see the module docstring."""
     _ = (mission.id, mission.version, mission.agent_id)
     return run_sync_service(
         record_fast_answer_turn_async, db,
@@ -470,11 +354,7 @@ async def list_executions_async(
     session_id: str | None = None,
     user_id: str | None = None,
 ) -> list[Execution]:
-    """Executions, newest first. ``session_id`` narrows to one session
-    (a filter, not an identifier — an unknown id just matches nothing).
-    ``user_id`` narrows to one user's runs; callers pass it only for a
-    JWT user, so a user never sees another user's executions.
-    """
+    """Executions, newest first. ``session_id`` narrows to one session"""
     return await AsyncExecutionRepository(db).list(
         limit=limit, session_id=session_id, user_id=user_id
     )
@@ -495,9 +375,7 @@ def list_executions(
 async def cancel_execution_async(
     db: AsyncSession, execution_id: str
 ) -> Execution | None:
-    """Mark QUEUED/RUNNING as CANCELLED. A running worker checks this flag
-    before starting and after finishing, and will not overwrite the result
-    of a cancelled execution."""
+    """Mark QUEUED/RUNNING as CANCELLED. A running worker checks this flag"""
     execution = await AsyncExecutionRepository(db).get(execution_id)
     if execution is None:
         return None
@@ -531,8 +409,7 @@ def get_execution_result(db: Session, execution_id: str) -> ExecutionResult | No
 
 
 class ExecutionNotResumableError(ValueError):
-    """The execution is not INTERRUPTED, so it cannot resume.
-    The API maps this to 409 Conflict."""
+    """The execution is not INTERRUPTED, so it cannot resume."""
 
     def __init__(self, status: str):
         super().__init__(f"Execution is {status}, not INTERRUPTED")
@@ -542,17 +419,7 @@ class ExecutionNotResumableError(ValueError):
 async def resume_execution_async(
     db: AsyncSession, execution_id: str, decision: str
 ) -> Execution | None:
-    """Resume an execution paused on ``interrupt_on`` (docs/interrupt.md).
-
-    Only an INTERRUPTED execution resumes — anything else raises
-    ExecutionNotResumableError (409). The row goes INTERRUPTED ->
-    QUEUED and the worker resumes the SAME execution with the
-    decision; the gated tool then runs (approve) or is skipped
-    (reject). If the dispatch fails (broker down) the row goes back
-    to INTERRUPTED, so the pause survives and the resume can be
-    retried — the pause is only consumed by a decision that reaches
-    the worker. Returns None when the execution does not exist.
-    """
+    """Resume an execution paused on ``interrupt_on`` (docs/interrupt.md)."""
     execution = await AsyncExecutionRepository(db).get(execution_id)
     if execution is None:
         return None

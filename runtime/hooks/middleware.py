@@ -1,51 +1,4 @@
-"""Hook middleware — the in-agent half of the hooks system.
-
-``HookMiddleware`` is a ``langchain`` ``AgentMiddleware`` (verified
-against the installed ``langchain`` package: ``before_agent`` /
-``after_agent`` / ``wrap_tool_call`` / ``after_model`` with
-``@hook_config(can_jump_to=["model"])`` for the jump back to the model).
-It translates hook decisions into agent behavior:
-
-- ``before_agent`` — SessionStart: handlers may return
-  ``additional_context``, injected as a system message (the Hooks v2
-  load-context pattern).
-- ``before_model`` — context budget: trims the oldest complete
-  conversation turns (AIMessage + its ToolMessages) when the turn
-  total exceeds the effective history budget (HISTORY_TOKENS minus
-  the history/long-term-memory blocks rendered for the run,
-  ``reserved_history_tokens``), via ``RemoveMessage`` — system/human
-  messages are never removed. It ALSO trims when the WHOLE prompt
-  exceeds 80% of the window (TOTAL_TRIM_TOKENS): the turn budget
-  then becomes the 80% cap minus the never-removed system/human
-  messages, so a fat prompt is pulled back under the cap before it
-  eats the output reserve. Before the removal goes out, the
-  trimmed turns are encoded into long-term memory
-  (``runtime/long_term_memory.py``) so a later execution can
-  retrieve them by keyword — encode-then-remove, never the reverse.
-  If every trimmable turn is gone and the total is still over (pinned
-  buckets overran), the run proceeds with a warning.
-  A trimming failure never fails the run.
-- ``wrap_tool_call`` — PreToolUse: a ``deny`` returns an error
-  ``ToolMessage`` and the tool never runs. PostToolUse /
-  PostToolUseFailure: ``feedback`` text is appended to the tool result
-  the agent sees. A tool that raises is turned into an error
-  ``ToolMessage`` instead of crashing the run (same "error evidence is
-  still evidence" rule as the capability graphs).
-- ``after_model`` — Stop: fires only when the agent's last message has
-  no tool calls (it is about to stop). A ``continue`` decision returns
-  ``{"messages": [nudge], "jump_to": "model"}`` — one more model turn,
-  capped per run.
-- ``after_agent`` — SessionEnd for the agent run (the worker also
-  dispatches SessionEnd for the whole execution).
-
-One instance is built per run in ``deep_agent_node`` and keeps the
-run's hook record in ``events`` (one dict per dispatch: event, tool,
-decision actions, message) so the node can surface interventions in
-the execution state. Like the token/audit handler, a middleware
-failure never fails the run — and like it, the middleware touches
-the DB only through one best-effort writer: the long-term-memory
-encoder, whose failure is logged while the trim still goes ahead.
-"""
+"""Hook middleware — the in-agent half of the hooks system."""
 
 from __future__ import annotations
 
@@ -329,16 +282,7 @@ class HookMiddleware(AgentMiddleware):
         # worker middleware is the instance built with a budget.
         worker_budget=None,
     ) -> HookMiddleware:
-        """Tool-enforcement middleware for a subagent.
-
-        By default it copies the parent's capabilities and allowed
-        tools (the general-purpose subagent). A worker subagent with
-        its own tools passes its own ``allowed_tools`` (from its
-        AgentVersion) and any ``extra_capabilities`` only it may use
-        (e.g. the worker's ``web_research`` for tavily — added here,
-        in code, never to the calling mission, so the calling agent
-        itself never sees tavily).
-        """
+        """Tool-enforcement middleware for a subagent."""
         sub_registry = parent.registry.with_only(builtin_subagent_hook_names())
         if worker_budget is not None:
             # Separate pool: the worker's calls/results never touch
@@ -438,14 +382,7 @@ class HookMiddleware(AgentMiddleware):
     def _mission_runtime_task_denial(
         self, tool_name: str, tool_call_id: str
     ):  # -> ToolMessage | None
-        """Layer-2 mission gate (phase 2): deny `task` when undetermined.
-
-        Only the ``task`` tool is gated — it is the only tool that
-        delegates to a worker/subagent, and the only one invariant 1
-        covers. Every other tool runs as before, with or without a
-        runtime. A denial is recorded as a PreToolUse deny (same shape
-        as a hook deny) so it shows up in ``hook_events``.
-        """
+        """Layer-2 mission gate (phase 2): deny `task` when undetermined."""
         if tool_name != "task":
             return None
         from runtime.mission_runtime import mission_runtime_determined
@@ -472,18 +409,7 @@ class HookMiddleware(AgentMiddleware):
     def _task_subagent_type_denial(
         self, tool_name: str, tool_input: dict, tool_call_id: str
     ):  # -> ToolMessage | None
-        """Phase 6 (W4): deny `task` with an undeclared/missing type.
-
-        Only the ``task`` tool is checked — it is the only tool that
-        takes a subagent_type. The declared set comes from the
-        mission (``runtime.mission_runtime.declared_subagent_types``):
-        when the mission is unknown (no ``execution`` section) the
-        check is skipped and deepagents' own validation is the
-        backstop. Covers both the flow branch and the free-form
-        branch — both call `task` through this middleware instance.
-        A denial is recorded as a PreToolUse deny, like the layer-2
-        gate, and consumes nothing.
-        """
+        """Phase 6 (W4): deny `task` with an undeclared/missing type."""
         if tool_name != "task":
             return None
         from runtime.mission_runtime import declared_subagent_types
@@ -522,17 +448,7 @@ class HookMiddleware(AgentMiddleware):
     def _worker_budget_denial(
         self, tool_name: str, tool_call_id: str
     ):  # -> ToolMessage | None
-        """Phase 6 (W2): deny a tool call past the worker's own cap.
-
-        Only a middleware instance carrying a WorkerBudget enforces
-        this — i.e. only the worker, never the main agent or the GP
-        subagent. The count is this instance's own SharedRunCounters,
-        so the main agent's remaining budget is irrelevant and the
-        worker's spending never touches the main pool. Checked before
-        any defer/budget reservation, so a denied call consumes
-        nothing. Non-worker tools are unaffected (this instance only
-        ever runs worker tools).
-        """
+        """Phase 6 (W2): deny a tool call past the worker's own cap."""
         if self.worker_budget is None:
             return None
         cap = int(getattr(self.worker_budget, "max_tool_calls", 0) or 0)
@@ -585,15 +501,7 @@ class HookMiddleware(AgentMiddleware):
         return None
 
     async def abefore_agent(self, state, runtime):  # noqa: ARG002 - runtime unused
-        """Async twin of :meth:`before_agent` (Phase F, R9a).
-
-        The SESSION_START dispatch is async now: ``retrieval_context``
-        awaits its async twin through ``adispatch`` (the audit hook
-        is pure and runs inline inside ``adispatch``). Without this,
-        the sync delegation would run the sync retrieval hook on the
-        event loop. The record + context-join tail is pure sync
-        computation, identical to the sync twin.
-        """
+        """Async twin of :meth:`before_agent` (Phase F, R9a)."""
         if self.subagent_mode:
             return None
         context = self._base_context()
@@ -608,13 +516,7 @@ class HookMiddleware(AgentMiddleware):
 
     # -- Context budget: trim history before each model call ----------
     def _plan_trim(self, messages) -> dict | None:
-        """Pure trim plan for :meth:`before_model` (shared sync/async).
-
-        Returns ``None`` when nothing is trimmable (the over-window
-        warning lives here), else a plan dict with the messages to
-        remove plus the token accounting. No I/O — the LTM encode of
-        the removed turns happens in the caller, sync or async.
-        """
+        """Pure trim plan for :meth:`before_model` (shared sync/async)."""
         budget = max(0, self.history_budget_tokens - self.reserved_history_tokens)
         # Total-window trigger (in addition to the history slice
         # above): when the WHOLE prompt exceeds 80% of the window,
@@ -715,13 +617,7 @@ class HookMiddleware(AgentMiddleware):
             return None
 
     async def abefore_model(self, state, runtime):  # noqa: ARG002 - runtime unused
-        """Async twin of :meth:`before_model` (Phase D, R9a).
-
-        Same trim plan and counters; the LTM encode of the removed
-        turns awaits :func:`runtime.long_term_memory.aencode_texts`
-        instead of the sync DB write, so trimming no longer blocks
-        the event loop.
-        """
+        """Async twin of :meth:`before_model` (Phase D, R9a)."""
         from runtime.long_term_memory import aencode_texts
 
         try:
@@ -920,16 +816,7 @@ class HookMiddleware(AgentMiddleware):
         return result
 
     async def awrap_tool_call(self, request, handler):
-        """Async twin of :meth:`wrap_tool_call` (R6 — REQUIRED under
-        ``ainvoke``: the langchain base ``awrap_tool_call`` raises
-        ``NotImplementedError`` for sync-only middleware, verified
-        empirically 2026-12-06).
-
-        Same logic as the sync twin; only the handler invocation is
-        awaited. The ``threading.Lock`` is held only around the sync
-        budget check — NEVER across an ``await`` (see the ``with``
-        block below, which contains no await).
-        """
+        """Async twin of :meth:`wrap_tool_call` (R6 — REQUIRED under"""
         from runtime.tool_call_enforcement import call_with_tool_limits_async
         from runtime.tool_call_policy import (
             BUDGET_EXHAUSTED_TEMPLATE,
@@ -1131,17 +1018,7 @@ class HookMiddleware(AgentMiddleware):
         return "present" if present else "missing"
 
     async def _output_files_stop_status_async(self) -> str:
-        """Async twin of :meth:`_output_files_stop_status` (Phase F).
-
-        Same present | missing | skipped | unknown contract. The
-        sandbox file check awaits the backend's async twin when it
-        has one (``has_exportable_files_since_run_async``), else
-        runs the sync check off-loop via ``to_thread`` — the
-        OpenSandbox SDK is sync-only (``SandboxSync``), so
-        ``to_thread`` is the ceiling (R3a). The fast paths
-        (not required / no backend / no run start) return without
-        any I/O, exactly as the sync twin.
-        """
+        """Async twin of :meth:`_output_files_stop_status` (Phase F)."""
         if not self.output_files_required:
             return "skipped"
         if self.sandbox_backend is None or self.export_run_started_at is None:
@@ -1209,17 +1086,7 @@ class HookMiddleware(AgentMiddleware):
 
     @hook_config(can_jump_to=["model"])
     async def aafter_model(self, state, runtime):  # noqa: ARG002 - runtime unused
-        """Async twin of :meth:`after_model` (Phase F).
-
-        The ``can_jump_to`` config must be on the async method too:
-        langchain reads it off the overridden variant for the async
-        graph. The sandbox file check awaits the async twin
-        (``_output_files_stop_status_async``) instead of running
-        the sync SDK check on the loop; the STOP dispatch itself
-        stays sync (``stop_completion`` is pure). The precomputed
-        status is passed into the sync twin so the rest of the
-        body is shared, not duplicated.
-        """
+        """Async twin of :meth:`after_model` (Phase F)."""
         status = await self._output_files_stop_status_async()
         return self.after_model(state, runtime, _output_files_status=status)
 
@@ -1234,6 +1101,5 @@ class HookMiddleware(AgentMiddleware):
         return None
 
     async def aafter_agent(self, state, runtime):  # noqa: ARG002 - unused
-        """Async twin of :meth:`after_agent` — delegates to the sync
-        twin (pure sync computation: registry dispatch + record)."""
+        """Async twin of :meth:`after_agent` — delegates to the sync"""
         return self.after_agent(state, runtime)

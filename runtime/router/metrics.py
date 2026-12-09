@@ -1,14 +1,4 @@
-"""Router measurement (E3): structured log per call + in-memory aggregate.
-
-Every router call is recorded once — latency, prompt-token estimate,
-decision, fallback — as a structured ``router.metrics`` log line (the
-durable part) and into process-local counters (the aggregate part:
-decision rates + p95 latency). The counters are in-memory only: they
-reset on restart and are NOT a dashboard. ``router_metrics_snapshot``
-exposes them for a future ``GET /router/metrics`` or a probe script.
-The flush task does not record (it re-invokes the graph for held
-turns); only endpoint routes are counted, so one turn is counted once.
-"""
+"""Router measurement (E3): structured log per call + in-memory aggregate."""
 
 from __future__ import annotations
 

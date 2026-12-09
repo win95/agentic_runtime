@@ -1,9 +1,4 @@
-"""Sync canonical ontology repository — state only (design §3).
-
-L1 keeps no object data: this repository only reads/writes state
-rows (status, version, trace/provenance) and the projection-state
-(outbox) rows. Object reads/writes go through the Neo4j store.
-"""
+"""Sync canonical ontology repository — state only (design §3)."""
 
 from __future__ import annotations
 
@@ -50,13 +45,7 @@ class CanonicalOntologyRepository:
     def get_entity_by_source_event_id(
         self, entity_type: str, entity_key: str, source_event_id: str
     ) -> OntologyEntity | None:
-        """The state row for THIS entity whose last write carried
-        ``source_event_id`` — the replay lookup (design §5 step 2).
-
-        Scoped to the subject on purpose: callers share one event id
-        across several subjects (ingest stamps one id on both endpoints
-        and the edge), so a global lookup could return the wrong row.
-        """
+        """The state row for THIS entity whose last write carried"""
         stmt = select(OntologyEntity).where(
             OntologyEntity.entity_type == entity_type,
             OntologyEntity.entity_key == entity_key,
@@ -90,9 +79,7 @@ class CanonicalOntologyRepository:
         target_key: str,
         source_event_id: str,
     ) -> OntologyRelationship | None:
-        """The state row for THIS edge whose last write carried
-        ``source_event_id`` — the replay lookup (design §5 step 2),
-        scoped to the subject like ``get_entity_by_source_event_id``."""
+        """The state row for THIS edge whose last write carried"""
         stmt = select(OntologyRelationship).where(
             OntologyRelationship.relationship_type == relationship_type,
             OntologyRelationship.source_type == source_type,
@@ -158,9 +145,7 @@ class CanonicalOntologyRepository:
         self._session.flush()
 
     def count_projection_states(self) -> dict[str, int]:
-        """Queue depth for observability: remaining ``pending`` rows
-        and terminal ``dead`` rows (poison rows need a manual fix —
-        upsert_projection_pending re-queues one)."""
+        """Queue depth for observability: remaining ``pending`` rows"""
         pending = self._session.scalar(
             select(func.count())
             .select_from(OntologyProjectionState)
@@ -203,16 +188,7 @@ class CanonicalOntologyRepository:
     def mark_projection_done(
         self, row: OntologyProjectionState, projected_version: int
     ) -> bool:
-        """Mark a projection row synced — but only if nothing newer landed.
-
-        The UPDATE is conditional on ``canonical_version`` still equalling
-        the version that was actually read and projected
-        (``projected_version``): a canonical write landing between the
-        drain's read and this mark leaves the DB row with a newer
-        ``canonical_version``, so the UPDATE matches 0 rows and the row
-        is left ``pending`` for the next drain instead of silently
-        dropping the newer write. Returns True when the row was marked.
-        """
+        """Mark a projection row synced — but only if nothing newer landed."""
         result = self._session.execute(
             update(OntologyProjectionState)
             .where(
@@ -243,12 +219,7 @@ class CanonicalOntologyRepository:
         self._session.flush()
 
     def mark_projection_dead(self, row: OntologyProjectionState, error: str) -> None:
-        """Poison-row terminal state: never re-claimed (claim is pending-only).
-
-        The row keeps its last_error so an operator can inspect why it
-        died; re-queueing is a manual fix (upsert_projection_pending
-        resets status to "pending"), never automatic.
-        """
+        """Poison-row terminal state: never re-claimed (claim is pending-only)."""
         row.status = ProjectionStatus.DEAD
         row.last_error = (error or "")[:MAX_ERROR_LEN]
         self._session.flush()

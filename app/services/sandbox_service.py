@@ -1,43 +1,4 @@
-"""Session -> OpenSandbox mapping: one sandbox per session.
-
-The service owns the ``session_sandboxes`` rows and nothing else —
-it never runs the agent. Every function here is best-effort by
-design: a sandbox failure returns ``None``/``False`` and the caller
-falls back to the in-memory backend. A sandbox problem must never
-fail an execution (docs/sandbox.md).
-
-Lifecycle:
-- ``resolve_session_sandbox`` — called from ``deep_agent_node`` when
-  a mission opts in (``execution.sandbox: true``) and the run has a
-  session_id. Re-attaches to the session's sandbox when the mapping
-  is active; creates one (and the row) on first use; replaces the row
-  when the old sandbox is unreachable server-side.
-- ``destroy_session_sandbox`` — explicit teardown of one session.
-- ``reap_idle_sandboxes`` — beat task: destroys sandboxes whose
-  session has been idle longer than ``sandbox_idle_ttl_seconds``.
-
-The ``client`` parameter is the injectable seam (a
-``runtime.sandbox.provider.OpenSandboxClient`` in production, a fake
-in tests). When omitted, one is built from settings.
-
-Phase 5b (D1b): the DB implementations are async (``<name>_async``,
-``AsyncSession`` + Phase 5a async repositories); every public function
-keeps its sync name + signature as a sync-compat wrapper around the
-async implementation (see ``app.services.mission_service`` for the
-shim contract). One design change the async conversion forces: the
-recreate callback the backend holds outlives the service call, so it
-cannot close over the call's ``AsyncSession`` (the wrapper closes it
-on return). It instead re-reads the row by ``session_id`` on a fresh
-``AsyncSession`` per invocation — same committed outcome, no dangling
-session.
-
-D5 documented exception: this module imports
-``runtime.harness.registry`` (``effective_harness``) and
-``runtime.sandbox`` (``opensandbox_backend``, ``provider``) — the app
--> runtime imports are allowed (harness config and the sandbox
-backend live in ``runtime/``). No NEW cross-boundary imports were
-added in Phase 5b.
-"""
+"""Session -> OpenSandbox mapping: one sandbox per session."""
 
 from __future__ import annotations
 
@@ -87,12 +48,7 @@ def _command_timeout_seconds(mission_id: str | None, execution_config: dict | No
 async def _update_recreated_row_async(
     db: AsyncSession, *, session_id: str, sandbox_id: str
 ) -> bool:
-    """Point the session's row at a recreated sandbox (fresh session).
-
-    The recreate callback outlives the service call, so it re-reads
-    the row here instead of closing over the call's session. Returns
-    False when the row is gone (nothing to point at the new sandbox).
-    """
+    """Point the session's row at a recreated sandbox (fresh session)."""
     row = await AsyncSessionSandboxRepository(db).get(session_id)
     if row is None:
         return False
@@ -181,14 +137,7 @@ async def resolve_session_sandbox_async(
     settings=None,
     client=None,
 ) -> OpenSandboxBackend | None:
-    """Backend for ``session_id``'s sandbox, or None when sandboxes
-    are disabled / unavailable (caller falls back to StateBackend).
-
-    Disabled means: the master switch is off, or no API key is set
-    (the server refuses to start without one, so there is nothing to
-    talk to). A create/connect failure is logged and returns None —
-    the run proceeds without a sandbox.
-    """
+    """Backend for ``session_id``'s sandbox, or None when sandboxes"""
     cfg = settings if settings is not None else _default_settings
     global _SANDBOX_DISABLED_LOGGED
     if not cfg.sandbox_enabled:
@@ -326,13 +275,7 @@ async def destroy_session_sandbox_async(
     settings=None,
     client=None,
 ) -> bool:
-    """Destroy ``session_id``'s sandbox and mark the row destroyed.
-
-    Returns True when the sandbox is gone (or was already gone
-    server-side — the row is still marked destroyed). Returns False
-    when there is nothing to destroy, or the destroy itself failed
-    (the row stays active so the next reap retries).
-    """
+    """Destroy ``session_id``'s sandbox and mark the row destroyed."""
     cfg = settings if settings is not None else _default_settings
     row = await AsyncSessionSandboxRepository(db).get(session_id)
     if row is None or row.status != "active":
@@ -384,14 +327,7 @@ async def reap_idle_sandboxes_async(
     settings=None,
     client=None,
 ) -> dict:
-    """Destroy sandboxes idle longer than ``sandbox_idle_ttl_seconds``.
-
-    Returns {"checked", "destroyed", "failed"} (failed = sandbox ids
-    whose destroy failed; they stay active for the next reap). Files
-    inside a reaped sandbox are gone with it — anything the agent
-    must keep beyond the session belongs in the execution result or
-    the host-side report store, not in the sandbox (docs/sandbox.md).
-    """
+    """Destroy sandboxes idle longer than ``sandbox_idle_ttl_seconds``."""
     cfg = settings if settings is not None else _default_settings
     cutoff = _now() - timedelta(seconds=cfg.sandbox_idle_ttl_seconds)
     rows = await AsyncSessionSandboxRepository(db).list_idle_active(cutoff)

@@ -1,13 +1,4 @@
-"""Tavily web-search tools (Layer 5) — for agent_lark_worker web research.
-
-Search and page extraction via the Tavily API — the search provider the
-Deep Agents data-analysis / deep-research / content-builder guides use.
-Both tools are read-only. The Tavily client is imported lazily and the
-API key is read from ``TAVILY_API_KEY`` at call time, so importing this
-module never fails when the package or the key is missing — the agent
-gets a structured error dict instead, per the codebase's tool-failure
-pattern.
-"""
+"""Tavily web-search tools (Layer 5) — for agent_lark_worker web research."""
 
 from __future__ import annotations
 
@@ -24,14 +15,7 @@ _EXTRACT_PAGE_CHARS = 6000
 
 
 def _client():
-    """Build an async Tavily client, or raise a clear error when unusable.
-
-    Native async (``AsyncTavilyClient``) — same API and response shape
-    as the sync ``TavilyClient`` (same REST endpoint, same JSON keys:
-    ``results`` / ``answer`` / ``failed_results``), only ``await``ed.
-    The client owns an ``httpx.AsyncClient``: callers must
-    ``await client.close()`` (see the ``finally`` in each tool).
-    """
+    """Build an async Tavily client, or raise a clear error when unusable."""
     api_key = os.environ.get("TAVILY_API_KEY", "").strip()
     if not api_key:
         raise RuntimeError(
@@ -54,12 +38,7 @@ async def tavily_search(
     search_depth: str = "basic",
     include_answer: bool = False,
 ) -> dict:
-    """Search the web with Tavily; returns titles, URLs and snippets.
-
-    Use for any fact, figure or source that must come from the live web.
-    Snippets are capped so the result stays small — call tavily_extract
-    on the most relevant URLs for full page text.
-    """
+    """Search the web with Tavily; returns titles, URLs and snippets."""
     if not query or not query.strip():
         return {"query": query, "results": [], "error": "query must not be empty",
                 "stub": False, "provenance": "tavily:search"}
@@ -105,12 +84,7 @@ async def tavily_extract(
     query: str = "",
     extract_depth: str = "basic",
 ) -> dict:
-    """Fetch the full text of up to 3 web pages with Tavily.
-
-    Use after tavily_search to read the pages behind the most relevant
-    results. Pass `query` to focus the extraction on what matters for
-    the analysis. Each page is capped so the result stays usable.
-    """
+    """Fetch the full text of up to 3 web pages with Tavily."""
     cleaned = [u.strip() for u in (urls or []) if isinstance(u, str) and u.strip()]
     if not cleaned:
         return {"urls": [], "pages": [], "error": "urls must not be empty",

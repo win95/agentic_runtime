@@ -1,8 +1,4 @@
-"""Pydantic schemas for the user service API.
-
-Email validation is a plain regex on purpose: ``EmailStr`` would pull
-in the ``email-validator`` package, which the platform does not use.
-"""
+"""Pydantic schemas for the user service API."""
 
 from __future__ import annotations
 
@@ -41,11 +37,7 @@ class UserRead(BaseModel):
 
 
 class UserProfileUpdate(BaseModel):
-    """Set a user's profile (Lark contact lookup on sync).
-
-    Service-to-service only (PATCH /admin/users/{user_id}/profile,
-    X-Service-Key). ``None`` leaves a field unchanged.
-    """
+    """Set a user's profile (Lark contact lookup on sync)."""
 
     display_name: str | None = Field(default=None, max_length=255)
     contact_email: str | None = Field(default=None, max_length=255)
@@ -68,12 +60,7 @@ class UserIdentityRead(BaseModel):
 
 
 class AdminUserCreate(BaseModel):
-    """Create a user + link one external identity, in one call.
-
-    Service-to-service only (POST /admin/users, X-Service-Key) — the
-    platform's Lark sync uses it. The password is a random unusable
-    hash: a synced user never logs in with a password.
-    """
+    """Create a user + link one external identity, in one call."""
 
     email: str = Field(max_length=255, pattern=_EMAIL_PATTERN)
     provider: str = Field(max_length=32)
@@ -82,27 +69,14 @@ class AdminUserCreate(BaseModel):
 
 
 class AdminIdentityCreate(BaseModel):
-    """Link one more external identity to an existing user.
-
-    Service-to-service only (POST /admin/users/{user_id}/identities,
-    X-Service-Key) — the platform's Lark sync uses it to attach a
-    second identity (e.g. the ``union:<union_id>`` identity) to the
-    user a first identity already resolved to.
-    """
+    """Link one more external identity to an existing user."""
 
     provider: str = Field(max_length=32)
     external_id: str = Field(max_length=255)
 
 
 class TasklistMembershipSync(BaseModel):
-    """Replace the synced member set of one Lark tasklist.
-
-    Service-to-service only (POST /admin/lark/tasklist-memberships,
-    X-Service-Key) — agent_lark_me's sync loop (option A) calls it
-    once per tasklist with the member open_ids it harvested from
-    that tasklist's tasks in the same run. Members are Lark open_ids
-    only; there is no link to a platform user (option B, not built).
-    """
+    """Replace the synced member set of one Lark tasklist."""
 
     tasklist_guid: str = Field(max_length=255)
     # At most 1,000 members per call — a tasklist with more members

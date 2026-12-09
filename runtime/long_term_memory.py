@@ -1,44 +1,4 @@
-"""Long-term memory — what the context-budget trim used to throw away.
-
-One write function, one read function, one assembly function:
-
-- WRITE: ``encode_texts`` stores already-rendered turn texts as
-  ``long_term_memories`` rows keyed by session. Two callers render
-  differently and both funnel here — ``HookMiddleware.before_model``
-  trims the oldest turns when the turn total exceeds the history
-  budget (rendered by ``turn_text``, source ``"trim"``), and the
-  session-history loader / per-agent re-cap drop turns past their
-  turn/token cap (rendered by ``render_turn``, source
-  ``"session_cap"``). Encode-then-remove / encode-then-forget: the
-  turn is never lost in the gap between the two.
-- READ: at the start of an execution (``deep_agent_node``), the
-  current input is keyword-matched against the session's stored
-  turns (``retrieve_long_term_memory``). Matches fill a block of at
-  most ``LTM_TOKENS`` (512) in the system prompt, charged to the
-  history slice of the context budget — never more, never
-  re-retrieved mid-run.
-- ASSEMBLY: ``past_context_block`` joins the rendered session
-  history with the LTM block into ONE deduped block: LTM rows from
-  an execution whose turn is already shown in the history are
-  skipped, so a turn is never pasted twice into the prompt.
-
-Keyword, not vector, by design: no embedding call, no new infra,
-deterministic matching. Structured tokens (booking codes ``BK-####``,
-payment ids, ISO dates, long digit runs) are kept whole and weigh
-double — they are the facts a later turn actually needs back (the
-booking-code recall failure of 2026-11-12 is the case this exists
-for). Vietnamese text is folded the same way the retrieval Query
-Understanding gazetteer folds it (diacritics stripped, ``đ`` -> ``d``).
-
-Retention is per session (``MAX_TURNS_PER_SESSION``; oldest pruned
-on insert). There is no cross-session recall. Rows are deduplicated
-on (session, execution, content hash): the session-cap path drops
-the same oldest turns on every execution of the session, so without
-dedupe it would re-store the same turn each time until the retention
-cap pruned real memories. Every function here is
-best-effort: a storage failure is logged and the run continues
-without long-term memory, exactly like the trim it extends.
-"""
+"""Long-term memory — what the context-budget trim used to throw away."""
 
 from __future__ import annotations
 
@@ -94,12 +54,7 @@ def _is_structured(token: str) -> bool:
 
 
 def keywords_for_text(text: str) -> list[str]:
-    """Normalized keywords of a text, deduped in first-seen order.
-
-    Structured tokens (``BK-1004``, ``2026-12-20``) are extracted
-    whole before splitting, so a booking code stays one keyword
-    instead of becoming ``bk`` + ``1004``.
-    """
+    """Normalized keywords of a text, deduped in first-seen order."""
     if not text:
         return []
     folded = _fold(text)
@@ -156,25 +111,14 @@ def _session_factory_default():
 
 
 def _async_session_factory_default():
-    """Async counterpart of :func:`_session_factory_default`.
-
-    Phase D (R4a/R9a): the async LTM path opens its own
-    ``AsyncSession`` on the run's event loop — the shared async
-    engine — instead of a sync ``SessionLocal``. One short-lived
-    session per store/retrieve, committed and closed here.
-    """
+    """Async counterpart of :func:`_session_factory_default`."""
     from app.core.db import AsyncSessionLocal
 
     return AsyncSessionLocal()
 
 
 def _store(session_id, execution_id, items, *, session_factory=None) -> int:
-    """Insert rendered turns as long-term-memory rows; prune the session.
-
-    ``items`` is a list of ``(turn_index, text, source)``. Returns the
-    number of rows stored. Never raises: storage failure is logged
-    and the run continues without long-term memory.
-    """
+    """Insert rendered turns as long-term-memory rows; prune the session."""
     if not session_id or not items:
         return 0
     try:
@@ -252,14 +196,7 @@ def encode_texts(
     source: str,
     session_factory=None,
 ) -> int:
-    """The ONE encode function: store rendered turn texts as rows.
-
-    ``texts`` are turn texts in order (already rendered by the
-    caller — ``turn_text`` for trimmed message-list turns,
-    ``render_turn`` for session-history summary turns);
-    ``source`` is ``"trim"`` or ``"session_cap"``. Returns the
-    number of rows stored.
-    """
+    """The ONE encode function: store rendered turn texts as rows."""
     items = [(i, text, source) for i, text in enumerate(texts)]
     return _store(session_id, execution_id, items, session_factory=session_factory)
 
@@ -267,12 +204,7 @@ def encode_texts(
 async def _store_async(
     session_id, execution_id, items, *, async_session_factory=None
 ) -> int:
-    """Async twin of :func:`_store` — same dedupe + retention, async.
-
-    Used by the async path (``HookMiddleware.abefore_model`` trim,
-    ``session_service.load_session_history_async`` cap). The sync
-    :func:`_store` stays for sync callers (sync middleware, scripts).
-    """
+    """Async twin of :func:`_store` — same dedupe + retention, async."""
     if not session_id or not items:
         return 0
     try:
@@ -370,16 +302,7 @@ def retrieve_long_term_memory(
     exclude_execution_ids: set[str] | None = None,
     session_factory=None,
 ) -> str:
-    """Keyword-retrieve stored turns for one session, as a prompt block.
-
-    Scores each stored turn by keyword overlap with the query
-    (structured tokens double), takes the best matches until
-    ``max_tokens``, newest first on ties. Rows from an execution in
-    ``exclude_execution_ids`` are skipped — that turn is already
-    shown in the session-history block, and pasting it again would
-    duplicate it in the prompt. Returns "" when nothing matches.
-    Never raises.
-    """
+    """Keyword-retrieve stored turns for one session, as a prompt block."""
     if not session_id or not query_text:
         return ""
     # NULL execution ids never match: a shown turn without an id
@@ -450,20 +373,7 @@ def past_context_block(
     max_tokens: int = LTM_TOKENS,
     session_factory=None,
 ) -> str:
-    """The ONE past-context block for an execution: session history
-    + long-term memory, deduped.
-
-    The history block (already rendered, capped turns) comes first;
-    the LTM block is appended after it, minus any row from an
-    execution whose turn is already shown — without this, a turn
-    dropped by one agent's tight cap (and encoded) is pasted twice
-    when a later execution with a looser cap renders it in history
-    AND retrieves it from LTM. Returns ``history_block`` unchanged
-    when nothing matches. The combined block's tokens are counted
-    ONCE by the caller (``reserved_history_tokens``) — the LTM
-    ``max_tokens`` above is the LTM block's own cap, not a second
-    count of the same text.
-    """
+    """The ONE past-context block for an execution: session history"""
     ltm_block = retrieve_long_term_memory(
         session_id,
         query_text,
@@ -486,8 +396,7 @@ async def aretrieve_long_term_memory(
     exclude_execution_ids: set[str] | None = None,
     async_session_factory=None,
 ) -> str:
-    """Async twin of :func:`retrieve_long_term_memory` — same
-    keyword scoring and token cap, async DB read."""
+    """Async twin of :func:`retrieve_long_term_memory` — same"""
     if not session_id or not query_text:
         return ""
     exclude = {e for e in (exclude_execution_ids or ()) if e}
@@ -555,8 +464,7 @@ async def apast_context_block(
     max_tokens: int = LTM_TOKENS,
     async_session_factory=None,
 ) -> str:
-    """Async twin of :func:`past_context_block` — history block +
-    async LTM block, deduped the same way."""
+    """Async twin of :func:`past_context_block` — history block +"""
     ltm_block = await aretrieve_long_term_memory(
         session_id,
         query_text,

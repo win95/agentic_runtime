@@ -1,62 +1,4 @@
-"""LarkAgent — the Lark agent's own policy (agent_lark_me, Step 3).
-
-One rule: a Lark tool call may only touch this run's own chat — the
-chat the user is talking in (``input["chat_id"]``) or a group this run
-created. Everything else is refused with a structured error dict, so
-the agent sees it as a tool result, not a crash.
-
-Mechanism (mirrors the hotel agent's guest scope, but per-run, not
-per-session): the agent instance is fresh per run (``resolve_agent``),
-and the Mission Graph sets ``execution_input`` on it before the tool
-list is built. ``scope_tool`` wraps each Lark tool with a call-time
-check against that input:
-
-- the allowed chats start as ``{input chat_id}`` and grow by every
-  group ``lark_create_group`` creates in this run;
-- ``lark_update_group`` (rename) is allowed for the run's own chat
-  (the resolve run's input chat IS the incident group) and for
-  groups this run created — never for any other chat;
-- ``lark_send_message`` to a user (``user_id`` / ``open_id``) is allowed
-  only to the input sender;
-- ``lark_reply_message`` may only reply in a thread this run takes
-  part in: the input message / root, or a message this run sent.
-
-Remind mode (``input["mode"] == "remind_tasks"``, §3.5 of the
-harness-loops design): the run has no input chat — its recipients
-come from ``input["recipients"]`` instead:
-
-- ``"task_assignees"`` — ``lark_send_message`` to a user is allowed
-  only for ids this run itself read from the Task API (assignees of
-  todo tasks returned by ``lark_list_tasklist_tasks`` / ``lark_get_task``).
-  Reads are per-tasklist now (P1: the global ``lark_list_tasks`` has
-  no MCP equivalent and is gone).
-  The recipient set grows by the SAME post-tool result-feedback
-  mechanism as ``lark_create_group`` grows the allowed chats: the
-  task-tool wrapper invokes the tool, then harvests member ids from
-  the successful result into ``_lark_reminder_recipients``.
-- ``{"type": "fixed_user", "open_id": ...}`` — that one user is
-  seeded into the reminder set at init, like the sender is.
-- ``{"type": "fixed_chat", "chat_id": ...}`` — that one chat is
-  seeded into the allowed chats at init, like the input chat is.
-
-Sync mode (``input["mode"] == "sync_membership"``, option A): the
-run has no input chat and sends nothing — its only write is
-``lark_sync_tasklist_members``, once per tasklist, with the member
-ids this run read from that tasklist's tasks. The guard allows it
-only when the guid was listed by ``lark_list_tasklists`` in this
-run, the tasklist's tasks were read in this run, and every member
-id was harvested from those tasks (per tasklist — a member of one
-tasklist never authorizes a write to another). Members of done
-tasks count: membership is who is in the tasklist, not who has a
-todo. The same post-tool result-feedback mechanism grows the
-per-tasklist member sets.
-
-The wrapper is a copy — the registered tool itself is never mutated
-(same pattern as the asset scope in ``runtime/tools/registry.py``).
-No ``guest_reply_tool`` override: replies go through the
-``lark_reply_message`` registry tool (one send path, D-LARK-09), not
-through the guest ``reply_to_guest`` tool.
-"""
+"""LarkAgent — the Lark agent's own policy (agent_lark_me, Step 3)."""
 
 from __future__ import annotations
 
@@ -103,20 +45,7 @@ LARK_TASK_TOOLS = frozenset(
 _TASKLIST_GUID_TOOLS = frozenset({"lark_list_tasklist_tasks"})
 
 def _tool_arg(kwargs: dict, name: str):
-    """Value of one tool argument, flat or in the official-server nesting.
-
-    In-process tools take flat arguments (``chat_id=...``); the official
-    Lark MCP server's tools nest them under ``path`` (identifiers in the
-    URL) and ``params`` (query). Scope guards must judge the target the
-    tool will really act on, whichever shape the call used.
-
-    When the same argument appears both flat and nested with different
-    values, the call's real target is ambiguous — the MCP server only
-    reads the nested shape, while a flat-first read would judge the
-    flat one — so the argument is unresolvable and this returns None,
-    letting the guard refuse (fail-closed). Equal values agree, so
-    either shape gives the same target.
-    """
+    """Value of one tool argument, flat or in the official-server nesting."""
     flat_present = name in kwargs
     flat = kwargs.get(name)
     nested_present = False
@@ -137,15 +66,7 @@ def _tool_arg(kwargs: dict, name: str):
 
 
 def _chat_target_arg(kwargs: dict):
-    """The chat a chat-scoped tool call targets (flat or MCP-nested).
-
-    ``im.v1.message.list`` names its chat as ``container_id`` with
-    ``container_id_type == "chat"``; any other container type (a thread
-    id) is not a chat id and yields None, so the guard refuses it.
-    A flat ``chat_id`` alongside a nested ``container_id`` naming a
-    different chat is the same ambiguity as in ``_tool_arg`` (the MCP
-    server acts on ``container_id``) — unresolvable, so None.
-    """
+    """The chat a chat-scoped tool call targets (flat or MCP-nested)."""
     target = _tool_arg(kwargs, "chat_id")
     if target is not None:
         if _tool_arg(kwargs, "container_id_type") == "chat":
@@ -198,12 +119,7 @@ def _member_ids_from_task(task: dict) -> set[str]:
 
 
 def _tasks_from_result(result) -> list:
-    """Extract the task dicts from a task-tool result, any shape.
-
-    Accepts a list of tasks, a single task dict, or a dict wrapping
-    the tasks under ``tasks`` / ``items`` / ``task`` / ``data``
-    (nested one level). An error result yields no tasks.
-    """
+    """Extract the task dicts from a task-tool result, any shape."""
     if isinstance(result, list):
         return [t for t in result if isinstance(t, dict)]
     if not isinstance(result, dict) or "error" in result:
@@ -330,12 +246,7 @@ class LarkAgent(BaseAgent):
         return (self.execution_input or {}).get("mode") == "sync_membership"
 
     def _remind_is_task_assignees(self) -> bool:
-        """True when remind recipients are the tasks' own assignees.
-
-        ``recipients`` absent defaults to ``"task_assignees"`` (the
-        §7(a) default for the first loop — the skill reads the same
-        default, so scope and skill agree).
-        """
+        """True when remind recipients are the tasks' own assignees."""
         if not self._is_remind_tasks():
             return False
         recipients = (self.execution_input or {}).get("recipients")
@@ -357,18 +268,7 @@ class LarkAgent(BaseAgent):
                     self._lark_allowed_tasklist_guids.add(guid)
 
     def _harvest_task_assignees(self, result) -> None:
-        """Add assignees of todo tasks in a task-tool result.
-
-        Only called in remind mode with recipients == task_assignees.
-        The result shape is the task tools' contract (task fields
-        guid/summary/due/completed_at/status/members/url): a task
-        list under ``tasks`` / ``items`` / ``data``, or a single task
-        under ``task`` / ``data`` / at the top level. Member entries
-        may be plain id strings or dicts. Only members of tasks whose
-        status is todo (or absent — the tool already filtered) are
-        admitted, so a done or future task never authorizes a DM.
-        A result carrying ``"error"`` harvests nothing.
-        """
+        """Add assignees of todo tasks in a task-tool result."""
         tasks = _tasks_from_result(result)
         for task in tasks:
             if not isinstance(task, dict):
@@ -379,34 +279,7 @@ class LarkAgent(BaseAgent):
             self._lark_reminder_recipients |= _member_ids_from_task(task)
 
     def _harvest_sync_members(self, tasklist_guid: str, result) -> None:
-        """Add member ids of a tasklist's tasks, for the sync guard.
-
-        Only called in sync mode, after a lark_list_tasklist_tasks
-        call for this guid. Unlike the remind harvest, no status
-        filter: a member of a done task is still a member of the
-        tasklist. An error result harvests nothing AND marks the
-        read errored, so a later sync is refused (fail-closed: a
-        transient empty read must never wipe the tasklist's members).
-
-        Read state per guid (``_lark_sync_reads``): ``errored`` (any
-        read errored or was malformed), ``truncated`` (the last read
-        said more pages remain — ``has_more`` / ``truncated`` /
-        ``page_token``), ``clean_read`` (at least one read completed
-        a full page with no more pages). A replace is allowed only
-        when the reads are complete: not errored, not truncated, and
-        an empty member list only after a clean read (a genuinely
-        empty tasklist). A successful-but-empty page is
-        indistinguishable from a truly empty tasklist — that residual
-        risk is documented in the fix notes, not guessed away.
-
-        A bare list result can never prove a complete read: it
-        carries no pagination signal at all, and the real MCP path
-        always returns a dict (``_decode_mcp_result`` + the
-        ``_shape_result`` shim add ``truncated`` from ``has_more`` /
-        ``page_token``). So a list marks the read truncated
-        (fail-closed: the sync is refused) while its members are
-        still harvested.
-        """
+        """Add member ids of a tasklist's tasks, for the sync guard."""
         state = self._lark_sync_reads.setdefault(
             tasklist_guid,
             {"errored": False, "truncated": False, "clean_read": False},
@@ -446,12 +319,7 @@ class LarkAgent(BaseAgent):
         }
 
     def scope_tool(self, tool, session_id: str, mission_id: str = ""):
-        """Wrap a Lark tool with this run's chat scope.
-
-        Tools outside ``LARK_TOOLS``, ``LARK_TASK_TOOLS``,
-        ``LARK_CALENDAR_TOOLS`` and ``LARK_SYNC_TOOLS`` pass through
-        unchanged.
-        """
+        """Wrap a Lark tool with this run's chat scope."""
         name = getattr(tool, "name", "") or ""
         if (
             name not in LARK_TOOLS

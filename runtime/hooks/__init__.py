@@ -1,11 +1,4 @@
-"""Hooks — lifecycle events for one agent execution (Layer 4).
-
-Self-hosted equivalent of the Hooks v2 system in Deep Agents Code
-(CLI ``dcode``). See ``runtime/hooks/events.py`` for the full story:
-same 12 events and per-event effects, implemented with Python
-callables + native ``langchain`` ``AgentMiddleware`` instead of shell
-scripts from ``hooks.json``.
-"""
+"""Hooks — lifecycle events for one agent execution (Layer 4)."""
 
 from __future__ import annotations
 

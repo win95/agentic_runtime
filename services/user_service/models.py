@@ -1,9 +1,4 @@
-"""User model — owned by the user service, no other service imports this.
-
-Roles are a plain string column (``user`` | ``admin``) on purpose: the
-base needs exactly two roles, and adding a roles table before any
-feature needs it would be speculative.
-"""
+"""User model — owned by the user service, no other service imports this."""
 
 from __future__ import annotations
 
@@ -46,16 +41,7 @@ class User(Base):
 
 
 class UserIdentity(Base):
-    """One external login linked to a user (agent_lark_me, D-LARK-11).
-
-    ``provider`` is ``"lark"`` for now; ``external_id`` is the Lark
-    ``open_id`` — or ``"union:<union_id>"`` for the tenant-stable
-    union identity (same human, any Lark app of the tenant). One
-    (provider, external_id) pair maps to exactly one user — the pair
-    is unique, so a sync for the same Lark user always returns the
-    same user id. A user may hold several identities (a Lark link +
-    a password login, ...).
-    """
+    """One external login linked to a user (agent_lark_me, D-LARK-11)."""
 
     __tablename__ = "user_identities"
 
@@ -76,18 +62,7 @@ class UserIdentity(Base):
 
 
 class TasklistMembership(Base):
-    """One member of one Lark tasklist, synced by agent_lark_me (option A).
-
-    The sync loop (``mode == sync_membership``) reads tasklists, then
-    the tasks of each tasklist, and replaces the stored member set for
-    that tasklist (replace-set). Members are Lark open_ids ONLY — the
-    Task API returns no union_id for a member, so there is no link to
-    a platform user here (resolving open_id -> union_id is option B,
-    not built). The (tasklist_guid, member_open_id) pair is the key;
-    ``last_seen_at`` is when a sync run last saw this member in that
-    tasklist. A member with no task in the tasklist is invisible to
-    the sync — it only sees assignees of tasks the app can read.
-    """
+    """One member of one Lark tasklist, synced by agent_lark_me (option A)."""
 
     __tablename__ = "tasklist_memberships"
 

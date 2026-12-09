@@ -33,8 +33,7 @@ class CanonicalWriteResult:
 
 @dataclass
 class EntityRecord:
-    """L1 state row shape (state only — no object properties and no
-    state_hash anymore; the object lives on Neo4j, design §3.1)."""
+    """L1 state row shape (state only — no object properties and no"""
 
     entity_type: str
     entity_key: str

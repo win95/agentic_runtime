@@ -1,19 +1,4 @@
-"""Readable identity of the user a run belongs to (agent prompt line).
-
-``executions.user_id`` is a user-service UUID — opaque to the model.
-The Lark sync stores the sender's profile on that user (display name,
-contact email from the Lark contact API; linked Lark identities), so
-the worker can tell the agent *who* it is talking to:
-
-    Current user: Nguyễn Văn A (email: a@corp.vn; role: user;
-    Lark open_id: ou_...; user_id: 9b99...) — the authenticated user
-    talking to you.
-
-Trusted source only: the user_id comes from the execution row and the
-profile from the user service (service key) — never from the run's
-input. Graceful: no service key, user service down, or no profile yet
-→ the line falls back to the bare user_id exactly as before.
-"""
+"""Readable identity of the user a run belongs to (agent prompt line)."""
 
 from __future__ import annotations
 

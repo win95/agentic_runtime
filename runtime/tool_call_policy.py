@@ -29,7 +29,7 @@ TRUNCATION_MARKER = (
 
 
 def truncate_text_to_token_budget(text: str, max_tokens: int) -> str:
-    """Truncate ``text`` to at most ``max_tokens`` (estimate_tokens)."""
+    """Gọi từ: runtime/tool_call_policy.py::apply_tool_result_budget"""
     if max_tokens <= 0:
         return ""
     marker_tokens = estimate_tokens(TRUNCATION_MARKER)
@@ -162,15 +162,7 @@ def apply_tool_result_budget(
     max_calls: dict[str, int],
     is_mcp: bool = False,
 ) -> ToolMessage:
-    """Truncate result content and charge the shared execution budget.
-
-    ``is_mcp`` marks an MCP-origin tool: it is charged into the same
-    pool (mcp_budget) even though it is not listed in ``budget_tools``
-    — the gate keys on the tool's registry origin, not on the YAML
-    list. Enforcement (block/truncate) uses the common total vs
-    max_result_tokens; ``shared_counters.mcp_budget_tokens_used``
-    tracks the MCP share for audit.
-    """
+    """Truncate result content and charge the shared execution budget."""
     if (tool_name not in budget_tools and not is_mcp) or not tool_budget_enabled(
         budget_tools=budget_tools,
         max_result_tokens=max_result_tokens,

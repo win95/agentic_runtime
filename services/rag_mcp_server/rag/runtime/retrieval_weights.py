@@ -1,29 +1,4 @@
-"""Retrieval weight sets — one home for the three hardcoded sets.
-
-Three DIFFERENT sets, three different jobs — centralised here so a
-tune touches one file, not three modules that happen to share names:
-
-* ``FUSION_*`` (0.50 / 0.40 / 0.10): the final weighted fusion in
-  ``runtime/retrieval_fusion.py`` — ``W_VEC * z(vec) + W_GRAPH *
-  graph + W_EXACT * exact``. Locked 2026-11-14 (report
-  §5.2, ``docs/hybrid-retrieval.md`` §5).
-* ``GRAPH_*`` (0.45 / 0.30 / 0.25): the graph_score components in
-  ``runtime/retrieval_graph.py`` — PPR : path : coverage.
-* ``INTENT_*`` (0.50 / 0.30 / 0.20): the intent scorer's fusion
-  priors in ``runtime/retrieval_intent.py`` — a different prior
-  from the final fusion (more weight on exact, less on graph).
-
-Values are unchanged by the move (2026-11-16): each module keeps
-its local names (``W_VEC`` etc.) as aliases of these, so existing
-imports (``runtime/retrieval_hybrid.py``, ``tests/test_query_plan_intent.py``)
-keep working. Each set sums to 1.0.
-
-The second half of this file (added 2026-11-17, hardcode cleanup)
-holds the OTHER shared retrieval literals — the graph path-term
-formula, the guardrail sub-values, and the defaults that used to
-be copy-pasted across modules. Values are unchanged; only the
-spelling moved here so a tune touches one file.
-"""
+"""Retrieval weight sets — one home for the three hardcoded sets."""
 
 from __future__ import annotations
 
@@ -42,7 +17,6 @@ INTENT_W_VEC = 0.50
 INTENT_W_GRAPH = 0.30
 INTENT_W_EXACT = 0.20
 
-# --- Graph path term (runtime/retrieval_graph.py::graph_score) --------
 # graph_score = clip(path_score
 #     + GRAPH_PATH_W_G4 * G4
 #     + GRAPH_PATH_W_G5 * (G5_direct - 0.5)
@@ -63,7 +37,6 @@ GRAPH_PATH_SCORE_MAX = 1.2
 G5_DIRECT = 1.0
 G5_ONE_HOP = 0.5
 
-# --- Guardrail sub-values (runtime/retrieval_fusion.py, locked) -------
 # Guardrail 2: a generic-path-only candidate can never enter the
 # top-GENERIC_PATH_TOP_N. Guardrail 4: at most PER_DOC_CAP chunks
 # from the same document in the final 6. Guardrail 1: a direct
@@ -72,7 +45,6 @@ GENERIC_PATH_TOP_N = 3
 PER_DOC_CAP = 2
 DIRECT_LINK_VALUE = 1.0
 
-# --- Shared defaults (one spelling, used by every module) --------------
 # Default document limit for a retrieval call: the hook's
 # pre-retrieval block, the fault_analysis knowledge node, and
 # infra/qdrant_client.search_documents all default to this.

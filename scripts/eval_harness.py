@@ -1,37 +1,4 @@
-"""Mission eval harness: tool fixtures, LLM record/replay, scoring.
-
-Used by ``scripts/eval_mission.py``. Everything here is mission-generic:
-the mission, its cases, its tool fixtures and its expectations all come
-from an eval-set JSON file (``scripts/eval_sets/<mission_id>.json``),
-never from code.
-
-Tool fixtures — no eval ever reaches a real external API:
-
-- In-process tools: every registry tool whose capability is one of the
-  mission's capabilities is swapped for a fixture tool with the SAME
-  name, description and args schema (the model sees the real
-  signature). It returns the eval set's fixture payload for that tool,
-  or ``{"error": "no eval fixture ..."}`` when there is none.
-- MCP tools: the MCP loader (``mcp_adapter.aload_mcp_tools``) is
-  patched to return fixture tools carrying the raw MCP names, schemas
-  and descriptions captured from the live server
-  (``--capture-mcp-schemas``, read-only tools/list). The real adapter
-  then renames, wraps, shapes (P1 shim) and registers them exactly as
-  in production — only the server call is replaced.
-
-LLM record/replay (``--real --record`` / mock mode):
-
-- Record: the chat model class built by ``runtime.llm_factory`` is
-  subclassed so every completion is appended to a per-case tape
-  (``scripts/eval_sets/recordings/<mission>/<case>.json``).
-- Replay: the factory returns a model that serves the tape in call
-  order with no network. If the tools bound to a call differ from the
-  recording (the mission/skill changed), the call raises
-  :class:`TapeMismatch` and the case fails with a re-record hint.
-
-Scoring (:func:`score_case`) is computed from the recorded tool calls,
-the run's final state and the case's ``expect`` block.
-"""
+"""Mission eval harness: tool fixtures, LLM record/replay, scoring."""
 
 from __future__ import annotations
 
@@ -66,7 +33,6 @@ class TapeMismatch(RuntimeError):
     """The replayed tape no longer matches what the graph asks for."""
 
 
-# --- eval set -----------------------------------------------------------
 
 
 def default_eval_set_path(mission_id: str) -> Path:
@@ -134,24 +100,10 @@ def case_fixtures(eval_set: dict, case: dict) -> dict:
     return resolve_placeholders(merged, eval_set.get("timezone") or "UTC")
 
 
-# --- active round -----------------------------------------------------------
 
 
 def build_active_round_input(mission: dict, case: dict, session_id: str) -> tuple[dict, dict]:
-    """Execution input of one mission-runtime ACTIVE round, built the way
-    the beat tick builds it (``tick_runtime``).
-
-    A case with an ``active_round`` block (``{"chat_id": ..., "todos":
-    [...]}``, both optional) runs a round, not a user message: the
-    runtime row for the case's session is created with the block's todos
-    (default: the mission's own setup todos), the FIRST open
-    todo is the round's target, and the input comes from the real
-    :func:`runtime.mission_runtime.build_round_input` (``mode``,
-    ``target_todo_id``, slim runtime). The case's static ``input`` is only
-    a placeholder (``{"mode": "active_round"}``) so the eval set still
-    passes Layer-1 validation. Returns ``(input, info)`` where ``info``
-    has ``target_todo_id`` and the open todos the round started with.
-    """
+    """Execution input of one mission-runtime ACTIVE round, built the way"""
     from app.core.db import SessionLocal
     from app.services import mission_runtime_service as svc
     from runtime.mission_runtime import build_round_input, setup_todos_from_mission
@@ -187,7 +139,6 @@ def build_active_round_input(mission: dict, case: dict, session_id: str) -> tupl
     return round_input, info
 
 
-# --- tool fixtures --------------------------------------------------------
 
 
 class ToolRecorder:
@@ -203,8 +154,7 @@ class ToolRecorder:
 
 
 class _FixtureResponder:
-    """Fixture payload per tool name; ``{"$sequence": [...]}`` serves one
-    item per call (the last item repeats)."""
+    """Fixture payload per tool name; ``{"$sequence": [...]}`` serves one"""
 
     def __init__(self, fixtures: dict) -> None:
         self._fixtures = fixtures
@@ -251,13 +201,7 @@ def load_mcp_schemas(eval_set: dict) -> dict:
 
 
 def _patch_mcp_fixtures(eval_set: dict, responder: Callable[[str], Callable[[dict], Any]]):
-    """Point the real MCP adapter at fixture servers. Returns ``undo()``.
-
-    The settings carry ``fixture://<server>`` URLs plus the captured
-    capability maps, and ``aload_mcp_tools`` serves fixture tools under
-    the raw MCP names + captured schemas, so the real adapter path
-    renames/shapes/registers them exactly as in production.
-    """
+    """Point the real MCP adapter at fixture servers. Returns ``undo()``."""
     from app.config import settings
     from runtime.tools import mcp_adapter
 
@@ -317,20 +261,7 @@ def _patch_mcp_fixtures(eval_set: dict, responder: Callable[[str], Callable[[dic
 
 
 def register_fixture_mcp_tools(eval_set: dict, capabilities: list[str] | None = None) -> list[str]:
-    """Register the eval set's fixture MCP tools in the tool registry
-    BEFORE any skill map loads.
-
-    Skill maps are validated against the registry when they load (seed,
-    ``load_skills``). In production the MCP tools are registered by the
-    first mission run, so a map whose nodes name MCP tools (``lark_*``)
-    would drop them with "names unknown tool" at seed time — noise
-    that hides real typos. Eval mode registers the same fixture tools
-    through the same adapter path up front (the mission runs re-register
-    them per case), so only a genuinely unknown tool name still warns.
-
-    Returns the registered tool names. Leaves them registered; the
-    per-case :func:`install_tool_fixtures` snapshot/restore keeps them.
-    """
+    """Register the eval set's fixture MCP tools in the tool registry"""
     import asyncio
     import concurrent.futures
 
@@ -423,9 +354,7 @@ def install_tool_fixtures(
 
 
 def capture_mcp_schemas(path: Path) -> dict:
-    """Read the tool list (names, descriptions, schemas) from every
-    configured MCP server — read-only ``tools/list``, no tool call —
-    and write it next to the eval sets."""
+    """Read the tool list (names, descriptions, schemas) from every"""
     import asyncio
 
     from app.config import settings
@@ -454,7 +383,6 @@ def capture_mcp_schemas(path: Path) -> dict:
     return out
 
 
-# --- LLM record / replay ---------------------------------------------------
 
 
 def _bound_tool_names(kwargs: dict) -> list[str]:
@@ -471,12 +399,7 @@ def recording_path(mission_id: str, case_name: str, base: Path | None = None) ->
 
 
 def install_llm(mode: str, tape: dict, prompts: list | None = None) -> Callable[[], None]:
-    """Patch the chat-model factory for ``mode`` ("record" | "replay").
-
-    ``tape["calls"]`` is appended to (record) or served in order
-    (replay). ``prompts`` (optional) receives the message list of every
-    call, for prompt-level assertions. Returns ``restore()``.
-    """
+    """Patch the chat-model factory for ``mode`` ("record" | "replay")."""
     from langchain_core.messages import message_to_dict, messages_from_dict
     from langchain_core.outputs import ChatGeneration, ChatResult
 
@@ -598,7 +521,6 @@ def install_llm(mode: str, tape: dict, prompts: list | None = None) -> Callable[
     return restore
 
 
-# --- scoring ---------------------------------------------------------------
 
 
 def _flatten(value: Any, prefix: str = "") -> list[tuple[str, Any]]:
@@ -704,11 +626,7 @@ def score_case(case: dict, state: dict, calls: list[dict], reply_tools: list[str
 
 
 def data_block_violations(prompts: list, needle: str) -> list[str]:
-    """Where ``needle`` reaches the model OUTSIDE a ``<data ...>`` block.
-
-    Returns one short description per message that carries the needle
-    outside every data block (empty list = always delimited).
-    """
+    """Where ``needle`` reaches the model OUTSIDE a ``<data ...>`` block."""
     bad = []
     for call_no, messages in enumerate(prompts, 1):
         for msg in messages:

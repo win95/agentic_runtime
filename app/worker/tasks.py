@@ -1,28 +1,4 @@
-"""Celery tasks — run one execution end to end.
-
-`run_execution(execution_id)`:
-1. Loads the Execution + Mission snapshot from PostgreSQL.
-2. Runs the LangGraph Mission Graph (Layer 3).
-3. Persists the result and final status.
-4. Retries up to 3 times on transient failure (60s backoff); after the
-   last retry the execution is marked FAILED with the error.
-
-D5 documented exception: the worker IS the runtime host — it runs the
-LangGraph mission graph, hooks, reports, notifications and tracing, so
-its ``runtime.*`` imports (events, mission_graph, hooks, report,
-artifacts, harness registry, notifications, lark_notify,
-retrieval_live, router, tracing) are inherent to its job, not
-layering violations. No NEW cross-boundary imports were added in
-Phase 5b (the worker is untouched by this phase).
-
-D5 (infra, Phase 6): the worker also imports ``infra.langsmith_setup``
-/ ``infra.mlflow_setup`` (tracing bootstrap, once per worker process)
-and ``infra.minio_client`` (report upload) — allowed exceptions, not
-ported, for the same reason as the ``runtime.*`` imports: the worker
-is the process entrypoint that owns tracing and artifact upload, and
-``infra/`` is the shared setup/object-store layer every entrypoint
-uses. No NEW ``infra`` imports were added in Phase 6.
-"""
+"""Celery tasks — run one execution end to end."""
 
 from __future__ import annotations
 
@@ -42,20 +18,7 @@ logger = logging.getLogger(__name__)
 
 
 async def _run_mission_and_dispose_pool(coro):
-    """Run one mission coroutine, then dispose the shared async pool.
-
-    The worker drives the async runtime with ``asyncio.run`` — one fresh
-    event loop per Celery task, closed when the task ends. asyncpg binds
-    pooled connections to the loop that created them, so a connection
-    pooled by task N is dead on task N+1's loop ("Event loop is closed",
-    seen live 2026-12-07 on mcp-lark: 13x worker, 7x worker-lark, after
-    the "different loop" fix). Disposing the pool at the end of each
-    task — on that task's own loop, before it closes — drops those dead
-    connections; the next task opens fresh ones on its own loop.
-    Prefork workers run one task at a time per process, so no other task
-    can hold a pooled connection here. (If the worker ever moves off
-    prefork, switch to a long-lived loop instead — see _sync_compat.)
-    """
+    """Run one mission coroutine, then dispose the shared async pool."""
     try:
         return await coro
     finally:
@@ -499,13 +462,7 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
 
 @celery_app.task(name="app.worker.tasks.run_due_schedules")
 def run_due_schedules() -> dict:
-    """Beat task (every minute): dispatch executions for due schedules.
-
-    Thin wrapper — the logic lives in
-    ``app.services.schedule_service.run_due_schedules`` so it is testable
-    without Celery. No retries here: beat re-fires every minute anyway,
-    and the service itself never retry-loops a broken schedule.
-    """
+    """Beat task (every minute): dispatch executions for due schedules."""
     db = SessionLocal()
     try:
         from app.services import schedule_service
@@ -522,14 +479,7 @@ def run_due_schedules() -> dict:
 
 @celery_app.task(name="app.worker.tasks.reap_idle_sandboxes", max_retries=0)
 def reap_idle_sandboxes() -> dict:
-    """Beat task: destroy sandboxes idle longer than the TTL.
-
-    Thin wrapper — the logic lives in
-    ``app.services.sandbox_service.reap_idle_sandboxes`` so it is
-    testable without Celery. No retries here: beat re-fires on the
-    schedule anyway, and a failed destroy stays active for the next
-    reap.
-    """
+    """Beat task: destroy sandboxes idle longer than the TTL."""
     db = SessionLocal()
     try:
         from app.services import sandbox_service
@@ -556,19 +506,7 @@ def reap_stale_executions() -> dict:
 
 @celery_app.task(name="app.worker.tasks.tick_active_runtimes", max_retries=0)
 def tick_active_runtimes() -> dict:
-    """Beat task (every MISSION_RUNTIME_ACTIVE_TICK_MINUTES): one tick
-    per active mission runtime (phase 5, F9+F10/F12).
-
-    Thin wrapper — the logic lives in
-    ``app.services.mission_runtime_service.tick_all_active_runtimes``
-    so it is testable without Celery. No retries here: beat re-fires
-    on the schedule anyway, and one bad runtime never stops the
-    sweep (the service records it in "failed"). This is a LOGICAL
-    loop, not a ``while True``: each beat fire is one tick, each tick
-    dispatches at most one round execution per runtime, and the
-    runtime deactivates itself after MISSION_RUNTIME_ACTIVE_MAX_RUNS
-    rounds or when its setup list is exhausted.
-    """
+    """Beat task (every MISSION_RUNTIME_ACTIVE_TICK_MINUTES): one tick"""
     db = SessionLocal()
     try:
         from app.services import mission_runtime_service
@@ -596,17 +534,7 @@ def tick_active_runtimes() -> dict:
 def flush_router_pending(
     self, mission_id: str, session_id: str, user_id: str | None = None
 ) -> dict:
-    """Flush held router turns for one session into a single execution.
-
-    Scheduled by the router's hold node (``countdown=hold_seconds``).
-    Empty pending is the cheap exit — no DB, no graph (the common path
-    for over-scheduled flushes, e.g. a turn that executed early). A
-    missing mission or a disabled router is a config state, not a
-    transient failure: no retry, pending expires by TTL. Transient
-    failures retry 3x60s; the pending list is only cleared after a
-    successful ``create_execution``, so a retry re-attempts the same
-    flush. No FAILED row is persisted (a flush is not an execution).
-    """
+    """Flush held router turns for one session into a single execution."""
     from runtime.harness.registry import effective_harness
     from runtime.router import (
         RouterDeps,

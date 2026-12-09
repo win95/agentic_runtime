@@ -1,164 +1,4 @@
-"""Phase 4 — intent scoring, fusion-style (Query Understanding).
-
-Deterministic, NO LLM call anywhere in this module. Each candidate
-intent is scored with the same three-arm shape as the retrieval
-fusion (``runtime/retrieval_fusion.py``)::
-
-    final = W_VEC * z(vec) + W_GRAPH * graph + W_EXACT * exact
-
-with priors ``W_VEC=0.50, W_GRAPH=0.30, W_EXACT=0.20`` (documented
-priors, not tuned: the vector weight mirrors the fusion's 0.50; the
-graph weight is 0.30 rather than the fusion's 0.40 because the graph
-arm here is a 0–1 plausibility, not a z-scored feature; the exact
-weight is doubled from the fusion's 0.10 because intent signals
-are lexical and sparse — a single fault code or "list" word is
-often the only thing separating diagnosis from lookup).
-
-All data is INJECTED — there is no demo corpus, no demo table and
-no default embedding model in this module:
-
-* ``embeddings`` (``score_intents``): an object with
-  ``embed_query``. When ``None`` the vector signal is 0 for every
-  intent (``vec`` = 0.0, ``z_vec`` = 0.0) and the graph + exact
-  signals carry the score — documented, never a silent fake.
-* ``adjacency`` (REQUIRED everywhere): the live graph adjacency
-  (node key -> ``{"type", "neighbors": [(rel, to_key, to_type)]}``).
-  It resolves component ownership (``HAS_COMPONENT`` edges),
-  document linkage (``DOCUMENTED_BY`` edges) and 1-hop doc
-  neighbours. A missing adjacency raises ``ValueError``.
-* ``asset_data``: ``{asset key: {"faults": int, "sensors": int,
-  "maintenance": int}}`` — per-asset ground truth counts,
-  supplied by the caller from the real store. When ``None`` all
-  counts read as 0, i.e. UNKNOWN, not "known zero": rules that
-  conclude from an ABSENCE of data (the unanswerable fault rule)
-  do not fire without it — absence of injected data is not
-  evidence of absence.
-* ``doc_links``: ``{doc id: [node ids]}`` — the Qdrant payload
-  links (see ``runtime/retrieval_linking.py``). They resolve a
-  Document seed's owning asset and add docs per asset, alongside
-  the adjacency's ``DOCUMENTED_BY`` edges.
-* ``vocabulary``: an optional ``set[str]`` of content words the
-  question can share with the corpus. It gates exactly one
-  sub-rule (unanswerable rule (a), below); when ``None`` that
-  sub-rule is skipped.
-
-The three arms:
-
-1. Vector arm — cosine similarity between the question embedding
-   and a short English prototype text per intent, using the
-   INJECTED embeddings. Raw cosines are z-scored across the six
-   intents with ``runtime.retrieval_fusion.zscores`` (clip [-2, 2],
-   std 0 -> all zeros), exactly like the fusion's per-query
-   z-scores. There is no cosine-similarity helper anywhere in
-   ``runtime/``, so this module defines its own small ``_cosine``.
-   With no embeddings the arm is 0 for every intent.
-2. Graph plausibility arm — deterministic, graded 0.0 / 0.5 / 1.0
-   per intent (see ``graph_plausibility``). Every rule reads only
-   the injected ``adjacency`` / ``asset_data`` / ``doc_links``.
-3. Exact-signal arm — 0/1 per intent from regexes over the raw
-   question text (``runtime/retrieval_expansion.COMPARISON_RE`` is
-   imported, not copied; fault codes reuse its ``FAULT_CODE_RE``).
-
-Prototype texts (short English topic phrases; embedded by the
-injected model — no bag-of-words vocabulary is involved)::
-
-    lookup:       "fault code guide causes"
-    diagnosis:    "fault causes motor temperature vibration"
-    procedure:    "guide clean check replace inspection"
-    comparison:   "compare motor temperature vibration"
-    aggregate:    "codes history"
-    unanswerable: "warranty part number firmware"
-
-Plausibility rules (``graph_plausibility``)
--------------------------------------------
-``seeds`` are ``gazetteer_seeds`` rows (``{"type", "key",
-"confidence"}``); a seed's owning asset is resolved through the
-adjacency (``HAS_COMPONENT`` edges) and the injected doc links.
-Per-asset ground truth comes from ``asset_data`` (fault /
-sensor / maintenance counts) and from the docs linked to the
-asset (``doc_links`` + ``DOCUMENTED_BY`` adjacency edges).
-
-- lookup: 1.0 when seeds are linked and something exists to look
-  up (a linked asset has fault / sensor / maintenance rows or a
-  doc link, or a Document seed / doc neighbour exists); 0.5 when
-  seeds are linked but the linked assets hold nothing at all
-  (there is a node, but no retrievable data behind it), or when
-  there are no seeds but the question has content words (the
-  permissive default); 0.0 for an empty question.
-- diagnosis: 1.0 when any linked asset has fault rows; 0.5 when
-  no fault rows but a linked asset has sensor readings (data to
-  investigate, but no fault to diagnose); 0.0 otherwise.
-- procedure: 1.0 when a document is linked to a seed (the seed
-  IS a document, or a document node is a 1-hop neighbour of a
-  seed in the adjacency — payload links included); 0.0 otherwise.
-- comparison: 1.0 when >= 2 DISTINCT linked Asset seeds, or >= 2
-  distinct fault codes are named. Refinement: an asset and its
-  own component (O21 + motor-M2, the expansion of a single fault
-  code F-204) are ONE subject, not a comparison — counting them
-  would make every diagnosis question "comparable". The compared
-  things must be peer subjects: two assets, or two fault codes.
-- aggregate: 0.0 unless the question asks for a list/count
-  (``list`` / ``all`` / ``how many`` / ``total``, or plural
-  "documents"); then 1.0 when a linked asset has fault rows or
-  doc links to enumerate, else 0.5 (wording with no linked data,
-  e.g. a seedless set question).
-- unanswerable: 1.0 when (a) there are no seeds AND the question
-  shares no vocabulary word with the corpus (only when a
-  ``vocabulary`` was injected — without one this sub-rule is
-  skipped), or (b) the question is fault-shaped (mentions
-  fault / cause / leak / diagnos*, or a fault code) AND every
-  linked asset has zero fault rows — and ``asset_data`` was
-  supplied, so the zero is known, not assumed; else 0.0. Note
-  the deliberate asymmetry with diagnosis: diagnosis needs
-  faults to be plausible, unanswerable needs their absence.
-
-Exact signals (``exact_signal``, 0/1 per intent)
--------------------------------------------------
-- lookup: a threshold/number is present (``92C``, ``12mm``,
-  ``6.8 mm/s`` — a number with a unit; bare years like ``2026``
-  do not count).
-- diagnosis: a fault code (``F-###``) OR a threshold/number.
-- procedure: none — no lexical signal separates a how-to
-  question from a lookup in this corpus ("how" would promote
-  L06, a lookup, over the lookup intent); procedure wins on
-  vector + graph.
-- comparison: a comparison word (``COMPARISON_RE`` imported from
-  ``retrieval_expansion``: vs / versus / compare / hotter /
-  colder / higher / lower / difference) OR ``more`` / ``most`` /
-  ``fewer`` / ``less`` / ``least`` (supplement: "more faults" in
-  C06 is comparative, and ``more`` is the only comparison word
-  in that question).
-- aggregate: a list/count word (``list`` / ``all`` / ``how many``
-  / ``total``) OR plural "documents" (A02/A04 ask for "documents"
-  with no list word).
-- unanswerable: none — its signal is absence, in the graph arm.
-
-Ties break deterministically in INTENT_ORDER: lookup, diagnosis,
-procedure, comparison, aggregate, unanswerable. ``score_intents``
-returns the winner, the margin (winner minus runner-up final),
-and the per-intent breakdown (``vec`` / ``z_vec`` / ``graph`` /
-``exact`` / ``final``) so the eval can report WHY an intent won.
-
-Signals DROPPED by the fake removal (no live equivalent)
---------------------------------------------------------
-- The default vector arm: there is no default embedding model
-  any more (the old default was a bag-of-words fake over a
-  vocabulary built from seeded document texts). With no
-  injected embeddings the vec signal is 0 for every intent.
-- The per-asset demo indexes (fault / sensor / maintenance /
-  doc counts read from the seeded demo tables at import time):
-  replaced by the injected ``asset_data`` / ``doc_links`` /
-  ``adjacency``. With nothing injected the counts are all 0
-  (unknown), so diagnosis scores 0.0, lookup falls back to
-  its 0.5 branches, aggregate to 0.5, and the unanswerable
-  fault-absence rule does not fire.
-- Unanswerable rule (a) without an injected ``vocabulary``:
-  the old module compared the question's tokens against the
-  seeded-doc vocabulary; no corpus vocabulary exists live
-  (it would have to be built from Qdrant payloads and no
-  factory supplies one), so the sub-rule is skipped unless
-  the caller injects one.
-"""
+"""Phase 4 — intent scoring, fusion-style (Query Understanding)."""
 
 from __future__ import annotations
 
@@ -189,7 +29,6 @@ from services.rag_mcp_server.rag.runtime.retrieval_weights import MULTI_PART_MIN
 
 logger = logging.getLogger(__name__)
 
-# --- Candidate intents + tie-break order ---------------------------------
 INTENT_ORDER = [
     "lookup",
     "diagnosis",
@@ -210,7 +49,6 @@ PROTOTYPES: dict[str, str] = {
     "unanswerable": "warranty part number firmware",
 }
 
-# --- Exact-signal patterns (raw question text, not tokens) ---------------
 # Number with a unit: 92C, 12mm, 6.8 mm/s, 4.5 mm/s, 3mm, 6s.
 # mm/s before mm before s; a bare year (2026) has no unit and
 # does not match.
@@ -227,7 +65,6 @@ FAULT_WORD_RE = re.compile(
     re.IGNORECASE,
 )
 
-# --- Local content tokenizer (replaces the deleted baseline tokenizer) ----
 # Lowercase word tokens (hyphenated codes like f-204 stay whole),
 # minus a small generic stopword list. Used only for the "does the
 # question have content words" check (lookup, seedless) and the
@@ -248,12 +85,7 @@ def _tokenize(text: str) -> list[str]:
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
-    """Cosine similarity; 0.0 when either vector is all zeros.
-
-    No cosine helper exists in ``runtime/`` (only inline dot
-    products), so this module defines its own. A zero prototype
-    vector yields 0.0, never a division-by-zero.
-    """
+    """Cosine similarity; 0.0 when either vector is all zeros."""
     norm_a = math.sqrt(sum(x * x for x in a))
     norm_b = math.sqrt(sum(x * x for x in b))
     if norm_a == 0 or norm_b == 0:
@@ -276,13 +108,7 @@ def _component_owner(component_key: str, adjacency: dict) -> str | None:
 
 
 def _docs_by_asset(doc_links: dict | None, adjacency: dict) -> dict[str, set[str]]:
-    """Docs per asset, from injected payload links + DOCUMENTED_BY edges.
-
-    ``doc_links`` maps doc id -> node ids; a doc counts for every
-    Asset node in its link list (when the adjacency knows the
-    node's type). Adjacency edges add the same: an Asset node's
-    DOCUMENTED_BY neighbours that are Documents.
-    """
+    """Docs per asset, from injected payload links + DOCUMENTED_BY edges."""
     docs: dict[str, set[str]] = {}
     for doc_id, node_ids in (doc_links or {}).items():
         for node_key in node_ids or []:
@@ -327,12 +153,7 @@ def _linked_assets(
 
 
 def _linked_doc_ids(seeds: list[dict], adjacency: dict) -> set[str]:
-    """Docs linked to the seeds: Document seeds + 1-hop doc neighbours.
-
-    Uses the supplied adjacency, so a doc counts as linked even
-    when it has no ontology DOCUMENTED_BY relation (e.g. a
-    payload-linked doc whose edge the adjacency records).
-    """
+    """Docs linked to the seeds: Document seeds + 1-hop doc neighbours."""
     docs = {s["key"] for s in seeds if s["type"] == ENTITY_DOCUMENT}
     for seed in seeds:
         for _rel, to_key, to_type in adjacency.get(seed["key"], {}).get("neighbors", []):
@@ -342,12 +163,7 @@ def _linked_doc_ids(seeds: list[dict], adjacency: dict) -> set[str]:
 
 
 def _asset_counts(asset_data: dict | None, asset: str) -> tuple[int, int, int]:
-    """(faults, sensors, maintenance) for an asset; all 0 when unknown.
-
-    ``asset_data`` maps asset key -> ``{"faults", "sensors",
-    "maintenance"}`` (each optional, default 0). A missing entry
-    means the caller supplied no ground truth for that asset.
-    """
+    """(faults, sensors, maintenance) for an asset; all 0 when unknown."""
     entry = (asset_data or {}).get(asset) or {}
     return (
         int(entry.get("faults", 0) or 0),
@@ -374,15 +190,7 @@ def graph_plausibility(
     doc_links: dict | None = None,
     vocabulary: set[str] | None = None,
 ) -> float:
-    """Graph arm for one intent: 0.0 / 0.5 / 1.0 (see module docstring).
-
-    ``seeds`` defaults to ``gazetteer_seeds(question)``;
-    ``adjacency`` is REQUIRED (the live graph adjacency).
-    ``asset_data`` / ``doc_links`` / ``vocabulary`` are the
-    injected data (see module docstring); with nothing injected
-    the counts read as unknown (0) and the unanswerable
-    absence rules do not fire.
-    """
+    """Graph arm for one intent: 0.0 / 0.5 / 1.0 (see module docstring)."""
     if intent not in INTENT_ORDER:
         raise ValueError(f"unknown intent: {intent!r}")
     if adjacency is None:
@@ -467,21 +275,7 @@ def score_intents(
     doc_links: dict | None = None,
     vocabulary: set[str] | None = None,
 ) -> dict:
-    """Score all six intents for a question, fusion-style.
-
-    ``embeddings`` is an object with ``embed_query``; when ``None``
-    the vector signal is 0 for every intent (``vec`` = 0.0,
-    ``z_vec`` = 0.0) and the graph + exact signals carry the
-    score. ``seeds`` defaults to ``gazetteer_seeds(question)``.
-    ``adjacency`` is REQUIRED (the live graph adjacency).
-    ``asset_data`` / ``doc_links`` / ``vocabulary`` are passed
-    through to ``graph_plausibility`` (see its docstring).
-    Returns ``{"intent", "margin", "scores", "weights",
-    "prototypes", "seeds"}`` where ``scores[intent]`` is
-    ``{"vec", "z_vec", "graph", "exact", "final"}``. Ties break in
-    INTENT_ORDER (lookup first, unanswerable last). Deterministic:
-    no randomness, no LLM, no live store.
-    """
+    """Score all six intents for a question, fusion-style."""
     if adjacency is None:
         raise ValueError(
             "score_intents requires 'adjacency' (the live graph "
@@ -551,13 +345,7 @@ async def ascore_intents(
     doc_links: dict | None = None,
     vocabulary: set[str] | None = None,
 ) -> dict:
-    """Async twin of :func:`score_intents` (Phase F, R9a).
-
-    Identical scoring; only the embedding reads go through the
-    async cache (``acached_embed_query``) so the question +
-    prototype vectors are still embedded once per (model, text).
-    The graph + exact signals are pure computation and run inline.
-    """
+    """Async twin of :func:`score_intents` (Phase F, R9a)."""
     if adjacency is None:
         raise ValueError(
             "score_intents requires 'adjacency' (the live graph "

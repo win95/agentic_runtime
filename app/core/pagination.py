@@ -1,10 +1,4 @@
-"""Shared pagination helpers.
-
-Only the executions and permissions lists paginate today (limit 50,
-1–100). The other list endpoints are unbounded by contract — do not
-add pagination to them; this helper only removes the duplication
-between the two endpoints that already paginate.
-"""
+"""Shared pagination helpers."""
 
 from __future__ import annotations
 

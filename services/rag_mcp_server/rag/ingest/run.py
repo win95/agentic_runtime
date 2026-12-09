@@ -1,25 +1,4 @@
-"""Batch runner (Option B).
-
-One run processes every ``*.json`` file in the inbox: the file name
-decides the row type (``faults.json``, ``faults-2026-11.json``, ...),
-each row is validated (``ingest/schemas.py``), valid rows are loaded
-idempotently (``ingest/loaders.py``), and failed rows go to quarantine
-instead of being dropped.
-
-Watermark: one ``IngestRun`` row per file. A re-run skips files whose
-last run SUCCEEDED (``--force`` reprocesses them anyway). Quarantined
-rows can be fixed in place and re-run with ``--retry``.
-
-Exit code: 0 when every file SUCCEEDED or PARTIAL (quarantine is a
-normal outcome); 1 when any file FAILED (unreadable / unparsable /
-unknown type).
-
-Usage:
-    python -m ingest.run [--inbox DIR | --minio [--bucket NAME]]
-                         [--file PATH] [--force] [--dry-run] [--retry]
-    make ingest            # inbox ingest/inbox, local dir
-    make ingest-dry-run    # validate only, touch nothing
-"""
+"""Batch runner (Option B)."""
 
 from __future__ import annotations
 
@@ -104,17 +83,7 @@ def _quarantine(db, run: IngestRun, source: str, failures: list[dict]) -> None:
 
 
 def _delete_superseded_chunks(collection_name: str | None, rows) -> None:
-    """Drop older-version chunks for the documents just ingested.
-
-    Worker-RAG rows carry ``source_doc_id`` / ``source_version`` (see
-    ``ingest/schemas.py::DocumentRow``): a new version's chunks are
-    new points, so the old version's points must be removed or
-    retrieval would keep returning stale text. Best-effort by design:
-    a Qdrant failure here only logs a warning — the new version is
-    already upserted, and the next batch re-tries the delete (the
-    file's watermark is SUCCEEDED, so re-run with ``--force``).
-    Rows without provenance (plain inbox files) are untouched.
-    """
+    """Drop older-version chunks for the documents just ingested."""
     from services.rag_mcp_server.rag.infra.qdrant_client import delete_superseded_chunks
 
     versions: dict[str, int] = {}
@@ -143,13 +112,7 @@ def _delete_superseded_chunks(collection_name: str | None, rows) -> None:
 
 def process_file(db, name: str, content: bytes, *, force: bool = False,
                  dry_run: bool = False, collection_name: str | None = None) -> dict:
-    """Process one inbox file. Returns its summary dict.
-
-    Dry-run validates only (parse + schema) and never touches the DB —
-    not even the watermark check — so it works with no store at all.
-    ``collection_name`` selects the Qdrant collection for ``documents``
-    rows (default ``settings.qdrant_collection``).
-    """
+    """Process one inbox file. Returns its summary dict."""
     started_at = _utcnow()
     result = {"source": name, "status": IngestRunStatus.SKIPPED, "rows_ok": 0, "rows_failed": 0}
 
@@ -256,12 +219,7 @@ def process_file(db, name: str, content: bytes, *, force: bool = False,
 
 def run_batch(*, source=None, db=None, force: bool = False,
               dry_run: bool = False, collection_name: str | None = None) -> dict:
-    """Process every file in the inbox. Returns a batch summary.
-
-    ``collection_name`` selects the Qdrant collection for ``documents``
-    rows (default ``settings.qdrant_collection``) — the worker RAG
-    batch passes ``settings.qdrant_worker_collection``.
-    """
+    """Process every file in the inbox. Returns a batch summary."""
     if source is None:
         source = LocalDirSource(settings.ingest_inbox_dir)
     own_db = db is None
@@ -288,11 +246,7 @@ def run_batch(*, source=None, db=None, force: bool = False,
 
 
 def retry_quarantine(db, *, limit: int = 100) -> dict:
-    """Re-run pending quarantined rows (after fixing them in place).
-
-    A row that loads now is marked ``retried``; one that still fails
-    stays ``pending`` with its error updated.
-    """
+    """Re-run pending quarantined rows (after fixing them in place)."""
     pending = (
         db.query(IngestQuarantine)
         .filter_by(status=IngestQuarantineStatus.PENDING)

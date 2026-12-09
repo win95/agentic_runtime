@@ -1,48 +1,4 @@
-"""Agent versioning (Option C) — one immutable snapshot per agent config.
-
-An agent's behaviour is decided by four things: the system prompt, the
-model/temperature, the allowed tool list, and the tools themselves
-(name, description, schema, permission). An :class:`AgentVersion`
-pins all four in one row, so a run is reproducible from
-(prompt version + code + toolset) instead of from the prompt alone.
-
-Rules:
-- Rows are never edited in place. Any change creates a new version.
-- Only one version per agent is active; the runtime uses the active
-  one, and rollback is activating an older version.
-- Creating a version whose snapshot is identical to the active one is
-  a no-op (returns the active version, ``created=False``).
-- The tool manifest covers the built-in tools (fault + admin). MCP
-  tools are environment-dependent (they need a configured MCP server)
-  and are NOT in the manifest; the runtime still filters them by the
-  version's allowed_tools.
-- ``git_sha`` and ``prompt_registry_version`` are best-effort metadata
-  (NULL outside a git checkout / without a reachable MLflow server).
-  The pinned ``prompt_text`` is what the runtime uses, so a version
-  stays reproducible even when MLflow is down.
-
-Phase 5b (D1b): the DB implementations are async (``<name>_async``,
-``AsyncSession`` + Phase 5a async repositories); every public DB
-function keeps its sync name + signature as a sync-compat wrapper
-around the async implementation (see ``app.services.mission_service``
-for the shim contract). The snapshot helpers (``compute_tool_manifest``,
-``snapshot_agent_config``, ``_git_sha``, ``_mlflow_prompt_version``)
-are pure/sync and stay sync.
-
-D5 documented exception: this module imports ``runtime.tools``
-(``registry`` for the tool manifest, ``admin_tools`` to register the
-built-ins) — the app -> runtime imports are allowed (the tool
-registry lives in ``runtime/``). No NEW cross-boundary imports were
-added in Phase 5b.
-
-D5 (infra, Phase 6): ``_mlflow_prompt_version`` also lazy-imports
-``infra.mlflow_setup`` (``is_mlflow_tracing_enabled``) — allowed
-exception, not ported: it is a metadata-only probe (best-effort,
-never blocks versioning, swallowed on any failure), and duplicating
-the enabled-check in ``app/`` would drift from the single setup
-module every entrypoint shares. No NEW ``infra`` imports were added
-in Phase 6.
-"""
+"""Agent versioning (Option C) — one immutable snapshot per agent config."""
 
 from __future__ import annotations
 
@@ -90,13 +46,7 @@ def _tool_input_schema(entry) -> dict:
 
 
 def compute_tool_manifest() -> tuple[list[dict], str]:
-    """The built-in toolset as a sorted manifest + its SHA-256.
-
-    One entry per tool: name, description, capability, permission,
-    input schema, implementation, timeout, retry count, read_only.
-    The hash is over canonical JSON (sorted keys, stable separators),
-    so the same toolset always hashes the same.
-    """
+    """The built-in toolset as a sorted manifest + its SHA-256."""
     _ensure_tools_registered()
     from runtime.tools.registry import registry
 
@@ -230,11 +180,7 @@ async def create_version_async(
     activate: bool = True, prompt_text: str | None = None,
     record_mlflow_version: bool = False,
 ) -> tuple[AgentVersion, bool]:
-    """Snapshot the agent's current config as a new version.
-
-    Returns ``(version, created)`` — ``created`` is False when the
-    snapshot is identical to the active version (idempotent no-op).
-    """
+    """Snapshot the agent's current config as a new version."""
     agent = await AsyncAgentRepository(db).get(agent_id)
     if agent is None:
         raise AgentNotFoundError(f"Agent {agent_id!r} not found")
@@ -282,9 +228,7 @@ def create_version(db: Session, agent_id: str, *, source: str = "seed",
 async def ensure_version_for_agent_async(
     db: AsyncSession, agent_id: str, *, source: str = "seed"
 ) -> tuple[AgentVersion, bool]:
-    """Create a version only when the agent's config changed since the
-    active one (or when no version exists yet). Used by the seed loader
-    so re-seeding an unchanged agent creates nothing."""
+    """Create a version only when the agent's config changed since the"""
     return await create_version_async(db, agent_id, source=source, activate=True)
 
 

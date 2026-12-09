@@ -1,12 +1,4 @@
-"""Mask secret query parameters in log lines (websocket URLs, etc.).
-
-The Lark SDK logs its websocket endpoint verbatim on connect and
-disconnect (``connected to wss://...?...&access_key=...&ticket=...``).
-Those query parameters are connection credentials, so the frame masks
-them before any handler writes the line. The filter rewrites the
-record's message once, on the logger that created it, so the SDK's own
-``[Lark]`` handler and the root handlers both see the masked text.
-"""
+"""Mask secret query parameters in log lines (websocket URLs, etc.)."""
 
 from __future__ import annotations
 
@@ -65,13 +57,7 @@ _FILTER = SecretParamRedactingFilter()
 
 
 def install_secret_redaction(*logger_names: str) -> None:
-    """Attach the filter to the SDK logger(s) and to every root handler.
-
-    Logger-level filters only see records created on that logger, so
-    the SDK's ``Lark`` logger gets one (covers its own handler and the
-    propagated copy); root handlers get one too, for any other logger
-    that might print a credential-bearing URL. Idempotent.
-    """
+    """Attach the filter to the SDK logger(s) and to every root handler."""
     for name in logger_names or ("Lark",):
         target = logging.getLogger(name)
         if _FILTER not in target.filters:

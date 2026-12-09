@@ -1,28 +1,4 @@
-"""Skill-driven routing catalog for the fast router.
-
-The catalog is the mission's skill map: every mapped skill contributes
-its flows (via ``derive_flows``), so a new skill (skill file + mission
-YAML → seed) appears in the catalog on the next request with no router
-code change. The skill map is the single source of truth for "what this
-mission can do".
-
-Two facts the design doc's §4.1 describes loosely are pinned here:
-
-* ``Skill.map`` is used directly — ``load_skills`` already ran
-  ``parse_skill_map`` at load time (``runtime/skills/loader.py``); the
-  catalog does not re-parse frontmatter.
-* The execution's flow subgraph compiles only the FIRST mapped skill's
-  map (``runtime/mission_graph.py:875`` — ``mapped_skills[0].map``).
-  The catalog still lists every mapped skill's flows (the router must
-  know what the mission's skills cover), but each flow carries
-  ``executable`` — True only for the first mapped skill's flows.
-  The ``router_flow`` hint is only sent for executable flows (§5.4);
-  a flow from another mapped skill still yields ``execute`` (no hint),
-  and the execution routes it by model within its own subgraph. Making
-  a second mapped skill's flows actually run in the execution needs a
-  map-merge change in the flow subgraph — out of scope for this build
-  (see build notes).
-"""
+"""Skill-driven routing catalog for the fast router."""
 
 from __future__ import annotations
 
@@ -46,16 +22,7 @@ def build_router_catalog(
     allowed_tools: list[str] | None = None,
     mode_pattern: str | None = None,
 ) -> dict:
-    """Derive the routing catalog for one mission.
-
-    Returns ``{"skills", "flows", "unmapped_skills", "mode_map",
-    "primary_skill"}``. ``skills`` is per-skill (name, description,
-    flows); ``flows`` is the flat list (id, skill, when, goal, tools,
-    resume_gated, executable). ``primary_skill`` is the first mapped
-    skill — the one the execution's flow subgraph runs. ``mode_pattern``
-    extracts a scheduled mode (``mode == <name>``) from a flow's
-    ``when`` clause; one capture group = the mode name.
-    """
+    """Derive the routing catalog for one mission."""
     mode_re = re.compile(mode_pattern or DEFAULT_MODE_PATTERN)
     selected = select_skills(mission_dict, input_data)
     skills_out: list[dict] = []

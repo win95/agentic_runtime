@@ -43,13 +43,7 @@ class Neo4jGraphStore:
             logger.warning("Neo4j ensure_constraints failed: %s", exc)
 
     def ensure_constraints(self) -> None:
-        """Uniqueness constraint on (label, id) — one per v1 entity type.
-
-        Uses the Neo4j 5 form ``CREATE CONSTRAINT IF NOT EXISTS FOR
-        (n:Label) REQUIRE n.id IS UNIQUE``; IF NOT EXISTS makes repeat
-        calls a no-op. Raises on failure — callers that must not crash
-        (e.g. __init__) catch it.
-        """
+        """Gọi từ: services/rag_mcp_server/rag/ontology/graph/neo4j_store.py::__init__"""
         for label in sorted(ENTITY_TYPES_V1):
             label = _assert_identifier(label, "label")
             cypher = f"CREATE CONSTRAINT IF NOT EXISTS FOR (n:{label}) REQUIRE n.id IS UNIQUE"
@@ -75,19 +69,7 @@ class Neo4jGraphStore:
         *,
         timeout: float | None = None,
     ) -> list[dict[str, Any]]:
-        """Run one Cypher query, optionally with a transaction timeout.
-
-        ``timeout`` (seconds) is passed through to the Neo4j 5 driver
-        as ``session.run(..., timeout=timeout)`` — the server
-        terminates a transaction that runs longer. When ``timeout``
-        is None the call is exactly as before. If the driver in use
-        does not accept the keyword (older driver / recording stub),
-        the query is retried once without it and a warning is logged
-        — the timeout is a guard, never a reason to fail a read. For
-        a server-side default that applies to every transaction
-        (including ones that never pass a timeout), set
-        ``db.transaction.timeout`` in ``neo4j.conf`` instead.
-        """
+        """Run one Cypher query, optionally with a transaction timeout."""
         params = params or {}
         with self._driver.session(database=self._database) as session:
             if timeout is None:
@@ -121,12 +103,7 @@ class Neo4jGraphStore:
         return len(rows) > 0
 
     def get_node(self, label: str, node_id: str) -> dict[str, Any] | None:
-        """All properties of one node (``None`` when it does not exist).
-
-        The L1 state-only read/write paths compare against this: the
-        node carries the object (user properties + ``status`` +
-        ``version``), L1 carries only state.
-        """
+        """All properties of one node (``None`` when it does not exist)."""
         label = _assert_identifier(label, "label")
         rows = self.run_query(
             f"MATCH (n:{label} {{id: $id}}) RETURN properties(n) AS props",

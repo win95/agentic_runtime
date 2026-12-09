@@ -17,14 +17,7 @@ from app.models.base import Base, _utcnow
 
 
 class LLMUsage(Base):
-    """One LLM call's token usage, as reported by the provider.
-
-    Written by the middleware callback handler (runtime/middleware).
-    Tokens come only from ``response.llm_output["token_usage"]``; when the
-    provider reports no usage the counts stay NULL and ``usage_source``
-    is "missing" — counts are never estimated or invented. No cost is
-    recorded here by design (see README section 13).
-    """
+    """Gọi từ: runtime/middleware/callbacks.py::on_llm_end"""
 
     __tablename__ = "llm_usage"
 
@@ -41,13 +34,7 @@ class LLMUsage(Base):
 
 
 class AuditLog(Base):
-    """One tool call, for the audit trail (runtime/middleware).
-
-    ``args_truncated`` is the tool input with secrets redacted and cut to
-    2000 chars; ``status`` is "started" (call began, no end seen yet),
-    "success" or "error". The handler writes rows best-effort and never
-    raises, so a logging failure cannot fail an execution.
-    """
+    """One tool call, for the audit trail (runtime/middleware)."""
 
     __tablename__ = "audit_logs"
 

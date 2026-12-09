@@ -1,10 +1,4 @@
-"""Document Management — upload, read, list, grant (docs/documents.md).
-
-Auth: ``require_api_key_or_user`` (JWT user or service API key).
-Access follows ``document_service.check_access`` and is leak-free:
-a document the caller may not read is 404, exactly as if it did
-not exist — never 403.
-"""
+"""Document Management — upload, read, list, grant (docs/documents.md)."""
 
 from __future__ import annotations
 

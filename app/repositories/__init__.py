@@ -1,10 +1,4 @@
-"""Repositories — sync-first data access for ``app/services/``.
-
-One repository class per aggregate, each taking a sync ``Session`` in
-``__init__``. Repositories only read/write through the session; they
-never commit — services own the unit of work and commit at exactly
-the points they did before this layer existed.
-"""
+"""Repositories — sync-first data access for ``app/services/``."""
 
 from __future__ import annotations
 

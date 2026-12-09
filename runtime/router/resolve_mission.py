@@ -1,60 +1,4 @@
-"""``resolve_mission`` node (phase 1 + F2 rework, phase 2): determine
-the mission runtime.
-
-Graph order (D2, mandatory): ``understand`` runs its rules layer first
-(mode map → pending cap → bare greeting, ``apply_rules``) — a greeting
-or capabilities turn is a ``fast_answer`` decision and NEVER reaches
-this node. Only ``execute`` decisions arrive here.
-
-Resolution is RULES ONLY (F2, tran 2026-12-08 — overrides the phase-1
-hybrid): form-determined rules (scheduled ``mode`` in the catalog
-``mode_map``, a cached chat→mission binding, a card action carrying
-its mission, a flush whose decision was already made when the turn
-was held, or the single-mission rule below). No model call, no
-confidence threshold from a model: a rule hit determines the mission
-with confidence 1.0 (form-determined = certain), and no rule hit is
-"undetermined" → clarify (F1), never a guess. The phase-1 model
-classify (``select_mission`` tool spec,
-``build_mission_instruction`` / ``parse_mission_classification``,
-``MISSION_CONFIDENCE_THRESHOLD``) was deleted in phase 2 — the
-``runtime/router/prompt.py`` mission-classify block went with it.
-
-Single-mission rule (tran 2026-12-09, "sửa luôn" — cold-start fix):
-when the run's mission catalog holds exactly ONE mission — the
-mission already loaded for this run — resolve straight to it
-(``source="single_mission"``). This is NOT a default fallback and
-does NOT contradict F7 ("no separate default fallback"): F7 forbids
-resolving to a *different, fallback* mission when the mission is
-unknown; here there is nothing unknown — the frame/endpoint already
-decided the mission upstream by loading exactly one mission dict
-before the graph runs, and the rule only CONFIRMS that loaded
-mission. The guard is ``len(catalog) == 1``: as soon as a second
-mission exists, the rule stops firing and an undetermined turn
-clarifies as before. It is also rules-only (no model call), so F2
-still holds, and it runs AFTER mode/flush/card/binding, so a binding
-for a different mission still clarifies and names it (F5c).
-
-Phase-1 boundary (stated plainly, not hidden): the endpoint/frame
-still loads ONE mission dict before the graph runs, so this node can
-only CONFIRM the loaded mission — it cannot switch the run to a
-different mission mid-graph (that needs the endpoint to resolve before
-loading the dict, a follow-up). A binding for a different mission is
-ignored (logged) instead of executed under the wrong one.
-
-After the mission is determined, the E5 field-check runs
-(``task_gate.check_task_confirmation``) and the resolved runtime is
-assembled (``runtime.mission_runtime.resolve_mission_runtime``,
-best-effort) and carried in state as ``mission_runtime``. A successful
-first resolve caches the chat→mission binding (F2) so later turns
-resolve by lookup.
-
-Gate order (D5, phase 2): layer 1 (this node) checks the MISSION is
-determined; layer 2 (E5, ``task_gate``) checks the FLOW + required
-fields right after. ``execute_node`` re-checks layer 1 before
-``create_execution`` (defense in depth — see
-``runtime/router/nodes.py``), so no path creates an execution for an
-undetermined mission.
-"""
+"""``resolve_mission`` node (phase 1 + F2 rework, phase 2): determine"""
 
 from __future__ import annotations
 
@@ -76,23 +20,7 @@ RULES_DETERMINED_CONFIDENCE = 1.0
 
 
 def resolve_mission_by_rules(state: dict, deps) -> dict | None:
-    """Form-determined mission resolution (D3). No model call.
-
-    Returns ``{"mission_id", "source"}`` or None. ``mode`` and
-    ``card_action`` carry their mission with them; ``flush`` reuses
-    the decision already made when the turn was held; ``binding`` is
-    the cached chat→mission lookup. A binding for a DIFFERENT mission
-    than the one loaded for this run does not count — phase 1 cannot
-    switch missions mid-graph (see the module docstring); it is
-    logged so the mismatch is visible instead of silent. Last,
-    ``single_mission``: when the run's mission catalog holds exactly
-    one mission — the one already loaded — resolve to it (tran
-    2026-12-09; see the module docstring for why this is a
-    confirmation of the upstream-loaded mission, not an F7 default
-    fallback). The catalog is ``state["mission_catalog"]`` when a
-    caller supplies it (list of mission entries, DB-catalog shape),
-    else the single mission already loaded for this run.
-    """
+    """Form-determined mission resolution (D3). No model call."""
     mission_id = state.get("mission_id") or ""
     catalog = state.get("catalog") or {}
     mode = state.get("mode")
@@ -193,11 +121,7 @@ def _single_mission_catalog(state: dict) -> list[dict]:
 
 
 def _merged_input_for_gate(state: dict) -> tuple[dict, list[dict]]:
-    """The input ``execute`` would create, for the E5 check.
-
-    Same merge as ``execute_node`` (pending + current turn), built
-    from the state ``understand`` already loaded — no Redis re-read.
-    """
+    """The input ``execute`` would create, for the E5 check."""
     from runtime.router.nodes import build_merged_input
 
     pending = list(state.get("pending_turns") or [])
@@ -228,16 +152,7 @@ def _merged_input_for_gate(state: dict) -> tuple[dict, list[dict]]:
 
 
 def _finish_resolution(state: dict, deps, mission_id: str, source: str) -> dict:
-    """Common tail: cache binding, assemble runtime, run the E5 gate.
-
-    Returns the state update for a determined mission — either
-    ``execute`` (E5 passed) or ``clarify`` (E5 blocked it).
-    ``mission_confidence`` is 1.0: rules-determined, not model-scored
-    (F2). If runtime assembly fails (best-effort), a minimal identity
-    record is carried instead of None — the mission IS determined;
-    only the description failed, and the layer-1 gate in
-    ``execute_node`` reads this record.
-    """
+    """Common tail: cache binding, assemble runtime, run the E5 gate."""
     update: dict = {
         "mission_resolved": True,
         "mission_source": source,
@@ -318,11 +233,7 @@ def _undetermined(
 
 
 def resolve_mission_node(state: dict, deps) -> dict:
-    """Resolve the mission for an ``execute`` decision (sync twin).
-
-    Rules only (F2): a rule hit determines the mission; no rule hit
-    clarifies. No model call is made here — ever.
-    """
+    """Resolve the mission for an ``execute`` decision (sync twin)."""
     if state.get("decision") != "execute":
         return {}
     ruled = resolve_mission_by_rules(state, deps)
@@ -342,12 +253,7 @@ def resolve_mission_node(state: dict, deps) -> dict:
 
 
 async def resolve_mission_node_async(state: dict, deps) -> dict:
-    """Async twin of :func:`resolve_mission_node` (the graph's path).
-
-    The rules/binding/runtime-assembly helpers are sync (Redis + local
-    cache reads), so they run in a threadpool — same ``to_thread``
-    ceiling as the other Redis ops on this path.
-    """
+    """Async twin of :func:`resolve_mission_node` (the graph's path)."""
     if state.get("decision") != "execute":
         return {}
     ruled = await asyncio.to_thread(resolve_mission_by_rules, state, deps)

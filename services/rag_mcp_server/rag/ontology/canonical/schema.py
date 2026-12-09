@@ -1,19 +1,10 @@
-"""Ontology schema allowlists (v1 — slim).
-
-Single source of truth for entity/relation names: every other
-module imports these names instead of re-listing them (hardcode
-cleanup 2026-11-17). Renaming a label or relation touches this
-file only. The same file owns the canonical status / change-type
-/ outcome enums, so the write service, repository, read helpers
-and projection engine all compare the same values.
-"""
+"""Ontology schema allowlists (v1 — slim)."""
 
 from __future__ import annotations
 
 import re
 from enum import Enum
 
-# --- Named labels / relations (the canonical spellings) ---------------
 ENTITY_ASSET = "Asset"
 ENTITY_BUILDING = "Building"
 ENTITY_COMPONENT = "Component"
@@ -69,15 +60,7 @@ class EntityStatus(str, Enum):
 
 
 class ChangeType(str, Enum):
-    """What a canonical write did (stored on
-    ``OntologyProjectionState.change_type`` and reported on
-    ``CanonicalWriteResult.change_type``).
-
-    ``ARCHIVED``/``DELETED`` double as change types: a write that
-    moves a row to an inactive status reports that status as its
-    change. There is no ``"delete"`` value — a delete is an
-    ``ARCHIVED``/``DELETED`` change (see ``write_service._change_type``).
-    """
+    """What a canonical write did (stored on"""
 
     CREATE = "create"
     UPDATE = "update"

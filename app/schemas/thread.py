@@ -22,7 +22,7 @@ class ThreadRead(BaseModel):
 
 
 class RunRead(BaseModel):
-    """One run = one execution (run_id is the execution_id)."""
+    """Gọi từ: app/routers/threads.py::_to_run_read"""
 
     run_id: str
     thread_id: str | None = None

@@ -52,16 +52,7 @@ class BuiltinToolsHarness(BaseModel):
 
 
 class FlowSubgraphHarness(BaseModel):
-    """Structured flow-router subgraph (skill-mapped missions).
-
-    The four limits below are ABSOLUTE caps (steps / tool calls /
-    pauses / route attempts), so they live in harness config, not in
-    window-ratio budgets. Defaults mirror the hard-coded values they
-    replaced (runtime/subgraph/flow.py ``MAX_FLOW_STEPS`` /
-    ``MAX_TOOL_CALLS_PER_FLOW`` / ``MAX_ROUTE_ATTEMPTS``,
-    runtime/mission_graph.py ``MAX_INTERRUPTS_PER_RUN``) — changing
-    a default here changes live behaviour, so keep them in sync.
-    """
+    """Structured flow-router subgraph (skill-mapped missions)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -114,18 +105,7 @@ _DEFAULT_CANNED_REPLIES = {
 
 
 class RouterHarness(BaseModel):
-    """Fast pre-worker router (opt-in per mission).
-
-    Every turn that passes validation and the structural rules (a
-    scheduled ``mode``, the pending cap) is classified by one fast
-    model call (``model``). There is no keyword/regex routing: when the
-    model call fails, times out or returns an invalid decision, the
-    router applies the two-tier fail-open (D1, mission_runtime phase
-    1): mission already determined by the rules (mode/binding/flush)
-    → ``fallback_decision`` (config, not a keyword match); mission
-    not determined → ``clarify``, never execute (a configured
-    ``hold`` fallback still holds).
-    """
+    """Fast pre-worker router (opt-in per mission)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -249,19 +229,7 @@ class GuestOutputHarness(BaseModel):
 
 
 class NotificationsHarness(BaseModel):
-    """Slack notification scope (opt-in per mission).
-
-    When true, a SUCCEEDED execution of this mission notifies Slack
-    when its output reports a non-empty ``actions_taken`` list — the
-    "admin action" scope (tran's choice, 2026-11-11). Failures notify
-    for every mission regardless of this flag.
-
-    ``lark_failure_notice`` is the same opt-in shape for the Lark
-    failure notice (D-LARK-16): when true, a FAILED execution of this
-    mission sends one short error message into the Lark chat it came
-    from. The notifier additionally checks the mission id, so the
-    flag alone on another mission cannot send Lark messages.
-    """
+    """Slack notification scope (opt-in per mission)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -361,14 +329,7 @@ class OutputArtifactsHarness(BaseModel):
 
 
 class LoopHarness(BaseModel):
-    """One recurring activation of a mission, declared in its harness.
-
-    Each loop materializes into one ``Schedule`` row at seed time
-    (``id`` becomes ``Schedule.id``). The harness only declares WHEN
-    and WITH WHAT INPUT a mission re-runs; the loop's ``input`` is
-    what the agent reads at run time (``execution_input``) — the
-    harness itself is invisible to the agent.
-    """
+    """One recurring activation of a mission, declared in its harness."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -397,19 +358,7 @@ class LoopHarness(BaseModel):
 
 
 class MissionHarness(BaseModel):
-    """Effective harness for one mission (merged with defaults).
-
-    ``version`` is the harness schema version this code understands
-    (current: 1). It travels YAML -> DB through ``model_dump`` at seed
-    time, so a stored row records which schema wrote it. Rows/YAML
-    without ``version`` are read as 1 (backward compatible, no
-    migration). The seed/load path is strict: an unknown version (or
-    unknown field) fails fast. The runtime read path is lenient
-    (see ``parse_mission_harness_lenient``): unknown fields are
-    ignored with a once-per-process warning and unknown versions are
-    warned about once, then the known version-1 fields are read —
-    a newer row must never kill a run on older code.
-    """
+    """Gọi từ: runtime/harness/registry.py::fallback_harness"""
 
     model_config = ConfigDict(extra="forbid")
 

@@ -1,26 +1,4 @@
-"""Lark frame entrypoint — `python -m services.lark_frame`.
-
-Reads the environment, picks the transport (``LARK_TRANSPORT``:
-``webhook`` default, ``websocket`` option — D-LARK-15) and runs the
-frame. Only the transport layer changes between modes; routing, user
-sync, enqueue, session, agent, tools and skills are identical.
-
-Environment (see services/lark_frame/README.md):
-- LARK_APP_ID / LARK_APP_SECRET — the agent's own Custom App (any
-  variable may instead come from a file named by ``<NAME>_FILE``, e.g.
-  ``LARK_APP_SECRET_FILE=/run/secrets/lark_app_secret``)
-- LARK_VERIFICATION_TOKEN / LARK_ENCRYPT_KEY — webhook mode only
-- PLATFORM_BASE_URL / PLATFORM_API_KEY — the platform API
-- LARK_ALLOWLIST — comma-separated sender open_ids (D-LARK-06)
-- LARK_BOT_OPEN_ID — override for @bot detection (optional; the
-  frame fetches it via bot/v3/info when unset)
-- LARK_TRANSPORT / FRAME_HOST / FRAME_PORT / REDIS_URL
-- LARK_MISSION_ID — mission to enqueue (default agent_lark_me_mission)
-
-The frame also loads the repo-root ``.env`` at startup (shell env
-wins over file values), so the vars can live in the same file the
-platform reads instead of being passed on every command line.
-"""
+"""Lark frame entrypoint — `python -m services.lark_frame`."""
 
 from __future__ import annotations
 
@@ -38,22 +16,12 @@ logger = logging.getLogger(__name__)
 
 
 def _env(name: str, default: str = "") -> str:
-    """``$NAME``, or the content of the file named by ``$NAME_FILE``.
-
-    Compose hands secrets (LARK_APP_SECRET) to the frame as Docker
-    secrets under /run/secrets/ — see runtime/env_secrets.py.
-    """
+    """``$NAME``, or the content of the file named by ``$NAME_FILE``."""
     return getenv_secret(name, default)
 
 
 def load_env_file(path: Path | None = None) -> Path | None:
-    """Load the repo-root .env into os.environ; returns the path loaded.
-
-    The path is resolved from this file's location, not the CWD, so it
-    works from anywhere. Shell env wins over file values (``override``
-    is False). A missing file is a silent no-op — shell env alone
-    still works.
-    """
+    """Load the repo-root .env into os.environ; returns the path loaded."""
     env_path = path or Path(__file__).resolve().parents[2] / ".env"
     if not env_path.is_file():
         return None

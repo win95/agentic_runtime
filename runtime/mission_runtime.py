@@ -1,29 +1,4 @@
-"""MissionRuntime — one resolved instance of a mission for one session.
-
-Phase 1 (2026-12-08, mission_runtime tiền đề + pha 1): this module
-gathers the pieces ``deep_agent_node`` today resolves scattered across
-five places (``runtime/mission_graph.py:562`` — mission dict, agent
-version, skills/tools, effective harness, session/thread) into one
-object, ``resolve_mission_runtime(mission_id, session_id, input)``.
-
-The mission graph is NOT changed in phase 1 (D4): ``deep_agent_node``
-still resolves its pieces inline, and this function is used by the
-router's ``resolve_mission`` node. The two resolve paths will converge
-in a later phase; until then the router-side runtime is the record of
-what was determined, carried in ``execution_input["mission_runtime"]``
-(F3 v1: execution_input only, no new DB table).
-
-Shape (docs/mission-runtime.md):
-``MissionRuntime`` = mission dict snapshot (9 keys via
-``mission_to_dict``) + effective harness + agent version + skills/tools
-loaded (router catalog summary) + session + thread + todo placeholder.
-``thread_id`` is per-session (``f"{session_id}:{mission_id}"``) — the
-target shape for continuing a session. NOTE: ``deep_agent_node`` still
-uses ``thread_id = execution_id`` today, so the checkpointer/history
-still key off one execution, not the runtime; that divergence is
-recorded here and in docs/mission-runtime.md, and closes only when the
-graph adopts the runtime object.
-"""
+"""MissionRuntime — one resolved instance of a mission for one session."""
 
 from __future__ import annotations
 
@@ -77,16 +52,7 @@ class MissionRuntime:
 
     @classmethod
     def from_db_row(cls, row, todos: list[dict] | None = None) -> "MissionRuntime":
-        """Hydrate a runtime from its DB row (F3, phase 3).
-
-        ``row`` is a ``MissionRuntimeRow``; ``todos`` are todo dicts
-        (``{"content", "status", ...}``) already loaded for it. The
-        mission dict snapshot is NOT stored on the row — the caller
-        passes the live mission dict when it has one (the graph
-        already holds it); otherwise the snapshot carries only the id
-        and the runtime is still determined (identity + todos), which
-        is all the gates need.
-        """
+        """Hydrate a runtime from its DB row (F3, phase 3)."""
         return cls(
             mission_id=row.mission_id,
             session_id=row.session_id,
@@ -122,7 +88,6 @@ class MissionRuntime:
         )
 
 
-# --- Phase 3: todo helpers (pure — shared by the router's write_plan,
 # the service's persist path and the flow's todo block) ----------------
 #
 # The DB row is the source of truth; these functions only shape todo
@@ -147,15 +112,7 @@ def todo_content_hash(content: str) -> str:
 
 
 def normalize_agent_todos(todos: object) -> list[dict]:
-    """Validate an agent's final todo list into [{content, status}].
-
-    Accepts the ``write_todos`` shape (list of {content, status});
-    anything malformed (not a list, empty content, unknown status)
-    is dropped — a model slip never writes a bad row. Statuses outside
-    pending/in_progress/completed (e.g. a model inventing
-    "pending_approval") are coerced to "pending": the agent cannot
-    grant itself approval.
-    """
+    """Validate an agent's final todo list into [{content, status}]."""
     if not isinstance(todos, list):
         return []
     out: list[dict] = []
@@ -178,12 +135,7 @@ def normalize_agent_todos(todos: object) -> list[dict]:
 
 
 def setup_todos_from_mission(mission: dict | None) -> list[str]:
-    """The mission's setup todo list (``execution.setup_todos``).
-
-    Lives in the mission YAML (F11 — tran defines missions later);
-    seeded onto the runtime row at ensure time. Accepts a list of
-    strings or of {"content": ...} dicts; anything else is ignored.
-    """
+    """The mission's setup todo list (``execution.setup_todos``)."""
     mission = mission or {}
     raw = (mission.get("execution") or {}).get("setup_todos") or []
     if not isinstance(raw, list):
@@ -200,13 +152,7 @@ def setup_todos_from_mission(mission: dict | None) -> list[str]:
 
 
 def merge_todos(existing: list[dict], incoming: list[dict]) -> list[dict]:
-    """Merge two todo lists (F12 — same session, one list).
-
-    Dedup by normalized content (first occurrence wins), keep the
-    existing order/priority, append genuinely new items at the end.
-    Pure — the phase-5 active-round merge and the HITL persist path
-    share it.
-    """
+    """Merge two todo lists (F12 — same session, one list)."""
     merged: list[dict] = []
     seen: set[str] = set()
     for item in list(existing or []) + list(incoming or []):
@@ -224,12 +170,7 @@ def merge_todos(existing: list[dict], incoming: list[dict]) -> list[dict]:
 
 
 def render_todo_block(todos: list[dict] | None) -> str:
-    """The todo block a prompt carries (open todos only).
-
-    Empty when there is nothing open — callers skip the block then.
-    One line per todo: ``1. [pending] content``. Completed rows are
-    history, not work, so they never render here.
-    """
+    """The todo block a prompt carries (open todos only)."""
     open_todos = [
         t
         for t in (todos or [])
@@ -256,7 +197,6 @@ def mission_runtime_todo_max() -> int:
         return 20
 
 
-# --- Phase 4: session age (F5), per-generation threads (F8), work
 # state (B3 cách (ii)) -------------------------------------------------
 #
 # "Session age" is the time since the runtime's LAST ACTIVITY
@@ -271,13 +211,7 @@ def mission_runtime_todo_max() -> int:
 
 
 def session_age_days(updated_at: datetime | None, *, now: datetime | None = None) -> float:
-    """Age of a runtime in days, from its last activity.
-
-    ``updated_at`` may be naive (Postgres/SQLite store naive UTC
-    datetimes — see ``app/models/base.py::_utcnow``); it is read as
-    UTC. ``None`` (a row that predates the timestamp) counts as
-    infinitely old, so it never silently continues.
-    """
+    """Age of a runtime in days, from its last activity."""
     if updated_at is None:
         return float("inf")
     if now is None:
@@ -311,15 +245,7 @@ def session_is_stale(
 
 
 def runtime_thread_id(session_id: str, mission_id: str, generation: int = 1) -> str:
-    """The per-session checkpointer thread for one runtime generation.
-
-    Generation 1 keeps the legacy ``{session_id}:{mission_id}`` shape
-    (rows created in phase 3 already carry it, and the router's slim
-    record uses it). A later generation gets its own thread
-    (``{session_id}:{mission_id}:g{n}``) so a new runtime never reads
-    the old runtime's checkpoints — the F5 split would otherwise leak
-    graph state across generations.
-    """
+    """The per-session checkpointer thread for one runtime generation."""
     base = f"{session_id}:{mission_id}"
     try:
         generation = int(generation or 1)
@@ -338,25 +264,7 @@ def resolve_run_thread_id(
     explicit_thread_id: str | None = None,
     execution_id: str | None = None,
 ) -> str:
-    """The checkpointer thread for one run (F8, per-session).
-
-    Precedence: an explicitly resolved runtime thread (the worker
-    resolved the DB row before the run) wins; else the slim runtime
-    record carried in ``execution_input`` (router path); else the
-    generation-1 thread derived from (session_id, mission_id). The
-    per-execution thread (``thread_id = execution_id``) is gone: two
-    executions in one runtime now share one thread, so graph state
-    survives across executions of the same runtime.
-
-    Session-less runs (no session_id — direct ``run_mission`` calls,
-    evals) keep the per-execution thread: without a session there is
-    no runtime to continue, and the derived ``":<mission_id>"``
-    thread would be shared by EVERY session-less run of the mission —
-    a later run would resume an earlier run's saved state instead of
-    running (that is exactly what happened to
-    ``test_mission_flow_plus_interrupt_fails_fast`` before this
-    guard was added).
-    """
+    """The checkpointer thread for one run (F8, per-session)."""
     if explicit_thread_id:
         return str(explicit_thread_id)
     carried = get_mission_runtime(input_data)
@@ -373,7 +281,6 @@ def resolve_run_thread_id(
     return runtime_thread_id(session_id, mission_id, 1)
 
 
-# --- Phase 4: work state (B3 cách (ii)) -------------------------------
 #
 # The runtime row's ``work_state`` JSON is the single source of truth
 # for "what the previous execution left behind": the durable output
@@ -403,12 +310,7 @@ def work_state_max_chars() -> int:
 
 
 def normalize_work_state(raw: object) -> dict:
-    """Validate a stored work_state dict into its canonical shape.
-
-    ``{"artifacts": [{minio_key, filename, size, url}], "last_outcome":
-    str, "last_execution_id": str}``. Anything malformed is dropped —
-    a bad row never breaks a run's load.
-    """
+    """Validate a stored work_state dict into its canonical shape."""
     if not isinstance(raw, dict):
         return {"artifacts": [], "last_outcome": "", "last_execution_id": ""}
     artifacts: list[dict] = []
@@ -437,13 +339,7 @@ def normalize_work_state(raw: object) -> dict:
 
 
 def artifact_from_result_file(entry: object) -> dict | None:
-    """One durable artifact from a ``result["files"]`` entry.
-
-    Only files that actually reached durable storage count: an entry
-    with a MinIO ``object_key`` (the artifact sink stamped it) or a
-    URL. Inline-only content (no key, no URL) is already in the
-    ``ExecutionResult`` itself, so it is not duplicated here.
-    """
+    """One durable artifact from a ``result["files"]`` entry."""
     if not isinstance(entry, dict):
         return None
     minio_key = str(entry.get("minio_key") or entry.get("object_key") or entry.get("key") or "")
@@ -472,15 +368,7 @@ def merge_work_state(
     last_execution_id: str | None = None,
     max_chars: int | None = None,
 ) -> dict:
-    """Merge one execution's leftovers into the stored work state.
-
-    New artifacts append (dedup by ``minio_key``/URL, most recent
-    win, capped at 10); a new outcome replaces the old one; the
-    execution id is stamped. The total JSON is then capped at
-    ``max_chars`` (config default): the outcome text shrinks first,
-    then the oldest artifacts drop — the newest work is always the
-    last thing cut.
-    """
+    """Merge one execution's leftovers into the stored work state."""
     state = normalize_work_state(existing)
     seen: dict[str, dict] = {}
     for item in state["artifacts"]:
@@ -515,11 +403,7 @@ MISSIONS_RUNTIME_MISSION_ID = "missions_runtime_mission"
 
 
 def render_base_config_block(mission: dict | None) -> str:
-    """Lark Base binding for missions_runtime — injected beside history.
-
-    Only ``missions_runtime_mission`` carries ``execution.base_config``
-    in YAML; other missions get an empty block.
-    """
+    """Lark Base binding for missions_runtime — injected beside history."""
     if not mission or mission.get("mission_id") != MISSIONS_RUNTIME_MISSION_ID:
         return ""
     base_config = (mission.get("execution") or {}).get("base_config")
@@ -550,15 +434,7 @@ def render_base_config_block(mission: dict | None) -> str:
 
 
 def render_work_state_block(work_state: dict | None) -> str:
-    """The work-state block a prompt carries (previous run's leftovers).
-
-    Empty when there is nothing to continue from — callers skip the
-    block then. Renders the last outcome summary first, then the
-    durable artifacts (filename + MinIO key/URL) so the agent can
-    pick up the files instead of regenerating them. Like the history
-    block, this is *context*, not live truth: the agent must re-check
-    anything live with a fresh tool call before acting on it.
-    """
+    """The work-state block a prompt carries (previous run's leftovers)."""
     state = normalize_work_state(work_state)
     if not state["artifacts"] and not state["last_outcome"]:
         return ""
@@ -572,7 +448,6 @@ def render_work_state_block(work_state: dict | None) -> str:
     return "\n".join(lines)
 
 
-# --- Phase 5: active mode (F9+F10/F12) ----------------------------------
 #
 # An active runtime is a beat-driven loop, NOT a ``while True`` in a
 # Celery task (a task has a timeout, a visibility timeout, and the
@@ -669,24 +544,7 @@ def build_round_input(
     chat_id: str | None = None,
     target_todo: dict | None = None,
 ) -> dict:
-    """The execution input for one active round.
-
-    ``mode`` is ``active_round`` (scheduled form — Layer 1 accepts
-    ``{mode}`` alone); ``message`` tells the agent this is an
-    automatic round, not a new user message, so it works the open
-    todos the graph loads from the DB instead of waiting for a user
-    ask. The slim runtime record carries the gate through (layer 2
-    lets ``task`` through because the runtime is determined), and
-    ``mission_runtime_id`` pins the execution to this runtime
-    generation for the history filter (D8). ``chat_id`` rides along
-    only when the session's history knows it — without it the agent
-    works the todos and records results in work state instead of
-    replying in chat. ``target_todo`` (a todo dict with an int
-    ``id``) is the one todo THIS round works on: its id rides in the
-    input (``target_todo_id``) and the message names it, so the agent
-    does that one todo and the worker closes it when the round
-    succeeds. A round without a target (no id) closes nothing.
-    """
+    """The execution input for one active round."""
     slim = slim_runtime_dict(runtime)
     if slim is None:
         raise ValueError("cannot build a round input without a determined runtime")
@@ -721,17 +579,7 @@ def build_round_input(
 def setup_items_to_refresh(
     setup_todos: list[str] | None, existing_todos: list[dict] | None
 ) -> list[str]:
-    """Setup items a refresh may re-add (F11 — never repeat old work).
-
-    A setup item is re-added ONLY when the runtime has NO row for it
-    at all — not completed, not open, not waiting for approval, not
-    rejected. A completed item is done forever (re-adding it would
-    redo finished work); an open item is already in the list; a
-    pending_approval item waits for a human; a rejected item was
-    refused by a human. So a refresh after everything is done adds
-    nothing — and the tick then deactivates the runtime as
-    ``setup_exhausted`` instead of ticking an empty list forever.
-    """
+    """Setup items a refresh may re-add (F11 — never repeat old work)."""
     known = {
         todo_content_hash(t.get("content"))
         for t in (existing_todos or [])
@@ -748,7 +596,6 @@ def setup_items_to_refresh(
     return out
 
 
-# --- Phase 6 (final): worker budget (W2) + subagent_type (W4) --------
 #
 # W2 — the worker used to share the caller's budget pool (the same
 # ``tool_budget`` / ``shared_counters`` through ``for_subagent``), so a
@@ -779,26 +626,14 @@ def setup_items_to_refresh(
 
 @dataclass
 class WorkerBudget:
-    """The worker's own budget pool (W2, phase 6).
-
-    ``max_tool_calls`` bounds the worker's total tool calls in one
-    run; ``max_result_tokens`` bounds the worker's total tool-result
-    tokens in the same run (0 = no token cap — the call cap alone
-    bounds it). Both are per-run, not per ``task`` invocation.
-    """
+    """The worker's own budget pool (W2, phase 6)."""
 
     max_tool_calls: int = 10
     max_result_tokens: int = 0
 
     @classmethod
     def from_mission(cls, mission: dict | None) -> "WorkerBudget":
-        """Per-mission YAML override, else the global config defaults.
-
-        Reads ``mission["execution"]["worker_budget"]`` when present
-        (``{"max_tool_calls": N, "max_result_tokens": M}`` — either key
-        may be omitted); any malformed value falls back to the global
-        default for that key, never to a crash.
-        """
+        """Per-mission YAML override, else the global config defaults."""
         budget = cls(
             max_tool_calls=worker_max_tool_calls(),
             max_result_tokens=worker_max_result_tokens(),
@@ -822,12 +657,7 @@ class WorkerBudget:
 
 
 def worker_max_tool_calls(mission: dict | None = None) -> int:
-    """The W2 worker call cap: mission YAML override, else config.
-
-    Default 10 (analogy: MCP cap 10, ``max_tool_calls_per_flow=10``) —
-    a default to run on, NOT a tran decision (see the WorkerBudget
-    note above).
-    """
+    """The W2 worker call cap: mission YAML override, else config."""
     raw = ((mission or {}).get("execution") or {}).get("worker_budget")
     if isinstance(raw, dict):
         try:
@@ -847,11 +677,7 @@ def worker_max_tool_calls(mission: dict | None = None) -> int:
 
 
 def worker_max_result_tokens(mission: dict | None = None) -> int:
-    """The W2 worker result-token cap: mission YAML override, else config.
-
-    Default 0 = OFF (see the WorkerBudget note above — no live
-    measurement exists yet to ground a token number).
-    """
+    """The W2 worker result-token cap: mission YAML override, else config."""
     raw = ((mission or {}).get("execution") or {}).get("worker_budget")
     if isinstance(raw, dict):
         try:
@@ -870,7 +696,6 @@ def worker_max_result_tokens(mission: dict | None = None) -> int:
         return 0
 
 
-# --- Phase 6 (final): declared subagent types (W4) ---------------------
 #
 # The ``task`` tool takes ``subagent_type`` (a required field of its
 # schema), but nothing ever checked the value: a model inventing a
@@ -901,12 +726,7 @@ def worker_max_result_tokens(mission: dict | None = None) -> int:
 
 
 def declared_subagent_types(mission: dict | None) -> set[str] | None:
-    """Subagent types a ``task`` call may name for this mission.
-
-    ``None`` when the mission dict carries no ``execution`` section
-    (unknown — unenforceable); otherwise ``{"general-purpose"}`` plus
-    every declared subagent's ``name`` and ``agent_id``.
-    """
+    """Subagent types a ``task`` call may name for this mission."""
     if not isinstance(mission, dict):
         return None
     execution = mission.get("execution")
@@ -935,7 +755,6 @@ def _harness_summary(harness: object | None) -> dict | None:
     return summary or None
 
 
-# --- Phase 2: the single accessor for a determined runtime -----------
 #
 # Layer 2 (the middleware `task` gate) and layer 1 (the router execute
 # gate) both read the runtime through :func:`get_mission_runtime` and
@@ -946,16 +765,7 @@ def _harness_summary(harness: object | None) -> dict | None:
 
 
 def get_mission_runtime(source: object | None) -> MissionRuntime | None:
-    """Read a determined runtime from any carrier (phase 2 accessor).
-
-    Accepts a ``MissionRuntime``, a ``to_dict()`` snapshot (full or
-    slim — see :func:`slim_runtime_dict`), or an ``execution_input``
-    dict carrying it under ``MISSION_RUNTIME_INPUT_KEY``. Anything
-    else (None, a wrong shape, a record without a mission_id) is
-    "no runtime" — the caller treats it as undetermined, never as an
-    error. Never raises, never touches the DB (F3 swaps the inside
-    for a table lookup later).
-    """
+    """Read a determined runtime from any carrier (phase 2 accessor)."""
     if source is None:
         return None
     if isinstance(source, MissionRuntime):
@@ -980,14 +790,7 @@ def mission_runtime_determined(runtime: object | None) -> bool:
 
 
 def slim_runtime_dict(runtime: dict | MissionRuntime | None) -> dict | None:
-    """The small record that rides in ``execution_input``.
-
-    The full ``to_dict()`` snapshot carries the whole mission dict
-    (kilobytes — it would blow the 8 KiB merged-input cap and fail
-    Layer-1 validation at ``create_execution``). The gate only needs
-    identity + provenance, so the router attaches this slim record;
-    the full snapshot stays in RouterState / the endpoint response.
-    """
+    """The small record that rides in ``execution_input``."""
     resolved = get_mission_runtime(runtime)
     if resolved is None:
         return None
@@ -1004,26 +807,7 @@ def resolve_run_mission_runtime(
     state: dict | None,
     input_data: dict | None,
 ) -> MissionRuntime | None:
-    """Determine the runtime for a run that bypassed the router (phase 2).
-
-    Rules only (F2) — the same rule shapes the router uses, applied
-    to the run's own facts:
-
-    1. ``execution_input["mission_runtime"]`` (router path) — carried
-       through, never re-derived.
-    2. A scheduled ``mode`` in the input (loop runs) — source ``mode``.
-    3. A card action in the input (``card_action`` / ``incident_ref``)
-       — source ``card``.
-    4. Anything else (direct admin dispatch, ad-hoc graph invoke with
-       a bare ``{"message": ...}``) — undetermined (None). The layer-2
-       gate then denies ``task`` until the caller supplies a runtime.
-
-    The mission dict is the run's mission (it is a parameter, so the
-    mission is *known* here) — but "known" is not "determined" under
-    invariant 1: determination means a rule above traced this run to
-    its mission for this session. A bare direct invoke has no such
-    trace, so it stays undetermined on purpose.
-    """
+    """Determine the runtime for a run that bypassed the router (phase 2)."""
     carried = get_mission_runtime(input_data)
     if carried is not None:
         return carried
@@ -1063,21 +847,7 @@ def resolve_mission_runtime(
     agent_version: dict | None = None,
     source: str = "classify",
 ) -> MissionRuntime:
-    """Resolve one mission into a runnable MissionRuntime.
-
-    ``mission`` is the mission dict snapshot (9 keys via
-    ``mission_to_dict``); when it is None the snapshot carries only the
-    id and the caller must fill it (the router always passes the
-    mission dict it already holds). ``catalog`` is the router catalog
-    for the mission (skills/flows/mode_map); ``agent_version`` is the
-    already-resolved active version (``{"version", "model",
-    "allowed_tools"}``) — this function never opens the DB itself, so
-    version/harness resolution stays with the existing callers in
-    phase 1 (D4). The effective harness is resolved best-effort here
-    (it reads its own cache/DB through ``effective_harness``); a
-    failure leaves ``harness=None`` with a note instead of raising —
-    the runtime is still determined, only less described.
-    """
+    """Resolve one mission into a runnable MissionRuntime."""
     mission_dict = dict(mission) if mission else {"mission_id": mission_id}
     catalog = catalog or {}
     runtime = MissionRuntime(

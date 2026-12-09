@@ -1,35 +1,4 @@
-"""OntologyWriteService — dual write: Neo4j first, L1 state after (design §5).
-
-Write order (chosen so a Neo4j failure leaves L1 untouched, and an
-L1 failure after a Neo4j write self-heals on retry):
-
-1. Structural validation (label regex, key rules, status enum).
-   The class/relation allowlist is NOT structural: it lives in the
-   metadata validator (B2, ``ontology.metadata.validate``), which
-   checks the class/property against the Neo4j metadata and falls
-   back to the v1 allowlists when no metadata is seeded yet. The
-   validator runs here, before idempotency (design §5 order).
-2. Idempotency / self-heal — look L1 up by ``source_event_id``:
-   a hit whose object is still on Neo4j replays (no re-write); L1
-   missing but the object present on Neo4j backfills L1; identical
-   properties on Neo4j is a noop (this replaces ``state_hash``).
-3. Write Neo4j: MERGE node/edge + SET all properties + ``status`` +
-   ``version``. A base edge also carries ``base_ref`` (the shared
-   ``ontology.reasoning.base_ref_for`` helper — never another format)
-   and never a ``derived`` key; after the merge its derived edges are
-   (re-)materialized, and before an overwrite/delete the old derived
-   edges are removed by ``base_ref``. A Neo4j error raises at once:
-   no L1 write, no queue (tran's decision 3).
-4. Write L1 in one transaction: upsert the state row (status, new
-   version = max(L1 version, Neo4j version) + 1, trace/source_event)
-   + upsert the outbox row (state-sync intent). An L1 failure here
-   raises — the object is already on Neo4j and the retry with the
-   same ``source_event_id`` self-heals at step 2.
-
-Delete (status archived/deleted) keeps the old behaviour: Neo4j
-DETACH DELETE the node (derived edges go with it) / delete the edge
-(after removing its derived edges by ``base_ref``) + L1 status update.
-"""
+"""OntologyWriteService — dual write: Neo4j first, L1 state after (design §5)."""
 
 from __future__ import annotations
 
@@ -68,15 +37,7 @@ _LABEL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 
 
 def _normalize_label(raw: str) -> str:
-    """Structural label check only (strip + identifier regex).
-
-    The allowlist is deliberately NOT checked here:
-    ``schema.normalize_entity_label`` hardcodes the v1 classes, which
-    would reject any class created through the metadata API before
-    the metadata validator ever saw it. Membership is the
-    validator's job (``ontology.metadata.validate`` — metadata when
-    seeded, v1 fallback otherwise).
-    """
+    """Structural label check only (strip + identifier regex)."""
     value = (raw or "").strip()
     if not _LABEL_RE.match(value):
         raise ValueError(f"Invalid entity_type identifier: {raw!r}")
@@ -84,8 +45,7 @@ def _normalize_label(raw: str) -> str:
 
 
 def _normalize_relationship_type(raw: str) -> str:
-    """Structural relation-type check only (strip + upper + regex);
-    membership is the validator's job, as for labels."""
+    """Structural relation-type check only (strip + upper + regex);"""
     value = (raw or "").strip().upper()
     if not _LABEL_RE.match(value):
         raise ValueError(f"Invalid relationship_type identifier: {raw!r}")
@@ -123,13 +83,7 @@ def _object_status(props: dict[str, Any] | None) -> str:
 
 
 def _validate_key(value: str, field: str) -> str:
-    """Return the key stripped of surrounding whitespace.
-
-    ``:`` is rejected: keys are embedded in ``subject_ref`` values
-    (``entity:Asset:O21``, ``rel:PART_OF:Asset:O21:...``) whose parsers
-    split on ``:``, so a colon in a key corrupts the ref and poisons
-    the projection queue. Control characters are rejected too.
-    """
+    """Return the key stripped of surrounding whitespace."""
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{field} must be a non-empty string")
     cleaned = value.strip()
@@ -196,13 +150,7 @@ class OntologyWriteService:
         entity_type: str,
         properties: dict[str, Any] | None,
     ) -> None:
-        """Metadata validation for one entity write (B2).
-
-        A caller-supplied validator gets the same keyword arguments
-        as the default; with none supplied, the default metadata
-        validator is lazy-imported (import inside the method to avoid
-        a cycle) and called.
-        """
+        """Metadata validation for one entity write (B2)."""
         if self._validator is not None:
             self._validator(store, entity_type=entity_type, properties=properties)
             return
@@ -246,15 +194,7 @@ class OntologyWriteService:
         return datetime.now(timezone.utc).replace(tzinfo=None)
 
     def _persist_with_retry(self, persist, retry):
-        """Run ``persist`` (state-row insert/update + outbox upsert)
-        in a SAVEPOINT; on IntegrityError roll back only to the
-        savepoint and run ``retry`` once, which re-reads the row the
-        concurrent writer inserted and applies the write as an update.
-        The surrounding transaction is left intact either way. (The
-        old versions-table unique constraint that motivated the
-        original helper is gone; what remains is the subject-key
-        unique constraint on the state row itself.)
-        """
+        """Run ``persist`` (state-row insert/update + outbox upsert)"""
         try:
             with self._repo.session.begin_nested():
                 persist()
@@ -401,14 +341,7 @@ class OntologyWriteService:
         provenance: WriteProvenance,
         status: EntityStatus | str = EntityStatus.ACTIVE,
     ) -> CanonicalWriteResult:
-        """Create the entity only if it does not exist yet.
-
-        Relation merges know only the endpoint identity, not its
-        properties: when the node already exists on Neo4j this is a
-        noop (the node is left untouched), and when the node exists
-        but L1 has no state row for it the row is backfilled from the
-        node (design §5 step 2 self-heal).
-        """
+        """Create the entity only if it does not exist yet."""
         entity_type = _normalize_label(entity_type)
         entity_key = _validate_key(entity_key, "entity_key")
         status = _validate_status(status)

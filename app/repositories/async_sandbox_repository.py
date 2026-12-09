@@ -1,8 +1,4 @@
-"""Async session-sandbox repository — ``SessionSandbox`` rows.
-
-Async mirror of ``app.repositories.sandbox_repository``: same methods
-and semantics, ``select()`` API only. No commit here — services own it.
-"""
+"""Async session-sandbox repository — ``SessionSandbox`` rows."""
 
 from __future__ import annotations
 

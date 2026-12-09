@@ -1,11 +1,4 @@
-"""Reconcile one canonical entity state row against its Neo4j node.
-
-The drain no longer copies objects (L1 has none): it converges
-state. L1 active + node present with a drifted status/version → SET
-them back to the L1 values; L1 inactive + node present → delete the
-node; L1 active + node missing → unrecoverable drift (the object
-cannot be rebuilt from L1), raise ``UnrecoverableDriftError``.
-"""
+"""Reconcile one canonical entity state row against its Neo4j node."""
 
 from __future__ import annotations
 

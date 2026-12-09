@@ -1,10 +1,4 @@
-"""Settings for the user service — everything comes from the environment.
-
-The service is self-contained: it reads only its own env vars and never
-imports the platform app. The JWT secret is the ONE value shared with
-the platform API (``JWT_SECRET``): the service signs tokens with it, the
-API verifies them. Keep the two values identical wherever both run.
-"""
+"""Settings for the user service — everything comes from the environment."""
 
 from __future__ import annotations
 

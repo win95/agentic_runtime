@@ -1,24 +1,4 @@
-"""Threads / Runs — the MDA Agent Server shape over sessions/executions.
-
-A thread is a session (``thread_id`` is the ``session_id``) and a run
-is an execution (``run_id`` is the ``execution_id``). These routes are
-thin aliases: they create no tables and run no agent themselves — they
-read and dispatch through the existing session/execution services, so
-``GET /threads/{id}`` and ``GET /sessions/{id}`` always agree, as do
-``GET /runs/{id}`` and ``GET /executions/{id}``.
-
-Ownership mirrors the aliased routes exactly: a JWT user only touches
-their own threads/runs (another user's is 404); service-key calls stay
-unrestricted. Creating a run in a thread needs no ownership check —
-like ``POST /executions``, the run is owned by whoever creates it, and
-a thread with no runs yet does not exist to own.
-
-D5 documented exception: this module imports ``runtime.guest_result``
-(guest-result projection) and ``runtime.security``
-(``is_valid_session_id``) — the app -> runtime imports are allowed
-(guest projection and input validation live in ``runtime/``). No NEW
-cross-boundary imports were added in Phase 5b.
-"""
+"""Threads / Runs — the MDA Agent Server shape over sessions/executions."""
 
 from __future__ import annotations
 
@@ -113,10 +93,7 @@ async def _get_thread_summary(
 
 @threads_router.post("", response_model=ThreadRead, status_code=201)
 async def create_thread():
-    """Mint a thread id. The thread has no row until its first run —
-    like sessions, threads are created implicitly by their first run,
-    so GET on this id is 404 until then.
-    """
+    """Mint a thread id. The thread has no row until its first run —"""
     return ThreadRead(thread_id=session_service.new_session_id())
 
 

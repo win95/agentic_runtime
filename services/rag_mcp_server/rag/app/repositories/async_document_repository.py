@@ -1,8 +1,4 @@
-"""Async document repositories — ``Document`` and ``DocumentACL`` rows.
-
-Async mirror of ``app.repositories.document_repository``: same methods
-and semantics, ``select()`` API only. No commit here — services own it.
-"""
+"""Async document repositories — ``Document`` and ``DocumentACL`` rows."""
 
 from __future__ import annotations
 
@@ -67,10 +63,7 @@ class AsyncDocumentACLRepository(AsyncBaseRepository):
     async def has_grant(
         self, doc_id: str, principal: str, permission: str
     ) -> bool:
-        """True when ``principal`` holds ``permission`` on ``doc_id``.
-
-        A ``write`` grant implies ``read``.
-        """
+        """True when ``principal`` holds ``permission`` on ``doc_id``."""
         stmt = (
             select(DocumentACL)
             .where(DocumentACL.doc_id == doc_id)

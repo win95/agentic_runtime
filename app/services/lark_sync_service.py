@@ -1,33 +1,4 @@
-"""Lark user-sync service — HTTP client to the user service.
-
-Extracted from ``app/routers/lark.py`` (Phase 3): the four helpers
-below used to live in the router file; the router now imports them
-and keeps only the endpoint orchestration (resolution order, profile
-store, response shape).
-
-Error contract (Phase 6): these helpers raise domain exceptions
-(``app.core.exceptions.UserServiceError`` family) — the user service
-is an HTTP dependency and its failures (unreachable → 502, disabled
-account → 403, missing service key → 503) map to those exact HTTP
-errors in the lark router via ``raise_mapped``. Status codes and
-detail strings are byte-identical to the ``HTTPException``s raised
-before Phase 6.
-
-Two helpers deliberately stay in the router: ``_store_profile`` and
-``_sync_read``. Tests monkeypatch ``app.routers.lark``
-``_user_service_update_profile`` (``tests/test_lark_sync.py``,
-``tests/test_lark_thread_identity.py``) and ``_store_profile`` must
-resolve that name in the router module for the patch to take effect;
-``_sync_read`` is response mapping, which routers own.
-
-Phase 5b: async only — the helpers use ``httpx.AsyncClient`` (one
-client per call, same 5 s timeout, same URLs/headers/status mapping
-as the sync ``httpx.get/post/patch`` one-shots they replace). Their
-only caller is the lark router, which awaits them (tolerating the
-sync fakes tests patch onto the router module — see
-``app/routers/lark.py``); no test, runtime, worker, seed or script
-calls them synchronously, so no sync-compat wrapper is provided.
-"""
+"""Lark user-sync service — HTTP client to the user service."""
 
 from __future__ import annotations
 
@@ -107,16 +78,7 @@ async def create_user(email: str, provider: str, external_id: str) -> dict:
 
 
 async def link_identity(user_id: str, provider: str, external_id: str) -> None:
-    """Attach one more identity to a user (POST /admin/users/{id}/identities).
-
-    Idempotent on the service (200 when already linked). A 409 means
-    the identity belongs to a different user — the two accounts are
-    NOT merged (that needs a manual decision), but the link is
-    best-effort: the sync still serves the user it resolved, and the
-    split is logged so it can be fixed by hand. This is the live
-    state after an app switch: the old-app row and the new-app row
-    each own one open_id, and neither may steal the other's.
-    """
+    """Attach one more identity to a user (POST /admin/users/{id}/identities)."""
     url = f"{settings.user_service_url.rstrip('/')}/admin/users/{user_id}/identities"
     try:
         async with httpx.AsyncClient(

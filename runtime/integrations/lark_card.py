@@ -1,10 +1,4 @@
-"""Build a Lark interactive card (JSON) from structured arguments.
-
-Pure functions — no network, no credentials. The agent supplies a
-title, a markdown body and optional link buttons; this module owns the
-card JSON, so the model never hand-writes card markup (and cannot put
-callback payloads, scripts or arbitrary components into a card).
-"""
+"""Build a Lark interactive card (JSON) from structured arguments."""
 
 from __future__ import annotations
 
@@ -40,23 +34,7 @@ def build_card(
     buttons: list[dict] | None = None,
     action_buttons: list[dict] | None = None,
 ) -> tuple[str | None, str | None]:
-    """Return ``(card_json, None)`` or ``(None, error)``.
-
-    ``buttons`` is a list of ``{"text": str, "url": "https://..."}``
-    link buttons (at most 4); anything else is rejected.
-
-    ``action_buttons`` is a list of ``{"text": str, "value": dict}``
-    callback buttons (phase 3, F11 approval cards): tapping one
-    sends the value back to the frame's card-action callback
-    (``services/lark_frame/webhook.py`` accepts a dict or a JSON
-    string). The value is sent as a JSON OBJECT: the Lark SDK that
-    receives card.action.trigger over the WS channel only accepts
-    object-type values — a string value fails in the SDK before the
-    frame sees it and the client shows error 200671 (Lark "Event Card
-    FAQ"). A JSON-string value (legacy shape) is parsed to an object
-    here. Link + action buttons together count towards the 4-button
-    cap.
-    """
+    """Return ``(card_json, None)`` or ``(None, error)``."""
     title = (title or "").strip()
     body = (body or "").strip()
     if not title:

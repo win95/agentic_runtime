@@ -1,47 +1,4 @@
-"""Write-time validation against ontology metadata (design §4.1, B2).
-
-Deliberate coordinator decision — the **v1 fallback**: when the
-store holds *no* ``OntologyClass`` node at all, metadata has not
-been seeded yet (bootstrap, and every fake store in the older tests),
-so validation falls back to the v1 allowlists in
-``ontology/canonical/schema.py`` (``ENTITY_TYPES_V1`` /
-``RELATIONSHIP_TYPES_V1``). The moment at least one class node
-exists, the metadata is authoritative and the allowlists stop
-applying. This is what keeps the old tests — whose fake stores never
-seed metadata — passing without any change to them.
-
-Rules (metadata mode):
-
-- Entity: the class must be a defined ``OntologyClass``. Data
-  properties defined for the class — including ones whose domain is
-  an ancestor of the class (R1 subclass, via ``subclass_ancestors``)
-  — are checked: a present value must match the declared datatype
-  (``str`` / ``int`` / ``float`` / ``bool`` mapped to Python types;
-  ``bool`` is never accepted as ``int``/``float`` even though it
-  subclasses ``int``; an ``int`` is accepted for ``float``), and a
-  ``required`` property that is missing is rejected. A property key
-  that is neither a data property defined for this class nor a system
-  key is rejected — but **only when the class already has at least
-  one data property defined**, so legacy data written before its
-  class got metadata is not rejected for keys nobody has defined
-  yet.
-- Relationship: the type must be a defined ``ObjectProperty``.
-  Source/target domain/range is checked against the endpoint's class
-  (the node's ``class`` property when present, else its label) —
-  including subclasses of the domain/range class — **but only when
-  the endpoint node exists on Neo4j**. An endpoint that does not
-  exist yet cannot be verified, so its side of the check is skipped
-  (documented, not silently passed as "valid": the caller still gets
-  the type check). ``RELATED_TO`` has domain/range ``any`` and
-  always passes.
-
-System keys (never treated as unknown data properties, never
-datatype-checked): ``id`` / ``status`` / ``version`` / ``class`` /
-``base_ref`` / ``derived`` / ``trace_id``. ``status`` is in the list
-because demo data carries a user ``status`` value (``motor-M0``:
-``"status": "retired"``) that must not be mistaken for the store's
-own status property.
-"""
+"""Write-time validation against ontology metadata (design §4.1, B2)."""
 
 from __future__ import annotations
 
@@ -82,8 +39,7 @@ def _has_metadata(store: GraphStore) -> bool:
 def _applicable_data_properties(
     store: GraphStore, *, entity_type: str
 ) -> list[dict[str, Any]]:
-    """Data properties defined for ``entity_type`` — including ones
-    whose domain is an ancestor of the class (R1)."""
+    """Data properties defined for ``entity_type`` — including ones"""
     meta = get_metadata(store)
     domains = {entity_type}
     domains.update(subclass_ancestors(store, entity_type))
@@ -114,11 +70,7 @@ def _check_datatype(datatype: str, key: str, value: Any, *, entity_type: str) ->
 def validate_entity(
     store: GraphStore, *, entity_type: str, properties: dict[str, Any] | None
 ) -> None:
-    """Validate one entity write. Raises ValueError on violation.
-
-    ``properties=None`` means "no payload" (a relation-stub write):
-    only the class check runs — there is nothing to datatype-check.
-    """
+    """Validate one entity write. Raises ValueError on violation."""
     if _has_metadata(store):
         class_ids = {row["id"] for row in get_metadata(store)["classes"]}
         if entity_type not in class_ids:
@@ -170,11 +122,7 @@ def validate_relationship(
     target_type: str,
     target_key: str,
 ) -> None:
-    """Validate one relationship write. Raises ValueError on violation.
-
-    Domain/range is checked only for endpoints that exist on Neo4j;
-    a missing endpoint's side is skipped (it cannot be verified).
-    """
+    """Validate one relationship write. Raises ValueError on violation."""
     if _has_metadata(store):
         meta = get_metadata(store)
         prop = next(
@@ -232,8 +180,7 @@ def validate_relationship(
 def default_entity_validator(
     store: GraphStore, *, entity_type: str, properties: dict[str, Any] | None
 ) -> None:
-    """Entity half of the validator the write service calls: same
-    signature as ``validate_entity`` (store first, the rest keyword)."""
+    """Entity half of the validator the write service calls: same"""
     validate_entity(store, entity_type=entity_type, properties=properties)
 
 

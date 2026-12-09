@@ -9,13 +9,7 @@ from app.repositories.base import BaseRepository
 
 
 class PermissionRequestRepository(BaseRepository):
-    """Data access for human-approval requests. No commit here.
-
-    ``expire_stale`` and ``claim_approval`` keep their bulk
-    ``Query.update(..., synchronize_session=False)`` semantics: the
-    service commits after the call and checks the rows-affected
-    count for the atomic claim.
-    """
+    """Data access for human-approval requests. No commit here."""
 
     def get(self, request_id: str) -> PermissionRequest | None:  # type: ignore[override]
         return self.db.get(PermissionRequest, request_id)

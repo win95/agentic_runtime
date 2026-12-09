@@ -1,18 +1,4 @@
-"""Admin UI settings — read fresh from the environment on every call.
-
-Kỳ 1 (read-only monitor): no login of its own, no writes. Every value
-here is a *read* pointer (where to read the DB / Redis / platform API /
-log / repo files from). Secrets are never stored here — the platform
-API key is read from the environment (``ADMIN_UI_API_KEY`` falling back
-to the platform's ``API_KEY``) and is only ever sent server-side as an
-``X-API-Key`` header, never to the browser.
-
-Env-file loading mirrors ``services/lark_frame/__main__.py``: the
-repo-root ``.env`` and ``.env.admin-ui`` are loaded when present
-(shell env wins — ``override=False``). ``scripts/run-service.sh
-admin-ui`` does the same loading for ``make run-admin-ui``; this loader
-only covers the direct-``uvicorn`` path.
-"""
+"""Admin UI settings — read fresh from the environment on every call."""
 
 from __future__ import annotations
 
@@ -24,11 +10,7 @@ _ENV_FILES_LOADED = False
 
 
 def repo_root() -> Path:
-    """Repo root (``services/admin_ui/`` lives two levels below it).
-
-    ``ADMIN_UI_REPO_ROOT`` overrides it (tests / a checkout laid out
-    differently). Resolved from this file's location, never the CWD.
-    """
+    """Repo root (``services/admin_ui/`` lives two levels below it)."""
     override = os.environ.get("ADMIN_UI_REPO_ROOT")
     if override:
         return Path(override)
@@ -36,12 +18,7 @@ def repo_root() -> Path:
 
 
 def _parse_env_text(text: str) -> dict[str, str]:
-    """Minimal ``KEY=VALUE`` parser (stdlib fallback when dotenv is absent).
-
-    Skips blank lines / ``#`` comments / ``export `` prefixes; strips
-    matching single/double quotes. One-line JSON values (e.g.
-    ``LARK_MCP_TOOL_CAPABILITIES``) survive untouched.
-    """
+    """Minimal ``KEY=VALUE`` parser (stdlib fallback when dotenv is absent)."""
     values: dict[str, str] = {}
     for raw_line in text.splitlines():
         line = raw_line.strip()
@@ -132,12 +109,7 @@ def _env(name: str, default: str = "") -> str:
 
 
 def get_settings() -> AdminUISettings:
-    """Build settings from the *current* environment (fresh every call).
-
-    Precedence mirrors the platform split (``scripts/run-service.sh``):
-    shell env > ``.env.admin-ui`` > ``.env``. ``ADMIN_UI_*`` names win
-    over the shared platform names they override.
-    """
+    """Build settings from the *current* environment (fresh every call)."""
     load_env_files()
     root = repo_root()
     database_url = _env("ADMIN_UI_DATABASE_URL") or _env("DATABASE_URL")

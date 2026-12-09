@@ -1,29 +1,4 @@
-"""One-off backfill: copy L1 ontology object data into Neo4j.
-
-Reads every row from ``ontology_entities`` / ``ontology_relationships``
-on L1 and MERGEs it onto the matching Neo4j node/edge (``SET``
-properties + ``status`` + ``version``), so migration 0015 can then drop
-the ``properties`` columns and the ``ontology_versions`` table.
-
-Run this while BOTH systems still hold the old data, and verify
-(``--verify``) BEFORE running migration 0015. There is no automatic
-rollback after 0015: back up Postgres (``pg_dump``) before the
-migration and Neo4j before this backfill.
-
-L1 is read with raw SQL (``text()``), NOT the ``ontology.models`` ORM
-models: the ``properties`` column is deleted from the models in the
-same push as this script, and this script must keep working after
-that change. Inactive (archived/deleted) rows are backfilled too,
-carrying their status — the drain/reconciler decides what to do with
-them afterwards; the backfill itself never deletes Neo4j data.
-
-Modes (``python -m scripts.backfill_l1_to_neo4j``):
-- ``--dry-run``: count rows that would be written, write nothing.
-- default: write to Neo4j.
-- ``--verify``: compare Neo4j against L1 without writing — count
-  active-status nodes/edges vs active L1 rows, and spot-check the
-  properties of a few sample entities.
-"""
+"""One-off backfill: copy L1 ontology object data into Neo4j."""
 
 from __future__ import annotations
 
@@ -49,12 +24,7 @@ def _warn(message: str) -> None:
 
 
 def _parse_properties(value: Any) -> dict[str, Any]:
-    """Normalize a L1 ``properties`` cell to a dict.
-
-    PostgreSQL JSON comes back as a dict; SQLite stores JSON as TEXT,
-    so parse it. A cell that parses to nothing usable becomes ``{}``
-    with a warning instead of aborting the whole backfill.
-    """
+    """Normalize a L1 ``properties`` cell to a dict."""
     if value is None:
         return {}
     if isinstance(value, dict):
@@ -123,12 +93,7 @@ def run_backfill(
     store: Any | None,
     dry_run: bool = False,
 ) -> dict[str, int]:
-    """MERGE every L1 row into Neo4j (or just count it, on dry run).
-
-    Entities are written first: ``merge_relationship`` MATCHes its
-    endpoints, so an edge whose endpoints were never merged would
-    silently not be created. Returns counters.
-    """
+    """MERGE every L1 row into Neo4j (or just count it, on dry run)."""
     if not dry_run and store is None:
         raise BackfillError("a Neo4j store is required for a real backfill run")
     entities = read_entities(session)
@@ -196,15 +161,7 @@ def verify_backfill(
     store: Any,
     sample: int = DEFAULT_SPOT_CHECK_SAMPLE,
 ) -> dict[str, Any]:
-    """Compare Neo4j against L1 without writing anything.
-
-    Counts active-status nodes/edges on Neo4j vs active L1 rows (an
-    archived L1 row is backfilled as a node carrying
-    ``status='archived'``, so it must NOT be counted here), then
-    spot-checks the properties/status/version of up to ``sample``
-    active entities. Returns counts plus a ``match`` flag and per-entity
-    spot-check results.
-    """
+    """Compare Neo4j against L1 without writing anything."""
     if store is None:
         raise BackfillError("a Neo4j store is required for --verify")
     entities = read_entities(session)

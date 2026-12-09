@@ -20,7 +20,7 @@ from app.models.base import Base, _utcnow
 
 
 class Tool(Base):
-    """Registered tool metadata (the runtime registry mirrors this)."""
+    """Gọi từ: seeds/demo_data.py::seed_tools_demo"""
 
     __tablename__ = "tools"
 
@@ -62,8 +62,7 @@ class Policy(Base):
 
 
 class FaultHistory(Base):
-    """One recorded equipment fault. Production rows come from the real
-    fault ingestion pipeline."""
+    """One recorded equipment fault. Production rows come from the real"""
 
     __tablename__ = "fault_history"
 
@@ -95,13 +94,7 @@ class MaintenanceRecord(Base):
 
 
 class SensorReading(Base):
-    """One sensor reading for an asset (time-series, Postgres for now).
-
-    A plain Postgres table is the pragmatic first store — the same
-    pattern as fault_history. If volume grows, this is the table to move
-    to TimescaleDB (hypertable on ``at``) without changing the readers:
-    they only query (asset_id, metric, at).
-    """
+    """One sensor reading for an asset (time-series, Postgres for now)."""
 
     __tablename__ = "sensor_readings"
 

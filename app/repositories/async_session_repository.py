@@ -1,22 +1,4 @@
-"""Async session repository — execution rows read as sessions.
-
-Async mirror of ``app.repositories.session_repository``: same methods,
-same semantics, ``select()`` API only. Read-only.
-
-A session has no row of its own: it is the set of executions sharing
-a ``session_id``. This repository owns those grouped reads.
-
-One return-type note: ``list_user_sessions`` returns ``list[Row]``
-from ``result.all()`` on the async path (the sync path returns the
-``Query.all()`` list of row tuples). Both are indexable tuples
-``(session_id, mission_id, count, last_created_at)``; the service
-maps them positionally, so the shape is unchanged.
-
-D5 documented exception: this module imports ``TERMINAL_STATUSES``
-from ``runtime.session_history`` — the terminal-status set is defined
-with the history renderer in ``runtime/``. No NEW cross-boundary
-imports were added in Phase 5b.
-"""
+"""Async session repository — execution rows read as sessions."""
 
 from __future__ import annotations
 
@@ -57,11 +39,7 @@ class AsyncSessionRepository(AsyncBaseRepository):
         return {row for row in result.scalars().all()}
 
     async def list_user_sessions(self, user_id: str) -> list[tuple]:
-        """Per-(session, mission) aggregates for one user, newest first.
-
-        Returns raw rows ``(session_id, mission_id, count,
-        last_created_at)``; the service maps them to dicts.
-        """
+        """Per-(session, mission) aggregates for one user, newest first."""
         result = await self.db.execute(
             select(
                 Execution.session_id,
@@ -84,19 +62,7 @@ class AsyncSessionRepository(AsyncBaseRepository):
         *,
         mission_runtime_id: str | None = None,
     ) -> list[Execution]:
-        """Terminal executions of a session, oldest first, excluding one.
-
-        Only TERMINAL executions count (QUEUED / RUNNING rows are still
-        in flight). ``user_id`` scopes the load to the caller's own
-        turns plus pre-user (NULL-owner) rows; None means unfiltered.
-
-        Phase 4 (D8): ``mission_runtime_id`` narrows the load to one
-        runtime generation — turns of another generation in the same
-        session (e.g. after an F5 expiry) are NOT shown. Only rows
-        stamped with that runtime match; pre-phase-4 rows (NULL
-        runtime id) are excluded from a filtered load, so they never
-        leak across generations.
-        """
+        """Terminal executions of a session, oldest first, excluding one."""
         stmt = (
             select(Execution)
             .where(Execution.session_id == session_id)

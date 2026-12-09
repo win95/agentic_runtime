@@ -1,18 +1,4 @@
-"""Repository layer — data access for tools and capability graphs.
-
-MVP rule: NO invented data. Every function queries a real store and
-returns what is actually there (possibly an empty list). When a store is
-unreachable or misconfigured the function raises a clear RuntimeError;
-callers (capability nodes, tools) surface that error in their result
-instead of fabricating rows.
-
-Return shape: (rows, is_stub) where is_stub is False for real data.
-Sensor readings live in the Postgres ``sensor_readings`` table (see
-``app/models.py``) — no stub remains in this module.
-
-Date/datetime values are converted to ISO strings so results stay JSON
-serializable (ExecutionResult stores evidence as JSON).
-"""
+"""Repository layer — data access for tools and capability graphs."""
 
 from __future__ import annotations
 
@@ -44,11 +30,7 @@ def _jsonable(row: dict) -> dict:
 
 
 def search_fault_history(asset_id: str, start_date: str, end_date: str):
-    """Fault history from PostgreSQL table `fault_history`.
-
-    Raises RuntimeError when the DB/table is unreachable. Returns
-    ([], False) when the asset simply has no faults in the range.
-    """
+    """Fault history from PostgreSQL table `fault_history`."""
     from infra.postgres import run_query
 
     # A bare date end ("2026-10-31") means the whole day, not midnight.
@@ -95,14 +77,7 @@ def get_maintenance_records(asset_id: str):
 
 
 def search_documents(query: str, limit: int = 5, collection_name: str | None = None):
-    """Technical documents via real Qdrant vector search.
-
-    Raises RuntimeError when Qdrant or the embedding model is unreachable,
-    or when the collection has not been seeded yet. Never returns
-    invented documents. ``collection_name`` selects the collection
-    (default ``settings.qdrant_collection``); the worker RAG collection
-    is searched by passing ``settings.qdrant_worker_collection``.
-    """
+    """Technical documents via real Qdrant vector search."""
     from services.rag_mcp_server.rag.infra.qdrant_client import search_documents as qdrant_search
 
     docs = qdrant_search(query, limit=limit, collection_name=collection_name)
@@ -142,12 +117,7 @@ def get_knowledge_links(entity_type: str, entity_key: str):
 
 
 def get_sensor_data(asset_id: str, start_date: str, end_date: str):
-    """Sensor readings from PostgreSQL table `sensor_readings`.
-
-    Raises RuntimeError when the DB/table is unreachable. Returns
-    ([], False) when the asset simply has no readings in the range —
-    never invented data.
-    """
+    """Sensor readings from PostgreSQL table `sensor_readings`."""
     from infra.postgres import run_query
 
     end_inclusive = end_date
@@ -181,7 +151,6 @@ def calculate_failure_rate(asset_id: str, start_date: str, end_date: str):
     }, is_stub
 
 
-# --- Async twins (Phase F, R9a) --------------------------------------------
 # Same (rows, is_stub) contracts as the sync functions above, for the
 # async pre-retrieval hook (``runtime/hooks/builtin.py::
 # retrieval_context_async``). The Qdrant arm is native async

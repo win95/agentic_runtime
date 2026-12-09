@@ -1,17 +1,4 @@
-"""Hook registry — register handlers per event, dispatch them in order.
-
-Matcher semantics mirror Hooks v2: ``None``/``""``/``"*"`` matches
-everything; an exact tool name matches that tool; anything else is an
-unanchored regex over the tool name (``"Write|Edit"`` matches either).
-Only ``PreToolUse``/``PostToolUse``/``PostToolUseFailure`` use the
-matcher (they are the tool events); other events ignore it.
-
-Dispatch never raises: a handler that raises is logged and skipped, so
-a broken hook cannot fail a run. Dispatch returns every decision the
-matching handlers produced, in registration order — the caller applies
-them per event (deny wins on PreToolUse, all feedback is concatenated
-on PostToolUse, first ``continue`` wins on Stop).
-"""
+"""Hook registry — register handlers per event, dispatch them in order."""
 
 from __future__ import annotations
 
@@ -28,10 +15,7 @@ HookHandler = Callable[[HookContext], HookDecision | None]
 
 
 def _matcher_matches(matcher: str | None, tool_name: str) -> bool:
-    """True when a Hooks v2 style matcher selects this tool call:
-    empty/``*`` matches everything, an exact name matches that tool,
-    anything else is an unanchored regex. An invalid regex never
-    matches — a broken matcher must fail closed, not open."""
+    """True when a Hooks v2 style matcher selects this tool call:"""
     if not matcher or matcher == "*":
         return True
     if matcher == tool_name:
@@ -43,9 +27,7 @@ def _matcher_matches(matcher: str | None, tool_name: str) -> bool:
 
 
 class HookRegistry:
-    """Per-run registry: handlers are registered once, dispatched many
-    times. One instance is built per execution (see ``default_registry``)
-    so nothing leaks across concurrent runs."""
+    """Per-run registry: handlers are registered once, dispatched many"""
 
     def __init__(self) -> None:
         self._handlers: dict[HookEvent, list[tuple[str | None, HookHandler, str]]] = {}
@@ -103,19 +85,7 @@ class HookRegistry:
     async def adispatch(
         self, event: HookEvent, context: HookContext
     ) -> list[HookDecision]:
-        """Async twin of :meth:`dispatch` (Phase D, R4a).
-
-        A handler with an async twin carries it as a ``_async``
-        attribute (see ``runtime/hooks/builtin.py``:
-        ``request_permission._async`` /
-        ``enforce_write_preconditions._async``) — that twin is
-        awaited, so its DB work runs on the async repos instead of a
-        sync ``SessionLocal`` on the event loop. Handlers without a
-        twin are pure sync computation and run inline, exactly as in
-        :meth:`dispatch`. Never raises, same as the sync twin. The
-        sync :meth:`dispatch` stays for sync callers (worker
-        SESSION_END, sync middleware, scripts).
-        """
+        """Async twin of :meth:`dispatch` (Phase D, R4a)."""
         decisions: list[HookDecision] = []
         context.data["event_name"] = event.value
         for matcher, handler, name in self._handlers.get(event, []):
@@ -151,14 +121,7 @@ def default_registry() -> HookRegistry:
 
 
 def select_hooks(mission: dict) -> list[str]:
-    """Hook names active for one mission, deterministically.
-
-    Explicit declaration wins: ``mission["hooks"]`` or
-    ``mission["execution"]["hooks"]`` lists exactly the built-in hooks
-    to run (unknown names are skipped with a warning). Otherwise every
-    built-in hook runs — the safe default, since the dangerous-call
-    blocker and the input validator are safety nets, not opt-ins.
-    """
+    """Hook names active for one mission, deterministically."""
     from runtime.hooks import builtin
 
     declared = mission.get("hooks") or (mission.get("execution") or {}).get("hooks") or []

@@ -1,25 +1,4 @@
-"""MLflow retrieval harness — Phase 0 (report §6, §8).
-
-Runs a retriever callable over the golden set and aggregates retrieval
-metrics. A retriever is ``question -> ranked chunk/doc ids``; it may
-also return ``(ranked_ids, trace_dict)`` where the trace carries extra
-per-query info (candidate scores, latency, seed ids). The harness
-measures wall-clock latency itself when the retriever does not report
-one.
-
-Unanswerable cases (empty ``gold_chunk_ids``) are EXCLUDED from the
-recall / nDCG / MRR means — there is nothing to recall — and reported
-separately (count + mean candidates returned). That keeps the headline
-numbers comparable across phases while still showing whether a
-retriever floods unanswerable questions with confident-looking docs.
-
-MLflow: ``log_to_mlflow`` follows the scripts/eval_mission.py pattern
-(set_tracking_uri / set_experiment / start_run / log_params /
-log_metrics / log artifact) but NEVER raises — an unreachable server
-or a disabled MLflow only warns and the eval result is still
-returned. Pass ``tracking_uri=None`` to skip MLflow entirely (local
-run, results still printed / returned).
-"""
+"""MLflow retrieval harness — Phase 0 (report §6, §8)."""
 
 from __future__ import annotations
 
@@ -237,28 +216,7 @@ def evaluate_retriever(
 
 
 def ltr_feature_rows(result: dict) -> list[dict]:
-    """Full §4.1 feature row per (query, candidate) — LTR LOGGING ONLY.
-
-    One row per candidate the retriever considered, built from the
-    trace's ``feature_rows`` (every fused candidate — see
-    ``runtime/retrieval_hybrid.trace_feature_rows``). Rows carry
-    G1–G9 (G3 = the best-path relation list, G9 = the exact-code
-    feature, BM25 absent — no BM25 in Phase 1, so ``bm25_rank`` is
-    ``None`` rather than invented), vec / graph / final scores,
-    ranks before (RRF) and after (fusion) reranking, provenance
-    (arms + variants), the expansion metadata for the query, and
-    the binary relevance label (1 iff the doc is gold).
-
-    Fallback: a trace without ``feature_rows`` (pre-Phase-3
-    retrievers) contributes its top-6 ``candidates`` dict instead,
-    with ``rrf_rank`` / ``rank_before`` unknown (``None``) — the
-    row is still logged, and the gap is visible in the fields.
-
-    NO training happens here: there is no model, no trainer, no
-    learned weights anywhere in this repo. These rows are the
-    training data a future LTR job would consume once the pair
-    count reaches ``LTR_PAIR_THRESHOLD`` (see ``ltr_pair_count``).
-    """
+    """Full §4.1 feature row per (query, candidate) — LTR LOGGING ONLY."""
     rows: list[dict] = []
     for query in result.get("per_query", []):
         trace = query.get("trace") or {}
@@ -345,15 +303,7 @@ def ltr_feature_rows(result: dict) -> list[dict]:
 
 
 def ltr_pair_count(result: dict) -> dict:
-    """Labelled-pair counts from an eval result vs the LTR threshold.
-
-    ``pairs`` counts every (query, candidate) row; ``answerable_pairs``
-    counts only rows from answerable cases (the only rows with a
-    meaningful positive label — unanswerable cases label every
-    candidate 0). Both are reported against ``LTR_PAIR_THRESHOLD``
-    (~3,000, report §4.4d). Neither is close on this golden set,
-    which is the point: LTR training is PENDING DATA.
-    """
+    """Labelled-pair counts from an eval result vs the LTR threshold."""
     rows = ltr_feature_rows(result)
     answerable = [r for r in rows if r["answerable"]]
     return {
@@ -379,13 +329,7 @@ def log_to_mlflow(
     params: dict | None = None,
     ltr_rows: list[dict] | None = None,
 ) -> str | None:
-    """Log eval results to MLflow. Returns the run id, or None on any failure.
-
-    Never raises: MLflow is observability, and a dead server must never
-    fail an eval run. ``ltr_rows`` (Phase 3) logs the per-candidate
-    feature rows as a ``ltr_feature_rows.json`` artifact alongside
-    the per-query traces, following the same pattern.
-    """
+    """Log eval results to MLflow. Returns the run id, or None on any failure."""
     if tracking_uri is None:
         logger.info("MLflow logging skipped (no tracking URI configured).")
         return None

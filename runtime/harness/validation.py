@@ -74,7 +74,7 @@ def format_deny_message(template: str, tool_name: str) -> str:
 def validate_cross_mission_harness(
     missions: list[tuple[str, "MissionHarness"]],
 ) -> None:
-    """Fail seed when guest-chat or guest-output policies conflict."""
+    """Gọi từ: seeds/load_missions.py::validate_all_mission_harness_policies"""
     guest_chat: list[str] = []
     guest_output_missions: list[tuple[str, str]] = []
     for mission_id, harness in missions:

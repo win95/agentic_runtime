@@ -1,30 +1,4 @@
-"""Mission runtime persistence (phase 3, F3/F4).
-
-Two tables, owned by the mission-runtime feature (docs/mission-runtime.md):
-
-- ``mission_runtimes`` — one row per (session_id, mission_id,
-  generation): the resolved instance of a mission for one working
-  session. It outlives any single execution, so a later execution in
-  the same session can pick up where the previous one left off.
-  Phase-5 fields ride here from the start (``is_active``,
-  ``last_tick_at``, ``last_refresh_at``, ``rounds_completed``,
-  ``deactivated_reason``) so phase 5 needs no schema change; phase 4
-  reads ``updated_at`` for the 1-day session rule (F5 — age is time
-  since last activity, not since creation), ``generation``/``thread_id``
-  for the per-session checkpointer (F8), and ``work_state`` for the
-  previous run's leftovers (B3 cách (ii)).
-- ``mission_runtime_todos`` — the runtime's single todo list (one row
-  per step). ``status`` is pending | in_progress | completed |
-  pending_approval | rejected. ``pending_approval`` rows are the F11
-  human-in-the-loop gate: a todo the agent proposed outside the setup
-  list (or past the cap) waits here until a human approves it on Lark
-  — it is NOT part of the active list until then. ``rejected`` rows
-  are kept for audit (the active list never shows them).
-
-``setup_todos`` on the runtime row is the mission's setup list as
-seeded from the mission YAML (``execution.setup_todos``) at ensure
-time — the reference the F11 gate compares agent proposals against.
-"""
+"""Mission runtime persistence (phase 3, F3/F4)."""
 
 from __future__ import annotations
 

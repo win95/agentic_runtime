@@ -1,28 +1,4 @@
-"""Guest API (demo) — public guest chat.
-
-JWT-only: guests register/login via the user service and call with a
-Bearer token. The mission is whichever mission has
-``harness.guest_channel.exposes_public_chat`` (resolved by a light
-guest-routing scan — DB when ``HARNESS_SOURCE=db``, seed files
-otherwise — not the harness index). Guests use this route instead of
-``POST /executions``, which is limited to missions with
-``harness.security.user_runnable`` for JWT users.
-
-Flow: ``POST /guest/chat`` creates a QUEUED execution and returns
-immediately; the client polls ``GET /executions/{id}/result`` with
-the same Bearer token (the results router enforces ownership, so a
-guest only ever sees their own runs). ``GET /guest/sessions`` lists
-the caller's own sessions.
-
-``guest_id`` and ``channel`` in the execution input come from the
-server (JWT sub), never from the request body — the guest cannot
-impersonate another user to the agent.
-
-D5 documented exception: this module imports
-``runtime.harness.registry`` (``guest_chat_mission_id``) — the app ->
-runtime import is allowed (harness/guest-channel config lives in
-``runtime/``). No NEW cross-boundary imports were added in Phase 5b.
-"""
+"""Guest API (demo) — public guest chat."""
 
 from __future__ import annotations
 

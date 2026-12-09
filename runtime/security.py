@@ -1,21 +1,4 @@
-"""Prompt-injection defense helpers (docs/prompt-injection-defense.md).
-
-Shared by the defense layers so each one is a thin call site:
-
-- Layer 1 — execution-input validation (size, field length, ``asset_id``
-  allowlist, date shape, ``anyOf`` input forms, ``const`` values,
-  control characters).
-- Layer 2 — ``<data>`` delimiters that separate untrusted data from
-  instructions in the agent prompt.
-- Layer 3 — truncation + whitespace normalization of tool-output text.
-- Layer 6 — heuristic detection of instruction-like text (signals only,
-  never a block — see ``detect_injection_signals``).
-
-Nothing here is a guarantee: delimiter + system-prompt defenses lower
-the success rate of injected instructions, they do not make it zero.
-Layers 5–7 (output validation, detection, damage limits) exist because
-of that.
-"""
+"""Prompt-injection defense helpers (docs/prompt-injection-defense.md)."""
 
 from __future__ import annotations
 
@@ -26,7 +9,6 @@ from datetime import date
 
 from runtime.context_budget import CHARS_PER_TOKEN, EXECUTION_INPUT_TOKENS
 
-# --- Layer 1 limits ---
 # The input byte cap derives from the window's input share (the input
 # bucket in tokens x chars per token), so it rescales with the window.
 MAX_INPUT_JSON_BYTES = EXECUTION_INPUT_TOKENS * CHARS_PER_TOKEN  # 8,192
@@ -39,11 +21,9 @@ SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 def is_valid_session_id(value: str | None) -> bool:
-    """True when ``value`` is a usable session id (None is not valid —
-    callers that accept an omitted id generate one instead)."""
+    """True when ``value`` is a usable session id (None is not valid —"""
     return isinstance(value, str) and bool(SESSION_ID_RE.match(value))
 
-# --- Layer 3 limits ---
 MAX_TEXT_FIELD_CHARS = 2000
 MAX_DOCUMENT_CONTENT_CHARS = 4000
 # Free-text fields that get the tighter cap (anything else long falls
@@ -83,25 +63,7 @@ def _parse_date(value: str) -> date | None:
 
 
 def validate_execution_input_data(mission: dict, input_data: dict) -> list[str]:
-    """Validate one execution input. Returns a list of problems (empty = ok).
-
-    Checks, in order: required fields present, total JSON size,
-    per-field string length, then the per-field rules the mission's
-    ``input_schema.properties`` declares — ``pattern`` (regex, e.g.
-    the fault mission's ``asset_id`` allowlist), ``const`` (a present
-    field must equal the declared value), ``enum`` (a present field
-    must be one of the declared values), and ``format: date``
-    (valid date; ordering when both ``start_date`` and ``end_date``
-    are declared date fields). A field with no declared rule is only
-    length-checked: the validator names no field of its own. Callers
-    sanitize control characters first (see ``sanitize_input_value``).
-
-    ``anyOf``: when the schema declares it, the input must satisfy
-    the ``required`` list of at least one branch, in addition to any
-    top-level ``required``. That is how a mission accepts two input
-    forms — e.g. interactive ``{message, chat_id}`` or scheduled
-    ``{mode}`` — without dropping the required fields of either form.
-    """
+    """Validate one execution input. Returns a list of problems (empty = ok)."""
     problems: list[str] = []
     input_schema = (mission or {}).get("input_schema") or {}
     properties = input_schema.get("properties") or {}
@@ -175,22 +137,13 @@ def validate_execution_input_data(mission: dict, input_data: dict) -> list[str]:
     return problems
 
 
-# --- Layer 2: data delimiters ---
 def wrap_data(source: str, text: str, item_id: str | None = None) -> str:
-    """Wrap untrusted text in a <data> block so the model can tell data
-    from instructions. The system prompt (runtime/deep_agent.py) tells
-    the agent to cite, never obey, content inside these blocks.
-
-    The text itself is escaped first: a literal ``</data>`` inside
-    hostile content would otherwise close the block early and let the
-    trailing text pose as instructions outside the delimiter.
-    """
+    """Wrap untrusted text in a <data> block so the model can tell data"""
     safe_text = text.replace("</data>", "<\\/data>")
     label = f' source="{source}"' + (f' id="{item_id}"' if item_id else "")
     return f"<data{label}>\n{safe_text}\n</data>"
 
 
-# --- Layer 3: tool-output hygiene ---
 def truncate_text(value: str, max_chars: int = MAX_TEXT_FIELD_CHARS) -> str:
     """Collapse whitespace and cut a long free-text field, marking the cut."""
     cleaned = re.sub(r"\s+", " ", value).strip()
@@ -200,11 +153,7 @@ def truncate_text(value: str, max_chars: int = MAX_TEXT_FIELD_CHARS) -> str:
 
 
 def clean_text_fields(row: dict) -> dict:
-    """Normalize + truncate every string field of one store row/doc.
-
-    ``content`` (document bodies) gets the larger cap, everything else
-    the standard cap. Non-string values pass through unchanged.
-    """
+    """Normalize + truncate every string field of one store row/doc."""
     out = {}
     for key, value in row.items():
         if isinstance(value, str):
@@ -214,7 +163,6 @@ def clean_text_fields(row: dict) -> dict:
     return out
 
 
-# --- Layer 6: detection signals (warning only, never a block) ---
 # Instruction-like phrases that belong in a review flag, not in a
 # blocklist: the same words appear in legitimate maintenance text, so
 # blocking on them would false-positive while attackers rephrase around
@@ -235,11 +183,7 @@ _COMPILED_PATTERNS = [
 
 
 def detect_injection_signals(text: str) -> list[str]:
-    """Return the labels of instruction-like patterns found in ``text``.
-
-    Empty list = no signal. A signal is a review flag, never a reason to
-    block or drop content.
-    """
+    """Return the labels of instruction-like patterns found in ``text``."""
     if not text:
         return []
     found: list[str] = []

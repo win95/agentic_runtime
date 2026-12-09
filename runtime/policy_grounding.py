@@ -88,7 +88,7 @@ def maybe_extend_policy_corpus(
     tools_by_name: dict | None,
     config: GroundingConfig | None = None,
 ) -> tuple[list[str], list[str]]:
-    """One retrieval retry when search returned nothing; optionally read top hit."""
+    """Gọi từ: runtime/policy_grounding.py::apply_policy_grounding"""
     cfg = config or GroundingConfig()
     notes: list[str] = []
     corpus, meta = collect_policy_corpus(messages)
@@ -144,13 +144,7 @@ def maybe_extend_policy_corpus(
 
 
 async def _ainvoke_tool(tool, args: dict):
-    """Invoke a langchain tool on the async path (Phase F).
-
-    ``ainvoke`` when the tool has one (native-async tools, e.g.
-    Tavily / the async worker-RAG tool); otherwise the sync
-    ``invoke`` runs off-loop via ``to_thread`` so a sync-only SDK
-    tool never blocks the event loop (R3a).
-    """
+    """Invoke a langchain tool on the async path (Phase F)."""
     import asyncio
 
     ainvoke = getattr(tool, "ainvoke", None)
@@ -166,11 +160,7 @@ async def amaybe_extend_policy_corpus(
     tools_by_name: dict | None,
     config: GroundingConfig | None = None,
 ) -> tuple[list[str], list[str]]:
-    """Async twin of :func:`maybe_extend_policy_corpus` (Phase F).
-
-    Same one-retry contract; the search / read tool calls go
-    through ``_ainvoke_tool`` instead of sync ``.invoke()``.
-    """
+    """Gọi từ: runtime/policy_grounding.py::aapply_policy_grounding"""
     cfg = config or GroundingConfig()
     notes: list[str] = []
     corpus, meta = collect_policy_corpus(messages)
@@ -304,7 +294,7 @@ def apply_policy_grounding(
     guest_locale: str = "en",
     config: GroundingConfig | None = None,
 ) -> tuple[str, list[str]]:
-    """Ground policy answers in retrieved documents, or refuse to invent content."""
+    """Gọi từ: runtime/guest_output.py::finalize_guest_reply"""
     cfg = config or GroundingConfig()
     notes: list[str] = []
     if not (_messages_tool_names(messages) & cfg.policy_tools):
@@ -346,12 +336,7 @@ async def aapply_policy_grounding(
     guest_locale: str = "en",
     config: GroundingConfig | None = None,
 ) -> tuple[str, list[str]]:
-    """Async twin of :func:`apply_policy_grounding` (Phase F).
-
-    Same grounding / refuse-to-invent contract; only the corpus
-    extension awaits the async twin (the sentence scoring and
-    composing are pure and run inline).
-    """
+    """Gọi từ: runtime/guest_output.py::afinalize_guest_reply"""
     cfg = config or GroundingConfig()
     notes: list[str] = []
     if not (_messages_tool_names(messages) & cfg.policy_tools):

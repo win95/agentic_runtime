@@ -1,8 +1,4 @@
-"""Async policy repository — ``Policy`` rows.
-
-Async mirror of ``app.repositories.policy_repository``: same methods
-and semantics, ``select()`` API only. No commit here — services own it.
-"""
+"""Async policy repository — ``Policy`` rows."""
 
 from __future__ import annotations
 

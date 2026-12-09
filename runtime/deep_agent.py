@@ -1,12 +1,4 @@
-"""Autonomous Agent — Deep Agents (Layer 4).
-
-Deep Agents are built on LangGraph and return a compiled graph, so the
-agent created here is embedded as a node inside the Mission Graph — there
-is no separate agent runtime.
-
-Start with one deep agent; subagents are added only when a task genuinely
-needs to be split or run in parallel (the deepagents package manages them).
-"""
+"""Autonomous Agent — Deep Agents (Layer 4)."""
 
 from __future__ import annotations
 
@@ -58,12 +50,7 @@ DEFAULT_SYSTEM_PROMPT = (
 
 
 def get_chat_model():
-    """Chat model via the LiteLLM proxy (OpenAI-compatible).
-
-    See `runtime.llm_factory`: base URL, key and model name come from env
-    (LLM_API_BASE / LLM_API_KEY / LLM_MODEL). Missing config raises a
-    clear RuntimeError when the agent is built, never at import time.
-    """
+    """Chat model via the LiteLLM proxy (OpenAI-compatible)."""
     return build_chat_model(role="agent")
 
 
@@ -74,16 +61,7 @@ def allowed_builtin_tool_names(
     sandbox_enabled: bool = False,
     harness: MissionHarness | None = None,
 ) -> set[str]:
-    """Built-in deepagents tool names that may appear in ``actions_taken``.
-
-    When the mission denies built-ins (hotel), none are allowed. Otherwise
-    all standard built-ins count as in-policy; ``execute`` is included only
-    when the mission opts into a sandbox backend (it is not offered on the
-    in-memory backend).
-
-    ``harness`` is the run's already-resolved model when the caller
-    has it; without one the harness is loaded (cached per mission).
-    """
+    """Built-in deepagents tool names that may appear in ``actions_taken``."""
     from runtime.harness.registry import mission_denies_builtin_tools
 
     if mission_denies_builtin_tools(mission_id, execution_config, harness=harness):
@@ -101,28 +79,7 @@ def builtin_tools_exclusion(
     harness: MissionHarness | None = None,
     agent=None,
 ):
-    """_ToolExclusionMiddleware hiding deepagents built-ins, or None
-    when nothing is hidden.
-
-    Two sources, the first wins:
-
-    - ``harness.builtin_tools.deny`` (hotel only — fault_analysis
-      needs ``execute`` in its sandbox by design): all 9 built-ins.
-    - the run's agent class ``hidden_builtin_tools`` (Lark): just the
-      names it declares, so agents that rely on built-ins keep them.
-
-    Hidden tools are removed from the model request AND rejected at
-    the call boundary (Part 1, option b). The public alternatives
-    cannot do this per mission: ``HarnessProfile.excluded_tools`` is
-    keyed by model (all our missions share one model), and a custom
-    ``FilesystemMiddleware`` with ``tools=[...]`` must include
-    ``read_file`` (it raises otherwise) and never covers the ``task``
-    tool, which comes from the subagent middleware. So we use the same
-    private middleware class the profile mechanism itself appends —
-    pinned by ``deepagents==0.7.34`` and covered by
-    ``test_hotel_agent_model_sees_no_builtin_tools``. The Mission
-    Graph calls this when assembling the per-run middleware list.
-    """
+    """_ToolExclusionMiddleware hiding deepagents built-ins, or None"""
     from runtime.harness.registry import mission_denies_builtin_tools
 
     if mission_denies_builtin_tools(mission_id, execution_config, harness=harness):
@@ -147,11 +104,7 @@ def _subagents_inherit_main_middleware(
     middleware: list | None,
     skills: list[str] | None = None,
 ) -> list | None:
-    """Explicit general-purpose subagent: skills + subagent hook enforcement.
-
-    deepagents 0.7.x does not forward user middleware or main ``skills`` to the
-    auto-added GP subagent unless we supply our own ``general-purpose`` spec.
-    """
+    """Explicit general-purpose subagent: skills + subagent hook enforcement."""
     if not middleware:
         return None
     from deepagents.middleware._tool_exclusion import _ToolExclusionMiddleware
@@ -220,12 +173,7 @@ WORKER_RESPONSE_FORMAT = {
 
 
 def _with_todo_middleware(middleware) -> list:
-    """Append TodoListMiddleware once (phase 3, mission-runtime todos).
-
-    Idempotent by type: a caller that already passed one keeps
-    exactly one, so the `write_todos` tool is never registered
-    twice. Returns a new list — the caller's list is not mutated.
-    """
+    """Append TodoListMiddleware once (phase 3, mission-runtime todos)."""
     from langchain.agents.middleware import TodoListMiddleware
 
     items = list(middleware or [])
@@ -246,57 +194,7 @@ def build_deep_agent(
     response_format=None,
     extra_subagents: list | None = None,
 ):
-    """Create a Deep Agent (compiled LangGraph) over the given tools.
-
-    The system prompt defaults to DEFAULT_SYSTEM_PROMPT (the code
-    constant, kept identical to the YAML seed text — see
-    ``test_layer2_seed_prompts_match_constants``). The runtime never
-    looks up the MLflow Prompt Registry for prompts
-    (docs/agent-versioning.md); the registry only holds a downstream
-    copy for review/rollback (``scripts/register_prompts.py``). Pass
-    ``model_config`` (a Settings object) to build the chat model from a
-    specific model/temperature instead of the env-configured one — the
-    Mission Graph does this when an active AgentVersion pins a
-    model/temperature (Option C).
-
-    ``skills`` is a list of skill source paths (e.g. ``["/skills/"]``)
-    for the native ``deepagents`` SkillsMiddleware — see
-    ``runtime/skills/``. ``None`` means no skills middleware at all.
-
-    ``middleware`` is a list of ``langchain`` ``AgentMiddleware``
-    instances — the Mission Graph passes ``[HookMiddleware]`` here so
-    the hooks system (``runtime/hooks/``) can deny tool calls, inject
-    feedback, and force extra turns. ``None`` means no extra
-    middleware (the default deepagents middleware still applies).
-
-    ``backend`` is a deepagents ``BackendProtocol`` for the agent's
-    file tools + ``execute`` — e.g. an ``OpenSandboxBackend`` from
-    ``runtime/sandbox/`` (docs/sandbox.md). ``None`` (the default)
-    keeps deepagents' default in-memory ``StateBackend``: files live
-    only in the agent's state and there is no shell.
-
-    ``interrupt_on`` is the MDA human-in-the-loop mapping (see
-    ``runtime/interrupt.py``): a tool name to ``True`` or an
-    ``InterruptOnConfig`` dict. It only takes effect with
-    ``checkpointer`` — the saver the agent's pause/resume state
-    lives in (thread id supplied by the caller at invoke time).
-
-    ``response_format`` is the MDA structured-output declaration
-    (see ``runtime/agent_context.py``): a JSON-schema dict the final
-    answer must match, or None (default — free text). The context
-    shape (MDA ``context_schema``) is ``AgentContext`` in the same
-    module, enforced by ``deep_agent_node`` where the context is
-    built — the invoke carries no context object today, so there is
-    nothing for the graph to type-check at run time.
-
-    ``extra_subagents`` is a list of additional subagent specs
-    (dicts, e.g. a CompiledSubAgent carrying a pre-compiled runnable)
-    appended after the general-purpose spec from
-    ``_subagents_inherit_main_middleware``. A CompiledSubAgent keeps
-    the backend it was compiled with — that is how the worker
-    (agent_lark_worker) gets its own sandbox while its caller has
-    none. ``None`` (default) keeps the previous behaviour.
-    """
+    """Create a Deep Agent (compiled LangGraph) over the given tools."""
     from deepagents import create_deep_agent
 
     model = (
@@ -336,17 +234,7 @@ def build_deep_agent(
 
 
 def _tool_call_failure(result_message) -> str | None:
-    """Describe a structured tool failure, or None when the result does
-    not indicate one.
-
-    Failure signals are business-level refusals (not crashes — the
-    agent handled them by design, so they are reported, not raised):
-    a dict result with a truthy ``"error"``, ``"refused"`` true,
-    ``"cancelled"`` false, ``"deleted"`` false, or ``"success"``
-    false; or a ToolMessage with ``status="error"`` (tool raised, or
-    a hook denied the call). Non-dict results and missing results are
-    not failures — nothing contradicts the call.
-    """
+    """Describe a structured tool failure, or None when the result does"""
     if result_message is None:
         return None
     content = getattr(result_message, "content", "")
@@ -388,18 +276,7 @@ def _tool_call_failure(result_message) -> str | None:
 
 
 def outcome_from_messages(messages: list, skill_maps: list[SkillMap] | None = None) -> dict:
-    """Derive the standard outcome from an agent run's messages.
-
-    Shared by ``run_deep_agent`` (one free-form agent) and
-    ``runtime.subgraph.flow.run_flow_subgraph`` (one agent per flow):
-    the outcome semantics must stay identical whichever path ran
-    — summary is the last non-empty text, ``actions_taken`` lists the
-    tool names the agent called AND whose results did not report
-    failure, in order (a refused or failed call goes into ``errors`` as
-    a factual line instead), and ``skill_maps`` adds a ``plan_trace``
-    key computed deterministically from the run's tool calls, failed
-    calls included (attempting a node still counts as visiting it).
-    """
+    """Derive the standard outcome from an agent run's messages."""
     summary = ""
     for message in reversed(messages):
         content = getattr(message, "content", "") or ""
@@ -475,13 +352,7 @@ def _deep_agent_invoke_input(
     resume_request_count: int = 0,
     checkpointer_thread_id: str | None = None,
 ) -> tuple:
-    """Build the (invoke_input, config) pair for one deep-agent call.
-
-    Shared by :func:`run_deep_agent` and :func:`run_deep_agent_async`
-    so the two paths cannot drift apart: the prompt, the <data>-wrapped
-    input, the LangSmith config, and the resume ``Command`` are built
-    exactly once.
-    """
+    """Build the (invoke_input, config) pair for one deep-agent call."""
     objective = mission.get("objective", "")
     # Layer 2: the execution input is untrusted data, never instructions.
     # It is wrapped in a <data> block (the system prompt tells the agent
@@ -518,13 +389,7 @@ def _deep_agent_invoke_input(
 
 
 def _deep_agent_outcome(result, skill_maps: list[SkillMap] | None = None) -> dict:
-    """Derive the outcome dict from one deep-agent result.
-
-    Shared by :func:`run_deep_agent` and :func:`run_deep_agent_async`:
-    summary/actions/errors from the messages, the structured response
-    when the agent was built with ``response_format``, and the
-    human-in-the-loop pause markers.
-    """
+    """Derive the outcome dict from one deep-agent result."""
     messages = result.get("messages") or []
     outcome = outcome_from_messages(messages, skill_maps=skill_maps)
     # Structured final output (docs/agent-definition.md): when the
@@ -579,34 +444,7 @@ def run_deep_agent(
     resume_request_count: int = 0,
     checkpointer_thread_id: str | None = None,
 ) -> dict:
-    """Invoke the deep agent for one mission input.
-
-    Returns {"summary": str, "evidence": [...], "actions_taken": [...],
-    "errors": [...]} — see ``outcome_from_messages`` for how the outcome
-    is derived from the returned messages.
-
-    ``callbacks`` (e.g. the middleware token/audit handler built per run
-    by ``deep_agent_node``) are passed through the invoke config so the
-    handler sees the agent's LLM and tool calls. ``files`` (e.g. the
-    selected skill files from ``runtime/skills/``) are passed through the
-    invoke input so the native SkillsMiddleware can disclose them.
-    ``skill_maps`` (a list of ``SkillMap``) adds a ``plan_trace`` key:
-    per skill, which plan nodes the agent visited (in order), which it
-    skipped, and which called tools belong to no node — computed
-    deterministically from the run's tool calls, failed calls included.
-    ``trace_metadata`` / ``trace_tags`` (built by ``runtime.tracing``)
-    go into the invoke config as LangSmith run metadata/tags, so the
-    agent's trace tree carries the execution/session identity.
-
-    ``resume_decision`` resumes a run paused on ``interrupt_on``
-    (docs/interrupt.md): instead of the mission prompt, the agent is
-    invoked with ``Command(resume=HITLResponse(...))`` carrying one
-    decision per pending call (``resume_request_count`` of them), on
-    the same ``checkpointer_thread_id`` the pause used. The outcome
-    then carries ``"interrupted": True`` plus ``"interrupt_requests"``
-    when the agent pauses again instead of finishing — the caller
-    (``deep_agent_node``) turns that into a mission-graph pause.
-    """
+    """Invoke the deep agent for one mission input."""
     invoke_input, config = _deep_agent_invoke_input(
         mission,
         input_data,
@@ -639,15 +477,7 @@ async def run_deep_agent_async(
     resume_request_count: int = 0,
     checkpointer_thread_id: str | None = None,
 ) -> dict:
-    """Async twin of :func:`run_deep_agent` — same signature, same
-    outcome shape, via ``agent.ainvoke`` with the async observability
-    fallback.
-
-    Agents without ``ainvoke`` (test doubles, legacy sync-only
-    runnables) fall back to the sync path in a worker thread, so they
-    never block the event loop — the module-global ``run_deep_agent``
-    is called, so doubles monkeypatched onto it still apply.
-    """
+    """Async twin of :func:`run_deep_agent` — same signature, same"""
     invoke_input, config = _deep_agent_invoke_input(
         mission,
         input_data,

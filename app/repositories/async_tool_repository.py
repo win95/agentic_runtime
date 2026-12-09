@@ -1,8 +1,4 @@
-"""Async tool repository — ``Tool`` metadata rows.
-
-Async mirror of ``app.repositories.tool_repository``: same method and
-semantics, ``select()`` API only. Read-only — no commit here.
-"""
+"""Async tool repository — ``Tool`` metadata rows."""
 
 from __future__ import annotations
 

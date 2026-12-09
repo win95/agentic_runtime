@@ -1,14 +1,4 @@
-"""Execution Manager — create, track and cancel executions.
-
-POST /executions validates the request, creates the Execution record and
-dispatches it to Celery. It returns immediately with status QUEUED; the
-agent runs asynchronously in the worker.
-
-D5 documented exception: this module imports ``runtime.events``
-(``MAX_STREAM_SECONDS`` / ``HEARTBEAT_INTERVAL_SECONDS``) — the app ->
-runtime import is allowed (event transport lives in ``runtime/``). No
-NEW cross-boundary imports were added in Phase 5b.
-"""
+"""Execution Manager — create, track and cancel executions."""
 
 from __future__ import annotations
 
@@ -127,15 +117,7 @@ async def _async_event_stream(
     max_stream_seconds: float,
     heartbeat_interval_seconds: float,
 ):
-    """Async adapter over the sync SSE generator (D4).
-
-    ``execution_event_stream`` stays a sync generator (own
-    ``SessionLocal``, Redis pub/sub, poll + sleep — see
-    ``app/services/execution_stream.py``). Each ``next()`` runs in a
-    threadpool so the sync iterator never blocks the event loop; the
-    generator itself is advanced strictly one event at a time, so its
-    session/pubsub see sequential use only.
-    """
+    """Async adapter over the sync SSE generator (D4)."""
     gen = execution_event_stream(
         execution_id,
         max_stream_seconds=max_stream_seconds,
@@ -154,14 +136,7 @@ async def stream_execution(
     exec_svc: SimpleNamespace = Depends(get_execution_service),
     user: dict | None = Depends(get_current_user),
 ):
-    """Server-Sent Events for one execution's lifecycle (A.2).
-
-    Emits ``status`` events (RUNNING, INTERRUPTED, terminal) and
-    closes on the terminal event or after MAX_STREAM_SECONDS. The
-    payload carries no output — the client fetches the full result
-    from ``GET /executions/{id}/result`` when the stream ends. Same
-    ownership rule as GET: another user's run is 404.
-    """
+    """Server-Sent Events for one execution's lifecycle (A.2)."""
     execution = require_found(
         await exec_svc.get_execution(execution_id), "Execution not found"
     )
@@ -202,17 +177,7 @@ async def resume_execution(
     exec_svc: SimpleNamespace = Depends(get_execution_service),
     user: dict | None = Depends(get_current_user),
 ):
-    """Resume an execution paused on ``interrupt_on`` (docs/interrupt.md).
-
-    Only an INTERRUPTED execution resumes, and only with its owner's
-    decision (same ownership rule as GET — another user's run is 404).
-    The row goes INTERRUPTED -> QUEUED and the worker resumes the SAME
-    execution with the decision; the gated tool then runs (approve) or
-    is skipped (reject). If the dispatch fails (broker down) the row
-    goes back to INTERRUPTED, so the pause survives and the resume can
-    be retried — the pause is only consumed by a decision that reaches
-    the worker.
-    """
+    """Resume an execution paused on ``interrupt_on`` (docs/interrupt.md)."""
     execution = require_found(
         await exec_svc.get_execution(execution_id), "Execution not found"
     )

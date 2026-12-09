@@ -1,42 +1,4 @@
-"""Webhook frame for agent_lark_me (Step 2, D-LARK-04/19).
-
-``ThreadingHTTPServer`` (stdlib) + urllib — the webhook frame needs no
-Lark SDK. Two public URLs (one server, two paths):
-
-- ``POST /lark/events`` — event subscription (Request URL in the
-  Lark console). Answers the ``url_verification`` challenge, verifies
-  the SHA256 signature + ``app_id``, routes the message and enqueues
-  the run, then returns 200. A platform failure returns 500 so Lark
-  retries the event (the message is marked seen only after a
-  successful enqueue — D-LARK-19).
-- ``POST /lark/card`` — card callback (Callback Configuration in the
-  console). Answers its own ``url_verification`` challenge, verifies
-  the signature, parses ``action.value`` (``{action, chat_id,
-  incident_ref}`` — D-LARK-21) and enqueues the resolve run. The
-  response goes back immediately (a toast) and the heavy work runs in
-  a background thread — the card UI waits on the response, so the
-  message path's "enqueue then 200" does not apply here.
-
-Health (D-LARK-18): ``GET /healthz`` (liveness) and ``GET /readyz``
-(platform reachable). In webhook mode they run on the same server as
-the event routes; in websocket mode they run on a separate health-only
-server (``start_health_server``, ``FRAME_HEALTH_PORT``, default 8003),
-because the WS channel opens no HTTP server of its own.
-
-Verification, in order, on every request: SHA256 signature
-(``X-Lark-Signature`` = sha256(timestamp + nonce + encrypt_key +
-body) — only Lark, holding the encrypt key, can produce one — plus
-a freshness check: the ``X-Lark-Request-Timestamp`` must be within
-5 minutes of now, so a captured request cannot be replayed later),
-then the verification token and ``app_id`` in the event header
-(``event_callback``), or the top-level token (``card.action.trigger``
-— card callbacks carry no ``app_id``; the signature + token are the
-authentication there). Webhook mode refuses to start without
-``LARK_ENCRYPT_KEY`` and ``LARK_VERIFICATION_TOKEN`` (fail-fast in
-``load_config``). Bodies are capped at 1 MB. Any failure is 401
-(fail-closed); nothing is logged that contains a secret, a token
-or message content beyond the routing decision.
-"""
+"""Webhook frame for agent_lark_me (Step 2, D-LARK-04/19)."""
 
 from __future__ import annotations
 
@@ -137,12 +99,7 @@ class FrameState:
         self._contacts_lock = threading.Lock()
 
     def sender_profile(self, open_id: str) -> dict:
-        """The sender's Lark name + email, looked up at most once per
-        CONTACT_CACHE_SECONDS (a failure: once per CONTACT_RETRY_SECONDS).
-
-        Graceful: a missing contact scope logs one clear warning and
-        returns {} — the sync then runs exactly as before. Never raises.
-        """
+        """The sender's Lark name + email, looked up at most once per"""
         if not open_id:
             return {}
         now = time.time()
@@ -201,15 +158,7 @@ class FrameState:
 
 
 def verify_signature(headers, body: bytes, encrypt_key: str) -> bool:
-    """SHA256 request signature (the SDK's exact algorithm) + freshness.
-
-    signature = sha256(timestamp + nonce + encrypt_key + body).
-    Fail-closed: without an encrypt key there is nothing to verify
-    against, so verification fails (webhook mode refuses to start
-    without a key — see ``load_config``). The timestamp must parse
-    and be within ``SIGNATURE_MAX_AGE_SECONDS`` of now, so a captured
-    request cannot be replayed later.
-    """
+    """SHA256 request signature (the SDK's exact algorithm) + freshness."""
     if not encrypt_key:
         return False
     timestamp = headers.get("X-Lark-Request-Timestamp") or ""
@@ -233,12 +182,7 @@ def _token_matches(token: str, verification_token: str) -> bool:
 
 
 def decrypt_payload(body: dict, encrypt_key: str) -> dict:
-    """Decrypt an encrypted event body (``{"encrypt": ...}``).
-
-    Same algorithm as the SDK's AESCipher: key = sha256(encrypt_key),
-    IV = first 16 bytes of the base64-decoded ciphertext, AES-CBC +
-    PKCS7. Raises ValueError when decryption fails.
-    """
+    """Decrypt an encrypted event body (``{"encrypt": ...}``)."""
     encrypt = body.get("encrypt")
     if not encrypt:
         return body
@@ -337,12 +281,7 @@ def _route_via_router(
 def handle_routed_message(
     state: FrameState, msg: NormalizedMessage, decision: RouteDecision
 ) -> int:
-    """Sync the sender, route via the fast router, fall back to enqueue.
-
-    200 on success (and after a successful mark-seen); 500 on a
-    platform failure so Lark retries the event. Card actions do not
-    come through here — they enqueue directly (see handle_card_action).
-    """
+    """Sync the sender, route via the fast router, fall back to enqueue."""
     cfg = state.config
     open_id = (msg.sender_id or {}).get("open_id") or ""
     union_id = (msg.sender_id or {}).get("union_id") or ""
@@ -561,23 +500,7 @@ def handle_message_event(state: FrameState, event: dict) -> int:
 
 
 def handle_card_action(state: FrameState, payload: dict) -> None:
-    """One card action -> enqueue the resolve run (background thread).
-
-    The HTTP response (a toast) is already on its way — this runs
-    after it, so a platform failure here cannot ask Lark to retry;
-    the user gets a 'system busy' message in the chat instead.
-
-    The operator goes through the same routing as a message
-    (allowlist + 10/min rate limit — a button press is not a free
-    pass into the platform). The chat id comes from the event
-    context (``context.open_chat_id`` — Lark puts the card's own chat
-    there, in both transports), cross-checked against the ``chat_id``
-    in the button value: a mismatch is refused, because the value is
-    attacker-controlled text on a card anyone in the group can copy.
-    When the context carries no chat id (older payloads), the value
-    is trusted as a fallback — the allowlist on the operator is then
-    the real gate — and the fallback is logged.
-    """
+    """One card action -> enqueue the resolve run (background thread)."""
     cfg = state.config
     action = payload.get("action") or {}
     value_raw = action.get("value") or ""
@@ -845,13 +768,7 @@ def handle_card_action(state: FrameState, payload: dict) -> None:
 
 
 def dispatch_card_action(state: FrameState, payload: dict) -> str:
-    """Dedupe + dispatch one card action. Returns "accepted" or "duplicate".
-
-    Shared by the webhook handler (which answers the HTTP request
-    first) and the WS channel handler. The heavy work
-    (``handle_card_action``) runs in a background thread — the card UI
-    waits on the response, so it cannot wait for the platform.
-    """
+    """Dedupe + dispatch one card action. Returns "accepted" or "duplicate"."""
     context = payload.get("context") or {}
     action = payload.get("action") or {}
     value_raw = action.get("value") or ""
@@ -865,11 +782,7 @@ def dispatch_card_action(state: FrameState, payload: dict) -> str:
 
 
 def _serve_health(handler, state: FrameState) -> bool:
-    """Serve /healthz and /readyz. Returns True when the path was handled.
-
-    Shared by the webhook handler and the health-only server (WS mode),
-    so both transports answer health the same way.
-    """
+    """Serve /healthz and /readyz. Returns True when the path was handled."""
     path = urlparse(handler.path).path
     if path == "/healthz":
         uptime = int(time.time() - state.started_at)
@@ -1008,11 +921,7 @@ def make_handler(state: FrameState):
 
 
 def make_health_handler(state: FrameState):
-    """Handler serving only /healthz + /readyz (WS mode, D-LARK-18).
-
-    No POST routes exist here on purpose: in websocket mode no Request
-    URL is registered, so nothing would ever call /lark/events.
-    """
+    """Handler serving only /healthz + /readyz (WS mode, D-LARK-18)."""
 
     class LarkHealthHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -1041,14 +950,7 @@ def make_health_handler(state: FrameState):
 def start_health_server(
     state: FrameState, host: str | None = None, port: int | None = None
 ) -> ThreadingHTTPServer:
-    """Start the health-only server on a daemon thread; returns the server.
-
-    Used by the WS transport, whose channel opens no HTTP server of its
-    own — without this, liveness is visible only via the process and
-    the reconnect logs. A bind failure raises (fail fast at startup)
-    so a supervisor restarts with a clear error instead of running a
-    bot with no health endpoint.
-    """
+    """Start the health-only server on a daemon thread; returns the server."""
     host = host if host is not None else state.config.host
     port = port if port is not None else state.config.health_port
     server = ThreadingHTTPServer((host, port), make_health_handler(state))
@@ -1064,13 +966,7 @@ def start_health_server(
 
 
 def run_webhook(state: FrameState) -> None:
-    """Serve the webhook frame forever (ThreadingHTTPServer).
-
-    Webhook mode refuses to start without an encrypt key and a
-    verification token — without them the signature/token checks
-    have nothing to verify against and the frame would be
-    fail-open (P0-1). WS mode is unaffected (no HTTP event routes).
-    """
+    """Serve the webhook frame forever (ThreadingHTTPServer)."""
     if state.config.transport == "webhook" and (
         not state.config.encrypt_key or not state.config.verification_token
     ):

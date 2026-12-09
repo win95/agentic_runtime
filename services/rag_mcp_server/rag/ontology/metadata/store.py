@@ -1,28 +1,4 @@
-"""Ontology metadata on Neo4j (design §4.1, B2).
-
-Class, object property and data property definitions live as nodes on
-the graph — not as constants in ``ontology/canonical/schema.py``:
-
-- ``(:OntologyClass {id, name, description})``, subclass as
-  ``(:OntologyClass)-[:SUBCLASS_OF]->(:OntologyClass)``.
-- ``(:ObjectProperty {id, domain, range, inverse_of})`` — ``domain`` /
-  ``range`` are class ids, or ``"any"`` for an unconstrained endpoint
-  (``RELATED_TO``).
-- ``(:DataProperty {id, domain, datatype, required})`` — one node per
-  (property key, domain class) pair: the same key (e.g. ``name``) can
-  be defined for several classes with different datatypes, so the
-  MERGE key is ``(id, domain)``, not ``id`` alone. The design doc
-  (§4.1) shows a single ``domain`` per node and never addresses a key
-  shared by several classes; the composite key is the resolution
-  chosen here (see ``create_data_property``).
-
-All access goes through ``store.run_query(cypher, params)`` only
-(the ``GraphStore`` protocol) — no driver import. Every value
-interpolated into Cypher (a class id used as a node label, a
-relationship type) is validated against
-``^[A-Za-z][A-Za-z0-9_]*$`` first; everything else travels as a
-Cypher parameter.
-"""
+"""Ontology metadata on Neo4j (design §4.1, B2)."""
 
 from __future__ import annotations
 
@@ -62,8 +38,7 @@ def _assert_identifier(name: Any, field: str) -> str:
 
 
 def _assert_class_id(name: Any, field: str) -> str:
-    """A class id (used as a label for instances, so it must be a
-    valid Cypher identifier) — or ``"any"`` for a domain/range."""
+    """A class id (used as a label for instances, so it must be a"""
     if name == ANY_CLASS:
         return name
     return _assert_identifier(name, field)
@@ -83,9 +58,7 @@ def _row(row: dict[str, Any], keys: list[str]) -> dict[str, Any]:
 
 
 def _data_row(row: dict[str, Any]) -> dict[str, Any]:
-    """A DataProperty row with ``required`` coerced to bool (a node
-    written before the field existed returns None for it, which
-    Pydantic would reject as a bool)."""
+    """A DataProperty row with ``required`` coerced to bool (a node"""
     mapped = _row(row, _DATA_PROPERTY_KEYS)
     mapped["required"] = bool(mapped.get("required"))
     return mapped
@@ -94,9 +67,7 @@ def _data_row(row: dict[str, Any]) -> dict[str, Any]:
 def _first_or_synth(
     rows: list[dict[str, Any]], keys: list[str], synth: dict[str, Any]
 ) -> dict[str, Any]:
-    """First returned row mapped to ``keys``, or ``synth`` when the
-    store returned nothing (a fake store records the Cypher but
-    returns no rows — the call still succeeded)."""
+    """First returned row mapped to ``keys``, or ``synth`` when the"""
     if rows:
         return _row(rows[0], keys)
     return dict(synth)
@@ -111,21 +82,13 @@ def _count(rows: list[dict[str, Any]]) -> int:
         return 0
 
 
-# ----------------------------------------------------------------------
 # Cache
-# ----------------------------------------------------------------------
 
 
 def get_metadata(
     store: GraphStore, *, force_refresh: bool = False
 ) -> dict[str, list[dict[str, Any]]]:
-    """All ontology metadata, cached in-process for 60s.
-
-    The cache is keyed by the store instance (``id(store)``) and holds
-    a strong reference to it, so two different stores — e.g. two fake
-    stores in two tests — never share an entry. Every mutation in
-    this module calls :func:`invalidate_metadata_cache`.
-    """
+    """All ontology metadata, cached in-process for 60s."""
     now = time.monotonic()
     key = id(store)
     entry = _CACHE.get(key)
@@ -156,9 +119,7 @@ def clear_metadata_cache() -> None:
     _CACHE.clear()
 
 
-# ----------------------------------------------------------------------
 # Classes
-# ----------------------------------------------------------------------
 
 _CLASS_KEYS = ["id", "name", "description"]
 
@@ -191,8 +152,7 @@ def create_class(
     name: str,
     description: str | None = None,
 ) -> dict[str, Any]:
-    """MERGE the class node by id (idempotent — re-creating updates
-    name/description instead of duplicating the node)."""
+    """MERGE the class node by id (idempotent — re-creating updates"""
     _assert_identifier(class_id, "class_id")
     if not isinstance(name, str) or not name.strip():
         raise ValueError("class name must be a non-empty string")
@@ -215,8 +175,7 @@ def update_class(
     name: str | None = None,
     description: str | None = None,
 ) -> dict[str, Any]:
-    """PATCH a class: only the fields passed (non-None) are changed.
-    Raises ValueError when the class does not exist."""
+    """PATCH a class: only the fields passed (non-None) are changed."""
     _assert_identifier(class_id, "class_id")
     current = get_class(store, class_id)
     if current is None:
@@ -247,13 +206,7 @@ def update_class(
 
 
 def delete_class(store: GraphStore, class_id: str) -> dict[str, Any]:
-    """Delete a class node (DETACH DELETE its SUBCLASS_OF edges).
-
-    Refused (ValueError) while a subclass still points at it or an
-    instance still carries the class as its label — deleting either
-    would silently orphan graph data the metadata used to describe.
-    Raises ValueError when the class does not exist.
-    """
+    """Delete a class node (DETACH DELETE its SUBCLASS_OF edges)."""
     _assert_identifier(class_id, "class_id")
     current = get_class(store, class_id)
     if current is None:
@@ -287,13 +240,7 @@ def delete_class(store: GraphStore, class_id: str) -> dict[str, Any]:
 
 
 def add_subclass(store: GraphStore, *, child_id: str, parent_id: str) -> dict[str, Any]:
-    """Add ``child -SUBCLASS_OF-> parent``.
-
-    Raises ValueError when either class is missing, or when the edge
-    would create a cycle: the parent must not be the child itself or
-    a descendant of the child (checked via ``subclass_ancestors`` on
-    the parent). Re-adding an existing edge is a noop.
-    """
+    """Add ``child -SUBCLASS_OF-> parent``."""
     _assert_identifier(child_id, "child_id")
     _assert_identifier(parent_id, "parent_id")
     if get_class(store, child_id) is None:
@@ -332,9 +279,7 @@ def remove_subclass(store: GraphStore, *, child_id: str, parent_id: str) -> dict
     return {"child_id": child_id, "parent_id": parent_id}
 
 
-# ----------------------------------------------------------------------
 # Object properties
-# ----------------------------------------------------------------------
 
 _OBJECT_PROPERTY_KEYS = ["id", "domain", "range", "inverse_of"]
 
@@ -408,8 +353,7 @@ def update_object_property(
     range: str | None = None,
     inverse_of: str | None = None,
 ) -> dict[str, Any]:
-    """PATCH an object property (only non-None fields change).
-    Raises ValueError when the property does not exist."""
+    """PATCH an object property (only non-None fields change)."""
     _assert_identifier(property_id, "property_id")
     current = get_object_property(store, property_id)
     if current is None:
@@ -448,12 +392,7 @@ def update_object_property(
 
 
 def delete_object_property(store: GraphStore, property_id: str) -> dict[str, Any]:
-    """Delete an object-property node.
-
-    Refused (ValueError) while any edge on the graph still uses the
-    type — including derived edges. Raises ValueError when the
-    property does not exist.
-    """
+    """Delete an object-property node."""
     _assert_identifier(property_id, "property_id")
     current = get_object_property(store, property_id)
     if current is None:
@@ -475,9 +414,7 @@ def delete_object_property(store: GraphStore, property_id: str) -> dict[str, Any
     return current
 
 
-# ----------------------------------------------------------------------
 # Data properties
-# ----------------------------------------------------------------------
 
 _DATA_PROPERTY_KEYS = ["id", "domain", "datatype", "required"]
 
@@ -492,9 +429,7 @@ def list_data_properties(store: GraphStore) -> list[dict[str, Any]]:
 
 
 def get_data_property(store: GraphStore, property_id: str) -> dict[str, Any] | None:
-    """First definition of ``property_id`` (lowest domain first).
-    A key defined for several classes has several definitions —
-    see ``create_data_property``."""
+    """First definition of ``property_id`` (lowest domain first)."""
     _assert_identifier(property_id, "property_id")
     rows = store.run_query(
         "MATCH (d:DataProperty {id: $id}) "
@@ -516,14 +451,7 @@ def create_data_property(
     datatype: str,
     required: bool = False,
 ) -> dict[str, Any]:
-    """MERGE the data-property node by (id, domain) (idempotent).
-
-    The composite key is deliberate: the same property key (``name``)
-    is defined for Asset, Building and Component with the same
-    datatype today, but nothing stops two classes from typing one key
-    differently, and MERGE-by-id alone would collapse those
-    definitions into one row.
-    """
+    """MERGE the data-property node by (id, domain) (idempotent)."""
     _assert_identifier(property_id, "property_id")
     _assert_identifier(domain, "domain")
     _assert_datatype(datatype)
@@ -562,14 +490,7 @@ def update_data_property(
     datatype: str | None = None,
     required: bool | None = None,
 ) -> dict[str, Any]:
-    """PATCH a data property.
-
-    ``domain`` here is a *filter*, not a new value: it narrows the
-    update to the definition for that class (a key defined for
-    several classes updates every definition when ``domain`` is
-    omitted). Only ``datatype`` / ``required`` change. Raises
-    ValueError when no definition matches.
-    """
+    """PATCH a data property."""
     _assert_identifier(property_id, "property_id")
     if domain is not None:
         _assert_identifier(domain, "domain")
@@ -621,8 +542,7 @@ def update_data_property(
 
 
 def delete_data_property(store: GraphStore, property_id: str) -> dict[str, Any]:
-    """Delete every definition of ``property_id`` (all domains).
-    Raises ValueError when the property does not exist."""
+    """Delete every definition of ``property_id`` (all domains)."""
     _assert_identifier(property_id, "property_id")
     current = get_data_property(store, property_id)
     if current is None:

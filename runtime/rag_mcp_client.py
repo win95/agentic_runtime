@@ -1,55 +1,4 @@
-"""Async client for RAG MCP tools (hybrid / vector search).
-
-Process-level tool cache (point 2 of the 2026-12-08 RAG MCP review):
-``ainvoke_rag_tool`` used to build a new ``MultiServerMCPClient`` and call
-``get_tools()`` on EVERY invocation — a full MCP session setup plus a
-``list_tools`` round-trip per hook call, on top of the session the tool
-call itself opens. The tool list (name -> LangChain tool handle) is now
-cached per (url, transport) with a TTL; only the actual tool call still
-opens a fresh session per invocation.
-
-Why caching the tool handles — and not a live ``ClientSession`` — is the
-safe shape here:
-
-- A converted LangChain tool holds only the connection config; each
-  ``ainvoke()`` opens its own session on the *current* event loop, so
-  cached handles survive the worker's per-task ``asyncio.run()`` loop
-  churn (loop bug #2 pattern) with no loop affinity. A cached live
-  session bound to a previous, now-closed loop would break instead.
-- ``MultiServerMCPClient`` itself holds no session/loop state either
-  (just the connection dicts), so one client per cache key is safe to
-  keep; it is retained so a future caller can reuse it, the cached
-  tools are the point.
-
-What this saves per retrieve call: one session setup + ``list_tools``
-round-trip. What it does NOT change: the tool call itself still opens
-its own session and sends the same arguments to the same tool, so the
-returned payload is identical. The internal-REST alternative
-(``POST /internal/retrieve``) was not needed — the pool removes the
-wasted round-trip without a new endpoint or a second protocol.
-
-Cache invalidation (fail behaviour matches the old always-fresh code):
-
-- TTL expiry (default 300 s) -> refresh on next call.
-- Cached list does not contain the requested tool -> one forced
-  refresh, then raise if still missing (covers a rag-server redeploy
-  that adds a tool mid-TTL).
-- ``get_tools()`` failure -> the stale entry is dropped and the error
-  propagates; the next call retries fresh. Nothing is served from a
-  failed refresh.
-- ``tool.ainvoke()`` failure -> the entry is dropped so the next call
-  re-lists (the old code re-listed on every call, so this is the same
-  failure-path behaviour, and it self-heals after a server restart).
-- URL/transport change -> a different cache key, so a reconfigured
-  client never serves tools listed from another server.
-
-Observability (for the live check on tran's machine): cache
-hit/refresh/invalidate are logged, and :func:`rag_tool_cache_stats`
-exposes hit/miss/refresh/invalidation counters. Before the fix every
-hook call was a refresh (``refreshes == calls``); after it, a chat
-burst should show ``hits >> refreshes`` with ``refreshes`` rising
-about once per TTL per worker process.
-"""
+"""Async client for RAG MCP tools (hybrid / vector search)."""
 
 from __future__ import annotations
 
@@ -105,11 +54,7 @@ def _get_fetch_lock() -> asyncio.Lock:
 
 
 def rag_tool_cache_stats() -> dict[str, int]:
-    """Cache counters for live verification (hits/misses/refreshes/...).
-
-    A healthy pool shows ``hits >> refreshes`` over a chat burst; before
-    this fix every call was a refresh, i.e. ``refreshes == calls``.
-    """
+    """Cache counters for live verification (hits/misses/refreshes/...)."""
     return {**_CACHE_STATS, "entries": len(_TOOL_CACHE)}
 
 
@@ -136,11 +81,7 @@ def _invalidate_cache(key: tuple[str, str], *, reason: str) -> None:
 async def _refresh_tools(
     key: tuple[str, str], url: str, transport: str
 ) -> _CachedTools:
-    """List tools from the rag server and store them under ``key``.
-
-    Raises the underlying error on failure and leaves no stale entry
-    behind (the caller never serves tools from a failed refresh).
-    """
+    """List tools from the rag server and store them under ``key``."""
     from langchain_mcp_adapters.client import MultiServerMCPClient
 
     from runtime.tools.mcp_adapter import mcp_connection
@@ -167,13 +108,7 @@ async def _refresh_tools(
 
 
 async def _get_tool(tool_name: str, key: tuple[str, str]) -> Any:
-    """Return the cached LangChain tool handle for ``tool_name``.
-
-    Cache hit: no MCP round-trip at all. Cache miss / TTL expiry /
-    tool missing from the cached list: exactly one ``get_tools()``
-    refresh (serialised by the fetch lock, so concurrent hook calls
-    stampede into a single refresh, not one each).
-    """
+    """Return the cached LangChain tool handle for ``tool_name``."""
     url, transport = key
     entry = _TOOL_CACHE.get(key)
     if entry is not None:
@@ -223,11 +158,7 @@ def _parse_tool_result(raw: Any) -> dict:
 
 
 async def ainvoke_rag_tool(tool_name: str, arguments: dict[str, Any]) -> dict:
-    """Invoke one tool on the configured RAG MCP server.
-
-    Same tool, same arguments, same result as before the pool — only the
-    ``get_tools()`` round-trip is skipped while the cached list is fresh.
-    """
+    """Invoke one tool on the configured RAG MCP server."""
     url, transport = _rag_connection()
     key = (url, transport)
     tool = await _get_tool(tool_name, key)

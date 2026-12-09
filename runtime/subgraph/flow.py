@@ -1,87 +1,4 @@
-"""Flow-agent subgraphs (Direction C, 2026-11-15).
-
-The v4b live run (109 pass / 32 fail) showed the node compiler's
-failure mode is structural, not a parse bug: one LangGraph node per
-map node, routed by a ``NEXT:`` text line the model writes inside the
-same message that answers the guest, means every step is a routing
-decision, the control line leaks into the answer, and one bad parse
-walks the map in list order across flow boundaries (a failed
-``report-booking`` created a task the guest never asked for). The
-fix-proposal set patched each symptom separately (tolerant regex,
-stop-on-invalid, terminal guard, answer stripping); this compiler
-replaces the contract instead.
-
-Direction C: one agent per FLOW, not per node.
-
-- Flows are derived from the map, not declared: each branch target of
-  the start (``route``) node starts a flow; the flow walks the map in
-  list order until a terminal node (inclusive) or a resume node
-  (exclusive — a resume node starts its own flow, see below). Nodes
-  the walk never reaches become single-node flows, so every map node
-  belongs to exactly one flow. The reception map has 26 nodes and
-  derives 9 flows (quote, booking-dates, booking-payment, task,
-  quote-inquiry, policy-search, booking-lookup, booking-change,
-  task-status, plus resume-gated create-booking).
-- The router runs once per flow boundary, not once per node: a plain
-  model call (the map's start node) declares ``FLOW: <flow-id>`` — or
-  ``FLOW: END`` / ``FLOW: WAIT``. The choice set is 7-8 flow ids with
-  their branch ``when`` conditions, not 20 nodes. After a flow ends,
-  the router runs again so a multi-request turn can enter a second
-  flow; a flow already visited this turn is never re-entered.
-- There is no ``NEXT:`` inside a flow. The flow agent is a Deep Agent
-  with the UNION of its flow's tools and its steps as a checklist in
-  the system prompt; it works through them in order and stops when its
-  reply is ready. The answer channel is separate from the control
-  channel: each flow writes its reply text to a dedicated ``answer``
-  state key, and the outcome summary comes from that key — never from
-  the message list, so no control line can leak into the guest's
-  answer. (The route node's replies are not in ``flow_messages`` at
-  all, so ``outcome_from_messages`` never sees them; and when no flow
-  produced an answer the summary stays empty instead of falling back
-  to the raw message list.) Each flow agent's input is isolated: it
-  sees only the mission prompt, earlier flows' answer texts, and its
-  own flow instruction — never the router's instruction or its
-  ``FLOW:`` declarations, which the model would otherwise copy into
-  its reply.
-- An invalid or missing flow declaration ENDS the turn with an error
-  recorded — there is no "next in order" fallback, because in a flat
-  list of independent flows there is no meaningful next. This is the
-  deliberate contract change: a routing failure is a stopped turn,
-  not a walk into another flow. "Invalid" includes ambiguous: a reply
-  with two ``FLOW:`` declarations, or an "or ``FLOW:``" alternative,
-  is no choice at all — the parser does not silently take the first
-  token.
-- The write gate is structural, not prompt-only. Resume nodes
-  (``create-booking``, marked ``resume: true`` in the skill map) are
-  flow boundaries: the booking-create flow is enterable only when the
-  session has prior turns, and its tools are only ``create_booking``
-  + the report step — the booking-quote flow does not HAVE
-  ``create_booking`` at all, so the agent cannot call it before the
-  guest confirms. The router enforces the prior-turns condition; the
-  tool allowlist enforces the rest. Node order inside a flow is data
-  too: a node's ``requires`` list is enforced by the flow's tool-call
-  cap (``ToolCallCap``), so ``confirm_payment`` cannot run before a
-  successful ``record_payment`` — in this turn or a prior one.
-- The code-logic fixes from the v4b root-cause synthesis live here
-  too, shared with the legacy compiler: the per-flow tool-call budget
-  (``MAX_TOOL_CALLS_PER_FLOW``, default 10 — a 6-node flow legitimately
-  needs more than the old flat 5) with the set-based repeat guard
-  (``ToolCallCap``), and ``stop_completion`` is scoped OUT of flow
-  agents (the mission graph builds a flow middleware whose registry
-  excludes it — a flow agent that stops without tools is usually
-  asking the guest a question, not failing to gather evidence).
-- Checklist verification is an audit, not a second router: after each
-  flow, ``flow_trace`` records which of the flow's steps ran (a step
-  counts as done when its tools were called; a tool-less step counts
-  when the flow produced answer text) and which are missing. The run
-  still completes — the trace is for the v5 acceptance check, not for
-  steering the model mid-turn.
-
-Mission harness ``flow_subgraph.enabled`` is the rollout scope.
-The legacy node compiler (``runtime/subgraph/node.py``) and the Phase 3a
-plan gate were deleted 2026-11-16: the flow compiler is the only
-subgraph path, and free-form missions run without a gate.
-"""
+"""Flow-agent subgraphs (Direction C, 2026-11-15)."""
 
 from __future__ import annotations
 
@@ -184,16 +101,7 @@ WORKER_ABSENT_REPLY = (
 
 
 async def _resolve_flow_worker(provider, extra_subagents):
-    """Return ``(worker, status-note)`` for a flow that lists ``task``.
-
-    Provider path (mission graph, phase 2 §C3): the lazy holder —
-    ``await provider.resolve()`` builds the worker once per run and
-    caches it; it returns ``(None, note)`` when the build failed and
-    the note says why. Legacy path (direct ``build_flow_subgraph``
-    callers passing ``extra_subagents`` with no provider): the
-    pre-compiled worker rides in. No provider and no extra subagents:
-    ``(None, None)`` — no worker is configured for this run at all.
-    """
+    """Return ``(worker, status-note)`` for a flow that lists ``task``."""
     if provider is not None:
         worker, _backend, _started, note = await provider.resolve()
         return worker, note
@@ -227,10 +135,7 @@ def _without_template_echo(text: str | None) -> str:
 
 
 def _is_ambiguous_flow_declaration(text: str | None) -> bool:
-    """True when the reply declares more than one flow, or offers a
-    FLOW: as an alternative ("... or FLOW: b") — either way the model
-    did not make one choice. A placeholder echo of the instruction's
-    own template does not count."""
+    """True when the reply declares more than one flow, or offers a"""
     if not text:
         return False
     text = _without_template_echo(text)
@@ -241,15 +146,7 @@ def _is_ambiguous_flow_declaration(text: str | None) -> bool:
 
 @dataclass
 class Flow:
-    """One flow: a chain of map nodes run by a single agent.
-
-    ``id`` is the entry node id — it is also the token the router
-    declares (``FLOW: booking-dates``). ``resume_gated`` marks flows
-    whose entry is a resume node: enterable only with prior turns.
-    ``tool_requires`` maps a tool to the tools that must have
-    succeeded before it may be called (from the nodes' ``requires``
-    field) — the flow's tool-call cap enforces it.
-    """
+    """One flow: a chain of map nodes run by a single agent."""
 
     id: str
     nodes: list = field(default_factory=list)
@@ -278,14 +175,7 @@ class Flow:
 
 
 def _tool_requires(nodes: list) -> dict[str, frozenset[str]]:
-    """A flow's tool prerequisites, from its nodes' ``requires`` fields.
-
-    Each node's tools require that node's ``requires`` list. A
-    prerequisite naming a tool outside this flow can still be
-    satisfied by a prior turn of the session (the cap seeds its
-    succeeded set from session history); one naming a tool that
-    never runs anywhere is a map bug, logged here so it is visible.
-    """
+    """A flow's tool prerequisites, from its nodes' ``requires`` fields."""
     out: dict[str, set[str]] = {}
     flow_tools = {t for node in nodes for t in (node.tools or [])}
     for node in nodes:
@@ -306,20 +196,7 @@ def derive_flows(
     skill_map: SkillMap,
     resume_nodes: frozenset[str] | None = None,
 ) -> list[Flow]:
-    """Group a map's nodes into flows.
-
-    Entries are the start node's branch targets (in branch order),
-    then any resume node not already an entry — a resume node starts
-    its own flow so the write gate is a flow boundary, not a prompt
-    rule. Each flow walks the map in list order until a terminal node
-    (inclusive) or a resume node (exclusive). Unreachable nodes become
-    single-node flows so every node belongs to exactly one flow.
-
-    ``resume_nodes`` defaults to the map itself: nodes with
-    ``resume: true`` (an explicit set still overrides, for tests).
-    Each flow also carries ``tool_requires`` from its nodes'
-    ``requires`` fields, so node order is data the cap enforces.
-    """
+    """Group a map's nodes into flows."""
     if resume_nodes is None:
         resume_nodes = frozenset(n.id for n in skill_map.nodes if n.resume)
     start = skill_map.node_by_id(skill_map.start)
@@ -405,9 +282,7 @@ def derive_flows(
 
 
 def parse_flow(text: str | None) -> str | None:
-    """The flow id the route node declared, or None — no FLOW: line,
-    or an ambiguous one (two declarations, or an "or FLOW:"
-    alternative: the model did not make one choice)."""
+    """The flow id the route node declared, or None — no FLOW: line,"""
     if not text:
         return None
     if _is_ambiguous_flow_declaration(text):
@@ -463,12 +338,7 @@ def append_unique_errors(errors: list[str], lines: list[str]) -> None:
 
 
 async def _maybe_await(value):
-    """Await a test-seam result when it is awaitable, else return it.
-
-    The ``route_invoker`` / ``flow_executor`` seams predate the async
-    spine and are sync callables in tests; an async seam is also
-    accepted. The production paths never go through here.
-    """
+    """Await a test-seam result when it is awaitable, else return it."""
     if inspect.isawaitable(value):
         return await value
     return value
@@ -497,8 +367,7 @@ def parse_route_tool_call(message, allowed: frozenset[str]) -> str | None:
 def route_tool_results(
     reply, chosen: str | None, reasons: list[str] | None = None
 ) -> list[ToolMessage]:
-    """One ToolMessage per tool call on a route reply, recording the
-    route outcome ("route: <flow>" or "route rejected: <reason>")."""
+    """One ToolMessage per tool call on a route reply, recording the"""
     if chosen is not None:
         content = f"route: {chosen}"
     else:
@@ -515,16 +384,7 @@ def route_tool_results(
 
 
 def pair_orphan_tool_calls(messages: list) -> list:
-    """Return ``messages`` with a placeholder ToolMessage inserted for any
-    AI tool call whose result does not directly follow it.
-
-    Tool-calling providers that enforce pairing (Anthropic: every
-    ``tool_use`` must be answered in the next message) reject such a
-    history outright; this happens when a stored or older history holds
-    an unanswered tool call. The placeholders go right after the
-    answered results of that AI message, so the order stays valid.
-    Messages that are already paired are returned unchanged.
-    """
+    """Return ``messages`` with a placeholder ToolMessage inserted for any"""
     out: list = []
     index = 0
     changed = False
@@ -621,16 +481,7 @@ def build_route_instruction(
     max_tokens: int = ROUTE_INSTRUCTION_TOKENS,
     history_tokens: int | None = None,
 ) -> str:
-    """Human prompt for the route model (catalog budget enforced).
-
-    ``history_tokens`` (from the skill map's ``route_history_tokens``)
-    caps the session history shown to the router; 0 shows none, so the
-    router decides from the flow catalog and the execution input only.
-
-    The flow catalog (ids + branch ``when`` text) is sized first; session
-    history is trimmed to fit whatever remains so routing stays stable when
-    history is long.
-    """
+    """Human prompt for the route model (catalog budget enforced)."""
     input_json = json.dumps(state.get("input_data") or {}, ensure_ascii=False)[
         :MAX_INPUT_JSON_BYTES
     ]
@@ -742,11 +593,7 @@ def classify_route_choice(
     at_route: bool,
     reply_text: str = "",
 ) -> tuple[str | None, list[str], bool]:
-    """Validate a route declaration.
-
-    Returns ``(route_next, failure_reasons, ok)``. ``failure_reasons`` is
-    empty when ``ok``; callers record them only after a reprompt fails.
-    """
+    """Validate a route declaration."""
     if at_route and steps >= max_steps:
         return (
             "END",
@@ -799,16 +646,7 @@ def classify_route_choice(
 
 
 def flow_builtin_exclusion(middleware: list, unhide: frozenset[str]) -> list:
-    """The run's middleware with ``unhide`` removed from the agent-class
-    built-in exclusion, for one flow.
-
-    An agent class may hide deepagents built-ins by default (LarkAgent
-    hides ``task`` and the filesystem tools to keep every model call
-    small). A map node that lists one (``tools: [task, ...]``) needs it
-    in that flow only, so the exclusion is narrowed here; every other
-    flow keeps the original middleware. A harness deny (not marked
-    ``agent_class_default``) is policy and is never narrowed.
-    """
+    """The run's middleware with ``unhide`` removed from the agent-class"""
     if not unhide:
         return list(middleware)
     out: list = []
@@ -833,11 +671,7 @@ def use_flow_subgraph(
     *,
     harness: MissionHarness | None = None,
 ) -> bool:
-    """True when harness enables the flow subgraph and has a mapped skill.
-
-    ``harness`` is the run's already-resolved model when the caller
-    has it (the mission graph resolves once per run); without one the
-    harness is loaded (cached per mission)."""
+    """True when harness enables the flow subgraph and has a mapped skill."""
     from runtime.harness.registry import use_flow_subgraph_harness
 
     return use_flow_subgraph_harness(mission_id, mapped_skills, execution_config, harness=harness)
@@ -886,12 +720,7 @@ def _tool_names_called(messages: list) -> set[str]:
 
 
 def _flow_answer(added: list) -> str:
-    """The flow agent's reply text — the guest's answer.
-
-    The last AI message with genuine text, with any FLOW: line
-    stripped (a flow agent is never told to write one, so this is
-    defense only). A budget diagnostic is not an answer.
-    """
+    """The flow agent's reply text — the guest's answer."""
     for message in reversed(added or []):
         if not isinstance(message, AIMessage):
             continue
@@ -912,13 +741,7 @@ def _flow_answer(added: list) -> str:
 
 
 def _trace_flow(flow: Flow, messages: list, answer: str) -> dict:
-    """Checklist audit for one flow execution.
-
-    A step counts as done when its tools were called; a tool-less
-    step (asking the guest a question) counts when the flow produced
-    answer text. Missing steps are reported, not enforced — the trace
-    is for the v5 acceptance check.
-    """
+    """Checklist audit for one flow execution."""
     called = _tool_names_called(messages)
     done: list[str] = []
     missing: list[str] = []
@@ -934,13 +757,7 @@ def _trace_flow(flow: Flow, messages: list, answer: str) -> dict:
 
 
 class FlowState(TypedDict, total=False):
-    """Graph state. ``answer`` is the guest-facing reply channel —
-    separate from ``messages``, so no control line can leak into it.
-    ``flow_messages`` holds only flow-agent output (never the route
-    node's replies), so the outcome never derives a summary from a
-    routing message. ``flow_answers`` holds each flow's guest-facing
-    reply text in order — the only thing a later flow in the same turn
-    sees of an earlier flow (see the isolation in ``_run_flow``)."""
+    """Graph state. ``answer`` is the guest-facing reply channel —"""
 
     messages: list
     current: str | None
@@ -1003,51 +820,7 @@ def build_flow_subgraph(
     # flows never see them. None = no todos (old callers unchanged).
     todos: list | None = None,
 ):
-    """Compile a SkillMap into a LangGraph of flow agents + one router.
-
-    Graph shape: START -> route -> (flow | END); each flow -> route
-    (re-route for a second request) or END at the step cap. The
-    router picks a flow once per flow boundary; a flow already visited
-    this turn is never re-entered.
-
-    ``resume_nodes`` defaults to the map's ``resume: true`` nodes.
-    ``prior_successful_tools`` seeds every flow cap's satisfied set
-    with the tools that already succeeded in prior turns of this
-    session, so a ``requires`` prerequisite recorded last turn still
-    counts this turn.
-
-    ``flow_executor`` is a test seam: ``executor(flow, state,
-    messages)`` returning the new message list, replacing the real
-    Deep Agent call. Production passes None.
-
-    ``route_invoker`` is a test seam: ``(messages, tool_spec, config)
-    -> AIMessage``, replacing the bound route model call.
-
-    ``pipeline_agent`` is the resolved agent object (from the Mission
-    Graph); flow agents get their confirm tool and automated write
-    from it (``pipeline_agent.confirm_tool`` /
-    ``pipeline_agent.write_pipeline``), so pipeline flavour — the
-    confirm name, field resolvers, the guest-facing answer — lives in
-    the agent, not in this compiler. When no agent is passed (older
-    tests calling the compiler directly), a plain ``BaseAgent``
-    supplies the generic defaults. The name is ``pipeline_agent``,
-    not ``agent``, because the executor below binds a local ``agent``
-    to each flow's compiled agent — a parameter named ``agent`` would
-    be shadowed there.
-
-    ``max_steps`` / ``max_tool_calls_per_flow`` / ``max_route_attempts``
-    are the harness limits (``harness.flow_subgraph.*`` — the Mission
-    Graph passes them from the run's parsed harness); the defaults
-    here are the old hard-coded values, so a direct caller that
-    passes nothing keeps the old behaviour.
-
-    ``worker_subagent_provider`` (phase 2, §C3) replaces the eager
-    ``extra_subagents`` for mission-graph callers: the worker is
-    built lazily, only for a routed flow that lists ``task`` (today
-    only the ``file`` flow). A flow that needs the worker and finds
-    none fails fast with a clear answer (§C4) instead of running an
-    agent whose `task` calls can only fail.
-    """
+    """Compile a SkillMap into a LangGraph of flow agents + one router."""
     from runtime.mission_runtime import normalize_agent_todos, render_todo_block
 
     # Phase 3: the runtime's open todos, normalized once for the
@@ -1695,17 +1468,7 @@ async def run_flow_subgraph_async(
     # persistence — a flow that ran no agent leaves them unchanged.
     todos: list | None = None,
 ) -> dict:
-    """Async twin of :func:`run_flow_subgraph` — same signature, same
-    outcome shape, via ``compiled.ainvoke``. The mission graph's async
-    deep-agent node calls this; the sync twin below is a thin wrapper
-    for tests and other sync callers.
-
-    Returns the same outcome shape as ``run_deep_agent`` (see
-    ``outcome_from_messages``), with the flow answer as the summary
-    and graph-level diagnostics merged into ``errors`` ahead of the
-    tool errors. ``visited_nodes`` lists flow ids (not map nodes);
-    ``flow_trace`` is the per-flow checklist audit.
-    """
+    """Async twin of :func:`run_flow_subgraph` — same signature, same"""
     objective = mission.get("objective", "")
     input_json = json.dumps(input_data, ensure_ascii=False)[:MAX_INPUT_JSON_BYTES]
     prompt = (
@@ -1828,10 +1591,7 @@ def run_flow_subgraph(
     execution_id: str | None = None,
     todos: list | None = None,
 ) -> dict:
-    """Sync wrapper over :func:`run_flow_subgraph_async` (same
-    signature, same outcome shape) for sync callers — tests and any
-    code outside the async mission graph. Must not be called from a
-    running event loop (``asyncio.run``)."""
+    """Sync wrapper over :func:`run_flow_subgraph_async` (same"""
     return asyncio.run(
         run_flow_subgraph_async(
             compiled,

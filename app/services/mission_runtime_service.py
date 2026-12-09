@@ -1,30 +1,4 @@
-"""Mission runtime persistence (phase 3, F3/F4/F11).
-
-The DB rows behind ``runtime/mission_runtime.py``: one
-``MissionRuntimeRow`` per (session_id, mission_id) plus its single
-todo list. The service is the ONLY writer of these tables — the
-router's ``write_plan`` node, ``deep_agent_node`` and the todo
-approval branch all go through it.
-
-Sync first, async thin: the logic lives in the sync functions (one
-implementation, no twin drift); the ``*_async`` twins run them on a
-fresh sync session in a worker thread (``asyncio.to_thread``), the
-same shape as the router flush path's sync-compat calls. All
-production call sites are async, but none of them holds a long-lived
-transaction across the call — each call is its own unit of work and
-commits before returning. A native async implementation is a
-follow-up if the extra connection ever matters; the behaviour contract
-is identical either way.
-
-F11 gate (the point of this module): a todo the agent proposes
-outside the mission's setup list NEVER lands in the active list
-directly — it is stored as ``pending_approval`` and a Lark card is
-sent to the run's chat. Only a human approve on that card (see
-:func:`apply_approval`) moves it to ``pending``. The cap
-(``MISSION_RUNTIME_TODO_MAX``, default 20) is the second trigger:
-at the cap, even a setup-list addition proposed mid-run waits for
-approval instead of growing the list silently.
-"""
+"""Mission runtime persistence (phase 3, F3/F4/F11)."""
 
 from __future__ import annotations
 
@@ -82,7 +56,6 @@ def new_runtime_id() -> str:
     return uuid.uuid4().hex
 
 
-# --- Row <-> dict -------------------------------------------------------
 
 
 def todo_to_dict(row: MissionRuntimeTodo) -> dict:
@@ -124,20 +97,12 @@ def runtime_to_dict(row: MissionRuntimeRow, todos: list[dict] | None = None) -> 
 
 
 def _touch(row: MissionRuntimeRow) -> None:
-    """Mark a runtime as active now (drives the F5 age clock).
-
-    ``updated_at`` is the "last activity" timestamp the F5 rule
-    measures from — a touch on every continue/save keeps an actively
-    used session fresh. (``onupdate`` would do this on any UPDATE,
-    but an explicit stamp makes the intent visible and works even
-    when the only change is the touch itself.)
-    """
+    """Mark a runtime as active now (drives the F5 age clock)."""
     from app.models.base import _utcnow
 
     row.updated_at = _utcnow()
 
 
-# --- Phase 4: continue vs start-new (F5) -------------------------------
 #
 # One (session_id, mission_id) pair can now have several runtime
 # generations. The rule, applied on every turn that touches the DB
@@ -183,14 +148,7 @@ def resolve_runtime_for_turn(
     setup_todos: list[str] | None = None,
     max_age_days: float | None = None,
 ) -> tuple[MissionRuntimeRow, str]:
-    """Continue the session's runtime or start a new generation (F5).
-
-    Returns ``(row, outcome)`` with outcome "created" | "continued" |
-    "new_generation". Idempotent per turn: calling it twice for the
-    same fresh session returns the same row ("continued" the second
-    time). Never deletes anything — an expired row and its todos stay
-    in the DB as the audit trail of the old working session.
-    """
+    """Continue the session's runtime or start a new generation (F5)."""
     limit = session_max_age_days() if max_age_days is None else float(max_age_days)
     row = _latest_runtime_row(db, mission_id, session_id)
     if row is None:
@@ -239,7 +197,6 @@ def resolve_runtime_for_turn(
     return created, "new_generation"
 
 
-# --- Work state (phase 4, B3 cách (ii)) --------------------------------
 
 
 def save_work_state(
@@ -250,14 +207,7 @@ def save_work_state(
     last_outcome: str | None = None,
     last_execution_id: str | None = None,
 ) -> dict:
-    """Merge one execution's leftovers into the runtime's work state.
-
-    The merge (dedup, caps) lives in
-    ``runtime.mission_runtime.merge_work_state``; this only writes
-    the result and touches the row (an execution that left work
-    behind counts as runtime activity for the F5 clock). Returns the
-    stored work-state dict.
-    """
+    """Merge one execution's leftovers into the runtime's work state."""
     runtime.work_state = merge_work_state(
         runtime.work_state,
         artifacts=artifacts,
@@ -269,7 +219,6 @@ def save_work_state(
     return normalize_work_state(runtime.work_state)
 
 
-# --- Runtime row --------------------------------------------------------
 
 
 def ensure_runtime(
@@ -280,15 +229,7 @@ def ensure_runtime(
     source: str = "classify",
     setup_todos: list[str] | None = None,
 ) -> MissionRuntimeRow:
-    """Get-or-create the runtime row for (session_id, mission_id).
-
-    Phase 4: this is :func:`resolve_runtime_for_turn` — the F5 rule
-    applies here, so a stale session gets a new generation instead of
-    the old row. The name stays for the phase-3 callers (router
-    write_plan, deep_agent_node); the return value is just the row,
-    the outcome ("created"/"continued"/"new_generation") is available
-    from ``resolve_runtime_for_turn`` when the caller needs it.
-    """
+    """Get-or-create the runtime row for (session_id, mission_id)."""
     row, _outcome = resolve_runtime_for_turn(
         db,
         mission_id=mission_id,
@@ -300,16 +241,10 @@ def ensure_runtime(
 
 
 def get_runtime(db: Session, mission_id: str, session_id: str) -> MissionRuntimeRow | None:
-    """The runtime row for (session_id, mission_id), or None.
-
-    Phase 4: with generations, this is the LATEST generation — the
-    one a new turn continues (or expires). Older generations are
-    reachable by id, never through this lookup.
-    """
+    """The runtime row for (session_id, mission_id), or None."""
     return _latest_runtime_row(db, mission_id, session_id)
 
 
-# --- Todo rows ----------------------------------------------------------
 
 
 def list_todos(
@@ -327,12 +262,7 @@ def list_todos(
 
 
 def list_open_todos(db: Session, runtime_id: str) -> list[dict]:
-    """The active list: pending + in_progress, as plain dicts.
-
-    This is what a later execution loads — completed rows are history
-    (kept in the DB, never re-loaded as work), pending_approval rows
-    wait for a human, rejected rows are audit only.
-    """
+    """The active list: pending + in_progress, as plain dicts."""
     return [
         todo_to_dict(row)
         for row in list_todos(
@@ -365,12 +295,7 @@ def ensure_todos(
     *,
     origin: str = TODO_ORIGIN_SETUP,
 ) -> list[dict]:
-    """Add setup/skeleton steps missing from the list (dedup by hash).
-
-    Setup steps are the mission's own definition, so they bypass the
-    F11 cap and the approval gate — only agent proposals go through
-    those. Idempotent: re-ensuring the same skeleton adds nothing.
-    """
+    """Add setup/skeleton steps missing from the list (dedup by hash)."""
     existing = {
         r.content_hash for r in list_todos(db, runtime.id) if r.status != TODO_STATUS_REJECTED
     }
@@ -410,14 +335,7 @@ def add_todo(
     execution_id: str | None = None,
     chat_id: str | None = None,
 ) -> tuple[MissionRuntimeTodo, str]:
-    """Add one todo through the F11 gate.
-
-    Returns ``(row, added_as)`` where ``added_as`` is "active",
-    "pending_approval" or "existing" (already in the list — dedup by
-    content hash, no second row). A proposal outside the runtime's
-    setup list, or past the cap, becomes ``pending_approval`` — it
-    joins the active list only after :func:`apply_approval`.
-    """
+    """Add one todo through the F11 gate."""
     content = normalize_todo_content(content)
     if not content:
         raise ValueError("todo content must not be empty")
@@ -461,7 +379,6 @@ def add_todo(
     return row, added_as
 
 
-# --- End-of-execution reconciliation (F11 gate) ------------------------
 
 
 def _plan_sync(
@@ -471,25 +388,7 @@ def _plan_sync(
     cap: int,
     claimed_statuses: dict[str, str] | None = None,
 ) -> dict:
-    """Pure plan for :func:`sync_todos_from_agent` (one logic, tested).
-
-    ``existing`` are the runtime's non-rejected todo dicts (with
-    "id", "content", "status"). Returns {"update": [(id, status)],
-    "add_active": [contents], "add_pending": [(content, reason)]}.
-    Rows the agent dropped from its final list are left untouched
-    (conservative: a model slip must not delete work — the agent can
-    complete or re-list them next round).
-
-    Phase 5 (F12): the caller passes the MERGED list
-    (``merge_todos(existing, agent_list)``) as ``agent_todos``, not
-    the raw agent list — so a sync is always a merge of the DB list
-    with the agent's list, never a replace. ``claimed_statuses`` maps
-    content-hash -> the status the agent actually claimed for that
-    item: the merged list itself carries the EXISTING row's status
-    (first occurrence wins), so without the overlay an agent
-    completion (pending -> completed) would be lost. Items the agent
-    never mentioned keep their DB status and are never updated.
-    """
+    """Pure plan for :func:`sync_todos_from_agent` (one logic, tested)."""
     by_hash = {todo_content_hash(t["content"]): t for t in existing}
     active_count = sum(
         1 for t in existing if t.get("status") in (TODO_STATUS_PENDING, TODO_STATUS_IN_PROGRESS)
@@ -534,16 +433,7 @@ def _plan_sync(
 def _apply_agent_priority_order(
     db: Session, runtime: MissionRuntimeRow, agent_todos: list[dict]
 ) -> None:
-    """Apply the agent's ordering to the runtime's todo priorities (F12).
-
-    The final order is: the items the agent knows, in the agent's
-    order — then every other non-rejected row in its current DB
-    order. An agent list that echoes the loaded order (the usual
-    case) changes nothing; a deliberate re-sort takes effect. An
-    empty agent list is a no-op (a sync that changed nothing must
-    not rewrite priorities). Commits only when a priority actually
-    moves.
-    """
+    """Apply the agent's ordering to the runtime's todo priorities (F12)."""
     if not agent_todos:
         return
     rows = [r for r in list_todos(db, runtime.id) if r.status != TODO_STATUS_REJECTED]
@@ -568,12 +458,7 @@ def _apply_agent_priority_order(
 
 
 def _default_card_sender(chat_id: str, card_json: str) -> dict:
-    """Send one interactive card to a Lark chat (system-side send).
-
-    Direct ``lark_client`` call (not the agent tool): the worker is
-    system code sending to the run's own chat, not the model choosing
-    a recipient. Never raises — a failed send is reported, not fatal.
-    """
+    """Send one interactive card to a Lark chat (system-side send)."""
     try:
         from runtime.integrations import lark_client
 
@@ -594,14 +479,7 @@ def send_approval_card(
     approval: MissionRuntimeTodo,
     sender=None,
 ) -> dict:
-    """One F11 card for one pending approval (fake-able in tests).
-
-    ``sender`` is ``(chat_id, card_json) -> dict``; the default sends
-    through ``lark_client``. The card carries approve/reject buttons
-    whose value names the approval row — the frame's card-action path
-    turns the tap into a ``todo_approval`` execution. Returns the
-    send result (or {"error": ...}).
-    """
+    """One F11 card for one pending approval (fake-able in tests)."""
     from runtime.integrations import lark_card
 
     body = (
@@ -658,16 +536,7 @@ def update_approval_card(
     outcome: str,
     updater=None,
 ) -> dict | None:
-    """Replace the F11 card with its decided state (no buttons).
-
-    The WS card callback is acknowledged with an empty response by the
-    Lark SDK before the decision is applied, so the card cannot be
-    updated from the callback response; the worker updates it here
-    after :func:`apply_approval` commits. Only "approved"/"rejected"
-    change the card (other outcomes leave the row pending, so the
-    buttons must stay). Returns the update result, or None when
-    nothing was sent (no card on record / outcome not final).
-    """
+    """Replace the F11 card with its decided state (no buttons)."""
     if outcome not in ("approved", "rejected") or not approval.card_message_id:
         return None
     from runtime.integrations import lark_card
@@ -701,30 +570,7 @@ def sync_todos_from_agent(
     chat_id: str | None = None,
     send_card=None,
 ) -> dict:
-    """Reconcile the agent's final todo list with the DB (end of run).
-
-    Phase 5 (F12): the sync MERGES — it never replaces. The agent's
-    list is first merged with the DB list through the shared
-    :func:`runtime.mission_runtime.merge_todos` (dedup by content,
-    existing order kept, genuinely new items appended), so a round
-    and a user turn in the same session write to the same list
-    without clobbering each other even when the second agent's list
-    was computed from a stale snapshot: items the other execution
-    added are in the DB, so they survive in the merged list. Statuses
-    still move only forward (pending -> in_progress -> completed),
-    ``pending_approval`` rows are never overwritten (the approval
-    flow owns them), and the agent's own ordering of the items it
-    knows is applied to priorities — items it never mentioned keep
-    their relative DB order after them. Updates statuses for todos
-    the agent finished/started, adds setup-list items directly, and
-    routes every other new proposal through the F11 gate
-    (``pending_approval`` + one Lark card each when ``chat_id`` is
-    known; without a chat there is no one to ask, so the proposal
-    waits in the DB with no card). Returns {"updated": [...],
-    "added": [...], "pending_approval": [...], "cards_sent": int}.
-    Never raises for a bad agent list — an empty or malformed list
-    is a no-op (the DB list survives the run).
-    """
+    """Reconcile the agent's final todo list with the DB (end of run)."""
     normalized = normalize_agent_todos(agent_todos)
     existing = [
         todo_to_dict(r) for r in list_todos(db, runtime.id) if r.status != TODO_STATUS_REJECTED
@@ -811,7 +657,6 @@ def sync_todos_from_agent(
     }
 
 
-# --- F11 approval decision ---------------------------------------------
 
 
 def apply_approval(
@@ -823,36 +668,7 @@ def apply_approval(
     expected_chat_id: str | None = None,
     update_card=None,
 ) -> tuple[MissionRuntimeTodo | None, str]:
-    """Apply a human decision to a pending approval.
-
-    After a final decision ("approved"/"rejected") the sent card is
-    updated in place via :func:`update_approval_card` (``update_card``
-    is ``(message_id, card_json) -> dict``, fake-able in tests).
-
-    Returns ``(row, outcome)`` where outcome is "approved" (row is
-    now ``pending`` in the active list), "rejected" (row kept as
-    ``rejected`` for audit), "not_pending" (already decided — the
-    tap is a duplicate, not an error) or "capped" (approve asked but
-    the active list is already at the cap — the row stays
-    ``pending_approval``). Unknown ids return (None, "not_found").
-
-    Phase 6 (final, F6 hardening) adds two refusals, both without
-    changing the row:
-
-    - ``"runtime_inactive"`` — the todo belongs to a runtime that is
-      no longer active (``expired``/``completed``/``deactivated``),
-      or to an active runtime whose session went stale (F5: the
-      stale row is expired here, mirroring
-      :func:`resolve_runtime_for_turn`, and the decision belongs to
-      the new generation's list, not the old one). Approving into a
-      dead runtime would resurrect work the new session never saw.
-    - ``"wrong_chat"`` — ``expected_chat_id`` was given (the card
-      path always gives it) and the row's ``chat_id`` names another
-      chat: a card value is attacker-controlled text anyone in the
-      group can copy, so a decision must only apply to its own chat's
-      todo. Rows without a recorded ``chat_id`` (legacy) skip this
-      check rather than failing closed on old data.
-    """
+    """Apply a human decision to a pending approval."""
     row = db.get(MissionRuntimeTodo, approval_id)
     if row is None:
         return None, "not_found"
@@ -896,7 +712,6 @@ def apply_approval(
     return row, "approved"
 
 
-# --- Phase 5: active mode (F9+F10/F12) ---------------------------------
 #
 # An active runtime is a beat-driven loop, NOT a ``while True`` in a
 # Celery task (task timeout + visibility timeout + the reaper failing
@@ -961,16 +776,7 @@ def list_active_runtimes(db: Session) -> list[MissionRuntimeRow]:
 
 
 def activate_runtime(db: Session, runtime_id: str) -> tuple[MissionRuntimeRow | None, str]:
-    """Switch a runtime into active mode (manual, user/admin).
-
-    Returns ``(row, outcome)`` with outcome "activated" |
-    "already_active" | "expired" | "not_found". Idempotent: activating
-    an already-active runtime is a no-op, not an error. An expired
-    row is refused (it never resumes — activate the latest generation
-    instead). A re-activation (after a cap/manual deactivate) starts
-    a fresh 5-round budget (``rounds_completed`` reset) and re-seeds
-    the setup todos, so the runtime has work to do on the next tick.
-    """
+    """Switch a runtime into active mode (manual, user/admin)."""
     row = db.get(MissionRuntimeRow, runtime_id)
     if row is None:
         return None, "not_found"
@@ -991,15 +797,7 @@ def activate_runtime(db: Session, runtime_id: str) -> tuple[MissionRuntimeRow | 
 def deactivate_runtime(
     db: Session, runtime_id: str, reason: str | None = None
 ) -> tuple[MissionRuntimeRow | None, str]:
-    """Switch a runtime out of active mode (manual, user/admin).
-
-    Returns ``(row, outcome)`` with outcome "deactivated" |
-    "already_inactive" | "not_found". Idempotent: deactivating an
-    already-inactive runtime is a no-op, not an error. The todos stay
-    in the DB (a later user turn continues the same generation
-    through ``resolve_runtime_for_turn`` — a deactivated row is not
-    expired, so the next turn continues it, it just stops ticking).
-    """
+    """Switch a runtime out of active mode (manual, user/admin)."""
     row = db.get(MissionRuntimeRow, runtime_id)
     if row is None:
         return None, "not_found"
@@ -1015,15 +813,7 @@ def deactivate_runtime(
 
 
 def _latest_chat_id(db: Session, session_id: str) -> str | None:
-    """Best-effort chat_id for a session, from its latest execution.
-
-    The runtime row does not store ``chat_id`` (the session id is a
-    hash of chat+user and is not reversible), so a round recovers it
-    from the newest execution input in the same session. None when
-    no execution in the session ever carried one (e.g. a runtime
-    created by a scheduled run) — the round then works the todos
-    without replying in chat.
-    """
+    """Best-effort chat_id for a session, from its latest execution."""
     rows = list(
         db.execute(
             select(Execution)
@@ -1042,15 +832,7 @@ def _latest_chat_id(db: Session, session_id: str) -> str | None:
 
 
 def has_inflight_round(db: Session, runtime: MissionRuntimeRow) -> bool:
-    """True when a previous round of this runtime is still running.
-
-    A round execution is QUEUED/RUNNING in the same (session,
-    mission) with ``mode == active_round`` in its input. The worker
-    stamps ``execution.mission_runtime_id`` only AFTER a run
-    finishes, so the check keys on session+mission+mode instead of
-    the stamp — and it deliberately ignores user turns (F12: a round
-    does not wait for a user turn).
-    """
+    """True when a previous round of this runtime is still running."""
     rows = list(
         db.execute(
             select(Execution).where(
@@ -1068,17 +850,7 @@ def has_inflight_round(db: Session, runtime: MissionRuntimeRow) -> bool:
 def refresh_todos_from_setup(
     db: Session, runtime: MissionRuntimeRow, *, now: datetime | None = None
 ) -> dict:
-    """Re-seed a runtime's todos from its setup list (F11 refresh rule).
-
-    Only setup items the runtime has NO row for at all are added —
-    completed items are never re-added (no repeat of finished work),
-    open items are already in the list, pending_approval items wait
-    for a human, rejected items were refused by a human. ``now``
-    defaults to UTC now. ``last_refresh_at`` moves on every refresh,
-    even one that adds nothing — otherwise the next tick (5 minutes
-    later) would refresh again immediately instead of waiting out
-    the full rest. Returns {"added": [contents], "added_count": n}.
-    """
+    """Re-seed a runtime's todos from its setup list (F11 refresh rule)."""
     from app.models.base import _utcnow
 
     now = now or _utcnow()
@@ -1095,18 +867,7 @@ def refresh_todos_from_setup(
 def complete_round_todo(
     db: Session, runtime_id: str | None, todo_id: int | None
 ) -> str:
-    """Close the todo an active round targeted (the round SUCCEEDED).
-
-    Returns "completed" | "already_done" | "not_open" | "not_found".
-    Idempotent: a todo that is already completed (the agent's own
-    sync, a redelivered task, a second call) stays as it is and
-    reports "already_done". Only an open todo (pending/in_progress)
-    of THIS runtime is closed — a pending_approval or rejected row is
-    owned by the approval flow and is never touched ("not_open"), and
-    a todo of another runtime is "not_found". The caller decides when
-    a round counts as successful; a FAILED round never calls this, so
-    its todo stays open for the next round.
-    """
+    """Close the todo an active round targeted (the round SUCCEEDED)."""
     if not runtime_id or not isinstance(todo_id, int) or isinstance(todo_id, bool):
         return "not_found"
     todo = db.get(MissionRuntimeTodo, todo_id)
@@ -1122,14 +883,7 @@ def complete_round_todo(
 
 
 def complete_round_todo_for_execution(db: Session, execution, status: str) -> str | None:
-    """Worker hook: close the round's target todo when the run SUCCEEDED.
-
-    ``execution`` is the finished Execution row. Returns the
-    :func:`complete_round_todo` outcome, or None when this was not a
-    successful active round with a target (user turns, scheduled runs,
-    FAILED/INTERRUPTED rounds). Never raises — a failure here must not
-    turn a finished run into a failed one.
-    """
+    """Worker hook: close the round's target todo when the run SUCCEEDED."""
     from runtime.mission_runtime import round_target_todo_id
 
     if status != "SUCCEEDED":
@@ -1154,25 +908,7 @@ def tick_runtime(
     redis_client=None,
     now: datetime | None = None,
 ) -> dict:
-    """One beat tick for one active runtime (phase 5).
-
-    Returns an outcome dict {"action": ..., "runtime_id": ...,
-    ...}. Actions: "not_found" (no such row), "inactive" (not in
-    active mode — nothing to do), "expired" (F5: session idle longer
-    than the limit, or already expired — switched off, no round),
-    "deactivated" (rounds hit the cap — switched off, no round),
-    "locked" (another tick holds the Redis lock — skip),
-    "lock_unavailable" (Redis itself unreachable — fail closed,
-    skip), "in_flight" (the previous round still runs — skip),
-    "round" (one execution dispatched, ``execution_id``),
-    "round_failed" (execution could not be created — ``problems``,
-    no round counted), "refreshed" (todo list re-seeded from setup,
-    ``added``), "setup_exhausted" (refresh added nothing and nothing
-    waits for approval — no work left, switched off as completed),
-    "idle" (todo empty and the 1h rest is not over yet — nothing).
-    ``last_tick_at`` moves on every action except "not_found" /
-    "inactive" (those are not ticks of an active runtime).
-    """
+    """One beat tick for one active runtime (phase 5)."""
     from app.models.base import _utcnow
 
     now = now or _utcnow()
@@ -1299,13 +1035,7 @@ def tick_runtime(
 def tick_all_active_runtimes(
     db: Session, *, redis_client=None, now: datetime | None = None
 ) -> dict:
-    """Sweep every active runtime once (the beat task's body).
-
-    One tick per runtime; a failure on one runtime is recorded in
-    "failed" and never stops the sweep. Returns {"ticked": n,
-    "rounds": [execution_ids], "refreshed": [runtime_ids],
-    "idle": n, "skipped": {action: [runtime_ids]}, "failed": [...]}.
-    """
+    """Sweep every active runtime once (the beat task's body)."""
     from app.models.base import _utcnow
 
     now = now or _utcnow()
@@ -1340,7 +1070,6 @@ def tick_all_active_runtimes(
     return summary
 
 
-# --- Async twins (one logic, sync session in a worker thread) -----------
 #
 # Each twin opens its own short-lived sync session — it never takes
 # the caller's AsyncSession. Callers pass no db; a None db at the
@@ -1366,12 +1095,7 @@ async def resolve_runtime_for_turn_async(
     setup_todos: list[str] | None = None,
     max_age_days: float | None = None,
 ) -> tuple[dict, str]:
-    """Async twin of :func:`resolve_runtime_for_turn`.
-
-    Returns ``(runtime_dict, outcome)`` — a plain dict, not the ORM
-    row (the row is detached once the worker thread's session
-    closes). Callers that need the id/thread read them off the dict.
-    """
+    """Async twin of :func:`resolve_runtime_for_turn`."""
 
     def _resolve(db: Session):
         row, outcome = resolve_runtime_for_turn(
@@ -1474,11 +1198,7 @@ async def apply_approval_async(
     approval_id: int, decision: str, *, note: str | None = None,
     expected_chat_id: str | None = None,
 ) -> tuple[dict | None, str]:
-    """Async twin of :func:`apply_approval`.
-
-    Returns ``(todo_dict, outcome)`` — a plain dict, not the ORM row
-    (the row is detached once the worker thread's session closes).
-    """
+    """Async twin of :func:`apply_approval`."""
 
     def _apply(db: Session):
         row, outcome = apply_approval(
@@ -1489,7 +1209,6 @@ async def apply_approval_async(
     return await asyncio.to_thread(_run_sync, _apply)
 
 
-# --- Phase 5 async twins (activate / deactivate / list / tick) --------
 
 
 async def list_active_runtimes_async() -> list[dict]:
@@ -1524,13 +1243,7 @@ async def deactivate_runtime_async(
 
 
 async def tick_all_active_runtimes_async(*, redis_client=None) -> dict:
-    """Async twin of :func:`tick_all_active_runtimes` (the beat sweep).
-
-    ``redis_client`` is injected by tests; production passes None
-    (the sweep builds the broker client itself, on the worker
-    thread — a Redis client built on another thread's loop is still
-    fine, it is sync I/O).
-    """
+    """Async twin of :func:`tick_all_active_runtimes` (the beat sweep)."""
 
     def _tick(db: Session) -> dict:
         return tick_all_active_runtimes(db, redis_client=redis_client)

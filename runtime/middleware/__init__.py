@@ -1,19 +1,4 @@
-"""Middleware — LangChain callbacks for token + audit logging (Layer 4).
-
-This is our self-hosted equivalent of the "middleware" piece in
-LangSmith Managed Deep Agents: logic that runs around model and tool
-calls. Two jobs:
-
-- token logging (``LLMUsage``): every LLM call's usage as reported by
-  the provider — tokens ONLY, no cost (see README section 13);
-- audit log (``AuditLog``): every tool call, with secrets redacted.
-
-One handler instance is built per run with that run's execution context
-(``deep_agent_node`` constructs it) — no globals, nothing leaks across
-concurrent runs. All DB writes are best-effort: a logging failure is
-logged and swallowed, never raised, so middleware can never fail an
-execution.
-"""
+"""Middleware — LangChain callbacks for token + audit logging (Layer 4)."""
 
 from __future__ import annotations
 

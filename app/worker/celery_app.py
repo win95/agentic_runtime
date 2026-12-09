@@ -1,17 +1,4 @@
-"""Celery application — Execution Dispatcher (Layer 2).
-
-The dispatcher only moves execution ids through Redis. The worker that
-receives a task loads the execution snapshot from PostgreSQL and runs the
-LangGraph Mission Graph (Layer 3).
-
-D5 (infra, Phase 6): this module imports ``infra.langsmith_setup`` /
-``infra.mlflow_setup`` and calls both at import time (tracing
-bootstrap for the worker process). Allowed exception, not ported:
-the Celery app IS a process entrypoint, and ``infra/`` is the
-shared tracing-setup layer every entrypoint (API lifespan, worker,
-langgraph dev server) calls; the setup functions are no-ops without
-keys and never raise. No NEW ``infra`` imports were added in Phase 6.
-"""
+"""Celery application — Execution Dispatcher (Layer 2)."""
 
 from __future__ import annotations
 
@@ -76,10 +63,7 @@ celery_app.conf.update(
 
 @worker_init.connect
 def _config_drift_check(**_kwargs) -> None:
-    """Startup config-drift check, once per worker (main process, before
-    the prefork pool). Logs one warning on drift; with
-    CONFIG_DRIFT_STRICT=true the worker exits instead — SystemExit, since
-    Celery's signal dispatch swallows ordinary exceptions."""
+    """Startup config-drift check, once per worker (main process, before"""
     from runtime.tools.mcp_config_check import (
         ConfigDriftError,
         run_startup_config_check,

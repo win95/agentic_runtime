@@ -1,55 +1,4 @@
-"""Neo4j 1-hop expansion + per-candidate graph features — Phases 1–2
-(report §3.2, §4.1, §4.2, §4.7; locked decisions: 1 hop, fan-out
-<=10 per (seed, relation type), total <=50 nodes).
-
-Seeds come ONLY from the dynamic gazetteer (``refresh_gazetteer_codes``):
-the live ontology's entity keys (Asset, Component, Building,
-Document), fetched explicitly into an in-memory cache — NO TTL, NO
-background/beat job, refresh on seed/drain or by hand only, per the
-user's sync principle (codes change slowly; sync fixed things once,
-never duplicate the tools' fetch logic). There are NO hardcoded
-demo patterns: until ``refresh_gazetteer_codes`` has loaded keys,
-``gazetteer_seeds`` links NOTHING (it fails closed to ``[]``), and
-a refresh that fails leaves the cache EMPTY, so the gazetteer
-still links nothing rather than falling back to any built-in
-vocabulary. A wrong link is worse than no link.
-
-Fault codes are NOT ontology entities — there is no Fault entity
-type — so fault codes do not link at all. The dynamic list covers
-Asset/Component/Building/Document keys only.
-
-Expansion runs over an allowlisted relation set on an adjacency
-supplied by the caller (``build_live_adjacency`` /
-``build_expansion_adjacency`` over real store data); the live path
-reads the store through ``ontology/knowledge/graph_query.py``
-(``expand_via_graph_query`` / ``build_live_adjacency`` call
-``neighbors_many`` — one batched UNWIND Cypher per seed set /
-BFS level, B9 — instead of one ``neighbors`` call per node).
-
-Per candidate the module returns G1 (min hop distance), G2
-(path_score = max over paths of prod(w_rel) * 0.6**hops, §4.2
-weights), G4 (entity-type match +1/0/-1), G5 (direct link 1 / 0.5
-via a 1-hop neighbour / 0 + distinct seeds linked), plus G6
-(seed coverage within 2 hops), G7 (PPR of the document node,
-from ``runtime/retrieval_ppr.py``) and G8 (hub value of the best
-path's transit node). G3 is the relation-type weight itself (it
-enters G2). ``graph_score`` is the path-term combination
-(G1/G2/G4/G5); ``graph_scores`` is the locked full formula
-``0.45 * minmax_log(PPR) + 0.30 * z(path_term) + 0.25 * coverage``
-with the hub penalty inside the path term
-(see docs/hybrid-retrieval.md §3).
-
-Timeout: expansion takes ``timeout_seconds``; a store call that
-raises (including ``TimeoutError``) degrades to an empty expansion
-and the caller falls back to vector-only (guardrail 3).
-
-Dynamic matching reuses the Phase 4 normalisation: verbatim
-(case-insensitive whole-token) hits score 1.0, separator /
-diacritics variants score 0.8, and a 1.0 twin always wins the
-dedup. Patterns are compiled once at refresh, not per question.
-Scores, fusion weights, guardrails and gating are untouched:
-this only changes WHICH keys can become seeds.
-"""
+"""Neo4j 1-hop expansion + per-candidate graph features — Phases 1–2"""
 
 from __future__ import annotations
 
@@ -99,7 +48,6 @@ from services.rag_mcp_server.rag.runtime.retrieval_weights import (
 
 logger = logging.getLogger(__name__)
 
-# --- Relation weights (§4.2, starting values = locked priors) --------
 # Keys are the canonical relation names (ontology/canonical/schema.py):
 # renaming a relation touches schema.py only.
 RELATION_WEIGHTS: dict[str, float] = {
@@ -137,7 +85,6 @@ LIVE_ADJACENCY_TIMEOUT_SECONDS = settings.retrieval_live_adjacency_timeout_secon
 MAX_LIVE_ADJACENCY_NODES = settings.retrieval_max_live_adjacency_nodes
 
 
-# --- graph_score weights (locked full formula, §4.7) ----------
 # graph_score = W_PPR * ppr_norm + W_PATH * z(path_term)
 #             + W_COVERAGE * coverage
 #   ppr_norm  = log1p(PPR) then min-max to [0, 1] per query
@@ -166,7 +113,6 @@ MAX_LIVE_ADJACENCY_NODES = settings.retrieval_max_live_adjacency_nodes
 HUB_LAMBDA = 1.0
 HUB_TRANSIT_TYPES = frozenset({ENTITY_BUILDING, ENTITY_DOCUMENT})
 
-# --- Gazetteer ---------------------------------------------------------
 # Seeds come ONLY from the dynamic gazetteer (see module docstring
 # and ``refresh_gazetteer_codes`` below). No hardcoded patterns.
 # The dynamic matcher reuses the Phase 4 normalisation: verbatim
@@ -178,8 +124,7 @@ _SEP = r"[-_\s]*"  # optional separator(s) between code parts
 
 
 def _strip_diacritics(text: str) -> str:
-    """NFKD strip of combining marks; Vietnamese đ/Đ are not
-    decomposable, so they are mapped to d by hand."""
+    """NFKD strip of combining marks; Vietnamese đ/Đ are not"""
     stripped = "".join(
         ch for ch in unicodedata.normalize("NFKD", text)
         if not unicodedata.combining(ch)
@@ -198,22 +143,10 @@ def _node_type(key: str) -> str:
 
 
 def gazetteer_seeds(question: str) -> list[dict]:
-    """Deterministic seed entities from a question.
-
-    Returns ``[{"type": ..., "key": ..., "confidence": ...}]`` in
-    first-mention order, deduped by key. ONLY keys in the dynamic
-    cache (loaded by ``refresh_gazetteer_codes`` from the live
-    ontology) can link — verbatim hits score 1.0, separator /
-    diacritics variants score 0.8 (``NORMALISED_CONFIDENCE``), a
-    1.0 twin wins the dedup. ``[]`` when the cache is empty
-    (never refreshed, or the refresh failed) or nothing listed
-    is mentioned: no hardcoded fallback, no LLM linker, no
-    scored guesses.
-    """
+    """Deterministic seed entities from a question."""
     return _dynamic_gazetteer_seeds(question)
 
 
-# --- Phase 5: dynamic gazetteer (live ontology keys) ----------------
 # See the module docstring for the contract. Summary:
 # - ``refresh_gazetteer_codes(store=None)`` is the ONLY way keys
 #   enter the cache; it is called explicitly by the live factory
@@ -269,17 +202,7 @@ _GAZETTEER_SUMMARY: dict | None = None
 
 
 def _dynamic_key_parts(key: str) -> list[str]:
-    """Atomic parts of a key for the normalised-variant pattern.
-
-    Split on non-alphanumerics, then split each segment into
-    letter / digit runs (``M9`` -> ``m``, ``9``; ``O99`` -> ``o``,
-    ``99``), so separators may appear between a code's letters
-    and its digits exactly as in the Phase 4 variant pass
-    (``O-99`` / ``O 99`` -> ``O99``, ``motor M 9`` -> ``motor-M9``).
-    Diacritics are stripped so a key with a diacritic matches its
-    plain spelling. A key with no alphanumeric part has no safe
-    pattern and is skipped by the caller.
-    """
+    """Atomic parts of a key for the normalised-variant pattern."""
     parts: list[str] = []
     for segment in re.split(r"[^A-Za-z0-9]+", _strip_diacritics(key.lower())):
         parts.extend(re.findall(r"[A-Za-z]+|[0-9]+", segment))
@@ -289,16 +212,7 @@ def _dynamic_key_parts(key: str) -> list[str]:
 def _dynamic_patterns_for(
     key: str,
 ) -> tuple[re.Pattern[str], re.Pattern[str]] | None:
-    """(verbatim, variant) patterns for one cached key, or None.
-
-    Verbatim: the key's exact spelling, case-insensitive, as a
-    whole token (``\b`` both ends). Variant: the key's atomic
-    parts joined by optional separators (``_SEP``), also
-    whole-token bounded, on diacritics-stripped text — the same
-    normalisation as Phase 4. Word boundaries on both patterns
-    mean a key embedded in a longer token (``XO99``, ``O99x``)
-    never matches.
-    """
+    """(verbatim, variant) patterns for one cached key, or None."""
     parts = _dynamic_key_parts(key)
     if not parts:
         return None
@@ -308,34 +222,7 @@ def _dynamic_patterns_for(
 
 
 def refresh_gazetteer_codes(store=None, *, force: bool = False) -> dict:
-    """Load the live ontology's entity keys into the gazetteer cache.
-
-    Fetches keys per label via ``ontology/knowledge/graph_query.py::
-    list_entity_keys`` (Asset, Component, Building, Document),
-    stores them in the module-level cache and
-    returns ``{"assets": n, "components": n, "buildings": n,
-    "documents": n, "source": "ontology"}``. Called explicitly by
-    the live factory (and by hand); never on a timer.
-
-    B7: with no explicit store and no ``force``, a refresh that
-    already succeeded in this process RECENTLY (within 60 s, the
-    drain cadence) returns the cached summary without touching
-    Neo4j again — keys change only via seed/drain, which refresh
-    with ``force=True`` after writing, and the interval (not a bare
-    once-per-process flag) keeps a long-running worker self-healing
-    after a seed that drained in another process. An explicitly
-    passed store always refreshes for real.
-
-    On ANY store failure — including a failure halfway through
-    the four fetches, or no graph store being configured — it
-    returns ``{"assets": 0, "components": 0, "buildings": 0,
-    "documents": 0, "source": "unreachable"}``, leaves the cache
-    EMPTY (clearing any earlier successful refresh: a stale cache
-    could link codes the ontology no longer has, and a wrong link
-    is worse than no link), so the gazetteer links nothing, and
-    never raises. A failed refresh never updates the timestamp,
-    so the next build retries.
-    """
+    """Load the live ontology's entity keys into the gazetteer cache."""
     global _DYNAMIC_CODES, _DYNAMIC_PATTERNS, _GAZETTEER_LAST_REFRESH, _GAZETTEER_SUMMARY
     if (
         store is None
@@ -389,13 +276,7 @@ def refresh_gazetteer_codes(store=None, *, force: bool = False) -> dict:
 
 
 def clear_gazetteer_codes() -> None:
-    """Drop the dynamic cache: the gazetteer links nothing until refreshed.
-
-    Test helper (also the manual way to clear the cache): after
-    this call ``gazetteer_seeds`` returns [] until
-    ``refresh_gazetteer_codes`` loads keys again. Also clears the
-    once-per-process refresh timestamp (B7), so the next refresh is real.
-    """
+    """Drop the dynamic cache: the gazetteer links nothing until refreshed."""
     global _DYNAMIC_CODES, _DYNAMIC_PATTERNS, _GAZETTEER_LAST_REFRESH, _GAZETTEER_SUMMARY
     _DYNAMIC_CODES = {}
     _DYNAMIC_PATTERNS = []
@@ -404,17 +285,7 @@ def clear_gazetteer_codes() -> None:
 
 
 async def arefresh_gazetteer_codes(store=None, *, force: bool = False) -> dict:
-    """Async twin of :func:`refresh_gazetteer_codes` (Phase F, R9a).
-
-    Same cache, same never-raises contract, same 60 s B7 interval.
-    The four ``list_entity_keys`` fetches run off-loop via
-    ``to_thread``: the graph store is the sync Neo4j driver
-    (``ontology/graph/neo4j_store.py::run_query``; the ``neo4j``
-    package is not even installed on this VM, and its async
-    driver is not a dependency) — ``to_thread`` is the ceiling
-    (R3a), not a missing conversion. The sync twin stays for the
-    sync factory and tests.
-    """
+    """Async twin of :func:`refresh_gazetteer_codes` (Phase F, R9a)."""
     global _DYNAMIC_CODES, _DYNAMIC_PATTERNS, _GAZETTEER_LAST_REFRESH, _GAZETTEER_SUMMARY
     if (
         store is None
@@ -468,14 +339,7 @@ async def arefresh_gazetteer_codes(store=None, *, force: bool = False) -> dict:
 
 
 def _dynamic_gazetteer_seeds(question: str) -> list[dict]:
-    """Seeds from the dynamic cache only.
-
-    Verbatim hits score 1.0, normalised-variant hits 0.8; a key
-    with both keeps the 1.0. Seeds come out in first-mention
-    order. [] when the cache is empty (never refreshed, or the
-    ontology was unreachable at refresh) or nothing listed is
-    mentioned — there is no fallback vocabulary.
-    """
+    """Seeds from the dynamic cache only."""
     text = (question or "").lower()
     norm_text = _strip_diacritics(text)
     best: dict[str, dict] = {}
@@ -506,7 +370,6 @@ def _dynamic_gazetteer_seeds(question: str) -> list[dict]:
     ]
 
 
-# --- Adjacency ---------------------------------------------------------
 # adjacency: node key -> {"type": str, "neighbors": [(rel, to_key, to_type)]}
 # Edges are stored directed as modelled, but distance/path features
 # are computed on the underlying undirected graph (report §3.2).
@@ -535,15 +398,7 @@ def expand_one_hop(
     max_fanout_per_type: int = MAX_FANOUT_PER_TYPE,
     max_nodes: int = MAX_EXPANSION_NODES,
 ) -> dict:
-    """1-hop expansion from seeds over the allowlisted relations.
-
-    Returns ``{"nodes": {key: {"type", "rel", "from_seed", "via_hub"}},
-    "truncated": bool, "nodes_returned": int}``. ``nodes`` are the
-    distinct neighbours reached (seeds themselves excluded). Fan-out
-    is capped per (seed, relation type); the total is capped at
-    ``max_nodes``; both caps are deterministic (neighbours sorted by
-    key) and truncation is reported, never silent.
-    """
+    """1-hop expansion from seeds over the allowlisted relations."""
     nodes: dict[str, dict] = {}
     truncated = False
     for seed in seeds:
@@ -585,15 +440,7 @@ def expand_via_graph_query(
     store=None,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> dict:
-    """1-hop expansion through the live graph_query read functions.
-
-    Calls ``ontology/knowledge/graph_query.py::neighbors_many``
-    (depth 1) ONCE for all seeds — one Cypher round trip instead
-    of one ``neighbors`` call per seed (B9) — and converts the
-    rows into the same shape as ``expand_one_hop``. Any store
-    error / timeout degrades to an empty expansion
-    (``graph_missing`` upstream) instead of failing the query.
-    """
+    """1-hop expansion through the live graph_query read functions."""
     from services.rag_mcp_server.rag.ontology.knowledge.graph_query import neighbors_many as graph_neighbors_many
 
     started = time.monotonic()
@@ -643,13 +490,7 @@ async def aexpand_via_graph_query(
     store=None,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> dict:
-    """Async twin of :func:`expand_via_graph_query` (Phase F, R9a).
-
-    Same shape, same degrade-to-empty contract. The one Cypher
-    round trip (``neighbors_many`` over the sync Neo4j driver)
-    runs off-loop via ``to_thread`` — there is no async graph
-    driver in the dependency set (see ``arefresh_gazetteer_codes``).
-    """
+    """Async twin of :func:`expand_via_graph_query` (Phase F, R9a)."""
     from services.rag_mcp_server.rag.ontology.knowledge.graph_query import neighbors_many as graph_neighbors_many
 
     started = time.monotonic()
@@ -697,12 +538,7 @@ async def aexpand_via_graph_query(
 def _live_adjacency_edge(
     adjacency: dict, from_key: str, rel: str, to_key: str, to_type: str
 ) -> None:
-    """Add one undirected edge (both directions), deduped.
-
-    ``adjacency[from_key]`` and ``adjacency[to_key]`` must already
-    exist (``_ensure``-ed by the caller); the neighbour lists are
-    re-sorted by the caller once the build finishes.
-    """
+    """Add one undirected edge (both directions), deduped."""
     forward = (rel, to_key, to_type)
     if forward not in adjacency[from_key]["neighbors"]:
         adjacency[from_key]["neighbors"].append(forward)
@@ -713,16 +549,7 @@ def _live_adjacency_edge(
 
 
 def build_expansion_adjacency(seeds: list[dict], expansion: dict) -> dict:
-    """Seeds + expansion nodes + their seed->node edges only.
-
-    The degradation substrate for the live path (see
-    ``build_live_adjacency``): real store data (the 1-hop expansion
-    rows), partial — no second-hop edges, so PPR/coverage/hub see
-    only the seed fringe. Same adjacency shape (node key ->
-    ``{"type": str, "neighbors": [(rel, to_key, to_type)]}``).
-    Never the demo adjacency: on the live path a demo edge would be
-    a fabricated edge about the live ontology.
-    """
+    """Seeds + expansion nodes + their seed->node edges only."""
     adjacency: dict[str, dict] = {}
 
     def _ensure(key: str, node_type: str) -> None:
@@ -755,57 +582,7 @@ def build_live_adjacency(
     timeout_seconds: float = LIVE_ADJACENCY_TIMEOUT_SECONDS,
     max_nodes: int = MAX_LIVE_ADJACENCY_NODES,
 ) -> dict:
-    """Live adjacency for PPR (G7), coverage (G6) and hub (G8).
-
-    Same adjacency shape (node key ->
-    ``{"type": str, "neighbors": [(rel, to_key, to_type)]}``,
-    stored directed but used undirected), built from REAL store
-    data only: the seeds + the 1-hop expansion nodes + the 1-hop
-    neighbours of each expansion node, so PPR/coverage/hub see
-    real edges beyond the seed fringe. Without this the live path
-    scored those features over the demo adjacency — a live doc's
-    PPR would have been computed from demo edges.
-
-    Rules:
-    - Only ``ALLOWED_RELATIONS`` edges; neighbours are fetched via
-      ``ontology/knowledge/graph_query.py::neighbors_many`` — ONE
-      batched Cypher call per BFS level (B9), not one call per
-      node: the old per-node loop made up to ~51 sequential
-      Neo4j calls inside one shared budget.
-    - Deterministic under the caps: nodes are visited in BFS
-      order (seeds in given order, then expansion nodes sorted by
-      key, then second-hop nodes in discovery order) and each
-      node's neighbours are processed sorted by key, so the same
-      store contents always yield the same adjacency. Level
-      batching preserves that order exactly: a level's nodes are
-      processed in queue order, and discoveries append in the
-      same order as the sequential loop.
-    - Total nodes capped at ``max_nodes`` (default 200, the §11.3
-      PPR cap — counting seeds + expansion + second-hop nodes).
-      Seeds + expansion nodes are always present (they are the
-      query's own fringe); the cap binds on second-hop additions
-      only: an edge to a not-yet-known node past the cap is
-      dropped, edges between known nodes are still added, and the
-      truncation is reported with a warning log.
-    - Its OWN wall-clock budget (``timeout_seconds``, default
-      0.30 s — B9, separate from the expansion's 0.15 s, §3.2):
-      the budget is checked before every batched level call, NOT
-      per call — a per-call budget over up to ~51 calls (seeds +
-      expansion) could stretch to ~7.6 s and blow the retrieval
-      latency budget. On timeout the build stops and returns the
-      partial adjacency built so far (seeds + expansion nodes
-      are always in it, so it is never empty for a non-empty
-      seed set).
-    - A store error RAISES (it is not swallowed here): the caller
-      (``HybridRetriever._candidate_rows``) treats a failed live
-      build as a degradation and falls back to
-      ``build_expansion_adjacency``. A partial graph after an
-      error would be indistinguishable from a complete small
-      graph, so the builder never returns one.
-
-    Returns ``{}`` only when there are no seeds (the caller never
-    calls it then — ``graph_missing`` applies instead).
-    """
+    """Live adjacency for PPR (G7), coverage (G6) and hub (G8)."""
     from services.rag_mcp_server.rag.ontology.knowledge.graph_query import neighbors_many as graph_neighbors_many
 
     adjacency: dict[str, dict] = {}
@@ -884,13 +661,7 @@ async def abuild_live_adjacency(
     timeout_seconds: float = LIVE_ADJACENCY_TIMEOUT_SECONDS,
     max_nodes: int = MAX_LIVE_ADJACENCY_NODES,
 ) -> dict:
-    """Async twin of :func:`build_live_adjacency` (Phase F, R9a).
-
-    Same BFS-by-levels build, same caps, same deterministic order,
-    same raise-on-store-error contract. Each batched
-    ``neighbors_many`` level call runs off-loop via ``to_thread``
-    (sync Neo4j driver — see ``arefresh_gazetteer_codes``).
-    """
+    """Async twin of :func:`build_live_adjacency` (Phase F, R9a)."""
     from services.rag_mcp_server.rag.ontology.knowledge.graph_query import neighbors_many as graph_neighbors_many
 
     adjacency: dict[str, dict] = {}
@@ -949,33 +720,16 @@ async def abuild_live_adjacency(
     return adjacency
 
 
-# --- Per-candidate graph features --------------------------------------
 
 def doc_linked_nodes(doc_id: str, payload: dict | None = None) -> list[str]:
-    """Node ids a doc is linked to, from its Qdrant payload only.
-
-    ``payload["node_ids"]`` is the link (see
-    ``runtime/retrieval_linking.py``: every Qdrant point carries
-    ``node_ids[]`` in its payload). A doc with no payload node
-    ids links to nothing — there is no table fallback; an
-    unlinked doc scores ``graph_score = 0`` and the vector arm
-    carries it (guardrail 3 fallback).
-    """
+    """Node ids a doc is linked to, from its Qdrant payload only."""
     if payload and payload.get("node_ids"):
         return list(payload["node_ids"])
     return []
 
 
 def seed_coverage(doc_id: str, seeds: list[dict], adjacency: dict, *, max_hops: int = 2) -> float:
-    """G6 seed coverage (report §4.1): ``|{seeds within 2 hops of d}| / |S|``.
-
-    BFS from the document node over the undirected adjacency, up to
-    ``max_hops``. A candidate sitting between two seeds (e.g. the
-    Asset *and* its Component both named in the question) scores
-    higher than one near a single seed — the conjunction ``d_min``
-    misses. 0.0 when there are no seeds. Note the coverage radius
-    counts hops on the *undirected* graph, like G1/G2.
-    """
+    """G6 seed coverage (report §4.1): ``|{seeds within 2 hops of d}| / |S|``."""
     if not seeds:
         return 0.0
     seen = {doc_id}
@@ -1001,33 +755,7 @@ def graph_features(
     payload: dict | None = None,
     ppr_scores: dict | None = None,
 ) -> dict:
-    """G1/G2/G4/G5 for one candidate doc, against the seed set.
-
-    - G1: 0 if a linked entity (or the doc itself) IS a seed; 1 if a
-      linked entity / the doc is a 1-hop neighbour of a seed; else
-      None (unreachable within 1 hop).
-    - G2 path_score: max over seeds x linked entities of
-      w_rel * 0.6**hops, with a direct seed link scoring 1.0
-      (w=1.0, hops=0). A doc node reached from a seed via
-      DOCUMENTED_BY scores 1.0 * 0.6 = 0.6.
-    - G4: +1 if the doc links to a seed component (or, with no
-      component seed, to a seed asset); -1 if it links to a *different*
-      component than the seed component, or a different asset than
-      the seed asset; else 0.
-    - G5: direct=1 if the doc links to a seed (payload/DOCUMENTED_BY
-      link), 0.5 if it links to a 1-hop neighbour of a seed, else 0;
-      plus ``n_seeds_linked`` = distinct seeds touched.
-    - G6: seed coverage within 2 hops (``seed_coverage``).
-    - G7: PPR of the *document node* from ``ppr_scores``
-      (``runtime/retrieval_ppr.py``); 0.0 when no scores are passed.
-    - G8: hub value of the best path's transit node —
-      ``log(1 + degree)`` when the best path transits through a
-      Building / generic Document, else 0.0. A direct seed link and
-      a doc that IS a 1-hop neighbour have no transit node (the doc
-      is the endpoint), so they are never hub-penalised; only the
-      "linked entity is a 1-hop neighbour" branch has a transit node
-      (that entity). ``g8_transit_key`` names it for the trace.
-    """
+    """G1/G2/G4/G5 for one candidate doc, against the seed set."""
     seed_keys = {s["key"] for s in seeds}
     seed_assets = {s["key"] for s in seeds if s["type"] == ENTITY_ASSET}
     seed_comps = {s["key"] for s in seeds if s["type"] == ENTITY_COMPONENT}
@@ -1119,30 +847,7 @@ def graph_features(
 
 
 def graph_score(features: dict) -> float:
-    """Path-term graph_score from G1/G2/G4/G5 — the exact formula.
-
-    ``graph_score = clip(path_score
-        + 0.10 * G4                     # type match +1 / mismatch -1
-        + 0.10 * (G5_direct - 0.5)      # direct 1 -> +0.05, 0.5 -> 0, 0 -> -0.05
-        + hop_adj                       # G1 0 -> +0.05, 1 -> 0, None -> -0.05
-        + 0.02 * min(max(n_seeds_linked - 1, 0), 2),  # G5 seed count
-        -0.3, 1.2)``
-
-    The floor is -0.3, not 0: a G4 mismatch (linked to a *different*
-    asset/component than the seeds) must score *below* an unlinked
-    doc, not tie with it — otherwise the wrong-asset doc (e.g. the
-    O23 overview for an O21 question) keeps its vector rank. A doc
-    with no path and no mismatch still scores 0 (its negative
-    direct/hop terms are -0.05 each, clipped... in practice a
-    no-path, no-mismatch doc lands at -0.10; the -0.3 floor only
-    binds for a doc that is both mismatched and unlinked).
-
-    G1 enters twice: through the 0.6**hops decay already inside
-    path_score (G2), and through the small ``hop_adj`` term above.
-    G3 (relation weight) is inside path_score. When no seed is
-    linked at all (graph_missing) the caller sets the score to 0
-    for every candidate instead of using this formula.
-    """
+    """Path-term graph_score from G1/G2/G4/G5 — the exact formula."""
     g1 = features.get("g1_min_hops")
     hop_adj = (
         GRAPH_PATH_HOP_ADJ
@@ -1166,17 +871,7 @@ def graph_score(features: dict) -> float:
 
 
 def _minmax_log(values: list[float]) -> list[float]:
-    """``log1p`` then min-max to [0, 1]; all-equal input -> all zeros.
-
-    PPR masses are tiny and heavy-tailed (a seed-adjacent doc can
-    hold 10x the mass of the next candidate); the log compresses
-    the tail and the min-max puts the query's best PPR at 1.0.
-    A z-score here would be wrong: usually exactly one candidate
-    has nonzero PPR, and a z-score would hand it z = +2.0 however
-    small its mass (see docs/hybrid-retrieval.md §3).
-    Report §4.7 sanctions this choice explicitly: "PPR via log
-    then min-max".
-    """
+    """``log1p`` then min-max to [0, 1]; all-equal input -> all zeros."""
     logs = [math.log1p(max(v, 0.0)) for v in values]
     lo, hi = min(logs), max(logs)
     if hi == lo:
@@ -1192,23 +887,7 @@ def graph_scores(
     w_coverage: float = W_COVERAGE,
     hub_lambda: float = HUB_LAMBDA,
 ) -> list[float]:
-    """The locked full graph_score formula (§4.7).
-
-    One score per feature row (one per candidate, same order)::
-
-        path_term  = graph_score(row)   # path features G1/G2/G4/G5
-                     - hub_lambda * row["g8_hub"]
-        graph_score = w_ppr * minmax_log(PPR)      # G7
-                    + w_path * z(path_term)        # G2 + G1/G4/G5 + G8
-                    + w_coverage * coverage        # G6, raw [0, 1]
-
-    with ``w_ppr=0.45, w_path=0.30, w_coverage=0.25`` by default.
-    ``z`` is the per-query z-score clipped to [-2, 2]. Passing
-    ``w_ppr=0`` is the PPR ablation: it zeroes the PPR term with
-    NO renormalising of the surviving sub-weights, so the
-    ablation measures PPR alone. Rows are ``graph_features``
-    dicts; when a row has no G6/G7/G8 keys they default to 0.0.
-    """
+    """The locked full graph_score formula (§4.7)."""
     if not feature_rows:
         return []
     path_terms = [

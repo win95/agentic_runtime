@@ -17,22 +17,7 @@ from app.models.base import Base, _utcnow
 
 
 class Schedule(Base):
-    """A recurring mission run (cron).
-
-    The dispatcher (app/services/schedule_service.py, driven every minute
-    by the Celery beat task ``run_due_schedules``) creates one Execution
-    per due schedule. Cron times are naive UTC, like every other datetime
-    in this codebase. ``next_run_at`` is always set by the service (never
-    left NULL by normal writes); a NULL there means the schedule is never
-    due. ``last_error`` records the latest dispatch failure so a broken
-    schedule is visible instead of silently skipped. ``source`` records
-    provenance: ``"loop"`` (materialized from a harness loop at seed
-    time), ``"file"`` (seeded from ``seeds/schedules/*.yaml``), or NULL
-    for legacy / API-created rows of unknown provenance. The seed
-    guards refuse cross-provenance overwrites (loop-over-file and
-    file-over-loop fail loudly); a NULL row is overwritten with a
-    warning and takes on the new source.
-    """
+    """Gọi từ: app/services/schedule_service.py::create_schedule_async"""
 
     __tablename__ = "schedules"
 

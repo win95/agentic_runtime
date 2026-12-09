@@ -22,9 +22,7 @@ class OntologyEntityCreate(BaseModel):
 
 
 class OntologyEntityUpdate(BaseModel):
-    """PATCH replaces the entity's properties wholesale (same
-    semantics as ``write_entity`` with an explicit dict — a missing
-    key is removed, an empty dict clears all properties)."""
+    """PATCH replaces the entity's properties wholesale (same"""
 
     properties: dict[str, Any] = Field(default_factory=dict)
 
@@ -49,10 +47,7 @@ class OntologyRelationshipCreate(BaseModel):
 
 
 class OntologyWriteResult(BaseModel):
-    """One canonical write, as reported by the instance CRUD
-    endpoints. ``ref`` is the ``CanonicalWriteResult.subject_ref``;
-    ``changed`` mirrors ``applied`` (the task's API shape names the
-    flag ``changed``)."""
+    """Gọi từ: services/rag_mcp_server/rag/app/routers/ontology.py::_write_result"""
 
     ref: str
     version: int
@@ -125,10 +120,7 @@ class OntologyDataPropertyRead(BaseModel):
 
 
 class OntologyDataPropertyUpdate(BaseModel):
-    """PATCH a data property. ``domain`` narrows the update to the
-    definition for that class (a key defined for several classes
-    updates every definition when omitted); only ``datatype`` /
-    ``required`` change."""
+    """PATCH a data property. ``domain`` narrows the update to the"""
 
     domain: str | None = None
     datatype: str | None = None
@@ -173,11 +165,7 @@ class ProjectionDrainResult(BaseModel):
 
 
 class CypherQueryRequest(BaseModel):
-    """POST /ontology/query body. Read-only: the router rejects any
-    write keyword before the query reaches Neo4j. ``timeout_seconds``
-    is a per-query transaction timeout (server terminates the
-    transaction when exceeded); None means the endpoint default
-    (30 s)."""
+    """POST /ontology/query body. Read-only: the router rejects any"""
 
     cypher: str
     params: dict[str, Any] = Field(default_factory=dict)
@@ -230,9 +218,7 @@ class DerivedEdgeRead(BaseModel):
 
 
 class ReasoningRecomputeRequest(BaseModel):
-    """POST /ontology/reasoning/recompute body: exactly one of
-    ``all`` (whole graph) or an entity (``entity_type`` +
-    ``entity_key``). Anything else is a 400."""
+    """POST /ontology/reasoning/recompute body: exactly one of"""
 
     entity_type: str | None = None
     entity_key: str | None = None

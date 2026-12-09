@@ -1,21 +1,4 @@
-"""ProjectionEngine — drain pending rows from ontology_projection_state.
-
-The drain is a STATE RECONCILER now (design §5.4), not a projection:
-L1 holds no object data, so no row carries a payload to copy. Each
-outbox row is a state-sync intent — "subject (type, key) is at
-version V, status S" — and the drain converges the Neo4j object to
-that state:
-
-- L1 active + object present with drifted status/version → SET them.
-- L1 archived/deleted + object present → delete the object.
-- L1 active + object missing → UNRECOVERABLE: L1 cannot rebuild the
-  object, so the row goes dead at once (no retry) with last_error +
-  a warning (operator restores from the Neo4j backup).
-- A missing L1 state row (orphaned intent) → drop the object, mark done.
-- An active edge whose endpoint is gone from L1 is invalid, not
-  drifted: drop the edge and mark done (the old "endpoint gone"
-  rule, kept).
-"""
+"""ProjectionEngine — drain pending rows from ontology_projection_state."""
 
 from __future__ import annotations
 
@@ -282,8 +265,7 @@ class ProjectionEngine:
         }
 
     def _queue_depth(self) -> dict[str, int]:
-        """Remaining queue depth (best-effort — a counting failure
-        must not fail the drain)."""
+        """Remaining queue depth (best-effort — a counting failure"""
         try:
             counts = self._repo.count_projection_states()
             return {"pending": counts["pending"], "dead_total": counts["dead"]}

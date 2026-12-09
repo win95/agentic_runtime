@@ -1,33 +1,4 @@
-"""One-command PLATFORM seed: missions + agents + schedules + Postgres
-demo rows (faults / maintenance / sensor readings / tools / policies /
-historical executions).
-
-Usage:
-    python -m seeds.seed_demo_data [--dry-run]
-    make seed
-    # or via compose (seed service, profile `setup`):
-    docker compose --profile setup run --rm seed
-
-This seeds the PLATFORM database only. It deliberately does NOT touch
-Qdrant or Neo4j/ontology: since PR #21 the RAG stores live behind the
-rag service (migration 0018_drop_rag_tables dropped the
-documents/ingest/ontology tables from the platform DB, and the
-Qdrant/ontology client code moved under services/rag_mcp_server/).
-Demo RAG data is seeded separately by `seeds.seed_rag_demo` (compose
-profile `seed-rag`), which talks to the rag service over HTTP — see
-services/rag_mcp_server/README.md.
-
-Postgres + missions are required and fail the command on error.
-Everything is idempotent, so re-running the seed changes nothing.
-
---dry-run validates the platform seed rows' own invariants and prints
-the counts without touching any store. It does NOT call
-seeds.demo_data.validate(): that helper imports
-runtime.retrieval_linking, which moved into the rag service with
-PR #21, so it cannot run from the platform tree anymore. The
-document/relation invariants now live in seeds.seed_rag_demo's
---dry-run instead.
-"""
+"""One-command PLATFORM seed: missions + agents + schedules + Postgres"""
 
 from __future__ import annotations
 
@@ -42,12 +13,7 @@ logger = logging.getLogger(__name__)
 
 
 def _validate_platform_rows() -> dict:
-    """Validate the platform seed rows (no store touched, no RAG import).
-
-    Same invariants seeds.demo_data.validate() used to enforce for the
-    platform half: unique ids, per-asset row counts, October 2026
-    dates, known severities.
-    """
+    """Validate the platform seed rows (no store touched, no RAG import)."""
     from seeds.demo_data import FAULTS, MAINTENANCE, SENSOR_READINGS
 
     expected_per_asset = {

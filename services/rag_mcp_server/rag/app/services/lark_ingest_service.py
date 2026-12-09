@@ -1,43 +1,4 @@
-"""Lark → document store → worker RAG collection (B3, D6).
-
-Operator-run ingest for the sources tran points at — Lark Base tables
-and Lark Docs / wiki — plus the store→Qdrant batch for the worker's
-dedicated collection.
-
-Flow (one way, no second copy of any file):
-
-1. :func:`ingest_lark_base` / :func:`ingest_lark_docs` read Lark
-   (``runtime/integrations/lark_knowledge.py``) and store each item
-   as a managed document (``app/services/document_service``): the
-   original text lands in MinIO under
-   ``docs/<doc_id>/v<version>/<filename>`` with a version per change.
-   The filename is deterministic per source item, so a re-run finds
-   the existing document: unchanged content is skipped, changed
-   content becomes a new version (never an overwrite).
-2. :func:`run_worker_ingest` runs the batch over the document store
-   (``ingest/sources.py::DocumentStoreSource``) into the worker's
-   Qdrant collection (``settings.qdrant_worker_collection``). A file
-   uploaded by hand through the documents API takes the same path —
-   service-owned uploads are picked up with no extra step.
-
-Only service-owned documents enter the worker collection (the
-store source reads with ``user=None``), so a user's private upload
-never leaks into shared RAG. No migration: source identity lives in
-the deterministic filename, not a new column.
-
-Phase 5b: this module STAYS SYNC (no ``_async`` implementations).
-Its chain is sync-only — ``ingest.sources.DocumentStoreSource`` and
-``ingest.run.run_batch`` take a sync ``Session`` — and all its
-callers (the worker, ``scripts/manual/lark_worker_ingest.py``) are
-sync. Its ``document_service`` calls go through that module's sync
-wrappers, so no change was needed here.
-
-D5 documented exception: this module imports
-``runtime.integrations.lark_knowledge`` (Lark Base/Doc reading and
-rendering) — the app -> runtime import is allowed (Lark knowledge
-access lives in ``runtime/``). No NEW cross-boundary imports were
-added in Phase 5b.
-"""
+"""Lark → document store → worker RAG collection (B3, D6)."""
 
 from __future__ import annotations
 
@@ -65,13 +26,7 @@ def _upsert_source_document(
     db, *, filename: str, title: str, content: bytes,
     content_type: str = "text/markdown",
 ):
-    """Store one source item; return ``(row, outcome)``.
-
-    Outcome is ``"created"`` (new document, version 1), ``"updated"``
-    (changed content became a new version, never an overwrite) or
-    ``"unchanged"`` (same SHA-256 as the latest version — nothing
-    written).
-    """
+    """Store one source item; return ``(row, outcome)``."""
     from services.rag_mcp_server.rag.app.services import document_service
 
     digest = hashlib.sha256(content).hexdigest()
@@ -107,13 +62,7 @@ def ingest_lark_base(
     db, *, app_token: str, table_ids: list[str] | None = None,
     limit_records_per_table: int = 500,
 ) -> dict:
-    """Ingest a Lark Base: every record of every table becomes a document.
-
-    ``table_ids`` restricts the tables (default: all tables the bot
-    can read). Returns a summary: tables/records read and documents
-    created / updated (new version) / unchanged, plus errors. A table
-    the bot cannot read fails that table only — the rest still ingest.
-    """
+    """Ingest a Lark Base: every record of every table becomes a document."""
     from runtime.integrations import lark_knowledge
 
     summary: dict = {
@@ -176,11 +125,7 @@ def ingest_lark_base(
 
 
 def _ingest_one_doc(db, *, document_id: str, title: str | None) -> tuple[str, bool]:
-    """Store one Lark doc's text; return ``(outcome, changed)``.
-
-    Outcome is ``"created"`` / ``"updated"`` / ``"unchanged"`` /
-    ``"error:<detail>"``.
-    """
+    """Store one Lark doc's text; return ``(outcome, changed)``."""
     from runtime.integrations import lark_knowledge
 
     result = lark_knowledge.get_doc_text(document_id=document_id)
@@ -209,13 +154,7 @@ def ingest_lark_docs(
     db, *, document_ids: list[str] | None = None,
     wiki_space_id: str | None = None,
 ) -> dict:
-    """Ingest Lark Docs: explicit doc ids and/or a whole wiki space.
-
-    A wiki space is walked (``list_wiki_nodes``) and every ``docx``
-    node is ingested; other node types are counted as skipped.
-    Returns a summary with created / updated / unchanged / skipped /
-    errors.
-    """
+    """Ingest Lark Docs: explicit doc ids and/or a whole wiki space."""
     summary: dict = {
         "source": "lark-docs",
         "documents": 0,
@@ -251,14 +190,7 @@ def ingest_lark_docs(
 
 
 def run_worker_ingest(db, *, force: bool = False, dry_run: bool = False) -> dict:
-    """Run one store→Qdrant batch for the worker collection.
-
-    Reads the managed document store (service-owned documents only)
-    and ingests it into ``settings.qdrant_worker_collection`` through
-    the normal batch path (watermarked: unchanged documents are
-    skipped, a new version is a new file). Returns the batch summary
-    (same shape as ``ingest_service.run_ingest_batch``).
-    """
+    """Run one store→Qdrant batch for the worker collection."""
     from services.rag_mcp_server.config import settings
     from services.rag_mcp_server.rag.app.services import ingest_service
     from services.rag_mcp_server.rag.ingest.sources import DocumentStoreSource

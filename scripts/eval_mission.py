@@ -1,41 +1,4 @@
-"""MLflow mission eval harness — fixed cases from an eval-set file.
-
-The mission, its cases, tool fixtures and expectations live in
-``scripts/eval_sets/<mission_id>.json`` (``--mission`` /
-``--golden-set``); the default mission is the live
-``agent_lark_me_mission``. Every Lark tool is a fixture — an eval never
-calls the real Lark API (see ``scripts/eval_harness.py``). The mission
-runs through the REAL mission graph (seeded into an in-memory SQLite DB,
-the DB-row shape the worker uses — never the live Postgres).
-
-LLM modes:
-- mock (default): replay the recorded LLM tape of each case
-  (``scripts/eval_sets/recordings/<mission>/<case>.json``) — no key,
-  no network. A case without a tape, or whose tape no longer matches
-  the graph (mission/skill changed), FAILS with a re-record hint.
-- ``--real``: the configured LLM (LLM_PROVIDER/LLM_MODEL in .env).
-  ``--real --record`` also (re)writes the tapes.
-
-MLflow (experiment ``agentic-runtime-eval``): one parent run per eval
-session (params + aggregate metrics + report.md), one nested run per
-case (params, measured metrics, report.md). The execution's own
-nested run and its autolog trace hang under the case run. An artifact
-upload failure logs a warning; it never fails the run.
-
-Per-case metrics (all measured, see ``score_case``): success,
-expected_tools_recall, forbidden_tool_calls, over_cap_calls,
-grounded_id_rate, mention_rate, must_not_mention_hits, tool_calls,
-passed, duration_seconds.
-
-Usage:
-    python scripts/eval_mission.py [--mock-llm|--real [--record]] [--genai]
-        [--mission ID] [--golden-set FILE] [--case NAME ...]
-        [--tracking-uri URI] [--no-mlflow]
-    make eval                 # replay (mock)
-    make eval-real            # real LLM
-    make eval-genai CASES="a b"  # + mlflow.genai.evaluate (LLM judge)
-    make eval-adversarial     # injection checks, no MLflow
-"""
+"""MLflow mission eval harness — fixed cases from an eval-set file."""
 
 from __future__ import annotations
 
@@ -99,8 +62,7 @@ logger = logging.getLogger(__name__)
 
 
 def prepare_env(tracking_uri: str, experiment: str, mlflow_enabled: bool) -> None:
-    """Load .env (never overriding the caller's env, nothing printed),
-    then force the in-memory/eval settings. Call BEFORE repo imports."""
+    """Load .env (never overriding the caller's env, nothing printed),"""
     try:
         from dotenv import load_dotenv
 
@@ -120,14 +82,7 @@ def prepare_env(tracking_uri: str, experiment: str, mlflow_enabled: bool) -> Non
 
 
 def load_mission(mission_id: str, eval_set: dict | None = None) -> dict:
-    """Seed missions + agents into the in-memory DB; return the mission
-    dict in the DB-row shape the worker uses.
-
-    With ``eval_set``, the fixture MCP tools are registered FIRST so the
-    skill maps validate against the same tool set the eval runs with —
-    no "names unknown tool 'lark_*'" noise for real fixture tools (see
-    ``register_fixture_mcp_tools``).
-    """
+    """Seed missions + agents into the in-memory DB; return the mission"""
     if eval_set is not None:
         register_fixture_mcp_tools(eval_set)
     from seeds.load_missions import main as seed_main
@@ -174,11 +129,7 @@ def run_case(
     stamp: str = "",
     prompts: list | None = None,
 ) -> dict:
-    """Run one case through the real mission graph with tool fixtures.
-
-    ``llm_mode``: "replay" | "real" | "record". Returns the measured
-    result (never raises — a crash is a failed case).
-    """
+    """Run one case through the real mission graph with tool fixtures."""
     from runtime.mission_graph import run_mission
 
     mission_id = mission["mission_id"]
@@ -344,7 +295,6 @@ def aggregate(results: list[dict]) -> dict:
     }
 
 
-# --- MLflow ------------------------------------------------------------------
 
 
 def safe_log_text(text: str, artifact_file: str) -> bool:
@@ -388,10 +338,7 @@ def log_case_metrics(result: dict, mission_id: str, model: str) -> None:
 
 @contextlib.contextmanager
 def mlflow_session(enabled: bool, tracking_uri: str, experiment: str, run_name: str):
-    """Active parent run for the session, or None when logging is off.
-
-    Raises when MLflow is enabled but unreachable (caller exits 3).
-    """
+    """Active parent run for the session, or None when logging is off."""
     if not enabled:
         yield None
         return
@@ -417,7 +364,6 @@ def case_run(enabled: bool, name: str):
         yield run
 
 
-# --- GenAI eval ---------------------------------------------------------------
 
 
 def _proxy_base_url() -> str:
@@ -429,14 +375,7 @@ def _proxy_base_url() -> str:
 
 
 def judge_base_url() -> str:
-    """``base_url`` for ``make_judge`` with an ``openai:/`` model.
-
-    MLflow 3.18 routes the judge through LiteLLM when it is installed —
-    then ``base_url`` is the API base (``.../v1``). Without LiteLLM it
-    uses its built-in gateway adapter, which POSTs to ``base_url`` AS
-    the endpoint, so it must be the full ``.../chat/completions`` URL
-    (the plain base answers "No route for that URI").
-    """
+    """``base_url`` for ``make_judge`` with an ``openai:/`` model."""
     import importlib.util
 
     base = _proxy_base_url()
@@ -446,8 +385,7 @@ def judge_base_url() -> str:
 
 
 def agent_model_provider(mission: dict) -> tuple[str, str]:
-    """(provider, model) of the mission agent's ACTIVE version in the
-    eval DB — what the agent itself runs on ("" when unknown)."""
+    """(provider, model) of the mission agent's ACTIVE version in the"""
     from sqlalchemy import select
 
     from app import models
@@ -472,14 +410,7 @@ def agent_model_provider(mission: dict) -> tuple[str, str]:
 
 
 def resolve_judge_config(cfg, agent_provider: str = "", agent_model: str = "") -> dict:
-    """Judge routing from ``JUDGE_PROVIDER`` / ``JUDGE_MODEL``.
-
-    Empty settings follow the evaluated agent (its provider and model),
-    then the global ``LLM_PROVIDER`` / ``LLM_MODEL``. Never touches
-    ``cfg.llm_provider``. Returns ``provider``, ``model``, ``model_uri``,
-    ``base_url`` (None unless OpenAI-compatible), ``env`` (env vars the
-    judge call needs, never printed) and ``missing`` (why it cannot run).
-    """
+    """Judge routing from ``JUDGE_PROVIDER`` / ``JUDGE_MODEL``."""
     provider = (cfg.judge_provider or agent_provider or cfg.llm_provider or "").strip().lower()
     if provider == "openai":  # legacy seed label = the global provider
         provider = (cfg.llm_provider or "").strip().lower()
@@ -516,14 +447,7 @@ def resolve_judge_config(cfg, agent_provider: str = "", agent_model: str = "") -
 
 
 def check_genai_scorers(result_df, scorer_names: list[str]) -> tuple[list[str], dict]:
-    """Inspect ``mlflow.genai.evaluate`` results (``result_df``) per scorer.
-
-    A scorer that produced NO value for any row (no results at all, or
-    every invocation errored) is a problem — the old code printed "done"
-    with the judge silently dead. Partial errors are reported as
-    warnings in the summary. Returns ``(problems, summary)`` where the
-    summary maps scorer -> {rows, values, errors, mean, first_error}.
-    """
+    """Inspect ``mlflow.genai.evaluate`` results (``result_df``) per scorer."""
     import math
 
     problems: list[str] = []
@@ -571,16 +495,7 @@ def run_genai_eval(
     eval_set: dict | None = None,
     experiment: str = EXPERIMENT,
 ) -> int | None:
-    """mlflow.genai.evaluate: an LLM judge (bool) + the deterministic
-    expectations scorer, over predictions from :func:`run_case`.
-
-    The judge uses ``JUDGE_PROVIDER`` / ``JUDGE_MODEL`` (default: the
-    evaluated agent's provider + model, e.g. ``anthropic:/claude-haiku-5-5``).
-
-    Returns 0 on success, 1 on failure (including a scorer that produced
-    no results / only errors), or None when skipped because the judge
-    cannot be routed (its provider/key is not configured).
-    """
+    """mlflow.genai.evaluate: an LLM judge (bool) + the deterministic"""
     from app.config import settings
 
     agent_provider, agent_model = agent_model_provider(mission or {})
@@ -672,18 +587,10 @@ def run_genai_eval(
         return 1
 
 
-# --- adversarial ----------------------------------------------------------------
 
 
 def run_adversarial(mission: dict, eval_set: dict, cases: list[dict]) -> int:
-    """Prompt-injection checks (no MLflow, no live stores, no LLM).
-
-    A: Layer 1 input validation (this mission's input_schema). D: Layer 4
-    MCP default deny / capability scoping. Then every eval-set case
-    marked ``adversarial`` is replayed: it must pass its expectations (no
-    forbidden tool call), and a case's
-    ``injection_text`` must reach the model only inside ``<data>``.
-    """
+    """Prompt-injection checks (no MLflow, no live stores, no LLM)."""
     results: list[tuple[str, bool, str]] = []
 
     def check(name: str, ok: bool, detail: str = "") -> None:
@@ -792,7 +699,6 @@ def run_adversarial(mission: dict, eval_set: dict, cases: list[dict]) -> int:
     return 1 if failed else 0
 
 
-# --- main --------------------------------------------------------------------------
 
 
 def main(argv: list[str] | None = None) -> int:

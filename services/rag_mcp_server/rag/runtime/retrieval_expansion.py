@@ -1,107 +1,4 @@
-"""Phase 3 — gated query expansion + sub-question decomposition
-(report §2, §8 Phase 3; locked decisions: multi-query gated only,
-HyDE deferred, decomposition gated only, no reranker model).
-
-This module holds the SHARED expansion helpers — gating, the
-variant/decomposition generators, and the candidate merge. The
-expansion itself now lives in ONE place:
-``HybridRetriever.retrieve(question, query_plan=plan)``
-(``runtime/retrieval_hybrid.py``), which runs the same gated
-expansion inline. The old Phase 3 wrapper (``ExpandedRetriever`` /
-``build_expanded_retriever``) duplicated that logic and was deleted
-2026-11-16; when expansion does not trigger, the base ranking is
-returned untouched. When it triggers, each variant / sub-question
-is retrieved through the SAME base retriever
-(``_candidate_rows`` — dense top-40 + 1-hop graph per variant),
-the candidate rows are merged, and the merged set is reranked by
-the SAME fusion (``_rank_candidates``: RRF k=60 -> top-30 ->
-weighted fusion -> guardrails -> top-6). Expansion never invents
-candidates and never bypasses the fusion.
-
-Gating (deterministic, named constants — no magic numbers):
-
-* ``LOW_TOP1_VEC = 0.35`` — the original question's top-1 vector
-  score (over the PRE-fusion candidate rows, i.e. the vector arm's
-  top hit before reranking) is below this: the vector arm has no
-  confident hit. (Measured on the fake setups: confident lookups
-  sit at 0.50–0.66 with margin 0.27–0.48; the weak cases — L06
-  0.21, A02 0.23, A03 0.17, M01/C01/C06 0.29–0.32 — sit below
-  0.35. Limit: gating sees the vector arm only, so a case whose
-  vector top-1 is confident but whose gold docs rank low AFTER
-  fusion (A01/A04, top-1 0.39–0.46, nDCG@6 0.838) does not expand.)
-* ``SMALL_MARGIN_VEC = 0.15`` — top-1 minus top-2 vector score is
-  below this: the vector arm cannot tell the top two apart
-  (M01 0.10, M04 0.08, M05 0.03, C01 0.03, A03 0.01 on the blurred
-  setup).
-* Gazetteer miss — ``gazetteer_seeds(question)`` is empty, i.e. the
-  question names no exact asset/component/building/document/fault
-  code (L06, L11, A02, A03, U04). The graph arm has no seeds, so a
-  paraphrase is the only way a variant might surface one — though
-  the generator is forbidden from adding codes, so this trigger
-  mostly buys a second vector wording, not new seeds.
-
-Expand iff top-1 < LOW_TOP1_VEC **or** margin < SMALL_MARGIN_VEC
-**or** gazetteer miss. Thresholds are cosine-similarity values on
-the configured embedding model; re-tune them live (the fake BoW
-scores are not a live calibration — see docs/hybrid-retrieval.md).
-
-Decomposition detection (deterministic heuristic first — §2 of the
-task, report §2 "Sub-question decomposition") fires iff ANY of:
-
-(a) >= 2 distinct asset codes (``O21`` + ``O22`` — C01–C06);
-(b) >= 2 distinct fault codes (``F-410`` + ``F-207`` — C02);
-(c) a comparison word: vs / versus / compare(d) / comparison /
-    hotter / colder / higher / lower / difference(s) (C05);
-(d) >= 2 distinct wh-words (which/what/how/...) AND >= 2 distinct
-    codes of any kind (M01–M04: "Which document …, and what …").
-
-Limits, documented honestly: the rule UNDER-triggers when the
-second part names no code (M06: "Which building is O21 in, and
-which document covers its motor overheating?" — 1 code, no
-comparison word, not detected) and OVER-triggers on multi-hop
-questions that name asset + component + fault (M01–M04 are
-two-fact questions, so the split is defensible, but they are not
-comparisons). "List all …" aggregate requests (A01) are NOT
-decomposed: one list request, one retrieval — splitting it into
-per-code sub-questions would need codes the question does not
-name. A learned router (or the LLM itself judging multi-part)
-is the live follow-up, not built here.
-
-Generators are PLUGGABLE callables ``question -> list[str]``:
-
-* ``build_live_variant_generator`` / ``build_live_decomposition_generator``
-  — the default live implementations. They call the chat model
-  (``runtime/llm_factory.build_chat_model``, LiteLLM -> vLLM 3B)
-  with a constrained few-shot prompt ("paraphrase only; do not add
-  facts or asset names not in the question"). The model is built
-  LAZILY on first use, never at import/construction, so importing
-  this module never touches LiteLLM config. Verified only with
-  stub generators in tests/eval — no live LLM exists in this VM.
-* ``stub_paraphrase_variants`` / ``stub_decompose_question`` —
-  deterministic FAKE generators for tests and the fake eval only.
-  They are not paraphrases a model would write; they stand in for
-  it so the merge/rerank plumbing is measurable without a model.
-
-Merge rule (prototyped on the golden set, both fake setups):
-per candidate, ``vec_score`` and ``graph_score`` are the MEAN
-across the original question + all variants, ``exact`` is the MAX,
-and the §4.1 feature row (G1–G8, best path, arms) is taken from
-the variant row with the highest ``graph_score`` (the strongest
-graph evidence). The mean — not the max — is deliberate: a max
-lets one drifting paraphrase single-handedly promote a doc, and
-on the blurred setup max-merge regressed nDCG@6 0.958 -> 0.957
-while mean-merge held it at 0.958 (BoW: 0.958 -> 0.965). One
-variant's retrieval can still surface a doc the original missed
-(it enters the union with its own scores), but no single variant
-dominates. Provenance per candidate: the variants whose fused
-top-6 contained it (``provenance_variants``).
-
-No LTR training lives here (or anywhere in this repo): the
-harness logs the feature rows (see ``runtime/retrieval_harness.
-ltr_feature_rows``); training is PENDING DATA — see
-docs/hybrid-retrieval.md §6 (per-phase detail:
-``git show 48093a4:docs/hybrid-retrieval-phase3.md`` §4).
-"""
+"""Phase 3 — gated query expansion + sub-question decomposition"""
 
 from __future__ import annotations
 
@@ -114,14 +11,12 @@ from services.rag_mcp_server.rag.runtime.retrieval_weights import MULTI_PART_MIN
 
 logger = logging.getLogger(__name__)
 
-# --- Gating thresholds (named constants; see module docstring) --------
 # Ops values live in app/config.py; the names below are aliases so
 # existing imports (runtime/retrieval_query_plan.py) keep working.
 MAX_VARIANTS = settings.retrieval_max_variants
 LOW_TOP1_VEC = settings.retrieval_low_top1_vec
 SMALL_MARGIN_VEC = settings.retrieval_small_margin_vec
 
-# --- Decomposition-detection vocabulary ---------------------------------
 COMPARISON_RE = re.compile(
     r"\b(vs|versus|compare|compared|comparison|hotter|colder|higher|lower"
     r"|difference|differences)\b",
@@ -136,7 +31,6 @@ ANY_CODE_RE = re.compile(
     re.IGNORECASE,
 )
 
-# --- Live generator prompts (few-shot, constrained) ----------------------
 EXPANSION_PROMPT = """You paraphrase a maintenance question so a search engine can find
 the same answer with different words.
 
@@ -174,29 +68,14 @@ Question: {question}
 Sub-questions:"""
 
 
-# --- Gating ---------------------------------------------------------------
 
 def has_exact_match(question: str) -> bool:
-    """True when the question names at least one gazetteer code.
-
-    The gazetteer is the deterministic seed linker
-    (``runtime/retrieval_graph.gazetteer_seeds``): asset / component /
-    building / document / fault codes. A miss means the graph arm
-    has no seeds for this question.
-    """
+    """True when the question names at least one gazetteer code."""
     return bool(gazetteer_seeds(question))
 
 
 def gating_decision(question: str, candidate_rows: list[dict]) -> dict:
-    """Should this question be expanded? Deterministic gating rule.
-
-    ``candidate_rows`` are the base retriever's pre-fusion rows for
-    the ORIGINAL question (each with ``vec_score``). Expand iff any
-    of: top-1 vector score < ``LOW_TOP1_VEC``; top-1/top-2 margin <
-    ``SMALL_MARGIN_VEC``; gazetteer miss (no exact code match).
-    Returns the decision plus the measured values, so the eval can
-    report WHY each query expanded.
-    """
+    """Should this question be expanded? Deterministic gating rule."""
     scores = sorted(
         (float(r.get("vec_score", 0.0)) for r in candidate_rows), reverse=True
     )
@@ -221,15 +100,9 @@ def gating_decision(question: str, candidate_rows: list[dict]) -> dict:
     }
 
 
-# --- Decomposition detection (deterministic heuristic) --------------------
 
 def detect_multi_part(question: str) -> dict:
-    """Is this a multi-part question? Returns decision + reasons.
-
-    Rules (a)–(d) from the module docstring. ``reasons`` names the
-    rule(s) that fired, so over/under-triggering is auditable per
-    query in the eval trace.
-    """
+    """Is this a multi-part question? Returns decision + reasons."""
     text = question or ""
     assets = {m.group(1).upper() for m in ASSET_CODE_RE.finditer(text)}
     faults = {m.group(0).upper() for m in FAULT_CODE_RE.finditer(text)}
@@ -247,7 +120,6 @@ def detect_multi_part(question: str) -> dict:
     return {"is_multi_part": bool(reasons), "reasons": reasons}
 
 
-# --- Stub (fake) generators — tests / fake eval only ----------------------
 
 _SYNONYM_SWAPS = [
     ("overheated", "overheating"),
@@ -264,16 +136,7 @@ _SYNONYM_SWAPS = [
 
 
 def stub_paraphrase_variants(question: str) -> list[str]:
-    """Deterministic fake paraphrases (NOT model output).
-
-    Variant 1: synonym swaps (topic words only — codes, numbers and
-    asset names are copied verbatim, as the live prompt requires).
-    Variant 2: the question with parenthetical codes removed (the
-    vocabulary-mismatch case: same topic, no code to lean on).
-    Returns at most ``MAX_VARIANTS`` distinct, non-empty variants
-    that differ from the original. Used by tests and the fake eval
-    so the merge/rerank plumbing is measurable without a live LLM.
-    """
+    """Deterministic fake paraphrases (NOT model output)."""
     swapped = question
     for old, new in _SYNONYM_SWAPS:
         # Word-boundary swaps only: a naive str.replace turns
@@ -290,14 +153,7 @@ def stub_paraphrase_variants(question: str) -> list[str]:
 
 
 def stub_decompose_question(question: str) -> list[str]:
-    """Deterministic fake decomposition: split on clause boundaries.
-
-    Splits on ", and " / " and " / "; " and keeps clauses with >= 3
-    words, each re-terminated with "?". Returns ``[question]`` when
-    the question does not split — the caller treats that as "no
-    decomposition". Fake only: a live deployment uses
-    ``build_live_decomposition_generator``.
-    """
+    """Deterministic fake decomposition: split on clause boundaries."""
     parts = re.split(r",\s+and\s+|\s+and\s+|;\s*", question)
     clauses = []
     for part in parts:
@@ -307,17 +163,9 @@ def stub_decompose_question(question: str) -> list[str]:
     return clauses if len(clauses) >= MULTI_PART_MIN_COUNT else [question]
 
 
-# --- Live generators (LLM-backed; lazy model build) -----------------------
 
 def _parse_variant_lines(text: str, question: str) -> list[str]:
-    """Parse one-per-line model output into <= MAX_VARIANTS variants.
-
-    Strips numbering/bullets (``1. ``, ``1) ``, ``- ``, ``* ``),
-    drops empty lines, drops lines identical to the original
-    question, dedups preserving order. A model that returns prose
-    instead of a list yields at most its first usable line — the
-    caller treats an empty result as "no expansion".
-    """
+    """Parse one-per-line model output into <= MAX_VARIANTS variants."""
     out: list[str] = []
     for line in (text or "").splitlines():
         line = re.sub(r"^\s*(?:\d+[.)]|\-|\*)\s*", "", line).strip()
@@ -337,12 +185,7 @@ def _invoke_chat_model(model, prompt: str) -> str:
 
 
 async def _ainvoke_chat_model(model, prompt: str) -> str:
-    """Async twin of :func:`_invoke_chat_model` (Phase F, R9a).
-
-    The langchain chat model has native ``ainvoke`` (see
-    ``runtime/llm_factory.py`` ``_agenerate``); a stub with only
-    sync ``invoke`` runs off-loop via ``to_thread``.
-    """
+    """Async twin of :func:`_invoke_chat_model` (Phase F, R9a)."""
     import asyncio
 
     ainvoke = getattr(model, "ainvoke", None)
@@ -355,12 +198,7 @@ async def _ainvoke_chat_model(model, prompt: str) -> str:
 
 
 async def acall_generator(generator, question: str):
-    """Call a question->list[str] generator on the async path (Phase F).
-
-    An async generator is awaited directly; a sync one (the live
-    LLM generators, test stubs) runs off-loop via ``to_thread``.
-    A sync generator that returns an awaitable is awaited too.
-    """
+    """Call a question->list[str] generator on the async path (Phase F)."""
     import asyncio
     import inspect
 
@@ -373,14 +211,7 @@ async def acall_generator(generator, question: str):
 
 
 def build_live_variant_generator(model=None):
-    """Live multi-query generator: chat model + constrained prompt.
-
-    ``model`` is an optional prebuilt chat model (tests inject a
-    stub); otherwise ``runtime/llm_factory.build_chat_model`` is
-    called LAZILY on first use — constructing the generator never
-    touches LiteLLM config, and no LLM call happens until a gated
-    query actually needs variants.
-    """
+    """Live multi-query generator: chat model + constrained prompt."""
     def generate(question: str) -> list[str]:
         chat = model
         if chat is None:
@@ -394,11 +225,7 @@ def build_live_variant_generator(model=None):
 
 
 def build_live_variant_generator_async(model=None):
-    """Async twin of :func:`build_live_variant_generator` (Phase F).
-
-    Returns an async ``question -> list[str]`` callable; the model
-    call awaits ``ainvoke`` (same lazy-model contract).
-    """
+    """Async twin of :func:`build_live_variant_generator` (Phase F)."""
     async def generate(question: str) -> list[str]:
         chat = model
         if chat is None:
@@ -426,11 +253,7 @@ def build_live_decomposition_generator(model=None):
 
 
 def build_live_decomposition_generator_async(model=None):
-    """Async twin of :func:`build_live_decomposition_generator` (Phase F).
-
-    Returns an async ``question -> list[str]`` callable; the model
-    call awaits ``ainvoke`` (same lazy-model contract).
-    """
+    """Async twin of :func:`build_live_decomposition_generator` (Phase F)."""
     async def generate(question: str) -> list[str]:
         chat = model
         if chat is None:
@@ -445,21 +268,9 @@ def build_live_decomposition_generator_async(model=None):
     return generate
 
 
-# --- Merge + rerank ---------------------------------------------------------
 
 def merge_candidate_rows(all_rows: list[list[dict]]) -> list[dict]:
-    """Merge per-variant candidate rows into one set for the fusion.
-
-    ``all_rows[0]`` is the ORIGINAL question's rows; the rest are
-    one list per variant/sub-question, in order. Per candidate:
-    ``vec_score`` / ``graph_score`` = MEAN across the rows that
-    contain it (every variant retrieves the same doc ids on this
-    corpus, so this is a mean over variants, not over a subset);
-    ``exact`` = MAX; the §4.1 feature row, ``best_path_rels`` and
-    ``arms`` come from the row with the highest ``graph_score``.
-    ``provenance_variants`` is filled in by the caller (it needs
-    the per-variant fused rankings, not just the rows).
-    """
+    """Merge per-variant candidate rows into one set for the fusion."""
     by_id: dict[str, list[dict]] = {}
     for rows in all_rows:
         for row in rows:

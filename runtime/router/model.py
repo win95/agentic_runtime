@@ -1,20 +1,4 @@
-"""Model invocation for the router.
-
-The real path builds the model from the mission's pinned AgentVersion
-(``settings.model_copy`` — same pattern as ``deep_agent_node``'s
-``version_cfg``), with the router's overrides: deterministic
-temperature, a short request timeout, no retries, no thinking, and a
-256-token output cap. The model is ``router_model_name``: the
-mission's ``harness.router.model``, then ``ROUTER_LLM_MODEL``, then the
-version's model; without a version the global settings apply. The
-provider always comes from the global config (the version does not
-pin it).
-
-``RouterDeps.invoke_model`` replaces this whole path in tests: it is
-called as ``invoke_model(messages, tool_spec, timeout_seconds)`` and
-must return an ``AIMessage`` (tool calls for the decision, or plain
-text for the fast-answer draft).
-"""
+"""Model invocation for the router."""
 
 from __future__ import annotations
 
@@ -29,16 +13,7 @@ logger = logging.getLogger(__name__)
 
 
 def resolve_version_model(db, agent_id: str | None) -> tuple[str | None, list[str] | None]:
-    """``(model, allowed_tools)`` from the active AgentVersion.
-
-    Best-effort: any failure (or no active version) returns
-    ``(None, None)`` and the caller falls back to the global config
-    with no tool filtering. This deliberately does NOT use
-    ``runtime.mission_graph._resolve_agent_version`` — that helper
-    opens its own DB session and computes the manifest drift (advisory
-    for executions); the router already holds the request's session
-    and needs neither.
-    """
+    """``(model, allowed_tools)`` from the active AgentVersion."""
     if db is None or not agent_id:
         return None, None
     try:
@@ -56,15 +31,7 @@ def resolve_version_model(db, agent_id: str | None) -> tuple[str | None, list[st
 async def aresolve_version_model(
     db, agent_id: str | None
 ) -> tuple[str | None, list[str] | None]:
-    """Async twin of :func:`resolve_version_model` (Phase E, R4a).
-
-    ``AsyncSession`` (the endpoint's session) goes straight to the
-    async repo; a sync ``Session`` (the flush task's session, via the
-    sync wrapper) goes through the sync wrapper in a threadpool —
-    the wrapper blocks on the shim's dedicated loop and must never
-    run on the event loop thread. Same best-effort contract: any
-    failure returns ``(None, None)``.
-    """
+    """Async twin of :func:`resolve_version_model` (Phase E, R4a)."""
     if db is None or not agent_id:
         return None, None
     try:
@@ -88,14 +55,7 @@ async def aresolve_version_model(
 
 
 def router_model_name(state: dict, version_model: str | None) -> str:
-    """Model for this request.
-
-    Order: mission ``harness.router.model`` > ``settings.router_llm_model``
-    (env ROUTER_LLM_MODEL) > the agent version's pin > ``settings.llm_model``.
-    The router is a short classification call, so it may run on a
-    smaller, faster model than the deep agent; the deep agent's model
-    (version pin / LLM_MODEL) is never changed by this.
-    """
+    """Model for this request."""
     from app.config import settings
 
     router_config = state.get("router_config")
@@ -111,15 +71,7 @@ def router_model_name(state: dict, version_model: str | None) -> str:
 
 
 def router_trace_config(state: dict) -> dict:
-    """LangSmith run config tagging a router call to its conversation.
-
-    The router runs before any execution exists, so there is no
-    execution_id yet — the session_id + mission_id are what link the
-    trace to the conversation. The endpoint log line (fast_router)
-    carries the execution_id once the execution is created. Tags
-    reuse ``runtime.tracing.build_run_tags`` so the router trace is
-    searchable the same way as an execution trace.
-    """
+    """LangSmith run config tagging a router call to its conversation."""
     from runtime.tracing import build_run_tags
 
     mission_id = state.get("mission_id") or ""
@@ -179,14 +131,7 @@ async def ainvoke_router_model(
     tool_spec: dict | None,
     timeout_seconds: float,
 ) -> AIMessage:
-    """Async twin of :func:`invoke_router_model` (Phase E, R2a).
-
-    A stubbed ``deps.invoke_model`` is called as-is (sync fakes run
-    inline — they are pure; an async stub is awaited). The real path
-    awaits ``model.ainvoke`` instead of the sync ``model.invoke``,
-    so the HTTP call never blocks the event loop. Same config
-    (deterministic, no retries, no thinking, 256-token cap).
-    """
+    """Async twin of :func:`invoke_router_model` (Phase E, R2a)."""
     if deps is not None and getattr(deps, "invoke_model", None) is not None:
         result = deps.invoke_model(messages, tool_spec, timeout_seconds)
         if inspect.isawaitable(result):

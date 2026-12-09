@@ -1,11 +1,4 @@
-"""LangChain callback handler: token usage + tool-call audit rows.
-
-Attached per Deep Agent run (see ``deep_agent_node`` in
-``runtime/mission_graph.py``). Token counts come only from the provider
-(``response.llm_output["token_usage"]``); when the provider reports no
-usage the counts stay NULL with ``usage_source="missing"`` — counts are
-never estimated or invented, and no cost is ever recorded.
-"""
+"""LangChain callback handler: token usage + tool-call audit rows."""
 
 from __future__ import annotations
 
@@ -47,11 +40,7 @@ def redact_value(value: Any) -> Any:
 
 
 def truncate_args(args: Any) -> str | None:
-    """Serialize tool input to a redacted string of at most 2000 chars.
-
-    Accepts a dict, a JSON string, or anything else; secrets are redacted
-    before truncation. Returns None for a None input.
-    """
+    """Serialize tool input to a redacted string of at most 2000 chars."""
     if args is None:
         return None
     if isinstance(args, dict):
@@ -88,21 +77,7 @@ def _tool_message_text(message: ToolMessage) -> str:
 
 
 def _tool_error_text(output: Any) -> str | None:
-    """Error text of a tool result, in the shape the audit sees it.
-
-    In a real agent run ``on_tool_end`` receives a ``ToolMessage``:
-    ``langchain_core.tools.base._format_output`` wraps the tool's raw
-    output whenever the call carries a tool_call_id — every
-    agent-driven call (verified live against the installed
-    langchain-core: a dict-returning tool invoked via a ToolNode
-    arrives as ``ToolMessage(content='{"error": ...}',
-    status='success')``). The Lark tools report failures as an
-    ``{"error": ...}`` dict, stringified to JSON by ``_stringify``,
-    so the check must unwrap the message and parse the content. A
-    ``ToolMessage`` with ``status == "error"`` (a handled tool
-    exception) is an error too. Plain dicts (a direct ``tool.invoke``
-    without a tool_call_id) and JSON strings are handled the same way.
-    """
+    """Error text of a tool result, in the shape the audit sees it."""
     if isinstance(output, ToolMessage):
         if output.status == "error":
             return _tool_message_text(output) or "tool error"
@@ -123,13 +98,7 @@ def _tool_error_text(output: Any) -> str | None:
 
 
 class TokenAuditCallbackHandler(BaseCallbackHandler):
-    """Record token usage (on_llm_end) and tool calls (on_tool_*).
-
-    One instance per run, constructed with that run's execution context.
-    Every DB write is wrapped so a logging failure is swallowed, never
-    raised. The LangChain run id is reused as the AuditLog row id, so a
-    tool's start/end/error update the same row.
-    """
+    """Record token usage (on_llm_end) and tool calls (on_tool_*)."""
 
     raise_error = False
 
@@ -214,7 +183,6 @@ class TokenAuditCallbackHandler(BaseCallbackHandler):
         except Exception as exc:  # noqa: BLE001 — logging must never raise
             logger.warning("Middleware logging failed (non-fatal): %s", exc)
 
-    # --- LLM calls: token usage ---
     def on_llm_end(
         self,
         response: LLMResult,
@@ -243,16 +211,8 @@ class TokenAuditCallbackHandler(BaseCallbackHandler):
             )
         )
 
-    # --- Tool calls: audit trail ---
     def _root_for(self, parent_run_id: UUID | None) -> UUID | None:
-        """The active root tool run a new nested tool run belongs to.
-
-        Follows ``parent_run_id`` when it is a known tool run; a nested
-        run launched from a worker thread loses its parent link, so with
-        exactly one root active it belongs to that root. With several
-        roots active and no parent link the run is treated as a root of
-        its own (a duplicate row beats a lost one).
-        """
+        """The active root tool run a new nested tool run belongs to."""
         if parent_run_id is not None:
             if parent_run_id in self._tool_runs:
                 return parent_run_id

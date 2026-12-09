@@ -50,7 +50,7 @@ BOOTSTRAP_WORKSPACE_SHELL = (
 
 
 def entry_modified_at_utc(mod: datetime) -> datetime:
-    """Container ``modified_at``: naive values treated as UTC; aware → UTC."""
+    """Gọi từ: runtime/sandbox/opensandbox_backend.py::list_output_files_for_export"""
     if mod.tzinfo is None:
         return mod.replace(tzinfo=timezone.utc)
     return mod.astimezone(timezone.utc)
@@ -72,7 +72,7 @@ def is_transport_failure(exc: BaseException) -> bool:
 
 
 class OpenSandboxBackend(BaseSandbox):
-    """``BaseSandbox`` over OpenSandbox 1.2+ files + commands APIs."""
+    """Gọi từ: app/services/sandbox_service.py::_attach_backend"""
 
     enable_capture_offload = True
 
@@ -124,7 +124,7 @@ class OpenSandboxBackend(BaseSandbox):
         return max(1, min(requested, self._max_timeout))
 
     def _mark_unavailable_after_failure(self, exc: BaseException) -> bool:
-        """Whether this exception should permanently mark the backend unavailable."""
+        """Gọi từ: runtime/sandbox/opensandbox_backend.py::_run_command"""
         if is_sandbox_not_found(exc):
             return self._recreate_attempted or self._recreate_callback is None
         if is_transport_failure(exc):
@@ -339,7 +339,7 @@ class OpenSandboxBackend(BaseSandbox):
     def list_output_files_for_export(
         self, run_started_at: float, clock_skew: float = 0.0
     ) -> tuple[list[dict], list[str]]:
-        """Top-level output files with ``modified_at`` after run start (mtime filter)."""
+        """Gọi từ: runtime/sandbox/opensandbox_backend.py::has_exportable_files_since_run"""
         notes: list[str] = []
         cutoff = (
             datetime.fromtimestamp(
@@ -479,7 +479,6 @@ class OpenSandboxBackend(BaseSandbox):
     def delete(self, file_path: str):
         return super().delete(resolve_files_api_path(file_path))
 
-    # --- Async twins (Phase F, R3a) -----------------------------------
     # The ``opensandbox`` SDK exposes only the sync ``SandboxSync``
     # client (see ``runtime/sandbox/provider.py``) — there is no
     # async SDK and no httpx client of ours to swap in — so every

@@ -37,7 +37,7 @@ def _load_yaml_catalog() -> dict[str, dict]:
 
 
 def _catalog_from_skill_maps() -> dict[str, dict]:
-    """Merge optional ``map.write_preconditions`` from loaded skills."""
+    """Gọi từ: runtime/tool_preconditions.py::precondition_catalog"""
     try:
         from runtime.skills import load_skills
     except Exception:
@@ -72,17 +72,7 @@ def reset_precondition_catalog_for_tests() -> None:
 
 
 def _booking_exists_for_session(booking_id: str, session_id: str) -> str | None:
-    """Legacy shim — the policy used to live in ``HotelReceptionistAgent``.
-
-    The hotel agent was archived 2026-11-27 (see
-    ``archive/agents/hotel_receptionist/``), so there is no booking
-    store left to verify ownership against. Fail closed: without an
-    agent object the booking cannot be verified, so every booking
-    write through this path is refused. Kept so callers without an
-    agent (and existing tests patching this name) keep working; new
-    callers pass the agent to :func:`check_write_preconditions`
-    instead. Restoring the hotel agent restores the import below.
-    """
+    """Legacy shim — the policy used to live in ``HotelReceptionistAgent``."""
     return (
         "booking ownership cannot be verified: "
         "the hotel agent is archived"
@@ -97,12 +87,7 @@ def check_write_preconditions(
     execution_id: str = "",
     agent=None,
 ) -> str | None:
-    """Return a refusal message, or None when the call may proceed.
-
-    ``agent`` is the resolved agent object when the caller has one
-    (the hook layer does); the booking-ownership check then runs
-    through the agent's policy instead of the legacy shim above.
-    """
+    """Return a refusal message, or None when the call may proceed."""
     _ = execution_id
     entry = registry.get(tool_name)
     if entry is None:
@@ -146,14 +131,7 @@ async def acheck_write_preconditions(
     execution_id: str = "",
     agent=None,
 ) -> str | None:
-    """Async twin of :func:`check_write_preconditions` (Phase D).
-
-    Identical logic; only the session-guest scope read is async
-    (``aget_bound_guest_id``). The booking branch stays sync: the
-    legacy shim is pure, and ``agent.booking_exists_for_session`` is
-    sync agent-policy code (Lark/MCP SDK, not DB) — converting it is
-    tool-surface work, not this phase's DB scope.
-    """
+    """Async twin of :func:`check_write_preconditions` (Phase D)."""
     _ = execution_id
     entry = registry.get(tool_name)
     if entry is None:

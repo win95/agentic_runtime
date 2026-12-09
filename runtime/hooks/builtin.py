@@ -1,81 +1,4 @@
-"""Built-in hook handlers.
-
-Ten handlers ship with the runtime (name -> [(event, handler)]):
-
-- ``audit`` — diagnostic logging for SessionStart, SessionEnd,
-  Notification, SubagentStart, SubagentStop. Never changes a run.
-- ``enforce_layer`` (PreToolUse) — the L2 call-time layer gate: a
-  tool call is denied when its capability is not in the mission's
-  capabilities, or when it is a builtin write tool
-  (``read_only=False``, origin "builtin") not in the agent's pinned
-  allowed_tools. MCP-origin tools are never gated by allowed_tools
-  (the server's capability map governs them); reads are never denied
-  here — the data scope wrappers own read data, not the tool name.
-  Built-in deepagents tools are skipped (``deny_builtin_tools`` owns
-  them for hotel; fault needs them for its sandbox).
-- ``block_dangerous_tool_call`` (PreToolUse) — denies tool calls whose
-  arguments contain destructive shell/SQL patterns. Our built-in fault
-  tools are read-only, so this is defense in depth for MCP tools: they
-  come from an external server and register ``read_only=False``.
-- ``guard_destructive_target`` (PreToolUse) — deterministic guard for
-  the three destructive admin tools: ``delete_mission``,
-  ``cancel_execution`` and ``save_mission`` (overwrite) may only
-  target an id that appears verbatim in the execution input. A model
-  (or an injected instruction) naming a target the user never named
-  is denied before the tool runs. This is the deterministic net the
-  pattern matcher cannot be: it checks the tool name + target id,
-  not shell/SQL text.
-- ``request_permission`` (PreToolUse) — human approval (Option C) for
-  the same three destructive tools: the first call creates a pending
-  ``permission_requests`` row and is denied; a human approves it via
-  POST /permissions/{id}/approve, which re-dispatches the original
-  execution, and the re-run claims the single-use approval. Fail-closed:
-  any error talking to the approval store denies the call.
-- ``injection_feedback`` (PostToolUse) — scans a tool result for
-  instruction-like text (Layer 6 signals) and tells the agent, in the
-  result itself, to treat it as data. Complements the Layer 5 flags,
-  which only run at validation time, after the agent has finished.
-- ``tool_error_feedback`` (PostToolUseFailure) — when a tool errors,
-  reminds the agent to report the failure instead of inventing data.
-- ``stop_completion`` (Stop) — Ralph-loop guard: when the agent wants
-  to stop without having called any tool yet, force one more model
-  turn with a nudge to gather evidence first. When harness
-  ``output_files.required`` is true and a sandbox export marker is
-  active, also nudges the agent to write report files under
-  ``/output`` before finishing (even if tools were already called).
-  Capped per run (``stop_max_continues``, default 3) so a stuck agent
-  still ends.
-- ``validate_input`` (UserPromptSubmit) — runs the Layer 1 input
-  validation inside the graph. The API already enforces it, but
-  schedule-dispatched and admin-dispatched executions bypass the API
-  router, so this is the net that catches them before the agent runs.
-- ``retrieval_context`` (SessionStart) — pre-retrieval into the
-  agent's context window: reads the mission's
-  ``execution.retrieval`` config (``sources``, ``max_chars``), queries
-  the real stores for the execution's asset (faults, maintenance,
-  documents, relations, sensors), and returns the compact block as
-  ``additional_context`` — the middleware injects it as a system
-  message before the agent's first model call. Opt-in: without a
-  ``retrieval`` config (or without an ``asset_id`` in the input) it
-  returns nothing, so missions that never declare it are unaffected.
-  Each section carries its provenance label; a source that is down
-  becomes a one-line "unavailable" note, never a crash and never
-  invented rows; the whole block is capped to ``max_chars`` (default
-  ``DEFAULT_RETRIEVAL_MAX_CHARS`` = 16,384 chars, from the context
-  budget's 4,096 retrieval tokens) by dropping whole lines. See
-  ``docs/hooks.md``. A run with no ``asset_id`` (e.g. a Lark run, which
-  has no hotel asset) still gets the ``documents`` section when the
-  mission declares exactly ``sources: ["documents"]`` — the section
-  then queries by the request text; every other source needs an
-  asset, so a mixed list stays silent without one. The mission may
-  also set ``retrieval.collection`` to search a Qdrant collection
-  other than the default (the lark_me mission uses the worker's
-  dedicated collection this way).
-
-Add a custom handler by writing a function ``(context) -> decision``
-and registering it on the per-run registry in ``deep_agent_node`` —
-no config file, no external process (unlike Hooks v2's shell scripts).
-"""
+"""Built-in hook handlers."""
 
 from __future__ import annotations
 
@@ -181,15 +104,7 @@ def enforce_write_preconditions(context: HookContext) -> HookDecision | None:
 async def enforce_write_preconditions_async(
     context: HookContext,
 ) -> HookDecision | None:
-    """Async twin of :func:`enforce_write_preconditions` — same deny
-    contract, but the session-guest scope read inside the
-    preconditions check runs on the async repo
-    (``tool_preconditions.acheck_write_preconditions``). The booking
-    branch stays sync policy code (not DB — see that module).
-
-    Attached as ``enforce_write_preconditions._async`` below, so
-    ``HookRegistry.adispatch`` awaits it on the async path.
-    """
+    """Async twin of :func:`enforce_write_preconditions` — same deny"""
     from runtime.tool_preconditions import acheck_write_preconditions
 
     agent = None
@@ -216,34 +131,7 @@ enforce_write_preconditions._async = (  # noqa: SLF001 — twin link
 
 
 def enforce_layer(context: HookContext) -> HookDecision | None:
-    """PreToolUse: the L2 call-time layer gate.
-
-    ``registry.check()`` filters the tool list once when the agent is
-    built, but a tool that reaches the agent through another channel
-    (a built-in, a subagent, a stale list) would bypass it. This hook
-    re-checks at the call boundary, with the run's own scope:
-
-    - unknown tool (not in the registry) -> deny;
-    - capability not in the mission's capabilities -> deny;
-    - builtin write tool (``read_only=False``, origin "builtin") not
-      in the pinned allowed_tools -> deny (only when a version is
-      active — an empty allowed_tools list means the pre-versioning
-      fallback, where the capability check is the gate). MCP-origin
-      tools are never gated by allowed_tools: their capability map
-      governs them, and the capability check above still applies;
-    - read tools are never denied here: reads build context, and
-      their data is scoped by the wrappers, not by tool name.
-
-    Fail-closed like ``request_permission``: if the registry cannot
-    be imported, or any check inside raises, the call is DENIED —
-    an unverifiable tool must not run unchecked. (A handler that
-    raised would be swallowed by the registry's dispatch, so this
-    handler never raises: every failure path returns a deny.)
-
-    Built-in deepagents tools are skipped: ``deny_builtin_tools``
-    owns them for hotel, and fault_analysis legitimately needs them
-    inside its sandbox.
-    """
+    """PreToolUse: the L2 call-time layer gate."""
     if context.tool_name in _BUILTIN_FILE_TOOLS:
         return None
     try:
@@ -287,11 +175,7 @@ def enforce_layer(context: HookContext) -> HookDecision | None:
 
 
 def _destructive_target_keys(tool_name: str) -> tuple[str, ...]:
-    """Id-arg names for one destructive tool, from its registry entry.
-
-    Declared at register time (``destructive_target_args``) — the
-    hook never keeps its own map of which tools are destructive.
-    """
+    """Id-arg names for one destructive tool, from its registry entry."""
     from runtime.tools.registry import registry
 
     entry = registry.get(tool_name)
@@ -299,13 +183,7 @@ def _destructive_target_keys(tool_name: str) -> tuple[str, ...]:
 
 
 def _agent_created_ids(context: HookContext) -> frozenset:
-    """Ids this run created, per the run's agent object (if any).
-
-    The hook stays tool-agnostic: it only asks the agent for the set
-    of ids the run itself created. The set lives on the agent under
-    its own name (the Lark agent keeps ``_lark_created_chats``) —
-    an agent that exposes no such set contributes nothing.
-    """
+    """Ids this run created, per the run's agent object (if any)."""
     agent = getattr(context, "agent", None)
     created = getattr(agent, "_lark_created_chats", None) if agent is not None else None
     if isinstance(created, (set, frozenset)):
@@ -314,35 +192,7 @@ def _agent_created_ids(context: HookContext) -> frozenset:
 
 
 def guard_destructive_target(context: HookContext) -> HookDecision | None:
-    """PreToolUse: a destructive call needs its target id in the input.
-
-    Deterministic, model-independent: for ``delete_mission`` /
-    ``cancel_execution`` every id-like argument must appear verbatim
-    as a substring of the JSON-serialized execution input
-    (``context.input``). A target the request never named — e.g. one
-    invented by the model or planted by an injected instruction — is
-    denied before the tool runs, and the agent sees the reason.
-
-    One more source counts as "named": ids this run itself created
-    (``_agent_created_ids`` — e.g. a group the Lark agent created
-    earlier in the run). Those ids could never be in the input — the
-    run did not exist when the request was written — but they are
-    provably the run's own, not invented: they came back from a real
-    tool result in this run.
-
-    Which arguments name the target is metadata on the tool's
-    registry entry (``destructive_target_args``, declared at register
-    time — ``save_mission`` joins the set because on_exists=overwrite
-    replaces a mission in place; ``dispatch_execution`` stays out, it
-    creates an execution instead of destroying config).
-
-    Known limit: the check proves the id was *in the request*, not
-    who put it there. If injected text itself names the id verbatim,
-    the call passes this hook (the pattern matcher, the system-prompt
-    hierarchy, and the tool's own guards are the remaining layers).
-    A missing/empty id arg is not denied here — the tool itself
-    reports the missing argument.
-    """
+    """PreToolUse: a destructive call needs its target id in the input."""
     id_keys = _destructive_target_keys(context.tool_name)
     if not id_keys:
         return None
@@ -365,23 +215,7 @@ def guard_destructive_target(context: HookContext) -> HookDecision | None:
 
 
 def request_permission(context: HookContext) -> HookDecision | None:
-    """PreToolUse: a destructive call needs a human approval (Option C).
-
-    Fail-closed: any error talking to the approval store denies the
-    call — a handler that raised would be skipped by the registry and
-    the tool would run unchecked, so this handler never raises.
-    A missing/empty target id is not denied here — the tool itself
-    reports the missing argument (same convention as
-    ``guard_destructive_target``).
-
-    Opt-out: a tool may declare ``requires_approval=False`` on its
-    registry entry (``ToolEntry``). That is only for tools whose
-    approver can never reach the approval path at all — e.g.
-    ``lark_update_group``, where the operator is a Lark user with no
-    access to the platform's /permissions endpoint — and where the
-    guard + agent scope already authorize the call. The default is
-    True: every other destructive tool still needs approval.
-    """
+    """PreToolUse: a destructive call needs a human approval (Option C)."""
     id_keys = _destructive_target_keys(context.tool_name)
     if not id_keys:
         return None
@@ -441,14 +275,7 @@ def request_permission(context: HookContext) -> HookDecision | None:
 
 
 async def request_permission_async(context: HookContext) -> HookDecision | None:
-    """Async twin of :func:`request_permission` — same fail-closed
-    contract, async repo read via
-    ``permission_service.check_permission_async`` (Phase D, R4a).
-
-    Attached to the sync function as ``request_permission._async``
-    below, so ``HookRegistry.adispatch`` awaits it on the async path
-    while sync dispatch keeps the sync twin.
-    """
+    """Async twin of :func:`request_permission` — same fail-closed"""
     id_keys = _destructive_target_keys(context.tool_name)
     if not id_keys:
         return None
@@ -520,17 +347,7 @@ _BUILTIN_FILE_TOOLS = frozenset({
 })
 
 def deny_builtin_tools(context: HookContext) -> HookDecision | None:
-    """PreToolUse: deny deepagents built-in file/subagent tools (Part 1).
-
-    Scoped to missions with ``harness.builtin_tools.deny`` (hotel only): the
-    receptionist's whole contract is the 17 MCP tools, so a file
-    read/write or a subagent spawn is never a legitimate step for it —
-    the manual runs showed the 3B model falling into read_file loops
-    (55% of traces touched a file tool) and inventing subagents. The
-    deny message tells the model to use the MCP tools instead: the
-    tools stay visible in its tool list, so it may retry them, and the
-    message is what steers it away.
-    """
+    """PreToolUse: deny deepagents built-in file/subagent tools (Part 1)."""
     from runtime.harness.registry import (
         builtin_deny_message,
         mission_denies_builtin_tools,
@@ -573,13 +390,7 @@ _LARGE_WRITE_DENY = (
 
 
 def limit_large_report_write(context: HookContext) -> HookDecision | None:
-    """PreToolUse: deny oversized pasted report files.
-
-    Scoped to missions with ``harness.output_files.required`` (the
-    report missions): only they promise files under /output/, so only
-    they need the guard. Other tools, other extensions, and small
-    writes pass through untouched.
-    """
+    """PreToolUse: deny oversized pasted report files."""
     from runtime.harness.registry import harness_requires_output_files
 
     execution_config = (context.mission or {}).get("execution") or {}
@@ -630,12 +441,7 @@ _OUTPUT_FILES_NUDGE = (
 
 
 def stop_completion(context: HookContext) -> HookDecision | None:
-    """Stop: nudge when output files are missing or no tools were called yet.
-
-    The middleware counts executed tool calls (``tool_calls_made``) and
-    continues already forced (``continues``); the cap comes from the
-    mission's ``execution.stop_max_continues`` (default 3).
-    """
+    """Stop: nudge when output files are missing or no tools were called yet."""
     continues = int(context.data.get("continues", 0))
     max_continues = int(context.data.get("max_continues", DEFAULT_STOP_MAX_CONTINUES))
     if continues >= max_continues:
@@ -671,12 +477,7 @@ def validate_input(context: HookContext) -> HookDecision | None:
 
 
 def _fit_block(lines: list[str], max_chars: int) -> str:
-    """Join lines, dropping whole lines from the end to fit the budget.
-
-    Whole-line drops (never mid-line cuts) keep the block readable;
-    the marker says how much was left out. A block that already fits
-    is returned unchanged.
-    """
+    """Join lines, dropping whole lines from the end to fit the budget."""
     block = "\n".join(lines)
     if len(block) <= max_chars:
         return block

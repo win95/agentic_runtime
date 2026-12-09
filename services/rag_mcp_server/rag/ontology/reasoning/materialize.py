@@ -1,17 +1,4 @@
-"""Reasoning v1 (design §4.3, R1–R3): materialize derived edges at write time.
-
-All reasoning goes through ``store.run_query(cypher, params)`` only — no
-Neo4j driver import, no other ontology module (except ``rules.py`` and the
-``GraphStore`` protocol). Every label / relationship type interpolated
-into Cypher is validated with ``^[A-Za-z][A-Za-z0-9_]*$``; every dynamic
-value travels as a Cypher parameter.
-
-Derived-edge identity (design §4.3/§5): a derived edge is keyed by
-``(source, type, target, base_ref)`` — the ``MERGE`` pattern carries
-``{derived: true, base_ref: $base_ref}`` so re-running the same write is
-a no-op instead of duplicating the edge, and deleting a base edge removes
-its derived edges by ``base_ref``.
-"""
+"""Reasoning v1 (design §4.3, R1–R3): materialize derived edges at write time."""
 
 from __future__ import annotations
 
@@ -46,17 +33,7 @@ def base_ref_for(
     target_type: str,
     target_key: str,
 ) -> str:
-    """Canonical ``base_ref`` identifying one base edge.
-
-    The design (§4.3) says a derived edge carries
-    ``base_ref=<subject_ref of the base edge>`` but never defines the
-    ``subject_ref`` format. This ``type:key:TYPE:type:key`` form is the
-    canonical format v1 uses whenever a base edge does not already carry
-    a ``base_ref`` property: recompute derives it from the base edge, and
-    the write path should pass the same value into
-    ``materialize_for_write`` so a later delete-by-``base_ref`` removes
-    exactly the edges this write derived.
-    """
+    """Canonical ``base_ref`` identifying one base edge."""
     _assert_identifier(source_type, "source_type")
     _assert_identifier(relationship_type, "relationship_type")
     _assert_identifier(target_type, "target_type")
@@ -95,14 +72,7 @@ def _merge_derived(
     rule: str,
     base_ref: str,
 ) -> dict[str, str]:
-    """MERGE one derived edge, idempotently on (source, type, target, base_ref).
-
-    ``MATCH`` (not ``MERGE``) on the endpoints: a missing endpoint yields
-    no rows, so no stub node is ever created. The ``MERGE`` pattern
-    carries ``{derived: true, base_ref: $base_ref}`` — re-running the
-    same base write matches the existing edge instead of creating a
-    parallel one. Returns the edge descriptor.
-    """
+    """MERGE one derived edge, idempotently on (source, type, target, base_ref)."""
     _assert_identifier(rel_type, "rel_type")
     _assert_identifier(source_type, "source_type")
     _assert_identifier(target_type, "target_type")
@@ -154,13 +124,7 @@ def _transitive_targets(
     base_ref: str,
     created: list[dict[str, str]],
 ) -> None:
-    """R3 for a ``PART_OF`` base edge, both directions.
-
-    (a) Every C with ``target -PART_OF-> C`` gives ``source -PART_OF-> C``.
-    (b) Every X with ``X -PART_OF-> source`` gives ``X -PART_OF-> target``.
-    Skips the degenerate cases where the derived edge would coincide
-    with the base edge itself or be a self-loop.
-    """
+    """R3 for a ``PART_OF`` base edge, both directions."""
     rows_out = store.run_query(
         f"MATCH (t:{target_type} {{id: $target_key}})-[:PART_OF]->(c) "
         "RETURN c.id AS id, labels(c)[0] AS label",
@@ -272,12 +236,7 @@ def materialize_for_write(
     target_key: str,
     base_ref: str,
 ) -> list[dict]:
-    """Derive edges for one freshly written base edge (R2 + R3).
-
-    Returns descriptors of the derived edges — including edges that
-    already existed (the ``MERGE`` matched them), so the caller can
-    report what this base edge entails.
-    """
+    """Derive edges for one freshly written base edge (R2 + R3)."""
     return _materialize_one(
         store,
         relationship_type=relationship_type,
@@ -319,12 +278,7 @@ def _endpoint_label(
     entity_key: str | None,
     entity_type: str | None,
 ) -> str | None:
-    """Resolve one endpoint label from a base-edge row.
-
-    Falls back to ``entity_type`` for the endpoint that is the entity
-    being recomputed; returns ``None`` when the label is unknown (the
-    caller skips such a row rather than building Cypher with a bad label).
-    """
+    """Resolve one endpoint label from a base-edge row."""
     if isinstance(label_value, str) and _CYPHER_IDENTIFIER_RE.match(label_value):
         return label_value
     if entity_key is not None and key == entity_key and entity_type is not None:
@@ -385,10 +339,7 @@ def recompute_for_entity(
     entity_type: str,
     entity_key: str,
 ) -> dict:
-    """Delete derived edges touching one entity, then re-derive from its base edges.
-
-    Returns ``{"removed": n, "created": [...]}``.
-    """
+    """Delete derived edges touching one entity, then re-derive from its base edges."""
     _assert_identifier(entity_type, "entity_type")
     _assert_key(entity_key, "entity_key")
     rows = store.run_query(
@@ -412,12 +363,7 @@ def recompute_for_entity(
 
 
 def recompute_all(store: GraphStore) -> dict:
-    """Delete ALL derived edges on the graph, then re-derive from every base edge.
-
-    Returns ``{"removed": n, "created": [...]}``. Only base
-    ``PART_OF`` / ``HAS_COMPONENT`` edges can derive anything in v1, so
-    only those are re-read.
-    """
+    """Delete ALL derived edges on the graph, then re-derive from every base edge."""
     rows = store.run_query(
         "MATCH ()-[r {derived: true}]->() DELETE r RETURN count(r) AS deleted",
         {},
@@ -436,12 +382,7 @@ def recompute_all(store: GraphStore) -> dict:
 
 
 def subclass_ancestors(store: GraphStore, class_id: str) -> list[str]:
-    """Ancestor class ids of ``class_id`` via ``SUBCLASS_OF`` (R1, query-time).
-
-    Breadth-first walk up ``(:OntologyClass)-[:SUBCLASS_OF]->(:OntologyClass)``.
-    A ``visited`` set stops cycles (A -> B -> A terminates). The class
-    itself is never included in the result.
-    """
+    """Ancestor class ids of ``class_id`` via ``SUBCLASS_OF`` (R1, query-time)."""
     _assert_key(class_id, "class_id")
     visited: set[str] = {class_id}
     ancestors: list[str] = []
@@ -466,15 +407,7 @@ def subclass_ancestors(store: GraphStore, class_id: str) -> list[str]:
 
 
 def subclass_descendants(store: GraphStore, class_id: str) -> list[str]:
-    """Subclass ids of ``class_id`` via ``SUBCLASS_OF`` (R1, query-time).
-
-    The downward mirror of :func:`subclass_ancestors`: breadth-first
-    walk down ``(:OntologyClass)<-[:SUBCLASS_OF]-(:OntologyClass)``.
-    Same cycle guard (``visited`` set) — a subclass cycle terminates
-    instead of looping. The class itself is never included. Used by
-    ``ontology.knowledge.graph_query.entities_by_class`` so a query
-    for a class also returns instances of its subclasses.
-    """
+    """Subclass ids of ``class_id`` via ``SUBCLASS_OF`` (R1, query-time)."""
     _assert_key(class_id, "class_id")
     visited: set[str] = {class_id}
     descendants: list[str] = []

@@ -1,65 +1,4 @@
-"""Seed demo RAG data through the rag service (HTTP only).
-
-Usage:
-    python -m seeds.seed_rag_demo [--dry-run] [--wait]
-    # or via compose (seed-rag service, profile `seed-rag`):
-    docker compose --profile seed-rag run --rm seed-rag
-
-What it seeds (same demo corpus as the old platform seed, O21/O22/
-O23/O24 + archived O20, October 2026):
-
-  1. Ontology via the rag service REST API (synchronous, verified):
-     metadata (classes / object properties / data properties) ->
-     entities -> relationships -> projection drain to Neo4j.
-  2. The 7 technical documents as ``documents.json`` in the rag
-     ingest inbox (``RAG_INGEST_INBOX_DIR``). The file is picked up by
-     the rag-beat batch ingest into the ``technical_documents``
-     collection — there is NO REST endpoint that ingests a document
-     straight into that collection (see "Known gaps" in
-     services/rag_mcp_server/README.md). ``--wait`` polls Qdrant
-     until the documents appear.
-
-This module NEVER touches a database or Qdrant/Neo4j directly: the
-platform DB no longer has the documents/ingest/ontology tables
-(migration 0018_drop_rag_tables) and the Qdrant/ontology client code
-moved under services/rag_mcp_server/ with PR #21. Env:
-
-    RAG_SERVICE_URL       rag service base URL (default
-                          http://localhost:8002; in compose the
-                          seed-rag service sets http://rag-mcp-server:8002)
-    RAG_SERVICE_API_KEY   X-API-Key for the rag service (same value as
-                          the rag-mcp-server service reads; required —
-                          the ontology/documents routers are API-key
-                          protected)
-    QDRANT_URL            only used by --wait (default
-                          http://localhost:6333)
-    QDRANT_COLLECTION     collection the documents land in (default
-                          technical_documents)
-    RAG_INGEST_INBOX_DIR  inbox dir for documents.json (default
-                          services/rag_mcp_server/rag/ingest/inbox,
-                          relative to the repo root)
-
-Run AFTER the platform seed (`make seed` / profile `setup`): the
-DOCUMENTED_BY relations point at the demo documents, and the fault
-rows they document live in the platform DB.
-
-Idempotency: re-running changes nothing. Metadata creates skip ids
-that already exist; entity/relationship writes are idempotent in the
-rag write service (same properties -> state hash matches -> noop);
-the inbox file is only rewritten when its content changes, and the
-beat's watermark skips an already-ingested file. (If the demo corpus
-itself changes, the beat needs a forced re-ingest — see the README.)
-
---dry-run validates the RAG seed rows' own invariants and prints the
-planned counts without any HTTP call or file write.
-
-KNOWN FIDELITY GAP: the rag REST API has no `status` field on
-POST /ontology/entities, so O20 seeds as `active` here although the
-old platform seed marked it `archived`. The `status: retired`
-property on motor-M0 is a plain property and IS preserved. Until the
-rag service accepts a status on entity create, O20's archived state
-is lost in the demo seed.
-"""
+"""Seed demo RAG data through the rag service (HTTP only)."""
 
 from __future__ import annotations
 
@@ -77,13 +16,11 @@ from seeds.demo_data import DOCUMENTS, RELATIONS
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
 # Demo ontology data — the single source since seeds/seed_ontology_demo.py
 # was deleted (2026-12-08): that module could no longer be imported (its
 # imports pointed at platform ontology code PR #21 moved under
 # services/rag_mcp_server/, and at platform tables migration 0018
 # dropped). The --dry-run counts below check the row counts.
-# ---------------------------------------------------------------------------
 
 METADATA_CLASSES = [
     ("Asset", "Asset", "Physical asset, e.g. a passenger elevator"),
@@ -233,13 +170,7 @@ class RagError(Exception):
 
 
 def _validate_rag_rows() -> dict:
-    """Validate the RAG seed rows (no store touched, no RAG import).
-
-    Same invariants seeds.demo_data.validate() used to enforce for
-    the RAG half: unique document ids, non-empty title/content,
-    >=80% node-link coverage, well-formed relations whose
-    DOCUMENTED_BY targets are seeded documents.
-    """
+    """Validate the RAG seed rows (no store touched, no RAG import)."""
     import os
 
     doc_ids = [doc["id"] for doc in DOCUMENTS]
@@ -287,8 +218,7 @@ def build_inbox_documents() -> list[dict]:
 
 
 def ordered_entities() -> list[tuple[str, str, dict]]:
-    """Entities in seed order: known properties first, then any bare
-    relation endpoint the tables do not cover (properties={})."""
+    """Entities in seed order: known properties first, then any bare"""
     seen: list[tuple[str, str, dict]] = [
         (entity_type, key, props)
         for (entity_type, key), props in ENTITY_PROPERTIES.items()
@@ -323,9 +253,7 @@ class RagClient:
         self._client.close()
 
     def wait_healthy(self, timeout_seconds: float = 60.0) -> None:
-        """Poll GET /health until the service answers (it has no
-        compose healthcheck; depends_on only waits for container
-        start). Raises RagError on timeout."""
+        """Poll GET /health until the service answers (it has no"""
         deadline = time.monotonic() + timeout_seconds
         last_exc: Exception | None = None
         while time.monotonic() < deadline:
@@ -413,8 +341,7 @@ class RagClient:
         return counts
 
     def seed_entities(self) -> dict:
-        """POST every entity; the write service no-ops on identical
-        state, so re-running is safe. Returns applied/replayed counts."""
+        """POST every entity; the write service no-ops on identical"""
         applied = replayed = 0
         for entity_type, key, props in ordered_entities():
             result = self._post(
@@ -453,9 +380,7 @@ class RagClient:
         return {"applied": applied, "replayed": replayed}
 
     def project_drain(self, max_passes: int = 10) -> dict:
-        """Drain L1 -> Neo4j until the queue is empty. Fails when rows
-        go dead or error; a zero-processed pass with rows still pending
-        means the projection store is down."""
+        """Drain L1 -> Neo4j until the queue is empty. Fails when rows"""
         total_processed = total_errors = 0
         for _ in range(max_passes):
             result = self._post(
@@ -487,12 +412,7 @@ class RagClient:
 
 
 def write_inbox_file(inbox_dir: str | Path) -> tuple[Path, int, bool]:
-    """Write documents.json for the rag-beat batch ingest.
-
-    Returns (path, doc count, changed). The file is only rewritten
-    when its content changes, so the beat's watermark keeps skipping
-    it on re-runs.
-    """
+    """Write documents.json for the rag-beat batch ingest."""
     inbox_path = Path(inbox_dir)
     inbox_path.mkdir(parents=True, exist_ok=True)
     target = inbox_path / INBOX_FILENAME

@@ -1,19 +1,4 @@
-"""MinIO upload tool (Layer 5) — for the agent_lark_worker agent.
-
-Uploads a file the worker produced in its own sandbox to MinIO, so the
-calling agent can fetch the bytes from there and the file persists
-beyond the run. NOTE: ``lark_send_file`` is NOT built yet — files
-currently reach the chat as a 24h presigned MinIO link relayed by the
-model, not via a bytes download. The object key follows the same
-scheme as the end-of-run artifact sink
-(``runtime/artifacts/sink.py::artifact_object_key``).
-
-The registered tool is UNBOUND: it has no sandbox backend of its own
-(the worker is a CompiledSubAgent with a backend resolved per run by
-the Mission Graph), so calling it directly returns a structured error.
-The Mission Graph binds the worker's backend per run with
-:func:`bind_minio_upload_backend` before handing the tool to the worker.
-"""
+"""MinIO upload tool (Layer 5) — for the agent_lark_worker agent."""
 
 from __future__ import annotations
 
@@ -46,13 +31,7 @@ def _validate_sandbox_path(path: str) -> str | None:
 
 @tool
 def minio_upload_file(path: str) -> dict:
-    """Upload a file from the worker sandbox to MinIO; returns its object key and URL.
-
-    Pass a relative sandbox path (e.g. "output/report.html"). The file is
-    uploaded under the artifact-sink key scheme and a presigned GET URL is
-    returned so the calling agent can fetch it. Files must be non-empty
-    and at most 256KB.
-    """
+    """Upload a file from the worker sandbox to MinIO; returns its object key and URL."""
     return _error("minio_upload_file: no sandbox backend bound for this run")
 
 
@@ -64,15 +43,7 @@ def bind_minio_upload_backend(
     session_id: str | None,
     execution_id: str,
 ):
-    """Bind a sandbox backend to a copy of ``minio_upload_file`` for one run.
-
-    The Mission Graph calls this with the worker's per-run backend and
-    the run's ids, then hands the returned tool to the worker. The
-    registered tool itself is never mutated — the bound function lives
-    on a ``model_copy`` of it, mirroring ``_scoped_tool`` in
-    ``runtime/tools/registry.py``. The bound function never raises:
-    every failure is a structured ``{"error": ..., "stub": False}`` dict.
-    """
+    """Bind a sandbox backend to a copy of ``minio_upload_file`` for one run."""
     def _bound(path: str) -> dict:
         try:
             problem = _validate_sandbox_path(path)

@@ -1,26 +1,4 @@
-"""Fast router graph: ``START → understand → resolve_mission → ... → END``.
-
-One invoke per request, ending in one of three actions. ``clarify`` is
-a decision value that routes into the ``fast_answer`` node (the reply
-is a question). The graph is built per request with the request's deps
-(DB session, Redis client, model/flush seams) — the same pattern as
-``build_flow_subgraph`` (seams as closure params), not a module-level
-singleton: a per-request DB session cannot live in a shared graph.
-
-Phase 1 (mission_runtime, 2026-12-08) + F2 rework (phase 2): ``resolve_mission``
-sits between ``understand`` and ``execute``. Only ``execute`` decisions
-reach it — ``fast_answer``/``clarify``/``hold`` route around it, so a
-bare greeting or capabilities turn never costs a resolve. The node
-determines the mission by RULES ONLY (F2, tran 2026-12-08 — no model
-call; the phase-1 model classify was deleted in phase 2), runs the E5
-field-check, and flips the turn to ``clarify`` when the mission is
-undetermined or the gate blocks it — instead of creating an execution.
-Phase 3 adds ``write_plan`` between ``resolve_mission`` and
-``execute``: it upserts the runtime's DB row and ensures its todo
-skeleton, best-effort, before the execution is created.
-``execute_node`` re-checks the mission gate before ``create_execution``
-(layer 1, defense in depth).
-"""
+"""Fast router graph: ``START → understand → resolve_mission → ... → END``."""
 
 from __future__ import annotations
 
@@ -109,21 +87,7 @@ class RouterState(TypedDict, total=False):
 
 @dataclass
 class RouterDeps:
-    """Per-request dependencies (all optional — tests stub them).
-
-    ``db``: a session for the router's DB reads/writes — an
-    ``AsyncSession`` on the endpoint path (the async nodes use the
-    async service impls directly) or a sync ``Session`` on the
-    flush-task path (the sync wrapper runs the async graph, and the
-    async nodes reach the sync services through ``asyncio.to_thread``).
-    ``None`` skips history and version resolution (tests).
-    ``redis_client``: broker Redis client (None → built lazily from
-    ``CELERY_BROKER_URL``). ``invoke_model``:
-    ``(messages, tool_spec, timeout_seconds) -> AIMessage`` (None →
-    the real model path). ``schedule_flush``: ``(mission_id,
-    session_id, user_id, countdown_seconds) -> None`` (None → Celery
-    ``flush_router_pending.apply_async``).
-    """
+    """Per-request dependencies (all optional — tests stub them)."""
 
     db: Any = None
     redis_client: Any = None
@@ -161,16 +125,7 @@ def _route_from_fast_answer(state: dict) -> str:
 
 
 def build_router_graph(deps: RouterDeps | None = None):
-    """Compile the router graph with the request's deps (cheap: no model
-    is built here — the model is built lazily inside understand, only
-    when the agent path runs).
-
-    Phase E: the nodes are ``async def`` — invoke with ``ainvoke``.
-    Sync callers (the flush task) use :func:`invoke_router_graph_sync`.
-    The sync node twins (``understand_node`` etc.) stay for direct
-    unit tests; the graph itself no longer has a sync ``invoke`` path
-    (LangGraph raises ``TypeError`` for async nodes under ``invoke``).
-    """
+    """Compile the router graph with the request's deps (cheap: no model"""
     deps = deps if deps is not None else RouterDeps()
 
     # NOTE: the nodes must be real ``async def`` functions — a plain
@@ -229,13 +184,7 @@ def build_router_graph(deps: RouterDeps | None = None):
 
 
 def invoke_router_graph_sync(compiled, state: dict) -> dict:
-    """Sync wrapper over the async router graph (Phase E, R8a).
-
-    For sync callers with no running event loop — the flush Celery
-    task. Runs ``ainvoke`` on a fresh loop via ``asyncio.run``; the
-    async nodes reach sync services through ``asyncio.to_thread``
-    when ``deps.db`` is a sync ``Session``.
-    """
+    """Sync wrapper over the async router graph (Phase E, R8a)."""
     return asyncio.run(compiled.ainvoke(state))
 
 

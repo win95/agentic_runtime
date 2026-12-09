@@ -1,10 +1,4 @@
-"""Tool Registry — candidates for agents, with runtime permission checks.
-
-The registry only provides the *candidate* list. Whether a tool may
-actually run is decided per execution by `check()` against the execution
-context (mission capabilities, agent allowed tools, tenant permissions).
-A Deep Agent never gets free access to every registered tool.
-"""
+"""Tool Registry — candidates for agents, with runtime permission checks."""
 
 from __future__ import annotations
 
@@ -92,12 +86,7 @@ class ToolRegistry:
         return self._tools.get(name)
 
     def is_mcp_tool(self, name: str) -> bool:
-        """True when the named tool is registered from an MCP server.
-
-        The budget gate (mcp_budget) keys on this, not on the YAML
-        tool list: MCP tools are charged into max_result_tokens even
-        though they are not listed in tool_budget.tools.
-        """
+        """True when the named tool is registered from an MCP server."""
         entry = self._tools.get(name)
         return entry is not None and entry.origin.startswith("mcp")
 
@@ -105,36 +94,7 @@ class ToolRegistry:
         return sorted(self._tools.values(), key=lambda e: e.name)
 
     def check(self, tool_name: str, context: dict) -> bool:
-        """Runtime permission check for one tool in one execution context.
-
-        context: {"mission_id", "tenant", "execution_id",
-                  "capabilities": [...], "allowed_tools": [...],
-                  "permissions": [...]}
-        A tool is allowed only if:
-        - it exists, and
-        - its capability is in the mission's capabilities (when the mission
-          declares capabilities), and
-        - for WRITE tools (``read_only=False``) with origin "builtin",
-          its name is in allowed_tools (when the agent declares any), and
-        - its required permission is held (when the context lists any
-          permissions at all — an empty permission list means "no
-          permission restriction beyond capabilities").
-
-        Split (builtin vs MCP): allowed_tools manages self-written
-        tools ONLY. An MCP-origin tool is never gated by allowed_tools
-        — its capability map (<NAME>_MCP_TOOL_CAPABILITIES) governs
-        it, and the capability gate above still applies. A YAML that
-        lists an MCP tool name is a config error, caught at seed time
-        (seeds/load_missions.py), not here.
-
-        Layer 1 (read-open): READ tools are NOT gated by allowed_tools
-        — a read tool whose capability matches the mission is listed,
-        so the agent is never starved of the data it needs to build
-        context. What is enforced for reads is the *data* scope
-        (asset/guest wrappers in :func:`get_langchain_tools`), not the
-        tool name. Writes stay gated by allowed_tools AND by the
-        call-time layer hook (``enforce_layer``).
-        """
+        """Runtime permission check for one tool in one execution context."""
         entry = self._tools.get(tool_name)
         if entry is None:
             return False
@@ -158,23 +118,7 @@ class ToolRegistry:
         return [e for e in self.list() if self.check(e.name, context)]
 
     def get_langchain_tools(self, context: dict) -> list:
-        """Langchain tool objects the agent may actually call in this context.
-
-        Layer 4 (execution scoping): when the context carries the
-        execution's input ``asset_id`` and the mission does not opt out
-        via ``execution_config.allow_cross_asset``, a tool that takes an
-        ``asset_id`` argument is wrapped so calls for any other asset are
-        refused with a structured error instead of running. The wrapper
-        is a copy — the registered tool itself is never mutated.
-
-        Layer 1 (guest scope): when the context carries a ``session_id``
-        and an ``agent`` (resolved by the Mission Graph), the agent's
-        own scope policy wraps its tools
-        (``agent.scope_tool``) — for the hotel agent, one session can
-        only touch one guest (guest identity IS the session — see
-        ``runtime/scope.py``). Agents without a policy return their
-        tools unchanged, so this changes nothing for other agents.
-        """
+        """Langchain tool objects the agent may actually call in this context."""
         scope_asset = (context.get("input") or {}).get("asset_id")
         allow_cross = bool(
             (context.get("execution_config") or {}).get("allow_cross_asset")
@@ -207,19 +151,7 @@ def _takes_asset_id(tool) -> bool:
 
 
 def _scoped_tool(tool, scope_asset_id: str):
-    """Copy a langchain tool, refusing calls for another ``asset_id``.
-
-    The refusal is a structured error dict (the codebase's pattern for
-    tool failures), so the agent sees it as a tool result, not a crash.
-
-    Async-aware (Phase C): a copy that only replaces ``func`` keeps
-    the original ``coroutine`` — and ``StructuredTool._arun`` prefers
-    the coroutine, so the guard would be silently bypassed under
-    ``ainvoke``. When the wrapped tool has a coroutine, the copy gets
-    an async guarded coroutine too (same check, ``await
-    tool.ainvoke``); a sync-only tool keeps the sync guard alone and
-    langchain runs it in its threadpool under ``ainvoke``.
-    """
+    """Copy a langchain tool, refusing calls for another ``asset_id``."""
     def _refusal(requested):
         return {
             "error": (

@@ -1,33 +1,4 @@
-"""LLM + embedding model factory — provider switch (Layer 4/6).
-
-Providers are selected by ``LLM_PROVIDER``:
-
-- ``litellm`` (default): the user's LiteLLM proxy. Base URL, key and
-  model names come from LLM_API_BASE / LLM_API_KEY / LLM_MODEL.
-- ``bedrock``: Amazon Bedrock Converse + Titan embeddings via
-  ``langchain-aws`` and the boto3 credential chain (``aws login``).
-- ``cloudflare``: Cloudflare Workers AI via its OpenAI-compatible
-  /ai/v1 endpoint — no proxy needed. Needs CLOUDFLARE_ACCOUNT_ID
-  (not a secret) + CLOUDFLARE_API_TOKEN (a Workers AI API token);
-  LLM_MODEL must then be a Workers AI model name such as
-  @cf/qwen/qwen3.8-27b and EMBEDDING_MODEL such as
-  @cf/qwen/qwen3-embedding-0.6b. See docs/cloudflare-workers-ai.md.
-- ``anthropic``: Anthropic Messages API DIRECT (no proxy) via
-  langchain-anthropic — needs ANTHROPIC_API_KEY. Selected per-agent
-  through ``Settings.agent_llm_provider`` (set from the agent's
-  seeded version provider in runtime/mission_graph.py), so
-  agent_lark_me / agent_lark_worker can run Claude while the rest of
-  the runtime stays on the global provider. Embeddings never follow
-  this path — they stay on the global provider. See
-  docs/anthropic-direct.md.
-
-The factory builds `langchain_openai` clients pointed at the
-selected provider's base URL. Nothing here is hardcoded: base URL,
-key and model names all come from `app.config.settings` (env).
-Missing configuration fails FAST with an actionable error at
-execution time — never at import time, and never with a silent
-fallback to a different model.
-"""
+"""LLM + embedding model factory — provider switch (Layer 4/6)."""
 
 from __future__ import annotations
 
@@ -41,18 +12,7 @@ logger = logging.getLogger(__name__)
 
 
 def effective_llm_provider(cfg: Settings) -> str:
-    """Provider that actually builds the chat model for this config.
-
-    ``agent_llm_provider`` (set per-agent via ``model_copy`` in
-    runtime/mission_graph.py, from the agent's seeded version
-    provider) wins; empty means the global ``llm_provider``. The seed
-    YAMLs use ``"openai"`` as the legacy label for "whatever the
-    global OpenAI-compatible provider is" (LiteLLM proxy /
-    Cloudflare) — it maps back to the global provider, never to a
-    real provider named openai. Unknown values are NOT mapped here;
-    :func:`build_chat_model` raises on them instead of silently
-    falling through to the OpenAI-compatible path.
-    """
+    """Provider that actually builds the chat model for this config."""
     override = (cfg.agent_llm_provider or "").strip().lower()
     if not override or override == "openai":
         return cfg.llm_provider
@@ -86,29 +46,7 @@ def _is_haiku_55(model: str) -> bool:
 
 
 def _anthropic_chat_kwargs(cfg: Settings, *, max_tokens: int) -> dict:
-    """Constructor kwargs for the direct-Anthropic chat model.
-
-    Haiku 5.5's model card says to OMIT temperature / top_p / top_k,
-    and the installed langchain-anthropic 1.7.10 profile agrees
-    (``temperature: False``) — but the library only auto-strips those
-    params for ``claude-fable-5*``, so they are left as None here and
-    ``_get_request_payload`` drops None values before the API call
-    (verified: the built payload has no temperature/top_p/top_k keys).
-    Other Claude models keep ``cfg.llm_temperature`` (they support it).
-
-    Thinking: no ``thinking`` param is ever sent. ``effort="low"``
-    (output_config.effort) is the minimum reasoning effort for
-    Haiku 5.5 — but NOTE the installed lib's profile for
-    claude-haiku-5-5 declares NO ``reasoning_effort_levels`` (unlike
-    claude-sonnet-5-5, which lists low..max), so whether the API
-    accepts ``output_config.effort`` on Haiku 5.5 is UNVERIFIED — no
-    live key on this VM. First live symptom of a rejection is a 400
-    mentioning output_config/effort; dropping the ``effort`` kwarg
-    below is the one-line fix. Also unverified: whether thinking can
-    be disabled entirely on Haiku 5.5 (Sonnet 5.5 cannot, per the
-    Models API) — ``effort="low"`` is the closest available knob, not
-    a proven off-switch.
-    """
+    """Constructor kwargs for the direct-Anthropic chat model."""
     kwargs: dict = {
         "model": cfg.llm_model,
         "max_tokens": max_tokens,
@@ -126,19 +64,7 @@ def _anthropic_chat_kwargs(cfg: Settings, *, max_tokens: int) -> dict:
 
 
 class _SystemFirstChatAnthropic:
-    """Lazy factory: subclass ChatAnthropic with system-message merge.
-
-    Same pattern as :class:`_SystemFirstChatBedrock` (lazy import so
-    the factory imports without the ``anthropic`` extra installed).
-    Every generation choke point merges system messages first (the
-    retrieval hook can emit a mid-list system message, which
-    Anthropic hoists with a warning — the merge keeps one leading
-    system message) and injects the top-level ``cache_control`` kwarg
-    for automatic prompt caching (direct API only; see
-    ``ANTHROPIC_CACHE_CONTROL``). No ``extra_body.chat_template_kwargs``
-    is ever sent on this path — that switch is Qwen/Gemma-style and
-    meaningless for Claude.
-    """
+    """Lazy factory: subclass ChatAnthropic with system-message merge."""
 
     def __new__(cls, **kwargs):
         try:
@@ -183,24 +109,7 @@ class _SystemFirstChatAnthropic:
 
 
 def merge_system_messages(messages: list) -> list:
-    """Merge every system message into one leading system message.
-
-    Cloudflare Workers AI's OpenAI-compatible endpoint rejects any
-    request whose system message is not the first message (HTTP 400
-    "System message must be at the beginning"). The runtime can
-    legitimately produce a second system message mid-list — the
-    ``retrieval_context`` hook injects retrieved context as a
-    SystemMessage after the user message (runtime/hooks/builtin.py),
-    so a hybrid run sends [system, human, system] and 400s on
-    Cloudflare while LiteLLM accepts it (found live 2026-11-27:
-    fault_analysis failed exactly this way). Merging is
-    semantics-preserving: the model sees the same system text, in
-    one message, first. Plain-string contents are joined with a
-    blank line; content-block lists are concatenated (string parts
-    become text blocks). Returns the original list object when no
-    merge is needed (no system message, or exactly one already
-    first) and never mutates its input.
-    """
+    """Merge every system message into one leading system message."""
     from langchain_core.messages import SystemMessage
 
     systems = [m for m in messages if isinstance(m, SystemMessage)]
@@ -234,12 +143,7 @@ def merge_system_messages(messages: list) -> list:
 
 
 def _normalize_call_args(args: tuple, kwargs: dict) -> tuple[tuple, dict]:
-    """Merge system messages in a (*args, **kwargs) model call.
-
-    The first positional arg (or the ``messages`` kwarg) is the
-    message list for the streaming generation methods, whose
-    signatures are opaque (*args, **kwargs).
-    """
+    """Merge system messages in a (*args, **kwargs) model call."""
     if args and isinstance(args[0], list):
         return (merge_system_messages(args[0]),) + args[1:], kwargs
     if "messages" in kwargs and isinstance(kwargs["messages"], list):
@@ -295,14 +199,7 @@ class _SystemFirstChatBedrock:
 
 
 class _SystemFirstChatOpenAI(ChatOpenAI):
-    """ChatOpenAI that merges system messages into one leading message.
-
-    See :func:`merge_system_messages`: Cloudflare rejects a system
-    message anywhere but first, and the runtime can emit one
-    mid-list. The merge happens at the generation choke point so
-    every call path is covered — invoke, ainvoke, batch, stream,
-    and tool-bound variants (``bind_tools`` wraps this same model).
-    """
+    """ChatOpenAI that merges system messages into one leading message."""
 
     # "auto" / "always" / "off" send the thinking switch exactly as
     # built (static). "first_turn" keeps it on until the first tool
@@ -501,14 +398,7 @@ def require_embedding_config(cfg: Settings | None = None) -> None:
 
 
 def thinking_policy_for_role(cfg: Settings, role: str) -> str:
-    """How reasoning is applied for one role: auto | always | first_turn | off.
-
-    router -> off (not a setting); agent -> ``agent_llm_thinking_mode``
-    unless ``agent_llm_enable_thinking`` is false (then off); every
-    other role -> always/off from ``llm_enable_thinking``. ``auto``
-    leaves thinking on (Gemma self-regulates) and caps output at
-    AUTO_THINKING_MAX_TOKENS — see ``build_chat_model``.
-    """
+    """How reasoning is applied for one role: auto | always | first_turn | off."""
     if role == "router":
         return "off"
     if role == "agent":
@@ -519,12 +409,7 @@ def thinking_policy_for_role(cfg: Settings, role: str) -> str:
 
 
 def thinking_for_role(cfg: Settings, role: str) -> bool:
-    """Whether reasoning is on at the START of a call for one role.
-
-    ``first_turn`` starts on (the first call of a loop thinks);
-    ``_SystemFirstChatOpenAI`` turns it off once a tool result is in
-    the request. See ``thinking_policy_for_role``.
-    """
+    """Whether reasoning is on at the START of a call for one role."""
     return thinking_policy_for_role(cfg, role) != "off"
 
 
@@ -534,38 +419,7 @@ def build_chat_model(
     max_tokens: int | None = None,
     role: str = "default",
 ):
-    """Build the chat model via the effective provider.
-
-    The provider is :func:`effective_llm_provider` — a per-agent
-    ``agent_llm_provider`` override wins over the global
-    ``llm_provider``. The returned model merges system messages into
-    one leading message (see :func:`merge_system_messages`) so
-    providers that require the system message first accept requests
-    the runtime builds with a mid-list system message.
-
-    On the OpenAI-compatible paths (LiteLLM proxy / Cloudflare) the
-    model ALWAYS sends ``chat_template_kwargs``
-    ``{"enable_thinking": <bool>}`` (``thinking_for_role``) — the
-    Qwen3 / Gemma 4 switch. It is sent even when off, because Gemma 4
-    on Workers AI thinks by default when the kwarg is omitted.
-    ``role`` picks the value: ``"router"`` is always off, ``"agent"``
-    follows ``cfg.agent_llm_thinking_mode`` (and is forced off when
-    ``cfg.agent_llm_enable_thinking`` is false), anything else follows
-    ``cfg.llm_enable_thinking``. The anthropic path never sends this
-    switch (see ``_anthropic_chat_kwargs``).
-
-    ``max_tokens`` overrides the output reserve for this model only
-    (the fast router passes 256 for short routing decisions). None
-    uses AUTO_THINKING_MAX_TOKENS (2,048) when the role's policy is
-    ``auto``, otherwise the full output reserve — EXCEPT on the
-    anthropic path, where the 2,048 cap never applies: it exists to
-    bound Gemma thinking tokens, and on Claude thinking is governed
-    by ``effort`` instead, so the full output reserve is used.
-
-    An unknown provider raises ValueError here — the old code
-    silently fell through to the OpenAI-compatible path for any
-    unrecognised string.
-    """
+    """Build the chat model via the effective provider."""
     from runtime.context_budget import (
         AUTO_THINKING_MAX_TOKENS,
         OUTPUT_RESERVE_TOKENS,
@@ -619,13 +473,7 @@ def build_chat_model(
 
 
 def build_embeddings(cfg: Settings | None = None, *, model: str | None = None):
-    """Build the embedding model via the selected provider (OpenAI-compatible).
-
-    `model` overrides the configured EMBEDDING_MODEL for one part of the
-    pipeline (index vs query); None means the shared configured model.
-    The base EMBEDDING_MODEL is still required — the override only
-    replaces it for that part, it never supplies the base config.
-    """
+    """Build the embedding model via the selected provider (OpenAI-compatible)."""
     from langchain_openai import OpenAIEmbeddings
 
     cfg = cfg or settings

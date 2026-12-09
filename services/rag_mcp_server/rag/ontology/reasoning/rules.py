@@ -1,8 +1,4 @@
-"""Reasoning v1 rule catalog (design §4.3, R1–R3).
-
-Only three rules in v1 — enough to prove the mechanism; extend by adding
-entries here plus the matching logic in ``materialize.py``.
-"""
+"""Reasoning v1 rule catalog (design §4.3, R1–R3)."""
 
 from __future__ import annotations
 

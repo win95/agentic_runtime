@@ -1,15 +1,4 @@
-"""SQLAlchemy models — the business state of the platform.
-
-PostgreSQL is the source of truth for Mission / Agent / Tool / Policy /
-Execution / Result. LangSmith is observability only and never stores this
-state. Column types are deliberately portable (String/JSON/Text) so the
-same models run on SQLite in tests.
-
-This package is the split of the former ``app/models.py``. Every model
-remains importable from ``app.models`` (this module re-exports them all),
-so ``from app.models import X`` and ``from app import models`` keep
-working for runtime/, seeds/, scripts/, tests/ and Alembic.
-"""
+"""SQLAlchemy models — the business state of the platform."""
 
 from __future__ import annotations
 

@@ -1,17 +1,4 @@
-"""Ground guest replies in tool results from the same turn.
-
-Generic engine, parameterized by the agent's grounding config
-(``runtime/grounding_config.py``): the module names NO tool — the
-agent declares which tools are its quote sources and which JSON
-fields are its prices. With an empty config the quote branches do
-nothing and the reply passes through unchanged.
-
-The quote *format* (availability + per-night + total, in the guest's
-language) is the shape of the configured quote payload — it only runs
-when an agent configured quote sources. The amount validation
-(``_collect_tool_numbers`` / ``_reply_covers_quote``) is fully
-generic: any number the reply states must appear in a tool result.
-"""
+"""Ground guest replies in tool results from the same turn."""
 
 from __future__ import annotations
 

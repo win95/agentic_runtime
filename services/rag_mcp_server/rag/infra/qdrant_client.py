@@ -1,19 +1,4 @@
-"""Qdrant client — document embeddings / vector retrieval (Layer 6).
-
-Embeddings come from the user's LiteLLM proxy via `runtime.llm_factory`
-(OpenAI-compatible). The vector dimension is NEVER hardcoded: it is
-detected from a probe embedding at collection-creation time and stored on the
-collection; a mismatch between the configured embedding model and an
-existing collection raises a clear error instead of silently corrupting
-results. Index-time and query-time embedding use separate models
-(`EMBEDDING_MODEL_INDEX` / `EMBEDDING_MODEL_QUERY`, each falling back to
-the shared `EMBEDDING_MODEL`) so either part can change later without
-touching the other — but the two models must produce compatible vectors.
-
-No invented documents: every function here raises a clear RuntimeError
-when Qdrant or the embedding model is unreachable. Callers decide how to
-surface that error — repositories never return fake documents.
-"""
+"""Qdrant client — document embeddings / vector retrieval (Layer 6)."""
 
 from __future__ import annotations
 
@@ -58,13 +43,7 @@ def reset_client() -> None:
 
 
 def get_async_client():
-    """Lazily build the async Qdrant client, or None if QDRANT_URL is empty.
-
-    Async twin of :func:`get_client` (Phase F, R9a/R3): the native
-    ``AsyncQdrantClient`` — same URL/key, same ``trust_env=False``.
-    The sync and async clients are separate cached objects; a caller
-    that passes an explicit client (tests) never touches either cache.
-    """
+    """Lazily build the async Qdrant client, or None if QDRANT_URL is empty."""
     global _async_client
     if _async_client is not None:
         return _async_client
@@ -85,13 +64,7 @@ def reset_async_client() -> None:
 
 
 def embed_texts(texts: list[str], embeddings=None) -> list[list[float]]:
-    """Embed texts with the index-time embedding model (LiteLLM proxy).
-
-    When the embeddings object is built here it is wrapped with the
-    process embedding cache (``runtime/embedding_cache.py``): the
-    same text embedded twice in one process reuses its vector.
-    Explicitly injected embeddings are used as-is.
-    """
+    """Embed texts with the index-time embedding model (LiteLLM proxy)."""
     if embeddings is None:
         from services.rag_mcp_server.rag.runtime.embedding_cache import wrap_embeddings
         from services.rag_mcp_server.rag.runtime.llm_factory import build_embeddings
@@ -103,10 +76,7 @@ def embed_texts(texts: list[str], embeddings=None) -> list[list[float]]:
 
 
 def embed_query(text: str, embeddings=None) -> list[float]:
-    """Embed one query string with the query-time embedding model.
-
-    Same caching rule as ``embed_texts`` (see above).
-    """
+    """Embed one query string with the query-time embedding model."""
     if embeddings is None:
         from services.rag_mcp_server.rag.runtime.embedding_cache import wrap_embeddings
         from services.rag_mcp_server.rag.runtime.llm_factory import build_embeddings
@@ -122,21 +92,7 @@ _probe_dimension_cache: dict[str, int] = {}
 
 
 def probe_dimension(embeddings=None) -> int:
-    """Detect the embedding vector dimension from a probe embedding.
-
-    The dimension depends on the user's embedding model (e.g. 1536 for
-    text-embedding-3-small, 3072 for text-embedding-3-large), so it is
-    measured, never assumed. The probe uses the INDEX-time model: the
-    collection stores index-time vectors, so its dimension is the index
-    model's dimension.
-
-    B10: the dimension is a property of the model, so when the
-    embeddings object is built here (``embeddings=None``) the probed
-    value is cached per process keyed by the index model name — one
-    probe per model, not one per documents file. An explicitly
-    injected embeddings object is always probed fresh (test fakes
-    keep exact call counts).
-    """
+    """Detect the embedding vector dimension from a probe embedding."""
     built_here = embeddings is None
     model = settings.resolved_embedding_model_index if built_here else None
     if built_here:
@@ -200,11 +156,7 @@ _collection_verified: dict[tuple[int, str, int], object] = {}
 
 
 def ensure_collection(dim: int, client=None, collection_name: str | None = None) -> str:
-    """Create the collection with `dim` if missing; verify dim if present.
-
-    Returns "created" or "exists". Raises RuntimeError on a dimension
-    mismatch (change EMBEDDING_MODEL or delete the collection first).
-    """
+    """Create the collection with `dim` if missing; verify dim if present."""
     from qdrant_client.http.models import Distance, VectorParams
 
     client = client or get_client()
@@ -239,11 +191,7 @@ def ensure_collection(dim: int, client=None, collection_name: str | None = None)
 
 
 def reset_qdrant_caches() -> None:
-    """Drop the process caches in this module (tests / reconnect).
-
-    Substrate (counts/links), probed dimensions and verified
-    collections are all recomputed on next use.
-    """
+    """Drop the process caches in this module (tests / reconnect)."""
     _substrate_cache.clear()
     _probe_dimension_cache.clear()
     _collection_verified.clear()
@@ -255,12 +203,7 @@ def upsert_documents(
     client=None,
     collection_name: str | None = None,
 ) -> dict:
-    """Embed + upsert documents. Idempotent: point ids are uuid5 of the
-    document id, existing points are skipped, and re-running changes
-    nothing. Each doc needs: id, title, content (optional: extra payload).
-
-    Returns {"upserted": n, "skipped": n}.
-    """
+    """Embed + upsert documents. Idempotent: point ids are uuid5 of the"""
     from qdrant_client.http.models import PointStruct
 
     client = client or get_client()
@@ -306,16 +249,7 @@ def delete_superseded_chunks(
     client=None,
     collection_name: str | None = None,
 ) -> int:
-    """Delete chunks of one document whose version is not ``keep_version``.
-
-    Versioned re-ingest (see ``ingest/sources.py::DocumentStoreSource``)
-    writes a new version's chunks under new point ids and leaves the old
-    version's points behind — this removes them, so retrieval only ever
-    sees the latest version while MinIO keeps every version. Returns the
-    number of points deleted. A document with no older chunks deletes
-    nothing; a Qdrant failure raises (the caller decides whether that
-    fails the batch — ``ingest/run.py`` logs it and continues).
-    """
+    """Delete chunks of one document whose version is not ``keep_version``."""
     from qdrant_client.http import models as qm
 
     client = _live_client(client)
@@ -362,15 +296,7 @@ _PAYLOAD_BATCH_SIZE = settings.qdrant_payload_batch_size
 def _apply_payload_updates(
     client, name: str, updates: list[tuple[str, dict]]
 ) -> int:
-    """Apply (point id, payload) updates, batched when the client allows.
-
-    One ``batch_update_points`` call carries up to
-    ``_PAYLOAD_BATCH_SIZE`` SetPayload operations (distinct payloads
-    per point — grouping by identical payload would not help, the
-    payloads differ per doc). Clients without ``batch_update_points``
-    (older fakes) fall back to one ``set_payload`` per point. Returns
-    the number of points updated.
-    """
+    """Apply (point id, payload) updates, batched when the client allows."""
     if not updates:
         return 0
     batch = getattr(client, "batch_update_points", None)
@@ -400,13 +326,7 @@ def _apply_payload_updates(
 def set_document_payloads(
     payloads_by_point_id: dict[str, dict], client=None, collection_name: str | None = None
 ) -> dict:
-    """Payload-only update for existing points (no re-embedding).
-
-    ``payloads_by_point_id`` maps point id (uuid5 of the doc id, as
-    in ``upsert_documents``) to the payload fields to set. Updates
-    are sent batched (see ``_apply_payload_updates``). Returns
-    ``{"updated": n}``.
-    """
+    """Payload-only update for existing points (no re-embedding)."""
     client = client or get_client()
     if client is None:
         raise RuntimeError("Qdrant not configured (QDRANT_URL empty)")
@@ -420,18 +340,7 @@ def set_document_payloads(
 
 
 def backfill_document_links(client=None, collection_name: str | None = None) -> dict:
-    """Backfill ``node_ids`` (+ asset/component/building) payloads.
-
-    ``upsert_documents`` SKIPS existing points, so already-indexed
-    docs never pick up new payload fields. This scrolls every point,
-    computes its links from ``runtime.retrieval_linking`` (grounded
-    in ``seeds/demo_data.py``), and updates the payload only — no
-    re-embedding, no new points. Idempotent: a second run finds the
-    payloads already equal and updates nothing.
-
-    Returns ``{"scanned", "updated", "unchanged", "unknown"}`` where
-    ``unknown`` counts points whose doc id has no grounded link.
-    """
+    """Backfill ``node_ids`` (+ asset/component/building) payloads."""
     from services.rag_mcp_server.rag.runtime.retrieval_linking import compute_document_links
 
     client = client or get_client()
@@ -493,12 +402,7 @@ def backfill_document_links(client=None, collection_name: str | None = None) -> 
 
 
 def _scroll_payloads(client, name):
-    """Yield every point payload in the collection (scroll, limit 100).
-
-    Shared by the Phase 5 live-retrieval helpers below; a scroll
-    failure surfaces as a RuntimeError naming Qdrant, never a raw
-    client error and never a silent empty result.
-    """
+    """Yield every point payload in the collection (scroll, limit 100)."""
     offset = None
     while True:
         try:
@@ -513,7 +417,6 @@ def _scroll_payloads(client, name):
             break
 
 
-# --- Retrieval substrate cache (B6) --------------------------------------
 # ``count_documents_per_node`` + ``get_document_links`` both scroll the
 # WHOLE collection (limit 100/page) — and a HybridRetriever used to be
 # rebuilt per ``hybrid_documents`` call, so one execution paid for the
@@ -531,11 +434,7 @@ _substrate_cache: dict[str, dict] = {}
 
 
 def invalidate_qdrant_substrate_cache(collection_name: str | None = None) -> None:
-    """Drop cached Qdrant substrate (counts + links).
-
-    Called after every Qdrant write in this module. ``None`` drops
-    all collections; a name drops just that one.
-    """
+    """Drop cached Qdrant substrate (counts + links)."""
     if collection_name is None:
         _substrate_cache.clear()
     else:
@@ -545,12 +444,7 @@ def invalidate_qdrant_substrate_cache(collection_name: str | None = None) -> Non
 def get_qdrant_substrate(
     client=None, collection_name: str | None = None
 ) -> tuple[dict[str, int], dict[str, list[str]]]:
-    """(doc counts per node, doc -> node ids) from ONE full scroll.
-
-    Cached per process (see above): a fresh entry is computed by a
-    single scroll and shared by both readers. Returns COPIES — the
-    caller mutating the result must never poison the cache.
-    """
+    """(doc counts per node, doc -> node ids) from ONE full scroll."""
     client = _live_client(client)
     name = collection_name or settings.qdrant_collection
     now = time.monotonic()
@@ -592,29 +486,13 @@ def _live_client(client):
 
 
 def count_documents_per_node(client=None, collection_name: str | None = None) -> dict[str, int]:
-    """Live corpus counts: node key -> number of docs linked to it.
-
-    Read from the shared substrate cache (one scroll computes counts
-    + links together — see ``get_qdrant_substrate``). A missing/empty
-    count is maximally specific in ``runtime/retrieval_ppr.py::
-    seed_specificity``, so an empty store degrades to ``{}`` here,
-    never a crash. Raises RuntimeError when Qdrant is unreachable.
-    """
+    """Live corpus counts: node key -> number of docs linked to it."""
     counts, _links = get_qdrant_substrate(client, collection_name)
     return counts
 
 
 def get_document_links(client=None, collection_name: str | None = None) -> dict[str, list[str]]:
-    """Live doc -> node ids mapping, from Qdrant payload ``node_ids``.
-
-    Read from the shared substrate cache (see
-    ``get_qdrant_substrate``). A doc is a graph candidate when its
-    linked nodes touch a seed or a 1-hop neighbour. Docs with no
-    payload ``node_ids`` are omitted (an unlinked doc scores
-    ``graph_score = 0`` and the vector arm carries it). An empty
-    store returns ``{}``. Raises RuntimeError when Qdrant is
-    unreachable.
-    """
+    """Live doc -> node ids mapping, from Qdrant payload ``node_ids``."""
     _counts, links = get_qdrant_substrate(client, collection_name)
     return links
 
@@ -622,18 +500,7 @@ def get_document_links(client=None, collection_name: str | None = None) -> dict[
 def get_document_payloads(
     doc_ids: list[str], client=None, collection_name: str | None = None
 ) -> dict[str, dict]:
-    """Payloads (title/content/node_ids/...) for the given doc ids.
-
-    Vector-search results already carry title/content in their
-    payload; this is the fetch for graph-only candidates (docs the
-    graph arm found that the vector arm did not), so the exact
-    feature and the title/content in the candidate row come from
-    real payloads, not the demo corpus. Point ids are the same
-    uuid5 scheme as ``upsert_documents``. Unknown ids are simply
-    absent from the result (a doc with no text contributes no text
-    feature, never a crash). Raises RuntimeError when Qdrant is
-    unreachable.
-    """
+    """Payloads (title/content/node_ids/...) for the given doc ids."""
     if not doc_ids:
         return {}
     client = _live_client(client)
@@ -663,25 +530,7 @@ def search_documents(
     slim: bool = False,
     collection_name: str | None = None,
 ) -> list[dict]:
-    """Vector search over the documents collection.
-
-    Raises RuntimeError when Qdrant or the embedding model is unreachable,
-    or when the collection does not exist yet (index real documents first).
-
-    ``collection_name`` selects the collection (default
-    ``settings.qdrant_collection``) — the worker RAG collection
-    (``settings.qdrant_worker_collection``) is searched by passing it
-    here, never by switching the global default.
-
-    B14: ``slim=True`` fetches only ``doc_id`` + ``node_ids`` (+ short
-    ``title``) — no ``content``. The hybrid path uses it: the vector
-    arm ranks 40 docs but fusion keeps 6, so shipping up to 10,000
-    chars of content per doc for all 40 is pure waste. Content is
-    fetched only for the docs that survive (see
-    ``HybridRetriever._candidate_rows`` / ``_fill_top_contents``).
-    The plain path (``repositories.search_documents``) keeps the
-    default full payload + its 4,000-char cut.
-    """
+    """Vector search over the documents collection."""
     client = client or get_client()
     if client is None:
         raise RuntimeError("Qdrant not configured (QDRANT_URL empty)")
@@ -722,7 +571,6 @@ def search_documents(
     return docs
 
 
-# --- Async twins (Phase F, R9a/R3) -----------------------------------------
 # Same contracts as the sync functions above, over the native
 # ``AsyncQdrantClient`` (verified: query_points / retrieve / scroll /
 # get_collection / create_collection / upsert / delete / set_payload /
@@ -1086,12 +934,7 @@ def _live_async_client(client):
 async def aget_qdrant_substrate(
     client=None, collection_name: str | None = None
 ) -> tuple[dict[str, int], dict[str, list[str]]]:
-    """Async twin of :func:`get_qdrant_substrate`.
-
-    Shares the sync substrate cache (same invalidation-on-write
-    rule, same TTL): the entry's client-identity check keeps a
-    sync-client entry from serving an async caller and vice versa.
-    """
+    """Async twin of :func:`get_qdrant_substrate`."""
     client = _live_async_client(client)
     name = collection_name or settings.qdrant_collection
     now = time.monotonic()
@@ -1175,14 +1018,7 @@ async def asearch_documents(
     slim: bool = False,
     collection_name: str | None = None,
 ) -> list[dict]:
-    """Async twin of :func:`search_documents` (same contract, same errors).
-
-    The vector arm of the async hybrid retriever. The injected
-    embeddings go through the async cache (``acached_embed_query``)
-    so the question vector is still embedded once per
-    (model, text); the default path builds + wraps the query-time
-    model and awaits its cached ``aembed_query``.
-    """
+    """Async twin of :func:`search_documents` (same contract, same errors)."""
     client = client or get_async_client()
     if client is None:
         raise RuntimeError("Qdrant not configured (QDRANT_URL empty)")

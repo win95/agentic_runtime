@@ -1,25 +1,4 @@
-"""Skills — task playbooks the Deep Agent loads when relevant (Layer 4).
-
-Self-hosted equivalent of the "skills" piece in LangSmith Managed Deep
-Agents. Skills live as ``skills/<name>/SKILL.md`` files (YAML frontmatter
-+ markdown playbook, per the Agent Skills spec). Selection is
-deterministic: explicit mission-declared skills win; otherwise keyword
-scoring over the mission + request text with a threshold. No LLM call is
-made just to pick skills.
-
-Delivery uses the native ``deepagents`` mechanism (verified against the
-installed 0.7.34 package with a recording fake model):
-``create_deep_agent(skills=["/skills/"])`` adds ``SkillsMiddleware`` over
-the default ``StateBackend`` (in-memory — no real filesystem access is
-granted); the selected skill files are handed to the agent via
-``invoke(files={...})`` and the middleware progressively discloses them
-(skill index in the system prompt, full text on read).
-
-A skill may also carry a ``map:`` frontmatter block (see
-``runtime/skills/map_plan.py``): a plan the Deep Agent follows, rendered
-into its instructions and traced deterministically from its tool calls.
-Skills without a map work exactly as before (``skill.map is None``).
-"""
+"""Skills — task playbooks the Deep Agent loads when relevant (Layer 4)."""
 
 from __future__ import annotations
 
@@ -63,11 +42,7 @@ def _tokens(text: str) -> set[str]:
 
 
 class Skill:
-    """One parsed skill: frontmatter metadata + full file text.
-
-    ``map`` is the parsed ``map:`` frontmatter block (``SkillMap``) when
-    the skill declares one, else None — map-less skills are unaffected.
-    """
+    """One parsed skill: frontmatter metadata + full file text."""
 
     def __init__(self, name: str, description: str, keywords: list[str], raw: str,
                  map: SkillMap | None = None):
@@ -107,30 +82,14 @@ _KNOWN_TOOLS_TRIED = False
 
 
 def reset_known_tools_cache() -> None:
-    """Forget the cached registry snapshot.
-
-    Called when MCP tools load (``runtime/tools/mcp_adapter.py``):
-    the registry gains tools after startup, and the next
-    ``load_skills()`` must re-read it — otherwise a skill map whose
-    tools are all MCP tools (e.g. reception) would keep them dropped
-    forever and its plan trace would stay empty.
-    """
+    """Forget the cached registry snapshot."""
     global _KNOWN_TOOLS_CACHE, _KNOWN_TOOLS_TRIED
     _KNOWN_TOOLS_CACHE = None
     _KNOWN_TOOLS_TRIED = False
 
 
 def _known_tool_names() -> set[str] | None:
-    """Registered tool names for map validation, best-effort.
-
-    Importing the tools package registers the built-ins (and any MCP
-    tools already loaded by the caller) in the global registry. When
-    the import fails — e.g. a test process without the infra stack —
-    return None and skip tool validation (structure is still checked).
-    Tried once per process; a later caller that needs validation reuses
-    the cached set — until ``reset_known_tools_cache()`` runs (MCP
-    tools loaded) and the next call re-reads the registry.
-    """
+    """Registered tool names for map validation, best-effort."""
     global _KNOWN_TOOLS_CACHE, _KNOWN_TOOLS_TRIED
     if _KNOWN_TOOLS_TRIED:
         return _KNOWN_TOOLS_CACHE
@@ -151,13 +110,7 @@ def _parse_skill_file(
     only: frozenset[str] | None = None,
     validate_tools: bool = True,
 ) -> Skill | None:
-    """Parse one ``SKILL.md``; None (with a warning) when unusable.
-
-    ``only`` limits parsing to the named skills: a skill outside it is
-    dropped right after its frontmatter ``name`` is read, BEFORE its map
-    is parsed and tool-validated — so a run never warns about the maps
-    of skills it did not select.
-    """
+    """Parse one ``SKILL.md``; None (with a warning) when unusable."""
     try:
         raw = path.read_text(encoding="utf-8")
     except OSError as exc:
@@ -200,16 +153,7 @@ def load_skills(
     only: Iterable[str] | None = None,
     validate_tools: bool = True,
 ) -> list[Skill]:
-    """Load every ``*/SKILL.md`` under ``skills_dir`` (sorted by name).
-
-    ``only`` restricts loading (and map validation) to the named skills.
-    ``validate_tools=False`` skips the registry check of map tool names —
-    for callers that read other map data (e.g. write preconditions) and
-    must not warn about tools of skills the run never uses.
-
-    Invalid files are skipped with a warning, never raised — a broken
-    skill must not fail a run. A missing directory loads as zero skills.
-    """
+    """Load every ``*/SKILL.md`` under ``skills_dir`` (sorted by name)."""
     directory = pathlib.Path(skills_dir) if skills_dir is not None else DEFAULT_SKILLS_DIR
     if not directory.is_dir():
         logger.debug("Skills directory %s not found; no skills loaded", directory)
@@ -241,16 +185,7 @@ def select_skills(
     skills: list[Skill] | None = None,
     threshold: int = DEFAULT_THRESHOLD,
 ) -> list[Skill]:
-    """Select skills for one run, deterministically.
-
-    Explicit declaration wins: a mission listing skills in
-    ``mission["skills"]`` or ``mission["execution"]["skills"]`` gets
-    exactly those (unknown names are skipped with a warning). Otherwise
-    keyword scoring: a skill is selected when at least ``threshold`` of
-    its distinct keywords appear in the mission + request text; ties
-    break by score, then name. Selection is logged at debug level with
-    the per-skill scores so it is explainable without an LLM call.
-    """
+    """Select skills for one run, deterministically."""
     declared = mission.get("skills") or (mission.get("execution") or {}).get("skills") or []
     # A mission that declares its skills loads (and validates) only
     # those; keyword matching needs the whole catalog.
@@ -294,12 +229,7 @@ def select_skills(
 
 
 def skill_files_for_run(selected: list[Skill]) -> dict:
-    """``files`` payload for ``agent.invoke``: the selected SKILL.md
-    contents, keyed by their backend paths (``/skills/<name>/SKILL.md``).
-
-    Values are ``FileData`` dicts (``{"content", "encoding": "utf-8"}``),
-    which is what the default ``StateBackend`` stores.
-    """
+    """``files`` payload for ``agent.invoke``: the selected SKILL.md"""
     return {
         f"{SKILLS_SOURCE}{skill.name}/SKILL.md": {
             "content": skill.raw,

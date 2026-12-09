@@ -1,35 +1,4 @@
-"""Skill maps — a skill's guidance as a plan the Deep Agent follows.
-
-Option C (tran 2026-11-11): the map is a PLAN, not a program. The agent
-receives the rendered plan in its instructions, may deviate when the
-evidence justifies it (and must say why), and at the end reports the
-nodes it visited. The trace is computed deterministically from the run's
-tool calls — no LLM cooperation is needed to audit it.
-
-A map lives in the skill's frontmatter under ``map:``::
-
-    map:
-      start: identify
-      nodes:
-        - id: identify
-          goal: Parse asset_id and date range from the input.
-          tools: []
-          branches:
-            - when: no faults found
-              goto: postgres-maintenance
-          stop_when: asset_id missing or invalid
-
-Rules: the default flow is the next node in list order; a branch is a
-jump taken when its ``when`` condition holds (plain words — the agent
-decides). A node with no tools is a reasoning-only step. Unknown tool
-names and unknown ``goto`` targets are dropped with a warning, never
-fatal; a skill without a map works exactly as before (``map=None``).
-Two fields are data, not prose, and the flow compiler enforces them:
-``resume: true`` marks a resume node (its flow is enterable only with
-prior turns), and ``requires: [tool, ...]`` names tools that must have
-succeeded — in this flow execution or a prior turn of the session —
-before the node's tools may be called.
-"""
+"""Skill maps — a skill's guidance as a plan the Deep Agent follows."""
 
 from __future__ import annotations
 
@@ -54,24 +23,7 @@ class MapBranch:
 
 @dataclass
 class MapNode:
-    """One step of the plan: what to achieve, with which tools.
-
-    ``terminal`` marks a flow-ending node: the router honors a
-    ``NEXT: END`` declaration only there. At any other node END means
-    the model judged the request handled mid-flow (e.g. task-details
-    after merely restating the issue) — the router falls back to the
-    next node in order instead. A node that needs more information
-    from the guest ends the turn with ``NEXT: WAIT`` (always honored).
-
-    ``resume`` marks a resume node: its flow is enterable only when
-    the session has prior turns (the confirmation-turn rule — the
-    booking-create flow). ``requires`` names tools that must have
-    been called successfully — in this flow execution, or in a prior
-    turn of the same session — before this node's tools may be
-    called (e.g. ``confirm_payment`` requires ``record_payment``).
-    Both are DATA, not prose: the flow compiler reads them, and the
-    tool-call cap enforces ``requires`` at the call boundary.
-    """
+    """One step of the plan: what to achieve, with which tools."""
 
     id: str
     goal: str = ""
@@ -122,14 +74,7 @@ class SkillMap:
 
 
 def _parse_token_budget(value, skill_name: str, what: str) -> int | None:
-    """A token budget: non-negative int, window-share string, or None.
-
-    A plain int is an absolute token count (0 = no history). A string
-    ("3/32", "0.30", "30%") is a share of the context window, resolved
-    against MAX_CONTEXT_TOKENS at load time. None (unset) or an invalid
-    value logs a warning and returns None — never raises, so a bad map
-    entry degrades to the default instead of breaking the skill.
-    """
+    """A token budget: non-negative int, window-share string, or None."""
     if value is None:
         return None
     if isinstance(value, bool):
@@ -175,15 +120,7 @@ def parse_skill_map(
     skill_name: str,
     known_tools: set[str] | None = None,
 ) -> SkillMap | None:
-    """Parse the ``map:`` frontmatter block into a SkillMap, or None.
-
-    Never raises: malformed maps log a warning and return None (the
-    skill then works exactly as before, map-less). Unknown tool names
-    are dropped with a warning when ``known_tools`` is given; unknown
-    ``goto`` targets drop their branch. Unknown extra keys are ignored
-    with a debug log. ``known_tools=None`` means "no tool validation"
-    (accept every named tool).
-    """
+    """Parse the ``map:`` frontmatter block into a SkillMap, or None."""
     if not isinstance(frontmatter, dict):
         return None
     raw = frontmatter.get("map")
@@ -384,16 +321,7 @@ def parse_skill_map(
 
 
 def render_plan(skill_map: SkillMap) -> str:
-    """Render a map as a compact plan block for the agent's instructions.
-
-    One line per node: id, goal, tools, branches as ``if <when> -> <goto>``,
-    and stop conditions. The header states the Option C contract: follow
-    the plan, deviate only with a stated reason, report visited nodes and
-    deviations at the end. (The Phase 3a plan gate used to render an
-    enforced header here; it was deleted 2026-11-16 — the flow compiler
-    is the enforcement now, and free-form missions only ever see this
-    advisory text.)
-    """
+    """Render a map as a compact plan block for the agent's instructions."""
     header = (
         f"Plan — skill '{skill_map.skill_name}'. Follow this plan; you may deviate "
         "when the evidence justifies it, but state why in your summary. At the end, "
@@ -415,17 +343,7 @@ def render_plan(skill_map: SkillMap) -> str:
 
 
 def compute_plan_trace(skill_map: SkillMap, called_tools: list[str]) -> dict:
-    """Trace a run against a map, deterministically from tool calls.
-
-    ``called_tools`` is the run's tool-call sequence (in call order, may
-    repeat). A node counts as visited only when a tool it alone owns
-    was called; a tool claimed by two or more nodes (e.g. the task
-    reads shared by task-query and task-sync) proves nothing about
-    which node ran, so it is reported under ``shared_tools`` and does
-    not create a visit. Deviations are tools that belong to no node
-    of this map. Failed calls still count — the agent attempted the
-    node.
-    """
+    """Trace a run against a map, deterministically from tool calls."""
     ordered = list(dict.fromkeys(called_tools))
     tool_claims: dict[str, list[str]] = {}
     for node in skill_map.nodes:

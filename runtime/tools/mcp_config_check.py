@@ -1,50 +1,4 @@
-"""Startup config-drift check: MCP capability maps vs seeded missions/skills.
-
-Why: ``<NAME>_MCP_TOOL_CAPABILITIES`` lives in ``.env`` (not in the
-seeds), while the skill maps and mission capabilities ship in the
-image. When the two drift — e.g. ``.env`` lacks the ``bitable_*``
-entries that ``.env.example`` has — the adapter default-denies the MCP
-tools, the skill loader silently drops the map nodes that name them,
-and the mission still advertises the capability. Each of those layers
-logs its own line per run; nothing says, once and up front, "this
-config cannot serve that capability".
-
-This module computes that answer from data only (no tool names or
-keywords in code):
-
-* referenced tools — every tool a seeded mission's skills name on a map
-  node or in ``reply_tools`` (``seeds/missions/*.yaml`` →
-  ``execution.skills`` → ``skills/<name>/SKILL.md``);
-* available tools — built-in registry tools (``import runtime.tools``)
-  plus every MCP tool the capability maps would register (the ``as``
-  name, else the served name), each with its capability;
-* mission capabilities — ``capabilities`` (+ the harness
-  ``guest_output.capability`` when it registers reply tools).
-
-It reports (one WARNING per process start):
-
-* **missing tools** — referenced, but neither built-in, a deepagents
-  built-in, nor mapped in any MCP map (the node is dropped at run time);
-* **ungranted tools** — available, but its capability is not one of the
-  mission's capabilities (registry check denies it at run time);
-* **unbacked capabilities** — a mission capability no available tool
-  carries (whatever the mission advertises for it cannot be served);
-* **unknown skills** — a mission declares a skill with no SKILL.md.
-* **rag_not_loaded** — a mission needs the RAG MCP server (worker
-  subagent and/or documents retrieval) but it cannot load: the rag
-  server URL is empty, or ``worker_rag`` is not mapped in
-  ``RAG_MCP_TOOL_CAPABILITIES``. The run still proceeds, but the
-  worker has no document search at all (the built-in direct-Qdrant
-  tool was removed with PR #21) — so this must not fail silently.
-
-Static by design: it reads config, never connects to an MCP server, so
-it cannot tell whether a mapped tool is actually served (the per-load
-"MCP inventory" line in ``mcp_adapter`` covers that).
-
-Startup never fails by default; ``CONFIG_DRIFT_STRICT=true`` turns a
-drift into :class:`ConfigDriftError`. ``CONFIG_DRIFT_CHECK=false``
-disables the check.
-"""
+"""Startup config-drift check: MCP capability maps vs seeded missions/skills."""
 
 from __future__ import annotations
 
@@ -174,9 +128,7 @@ def load_seed_missions(missions_dir: pathlib.Path | None = None) -> list[dict]:
 
 
 def available_tools() -> tuple[dict[str, str], list[str]]:
-    """``({tool_name: capability}, [map field names])`` the current config
-    would make available: built-in registry tools + every MCP mapping
-    (registered under its ``as`` name, else its served name)."""
+    """``({tool_name: capability}, [map field names])`` the current config"""
     import runtime.tools  # noqa: F401  (registers built-in tools)
     from runtime.tools import mcp_adapter
     from runtime.tools.registry import registry
@@ -201,19 +153,7 @@ def collect_drift(
     map_fields: list[str] | None = None,
     rag_config: dict | None = None,
 ) -> DriftReport:
-    """Pure comparison (no I/O): see the module docstring for the rules.
-
-    ``skills`` maps skill name -> loaded ``Skill`` (map parsed WITHOUT
-    tool validation, so unknown tools are still listed).
-
-    ``rag_config`` (``{"server_url": str, "worker_rag_mapped": bool}``,
-    built by :func:`check_config_drift`) enables the RAG check: a
-    mission that needs the RAG MCP server (worker subagent and/or
-    documents retrieval) is reported in ``rag_not_loaded`` when the
-    rag server URL is empty or ``worker_rag`` is not mapped. When
-    ``rag_config`` is None the RAG check is skipped (unit tests that
-    do not set it up keep their old assertions).
-    """
+    """Pure comparison (no I/O): see the module docstring for the rules."""
     from runtime.tools.mcp_adapter import effective_mcp_capabilities
 
     report = DriftReport(map_fields=list(map_fields or []))
@@ -271,8 +211,7 @@ def collect_drift(
 
 def check_config_drift(missions_dir: pathlib.Path | None = None,
                        skills_dir: pathlib.Path | None = None) -> DriftReport:
-    """Build a :class:`DriftReport` from the shipped seeds/skills and the
-    current settings."""
+    """Build a :class:`DriftReport` from the shipped seeds/skills and the"""
     from app.config import settings
     from runtime.skills.loader import load_skills
 
@@ -296,13 +235,7 @@ def check_config_drift(missions_dir: pathlib.Path | None = None,
 
 
 def run_startup_config_check(component: str) -> DriftReport | None:
-    """Entry point for process startup (API lifespan, Celery worker_init).
-
-    Logs ONE warning when the config drifts, an info line otherwise.
-    Never raises unless ``settings.config_drift_strict`` is on; a bug in
-    the check itself is logged and ignored (even in strict mode the
-    check must not take a healthy process down for its own failure).
-    """
+    """Entry point for process startup (API lifespan, Celery worker_init)."""
     from app.config import settings
 
     if not settings.config_drift_check:

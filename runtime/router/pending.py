@@ -1,21 +1,4 @@
-"""Redis pending-turn store for the fast router.
-
-One list per (mission, session): ``router:pending:{mission_id}:{session_id}``.
-Turns are JSON objects (``{"kind": "held"|"fast", "text", "message_id",
-"chat_id", "flow_id", "skill", "at", "reply"?}``), appended in time order
-(RPUSH). The list TTL (3600s, refreshed on every append) bounds how long
-a held turn can wait for a flush or a next turn.
-
-The dedupe marker ``router:exec:{message_id}`` (SET NX EX 3600) guards
-against double-execution when the frame times out but the router still
-executes, and against Lark redelivery past the frame SeenSet.
-
-The store uses the Celery broker Redis (``CELERY_BROKER_URL``) — the
-same Redis the API's rate limiter uses (``app/core/rate_limit.py``).
-Callers may pass an explicit client (tests); otherwise a client is
-built lazily per call (cheap — ``redis.Redis.from_url`` does not
-connect until first use).
-"""
+"""Redis pending-turn store for the fast router."""
 
 from __future__ import annotations
 
@@ -115,11 +98,7 @@ def turn_record(
     reply: str | None = None,
     thread: dict | None = None,
 ) -> dict[str, Any]:
-    """One pending-turn record (§5.2 of the design doc).
-
-    ``thread`` carries the turn's Lark thread shape (root_id /
-    parent_id / thread_id, non-empty keys only) so a flushed turn is
-    answered in the same thread it was asked in."""
+    """One pending-turn record (§5.2 of the design doc)."""
     record: dict[str, Any] = {
         "kind": kind,
         "text": text,

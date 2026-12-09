@@ -1,22 +1,4 @@
-"""Execution lifecycle events — Redis pub/sub for the SSE stream.
-
-The worker publishes one small JSON event per status transition
-(``QUEUED`` is implicit in the 202 response; ``RUNNING``, then the
-terminal status — or ``INTERRUPTED`` when a human approval waits, see
-docs/interrupt.md). ``GET /executions/{id}/stream`` subscribes and
-relays them as Server-Sent Events; token-by-token model output is
-deliberately out of scope for v1.
-
-Best-effort by design, on both sides:
-
-* Publishing never raises and never blocks a run — a missing or
-  unreachable Redis means the event is simply lost. The broker URL
-  is not always Redis (tests use ``memory://``), in which case the
-  publisher is a no-op.
-* Subscribing returns ``None`` when Redis is unavailable; the SSE
-  endpoint then falls back to polling the executions table, so the
-  stream still works — just with 1s granularity instead of instant.
-"""
+"""Execution lifecycle events — Redis pub/sub for the SSE stream."""
 
 from __future__ import annotations
 
@@ -64,12 +46,7 @@ def build_event(
 
 
 def _redis_client() -> Any | None:
-    """The shared Redis client, or None when the broker is not Redis.
-
-    The client is built lazily from the Celery broker URL (the same
-    Redis the rate limiter uses). A non-Redis URL (``memory://`` in
-    tests) means events are unavailable, not an error.
-    """
+    """The shared Redis client, or None when the broker is not Redis."""
     global _client, _client_tried
     if _client_tried:
         return None if _client is _NO_REDIS else _client
@@ -99,9 +76,7 @@ def _redis_client() -> Any | None:
 def publish_execution_event(
     execution_id: str, event_type: str, status: str | None = None, **extra: Any
 ) -> bool:
-    """Publish one lifecycle event. Returns False when events are
-    unavailable — the caller never checks this; a lost event is fine
-    because the SSE endpoint also polls the executions table."""
+    """Publish one lifecycle event. Returns False when events are"""
     client = _redis_client()
     if client is None:
         return False
@@ -117,8 +92,7 @@ def publish_execution_event(
 
 
 def subscribe_execution_events(execution_id: str) -> Any | None:
-    """A pubsub subscribed to the execution's channel, or None when
-    Redis is unavailable. The caller falls back to DB polling."""
+    """A pubsub subscribed to the execution's channel, or None when"""
     client = _redis_client()
     if client is None:
         return None

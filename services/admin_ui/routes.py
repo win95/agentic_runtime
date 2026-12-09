@@ -1,20 +1,4 @@
-"""Read-only API for the admin UI (kỳ 1: monitor only).
-
-ALL endpoints are GET. There is deliberately no POST / PUT / PATCH /
-DELETE here: no F11 approve/deny, no manual todo add/complete, no
-activate/deactivate — those stay on Lark cards / the existing admin
-API (tran 2026-12-09). A write attempt to any ``/api/*`` path answers
-405 (no route matches it).
-
-Response contract (``services/admin_ui/API_CONTRACT.md``)::
-
-    {"data": ..., "source": "...", "retrieved_at": "<ISO>",
-     "unavailable": null | "<lý do>"}
-
-A down/missing source (the VM has no Postgres; Redis/log/API may be
-absent) is HTTP 200 with ``data`` empty/null + ``unavailable`` naming
-the reason — never 500, never a crash.
-"""
+"""Read-only API for the admin UI (kỳ 1: monitor only)."""
 
 from __future__ import annotations
 
@@ -46,7 +30,6 @@ _DB_SOURCE = "bảng {table} (Postgres DATABASE_URL)"
 _YAML_MISSIONS_SOURCE = "seeds/missions/*.yaml"
 
 
-# --- shared helpers ---------------------------------------------------------
 
 def _db_rows(stmt: Any) -> tuple[list[dict[str, Any]] | None, str | None]:
     """Run a SELECT against the configured DB (never raises)."""
@@ -100,7 +83,6 @@ def _coerce(raw: str | None) -> Any:
     return raw
 
 
-# --- health / overview ------------------------------------------------------
 
 @router.get("/health")
 def health() -> dict[str, Any]:
@@ -145,9 +127,7 @@ def health() -> dict[str, Any]:
 
 @router.get("/overview")
 def overview() -> dict[str, Any]:
-    """Dashboard numbers: missions, active runtimes, F11 queue, today's
-    executions, drift. Any part that cannot be read is null + named in
-    ``unavailable`` (never an invented 0)."""
+    """Dashboard numbers: missions, active runtimes, F11 queue, today's"""
     settings = get_settings()
     reasons: list[str] = []
 
@@ -265,16 +245,10 @@ def overview() -> dict[str, Any]:
     )
 
 
-# --- missions / agents ------------------------------------------------------
 
 @router.get("/missions")
 def list_missions() -> dict[str, Any]:
-    """Missions: DB rows first, YAML files fill in anything the DB lacks.
-
-    Each item carries ``origin`` (``db`` | ``yaml``) and the merged
-    ``harness`` (``execution_config.harness`` from the DB, else the
-    YAML ``harness`` block).
-    """
+    """Missions: DB rows first, YAML files fill in anything the DB lacks."""
     reasons: list[str] = []
     rows, error = _db_rows(store.select_all(store.MISSIONS))
     yamls, yaml_errors = _mission_yamls()
@@ -336,12 +310,7 @@ def list_missions() -> dict[str, Any]:
 
 @router.get("/agents")
 def list_agents() -> dict[str, Any]:
-    """Agents + their versions. DB first; YAML seeds when the DB is down.
-
-    Note: ``admin_bot`` shows ``provider: openai`` — that is a legacy
-    label meaning "the global provider", not a real OpenAI provider
-    (``runtime/llm_factory.py`` maps ``"openai"`` back to global).
-    """
+    """Agents + their versions. DB first; YAML seeds when the DB is down."""
     reasons: list[str] = []
     rows, error = _db_rows(store.select_all(store.AGENTS))
     versions_rows, versions_error = _db_rows(
@@ -425,15 +394,12 @@ def list_agents() -> dict[str, Any]:
     )
 
 
-# --- runtimes / todos -------------------------------------------------------
 
 @router.get("/runtimes")
 def list_runtimes(
     limit: int = Query(default=50, ge=1, le=200),
 ) -> dict[str, Any]:
-    """All mission runtimes (DB read-only), newest first, with per-runtime
-    todo counts. Only ``GET /mission-runtimes/active`` exists on the
-    platform API — the full list is a direct DB read by design."""
+    """All mission runtimes (DB read-only), newest first, with per-runtime"""
     rows, error = _db_rows(
         store.select_all(
             store.MISSION_RUNTIMES,
@@ -478,11 +444,7 @@ def list_runtimes(
 
 @router.get("/runtimes/{runtime_id}/todos")
 def list_runtime_todos(runtime_id: str) -> dict[str, Any]:
-    """Todo list of one runtime (DB read-only, view-only in kỳ 1).
-
-    Unknown runtime id answers 200 with an empty list + ``unavailable``
-    (same shape as a down DB, so the frontend has one code path).
-    """
+    """Todo list of one runtime (DB read-only, view-only in kỳ 1)."""
     runtime_rows, runtime_error = _db_rows(
         store.select_all(store.MISSION_RUNTIMES).where(
             store.MISSION_RUNTIMES.c.id == runtime_id
@@ -532,17 +494,12 @@ def list_runtime_todos(runtime_id: str) -> dict[str, Any]:
     )
 
 
-# --- executions -------------------------------------------------------------
 
 @router.get("/executions")
 def list_executions(
     limit: int = Query(default=20, ge=1, le=100),
 ) -> dict[str, Any]:
-    """Executions — platform API first (``GET /executions``), DB fallback.
-
-    The platform call is server-side with the service API key; the key
-    never reaches the browser. ``via`` says which source answered.
-    """
+    """Executions — platform API first (``GET /executions``), DB fallback."""
     settings = get_settings()
     clamped = _clamp_limit(limit, default=20, maximum=100)
     status, payload, api_error = platform_get(
@@ -578,15 +535,10 @@ def list_executions(
     )
 
 
-# --- limits / router / schedules / tools / settings -------------------------
 
 @router.get("/limits")
 def list_limits() -> dict[str, Any]:
-    """Merged harness-limits lookup (YAML + .env + code constants).
-
-    Every row names its source and ``change_where`` / ``effective_when``
-    — editing a value on the UI is never the whole story (kỳ 3).
-    """
+    """Merged harness-limits lookup (YAML + .env + code constants)."""
     settings = get_settings()
     rows, notes = build_limits(settings)
     return envelope(
@@ -655,13 +607,7 @@ _ROUTER_RULES: list[dict[str, str]] = [
 
 @router.get("/router")
 def router_state() -> dict[str, Any]:
-    """Router: rule order (code), per-mission router config (YAML),
-    bindings + pending turns (Redis), metrics aggregated from the log.
-
-    Metrics are explicitly log-derived, NOT live: router metrics E3
-    live only in the API process memory (reset on restart), so the
-    durable part is the ``router.metrics`` log line.
-    """
+    """Router: rule order (code), per-mission router config (YAML),"""
     settings = get_settings()
     reasons: list[str] = []
 
@@ -785,8 +731,7 @@ def router_state() -> dict[str, Any]:
 
 @router.get("/schedules")
 def list_schedules() -> dict[str, Any]:
-    """Schedules — platform API first (``GET /schedules``), DB fallback —
-    plus the harness loops from mission YAML (seed source of the rows)."""
+    """Schedules — platform API first (``GET /schedules``), DB fallback —"""
     settings = get_settings()
     reasons: list[str] = []
     status, payload, api_error = platform_get(settings, "/schedules")
@@ -839,12 +784,7 @@ def list_schedules() -> dict[str, Any]:
 
 @router.get("/tools")
 def list_tools() -> dict[str, Any]:
-    """Tool registry (platform API) + MCP server/capability maps (.env)
-    + drift lines from the startup log.
-
-    RAG pool stats are NOT included: they live only in worker memory
-    (``runtime/rag_mcp_client.py``) — no live number exists to show.
-    """
+    """Tool registry (platform API) + MCP server/capability maps (.env)"""
     settings = get_settings()
     reasons: list[str] = []
 
@@ -915,12 +855,7 @@ def list_tools() -> dict[str, Any]:
 
 @router.get("/settings")
 def list_settings() -> dict[str, Any]:
-    """Env vars: name + set/unset + where defined. Secret values are
-    NEVER shown — only the variable name and whether it is set.
-
-    Template comes from ``.env.example`` (+ ``.env.admin-ui.example``);
-    "defined_in" is found by scanning the real env files for ``NAME=``.
-    """
+    """Env vars: name + set/unset + where defined. Secret values are"""
     settings = get_settings()
     reasons: list[str] = []
     example = read_env_file(settings.env_example_path)

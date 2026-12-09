@@ -1,35 +1,4 @@
-"""Schedule service — recurring mission runs (cron).
-
-A Schedule says "run this mission with this input on this cron". The
-dispatcher (``run_due_schedules`` below, driven every minute by the
-Celery beat task ``app.worker.tasks.run_due_schedules``) creates one
-Execution per due schedule via ``execution_service.create_execution``.
-
-Double-dispatch guard: for each due schedule the service advances
-``next_run_at`` and commits that advance BEFORE dispatching, so a
-concurrent or overlapping beat tick cannot dispatch the same schedule
-twice.
-
-A dispatch failure does NOT lose the run: ``next_run_at`` is restored
-to the missed time and the failure recorded in ``last_error``, so the
-next beat tick retries it. (Previously the schedule still advanced on
-failure, silently dropping that run.) A permanently broken schedule
-retries once a minute — disable it to stop the retries. There is no
-catch-up: a successful dispatch always jumps ``next_run_at`` to the
-next occurrence *after now*, so a long-disabled schedule fires once
-when re-enabled instead of replaying every missed run.
-
-Cron times are naive UTC, like every other datetime in this codebase
-(07:00 UTC is 14:00 in Asia/Saigon).
-
-Phase 5b (D1b): the DB implementations are async (``<name>_async``,
-``AsyncSession`` + Phase 5a async repositories); every public DB
-function keeps its sync name + signature as a sync-compat wrapper
-around the async implementation (see ``app.services.mission_service``
-for the shim contract). Pure helpers (``validate_cron``,
-``compute_next_run``, ``new_schedule_id``, ``schedule_to_dict``)
-stay sync.
-"""
+"""Schedule service — recurring mission runs (cron)."""
 
 from __future__ import annotations
 
@@ -103,13 +72,7 @@ def schedule_to_dict(schedule: Schedule) -> dict:
 
 
 async def create_schedule_async(db: AsyncSession, data: dict) -> Schedule:
-    """Create a schedule. Validates the cron and computes the first run.
-
-    Raises InvalidCronError on a bad expression, and
-    ScheduleMissionNotFoundError when the mission does not exist (the
-    foreign key enforces this on PostgreSQL; on SQLite, where foreign
-    keys are not enforced, the mission check below is what raises).
-    """
+    """Create a schedule. Validates the cron and computes the first run."""
     validate_cron(data["cron"])
     if await mission_service.get_mission_async(db, data["mission_id"]) is None:
         raise ScheduleMissionNotFoundError(
@@ -146,11 +109,7 @@ def create_schedule(db: Session, data: dict) -> Schedule:
 
 
 async def upsert_schedule_async(db: AsyncSession, data: dict) -> Schedule:
-    """Insert or replace a schedule (used by seed loading).
-
-    ``next_run_at`` is recomputed only when the cron changed, so a
-    re-seed does not disturb the current run cadence.
-    """
+    """Insert or replace a schedule (used by seed loading)."""
     existing = (
         await AsyncScheduleRepository(db).get(data["id"]) if "id" in data else None
     )
@@ -194,9 +153,7 @@ def get_schedule(db: Session, schedule_id: str) -> Schedule | None:
 async def update_schedule_async(
     db: AsyncSession, schedule_id: str, fields: dict
 ) -> Schedule | None:
-    """Partial update. A cron change recomputes ``next_run_at`` from now;
-    (re-)enabling a stale schedule does the same. Returns None when the
-    schedule does not exist."""
+    """Partial update. A cron change recomputes ``next_run_at`` from now;"""
     schedule = await AsyncScheduleRepository(db).get(schedule_id)
     if schedule is None:
         return None
@@ -250,14 +207,7 @@ def delete_schedule(db: Session, schedule_id: str) -> bool:
 async def run_due_schedules_async(
     db: AsyncSession, now: datetime | None = None
 ) -> dict:
-    """Dispatch one execution per due schedule. Returns a summary dict.
-
-    Due = enabled, ``next_run_at`` set and in the past. Each due schedule
-    is advanced (and that advance committed) BEFORE its execution is
-    created, so overlapping beat ticks cannot double-dispatch. A failure
-    to dispatch restores ``next_run_at`` to the missed time — the run is
-    retried on the next beat tick, not lost — and records ``last_error``.
-    """
+    """Dispatch one execution per due schedule. Returns a summary dict."""
     now = now or _utcnow()
     due = await AsyncScheduleRepository(db).list_due(now)
     dispatched: list[str] = []

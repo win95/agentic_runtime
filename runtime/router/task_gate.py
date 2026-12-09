@@ -1,24 +1,4 @@
-"""Task-confirmation gate (E5) — tier 2 of the mission gate (D5).
-
-Runs in ``resolve_mission``, right after the mission is determined
-and before ``create_execution``. It checks ONLY what is already
-declared — nothing is invented here:
-
-1. The matched flow is ``executable`` in the router catalog (flows of
-   a second mapped skill are not executable; the execution's flow
-   subgraph only runs the first mapped skill's map).
-2. The merged input satisfies the mission's ``input_schema`` — the same
-   Layer-1 validator ``create_execution`` uses (``anyOf``: interactive
-   ``{message, chat_id}`` or scheduled ``{mode}``).
-3. A ``resume_gated`` flow has prior turns to resume from (history or
-   pending turns) — the same condition the flow subgraph enforces
-   (``runtime/subgraph/flow.py`` ends the turn when a resume-gated
-   flow is declared on a fresh turn).
-
-Any failure flips the turn to ``clarify`` (with a question naming the
-missing piece) instead of creating an execution the worker would only
-bounce back from.
-"""
+"""Task-confirmation gate (E5) — tier 2 of the mission gate (D5)."""
 
 from __future__ import annotations
 
@@ -42,12 +22,7 @@ def _prior_turn_count(state: dict, pending_turns: list[dict]) -> int:
 def check_task_confirmation(
     state: dict, merged_input: dict, pending_turns: list[dict] | None = None
 ) -> dict | None:
-    """E5 field-check. Returns None (pass) or a clarify update dict.
-
-    The clarify update carries ``decision="clarify"``,
-    ``missing_info`` and a ``reply`` question; the caller merges it
-    into state and routes to ``fast_answer`` (clarify renders there).
-    """
+    """E5 field-check. Returns None (pass) or a clarify update dict."""
     flow_id = state.get("flow_id")
     if not flow_id:
         return None  # no flow matched — nothing declared to check

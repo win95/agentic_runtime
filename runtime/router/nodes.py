@@ -1,13 +1,4 @@
-"""Fast router nodes: ``fast_answer`` / ``hold`` / ``execute``.
-
-``fast_answer`` returns the reply (recording the turn in the pending
-list so a later execution can merge it). ``hold`` schedules the flush
-task FIRST and only then appends the turn — appending first and failing
-to schedule would enqueue the turn twice (once fail-open, once at
-flush). ``execute`` merges pending + current turn into one execution
-input and creates the execution via ``create_execution`` (same call
-``POST /executions`` makes, no HTTP round-trip).
-"""
+"""Fast router nodes: ``fast_answer`` / ``hold`` / ``execute``."""
 
 from __future__ import annotations
 
@@ -87,11 +78,7 @@ def _draft_reply(state: dict, deps) -> str | None:
 
 
 async def _draft_reply_async(state: dict, deps) -> str | None:
-    """Async twin of :func:`_draft_reply` (Phase E).
-
-    Same deadline math; the model call awaits
-    :func:`runtime.router.model.ainvoke_router_model`.
-    """
+    """Async twin of :func:`_draft_reply` (Phase E)."""
     started_at = state.get("started_at") or time.monotonic()
     remaining = _ROUTER_DEADLINE_SECONDS - (time.monotonic() - started_at)
     timeout = min(_DRAFT_TIMEOUT_SECONDS, remaining)
@@ -153,12 +140,7 @@ def fast_answer_node(state: dict, deps) -> dict:
 
 
 async def fast_answer_node_async(state: dict, deps) -> dict:
-    """Async twin of :func:`fast_answer_node` (Phase E).
-
-    The pending-store append is a sync Redis call, so it runs in a
-    threadpool (same ``to_thread`` ceiling as the other Redis ops
-    on this path).
-    """
+    """Async twin of :func:`fast_answer_node` (Phase E)."""
     reply = state.get("reply")
     if not reply:
         reply = await _draft_reply_async(state, deps)
@@ -232,12 +214,7 @@ def hold_node(state: dict, deps) -> dict:
 
 
 async def hold_node_async(state: dict, deps) -> dict:
-    """Async twin of :func:`hold_node` (Phase E).
-
-    Schedule FIRST, then append — same order as the sync twin.
-    Both the Celery ``apply_async`` publish and the Redis append
-    are sync I/O, so both run in a threadpool.
-    """
+    """Async twin of :func:`hold_node` (Phase E)."""
     config = state["router_config"]
     schedule = (
         getattr(deps, "schedule_flush", None) if deps is not None else None
@@ -302,18 +279,7 @@ def build_merged_input(
     priors: list[dict],
     thread: dict | None = None,
 ) -> dict:
-    """Merged execution input (§10.2): current turn in ``message``,
-    older turns in ``router_prior_turns``, flow hint when executable.
-
-    Phase 2 plumbing: when the router already determined the mission
-    runtime (``resolve_mission`` wrote it into state), the SLIM record
-    rides along under ``mission_runtime`` — identity + provenance
-    only (see ``runtime.mission_runtime.slim_runtime_dict``). The
-    full snapshot would blow the 8 KiB input cap; the slim record is
-    what the mission graph's layer-2 gate reads (via
-    ``get_mission_runtime``). Absent when the mission is undetermined
-    — which is exactly what the layer-1 gate below checks for.
-    """
+    """Merged execution input (§10.2): current turn in ``message``,"""
     from runtime.mission_runtime import MISSION_RUNTIME_INPUT_KEY, slim_runtime_dict
 
     merged: dict = {
@@ -340,19 +306,7 @@ def build_merged_input(
 
 
 def _mission_gate_blocked(state: dict) -> dict | None:
-    """Layer-1 mission gate (phase 2, D5 tier 1) — runs in
-    ``execute_node`` right before ``create_execution``.
-
-    Tier 1 checks the MISSION is determined (``mission_resolved`` +
-    a ``mission_runtime`` record naming it); tier 2 (E5,
-    ``task_gate.check_task_confirmation``, already run in
-    ``resolve_mission``) checks the FLOW + required fields. A blocked
-    turn returns a clarify update — F1 default — and NO execution is
-    created. This is defense in depth: the graph routes every
-    ``execute`` through ``resolve_mission`` first, but a direct
-    ``execute_node`` call (or a future edge change) must not be able
-    to create an execution for an undetermined mission either.
-    """
+    """Layer-1 mission gate (phase 2, D5 tier 1) — runs in"""
     from runtime.mission_runtime import mission_runtime_determined
     from runtime.router.resolve_mission import (
         _single_mission_catalog,
@@ -392,12 +346,7 @@ def _fit_merged_input(merged: dict) -> dict:
 
 
 def execute_node(state: dict, deps) -> dict:
-    """Merge pending + current turn, dedupe, create one execution.
-
-    The returned update always carries ``fallback`` + ``errors`` (E4):
-    a fail-open execute must look different from normal traffic in
-    both the log line and the endpoint response.
-    """
+    """Merge pending + current turn, dedupe, create one execution."""
     from app.services import execution_service
 
     try:
@@ -510,14 +459,7 @@ def execute_node(state: dict, deps) -> dict:
 
 
 async def execute_node_async(state: dict, deps) -> dict:
-    """Async twin of :func:`execute_node` (Phase E, R4a).
-
-    Same merge → dedupe-marker → create → clear flow. Redis ops run
-    in a threadpool (sync client). The execution create goes
-    straight to ``create_execution_async`` on an ``AsyncSession``
-    (endpoint); on a sync ``Session`` (flush task, via the sync
-    wrapper) it goes through the sync wrapper in a threadpool.
-    """
+    """Async twin of :func:`execute_node` (Phase E, R4a)."""
     from app.services import execution_service
 
     try:

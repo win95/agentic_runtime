@@ -1,20 +1,4 @@
-"""Outbound HTTP for the Lark frame (agent_lark_me, Step 2).
-
-Stdlib ``urllib`` only — the webhook frame must not need the Lark SDK.
-Two directions:
-
-- Platform (the agent's brain): ``POST /lark/users/sync`` + ``POST
-  /executions`` with ``X-API-Key``. Every call has a
-  ``FRAME_TIMEOUT_SECONDS`` timeout (7s, D-LARK-19) so a 5s router
-  call still has ~2s of margin; a timeout or HTTP error raises
-  :class:`PlatformError` and the caller returns 500 to Lark so the
-  event is retried.
-- Lark (the frame's own sends — refusal / rate-limit notice /
-  platform-down notice): the frame fetches its own tenant token
-  (``POST /open-apis/auth/v3/tenant_access_token/internal``) and
-  posts to ``/open-apis/im/v1/messages``. The token is cached until
-  expiry. These sends never raise — a failed send is only logged.
-"""
+"""Outbound HTTP for the Lark frame (agent_lark_me, Step 2)."""
 
 from __future__ import annotations
 
@@ -84,17 +68,7 @@ def sync_user(
     contact_email: str = "",
     timeout: float = _TIMEOUT_SECONDS,
 ) -> dict:
-    """POST /lark/users/sync — resolve a Lark sender to a platform user.
-
-    ``display_name`` / ``contact_email`` (from :func:`fetch_lark_contact`)
-    are sent when the frame has them; the platform stores them on the
-    user. Empty means unknown — the stored profile is left as is.
-
-    ``union_id`` is the tenant-stable identity (same human, any Lark
-    app of the tenant); it is sent when the event carries it, so the
-    platform can keep one user across an app switch. Empty means the
-    event had none — sync is then exactly the old open_id-only flow.
-    """
+    """POST /lark/users/sync — resolve a Lark sender to a platform user."""
     payload: dict = {"provider": "lark", "external_id": open_id}
     if union_id:
         payload["union_id"] = union_id
@@ -154,13 +128,7 @@ def route_via_router(
     sender: dict,
     timeout: float = _TIMEOUT_SECONDS,
 ) -> tuple[int, dict]:
-    """POST /router/route — the fast pre-worker router.
-
-    Returns ``(status, body)`` without raising on HTTP statuses: the
-    caller branches on 200 (fast_answer/hold/execute), 422/404 (notice,
-    no fallback enqueue) and 5xx (fallback enqueue). Transport errors
-    (timeout / connection) raise PlatformError, like ``enqueue``.
-    """
+    """POST /router/route — the fast pre-worker router."""
     payload: dict = {
         "mission_id": mission_id,
         "channel": channel,
@@ -229,12 +197,7 @@ def _tenant_access_token(app_id: str, app_secret: str) -> str | None:
 def send_lark_text(
     app_id: str, app_secret: str, *, chat_id: str, text: str
 ) -> bool:
-    """Send a short text message via the Lark API (frame's own sends).
-
-    Best-effort: returns False on any failure, never raises. Used for
-    the refusal, the rate-limit notice and the platform-down notice —
-    the only messages the frame ever sends itself (D-LARK-09).
-    """
+    """Send a short text message via the Lark API (frame's own sends)."""
     token = _tenant_access_token(app_id, app_secret)
     if token is None:
         return False
@@ -271,13 +234,7 @@ def reply_lark_text(
     text: str,
     reply_in_thread: bool = True,
 ) -> bool:
-    """Reply to one Lark message (POST im/v1/messages/:id/reply).
-
-    ``reply_in_thread=True`` keeps the answer in the asker's thread —
-    for a message already inside a thread Lark keeps it there, for a
-    top-level message it opens the thread (p2p included). Best-effort
-    like :func:`send_lark_text`: False on any failure, never raises.
-    """
+    """Reply to one Lark message (POST im/v1/messages/:id/reply)."""
     if not message_id:
         return False
     token = _tenant_access_token(app_id, app_secret)
@@ -313,9 +270,7 @@ def send_or_reply_text(
     text: str,
     message_id: str | None = None,
 ) -> bool:
-    """The frame's one outbound path: reply in thread when the asker's
-    message is known, else (or when the reply fails — e.g. the message
-    was recalled) a plain chat send, which is the old behaviour."""
+    """The frame's one outbound path: reply in thread when the asker's"""
     if message_id and reply_lark_text(
         app_id, app_secret, message_id=message_id, text=text
     ):
@@ -334,13 +289,7 @@ CONTACT_SCOPES = ("contact:user.base:readonly", "contact:user.email:readonly")
 
 
 def fetch_lark_contact(app_id: str, app_secret: str, *, open_id: str) -> dict:
-    """GET /open-apis/contact/v3/users/:open_id?user_id_type=open_id.
-
-    Returns ``{"name", "email"}`` (name falls back to en_name; email is
-    the work ``enterprise_email`` when set, else ``email``; empty when
-    not visible to the app) or ``{"error", "code", "permission"}``.
-    Never raises.
-    """
+    """GET /open-apis/contact/v3/users/:open_id?user_id_type=open_id."""
     if not open_id:
         return {"error": "open_id is empty", "code": None, "permission": False}
     token = _tenant_access_token(app_id, app_secret)
@@ -379,12 +328,7 @@ def fetch_lark_contact(app_id: str, app_secret: str, *, open_id: str) -> dict:
 
 
 def fetch_bot_open_id(app_id: str, app_secret: str) -> str | None:
-    """The bot's own open_id, via GET /open-apis/bot/v3/info.
-
-    Used for @bot detection in groups (the mention carries the bot's
-    open_id). None on any failure — the caller falls back to loose
-    mode (any mention routes) and logs a warning.
-    """
+    """The bot's own open_id, via GET /open-apis/bot/v3/info."""
     token = _tenant_access_token(app_id, app_secret)
     if token is None:
         return None

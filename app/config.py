@@ -1,13 +1,4 @@
-"""Application settings — everything comes from the environment.
-
-No secret is ever hardcoded. Copy `.env.example` to `.env` for local dev.
-
-LLM access goes through the user's LiteLLM proxy, which speaks the
-OpenAI-compatible protocol. The four values the user must supply are
-LLM_API_BASE, LLM_API_KEY, LLM_MODEL and EMBEDDING_MODEL (see
-`.env.example` and README). Placeholders below are only examples of the
-*shape* of a value — they are not real endpoints or model names.
-"""
+"""Application settings — everything comes from the environment."""
 
 from typing import Literal
 
@@ -46,7 +37,6 @@ class Settings(BaseSettings):
     celery_broker_url: str = "redis://localhost:6379/0"
     celery_result_backend: str = "redis://localhost:6379/1"
 
-    # --- LLM via LiteLLM (OpenAI-compatible) ---
     # Base URL of the user's LiteLLM proxy, e.g. http://localhost:4000.
     # Placeholder default only — the user MUST set the real URL.
     llm_api_base: str = "http://localhost:4000"
@@ -91,7 +81,6 @@ class Settings(BaseSettings):
     # fast model without touching the deep agent's LLM_MODEL.
     router_llm_model: str = ""
 
-    # --- GenAI eval judge (scripts/eval_mission.py --genai) ---
     # The MLflow LLM judge has its OWN provider/model, independent of
     # LLM_PROVIDER (which the router and other roles depend on).
     # Empty = follow the evaluated mission's agent: its active version's
@@ -102,14 +91,12 @@ class Settings(BaseSettings):
     judge_provider: str = ""
     judge_model: str = ""
 
-    # --- AWS Bedrock (LLM_PROVIDER=bedrock) ---
     # Region and optional CLI profile for boto3 credential chain.
     # LLM_MODEL / EMBEDDING_MODEL are Bedrock model or inference profile IDs
     # (e.g. amazon.nova-micro-v1:0, amazon.titan-embed-text-v2:0).
     aws_region: str = ""
     aws_profile: str = ""
 
-    # --- LLM provider switch ---
     # "litellm" (default): the user's LiteLLM proxy above.
     # "bedrock": Amazon Bedrock Converse API via langchain-aws (no proxy).
     # "cloudflare": Cloudflare Workers AI via its OpenAI-compatible
@@ -148,7 +135,6 @@ class Settings(BaseSettings):
     # would re-point the base URL / key of every other agent.
     agent_llm_provider: str = ""
 
-    # --- Embeddings via LiteLLM (OpenAI-compatible) ---
     # Empty base/key => reuse the LLM proxy values above.
     embedding_api_base: str = ""
     embedding_api_key: str = ""
@@ -255,7 +241,6 @@ class Settings(BaseSettings):
     config_drift_check: bool = True
     config_drift_strict: bool = False
 
-    # --- Slack notifications (Incoming Webhook, #agent-activity) ---
     # Webhook URL for the workspace's Incoming Webhook app. Empty =
     # notifications disabled (the notifier is a silent no-op); the URL
     # is a secret, it lives only in .env, never in the repo.
@@ -268,7 +253,6 @@ class Settings(BaseSettings):
     # a webhook URL is set.
     slack_notifications_enabled: bool = True
 
-    # --- OpenSandbox (per-session sandbox backend, docs/sandbox.md) ---
     # The Deep Agent's file tools + `execute` run inside one
     # OpenSandbox sandbox per session — but ONLY when sandbox_enabled
     # is true AND the mission opts in (execution.sandbox: true) AND
@@ -375,7 +359,6 @@ class Settings(BaseSettings):
     ingest_use_minio: bool = False
     ingest_minio_bucket: str = "ingest-inbox"
 
-    # --- Retrieval / ingestion / projection ops values ---
     # Moved here from module-level literals (2026-11-17 hardcode
     # cleanup): every default below equals the old literal, so
     # behaviour is unchanged unless the env overrides it. Modules
@@ -412,7 +395,6 @@ class Settings(BaseSettings):
     qdrant_payload_batch_size: int = 100
     qdrant_substrate_ttl_seconds: int = 60
 
-    # --- Resolved (effective) values ---
     @property
     def cloudflare_api_base(self) -> str:
         """Workers AI OpenAI-compatible base URL for this account."""

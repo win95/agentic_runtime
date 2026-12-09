@@ -18,11 +18,7 @@ from app.models.base import Base, _utcnow
 
 
 class Execution(Base):
-    """One run of a Mission. Each execution has its own state; executions
-    are independent by default (no conversation memory across
-    executions) — unless they share a ``session_id`` (see
-    docs/sessions.md): executions in one session form a conversation,
-    and the Deep Agent of a later run is shown the prior turns."""
+    """One run of a Mission. Each execution has its own state; executions"""
 
     __tablename__ = "executions"
 
@@ -76,18 +72,7 @@ class ExecutionResult(Base):
 
 
 class PermissionRequest(Base):
-    """One human-approval request for a destructive tool call (Option C).
-
-    Created by the ``request_permission`` hook (PRE_TOOL_USE) when the
-    admin agent calls ``delete_mission`` / ``cancel_execution``: the
-    call is denied until a human approves it via the permissions API.
-    Approving re-dispatches the original execution; the re-run finds
-    the approved record and the hook lets the call through (single
-    use, short expiry). Statuses: pending / approved / denied /
-    expired / used. ``target`` is the id argument the tool was called
-    with (mission_id / execution_id) — the approval is scoped to one
-    (tool, target) action, not to one execution.
-    """
+    """Gọi từ: app/services/permission_service.py::create_request_async"""
 
     __tablename__ = "permission_requests"
 

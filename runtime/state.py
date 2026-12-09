@@ -1,9 +1,4 @@
-"""Mission execution state.
-
-One state object per execution (no conversation memory across executions).
-`evidence` and `errors` accumulate via the `add` reducer so parallel or
-repeated nodes append instead of overwriting.
-"""
+"""Mission execution state."""
 
 from __future__ import annotations
 

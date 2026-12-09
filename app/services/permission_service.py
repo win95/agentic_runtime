@@ -1,32 +1,4 @@
-"""Human approval for destructive tool calls — Option C (docs/hooks.md).
-
-The ``request_permission`` hook (PRE_TOOL_USE) calls
-:func:`check_permission` before ``delete_mission`` /
-``cancel_execution`` run. The approval is scoped to one (tool,
-target) ACTION, not to one execution: a pending request is shared
-by every run that asks for the same action, and approving it
-re-dispatches the original execution — the re-run finds the approved
-record and the hook lets the call through.
-
-Rules:
-- pending requests expire after 24h; approvals are single-use and
-  expire 60 minutes after approval.
-- the claim is atomic (UPDATE ... WHERE status='approved'): two
-  concurrent runs cannot both consume one approval.
-- this module never raises into the hook: the hook treats any error
-  here as a deny (fail-closed).
-
-Phase 5b (D1b): the DB implementations are async (``<name>_async``,
-``AsyncSession`` + Phase 5a async repositories); every public DB
-function keeps its sync name + signature as a sync-compat wrapper
-around the async implementation (see ``app.services.mission_service``
-for the shim contract). ``_notify_created`` stays sync (Slack ping).
-
-D5 documented exception: ``_notify_created`` imports
-``runtime.notifications.slack`` — the app -> runtime import is
-allowed (notifications live in ``runtime/``). No NEW cross-boundary
-imports were added in Phase 5b.
-"""
+"""Human approval for destructive tool calls — Option C (docs/hooks.md)."""
 
 from __future__ import annotations
 
@@ -98,12 +70,7 @@ async def claim_approval_async(
 
 
 def claim_approval(db: Session, request: PermissionRequest) -> bool:
-    """Sync-compat wrapper (D1b) — see the module docstring.
-
-    The ``request`` row may belong to the caller's sync session; its
-    ``id`` is touched here, on the calling thread, before the object
-    crosses into the worker thread.
-    """
+    """Sync-compat wrapper (D1b) — see the module docstring."""
     _ = request.id
     return run_sync_service(claim_approval_async, db, request)
 
@@ -204,12 +171,7 @@ async def check_permission_async(
     target: str,
     tool_input: dict,
 ) -> tuple[str, PermissionRequest | None]:
-    """Decide one destructive call: ("allowed" | "pending" | "requested", row).
-
-    "allowed" — an approval was claimed (single-use, now consumed).
-    "pending" — a request for this action already waits for a human.
-    "requested" — a fresh request was just created.
-    """
+    """Decide one destructive call: ("allowed" | "pending" | "requested", row)."""
     await _expire_stale_async(db, tool_name, target)
     approval = await find_usable_approval_async(db, tool_name, target)
     if approval is not None and await claim_approval_async(db, approval):
@@ -238,13 +200,7 @@ def check_permission(
     target: str,
     tool_input: dict,
 ) -> tuple[str, PermissionRequest | None]:
-    """Sync-compat wrapper (D1b) — see the module docstring.
-
-    NOTE: tests monkeypatch this name
-    (``tests/test_permission_requests.py`` patches
-    ``permission_service.check_permission`` for the hook's fail-closed
-    test); the hook keeps calling this public name.
-    """
+    """Sync-compat wrapper (D1b) — see the module docstring."""
     return run_sync_service(
         check_permission_async, db,
         execution_id=execution_id,
@@ -282,10 +238,7 @@ def list_pending(db: Session, limit: int = 50) -> list[PermissionRequest]:
 async def approve_request_async(
     db: AsyncSession, request_id: str, note: str | None = None
 ) -> PermissionRequest | None:
-    """Approve a pending request (60-minute single-use window).
-
-    Returns None when the request does not exist or is not pending.
-    """
+    """Approve a pending request (60-minute single-use window)."""
     row = await get_request_async(db, request_id)
     if row is None or row.status != "pending":
         return None

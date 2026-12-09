@@ -1,26 +1,4 @@
-"""Router service — fail-open enqueue fallback for the fast router.
-
-``POST /router/route`` invokes the router graph in-process; when the
-graph is disabled, rate-limited, or fails, the turn falls back to a
-direct enqueue — the same input ``POST /executions`` would receive.
-That fallback lives here so the router only orchestrates; the graph
-invocation itself stays in the router (it is inherently a graph call
-with its MLflow trace, not a service operation — and tests patch the
-trace helpers on the router module).
-
-Error contract (Phase 6): this helper raises domain exceptions
-(``DispatchFailedError`` for broker/dispatch failures → 502,
-``FallbackInvalidInputError`` for invalid input → 422); the fast
-router maps them via ``raise_mapped``. Status codes and detail
-strings are byte-identical to the ``HTTPException``s raised before
-Phase 6.
-
-Phase 5b: async only (``enqueue_fallback_async``). Its only caller is
-the fast router, which awaits it; no test, runtime, worker, seed or
-script calls it synchronously, so no sync-compat wrapper is provided
-(see ``app.services.mission_service`` for the shim contract — this
-module is the exception that proves the rule).
-"""
+"""Router service — fail-open enqueue fallback for the fast router."""
 
 from __future__ import annotations
 

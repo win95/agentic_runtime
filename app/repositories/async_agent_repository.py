@@ -1,9 +1,4 @@
-"""Async agent repositories — ``Agent`` and ``AgentVersion`` rows.
-
-Async mirror of ``app.repositories.agent_repository``: same methods and
-semantics (``max_version_number`` returns ``int | None``), ``select()``
-API only. No commit here — services own it.
-"""
+"""Async agent repositories — ``Agent`` and ``AgentVersion`` rows."""
 
 from __future__ import annotations
 

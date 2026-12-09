@@ -10,7 +10,7 @@ WRITE = "write"
 
 
 class DocumentRepository(BaseRepository):
-    """Data access for document version rows. No commit here."""
+    """Gọi từ: services/rag_mcp_server/rag/app/services/lark_ingest_service.py::_find_service_doc_by_filename"""
 
     def latest_row(self, doc_id: str) -> Document | None:
         return (
@@ -56,10 +56,7 @@ class DocumentACLRepository(BaseRepository):
     def has_grant(
         self, doc_id: str, principal: str, permission: str
     ) -> bool:
-        """True when ``principal`` holds ``permission`` on ``doc_id``.
-
-        A ``write`` grant implies ``read``.
-        """
+        """True when ``principal`` holds ``permission`` on ``doc_id``."""
         query = (
             self.db.query(DocumentACL)
             .filter(DocumentACL.doc_id == doc_id)

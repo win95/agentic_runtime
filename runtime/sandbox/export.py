@@ -20,7 +20,7 @@ REPORT_FILE_CONTENT_TYPES = {
 
 
 def content_type_for_export_filename(filename: str) -> str:
-    """MIME type for a sandbox report filename (export + artifact upload)."""
+    """Gọi từ: runtime/artifacts/sink.py::content_type_for_name"""
     ext = os.path.splitext(filename)[1].lower()
     return REPORT_FILE_CONTENT_TYPES.get(ext, "application/octet-stream")
 
@@ -36,7 +36,7 @@ def _is_toplevel_output_path(path: str) -> bool:
 def _list_output_via_ls(
     backend, run_started_at: float | None
 ) -> tuple[list[dict], list[str]]:
-    """Fallback when backend has no files API listing."""
+    """Gọi từ: runtime/sandbox/export.py::_list_candidates"""
     notes: list[str] = []
     items: list[dict] = []
     ls = getattr(backend, "ls", None)
@@ -212,7 +212,6 @@ def export_output_files(
         )
     return files, notes
 
-# --- Async twins (Phase F) -------------------------------------------------
 # Same contracts, same caps, same notes as the sync functions above.
 # A backend with async twins (``OpenSandboxBackend`` ``*_async``)
 # is awaited directly; any other backend (test doubles exposing
@@ -324,12 +323,7 @@ async def export_output_files_async(
     run_marker_path: str | None = None,  # noqa: ARG001 — legacy, unused
     marker_create_failed: bool = False,  # noqa: ARG001 — legacy
 ):
-    """Async twin of :func:`export_output_files` (Phase F).
-
-    Same selection, same 256 KiB / 1 MiB caps, same notes. The
-    list + download steps await the backend's async twins when
-    present, else run the sync backend methods off-loop.
-    """
+    """Async twin of :func:`export_output_files` (Phase F)."""
     _ = directory
     notes: list[str] = []
     if backend is None:

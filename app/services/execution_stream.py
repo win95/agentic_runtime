@@ -1,23 +1,4 @@
-"""Execution streaming — SSE lifecycle stream + read mapping.
-
-The SSE generator and the ``Execution`` → ``ExecutionRead`` mapper
-used to live in ``app/routers/executions.py``; they moved here in
-Phase 3 so the sessions router no longer imports from another router
-(it imports ``execution_to_read`` from this module instead).
-
-The stream generator keeps its sync behavior (own ``SessionLocal``,
-poll + sleep) — it is NOT converted to async in this phase. The
-timeouts are parameters (defaulting to the ``runtime.events``
-values) so the route can pass its own module globals: tests patch
-``app.routers.executions.MAX_STREAM_SECONDS`` and the route reads
-that name when calling the stream.
-
-D5 documented exception: this module imports ``runtime.events``
-(pub/sub + stream constants) and ``runtime.execution_error_public``
-(``sanitize_from_execution``) — the app -> runtime imports are
-allowed (event transport and error sanitizing live in ``runtime/``).
-No NEW cross-boundary imports were added in Phase 5b.
-"""
+"""Execution streaming — SSE lifecycle stream + read mapping."""
 
 from __future__ import annotations
 
@@ -65,18 +46,7 @@ def execution_event_stream(
     max_stream_seconds: float = MAX_STREAM_SECONDS,
     heartbeat_interval_seconds: float = HEARTBEAT_INTERVAL_SECONDS,
 ):
-    """Yield SSE events for one execution until it ends or times out.
-
-    Opens its own DB session (the request's session is closed once the
-    route returns). Redis pub/sub first: the worker publishes after
-    every status commit, so no event is missed — a status change is
-    committed before its publish, and a row already terminal at
-    subscribe time is emitted from the DB. Without Redis, fall back
-    to polling the executions table every second (same event shape,
-    1s granularity). A heartbeat comment keeps proxies from closing
-    an idle stream; the stream closes on the terminal event or after
-    MAX_STREAM_SECONDS — the client reconnects or polls from there.
-    """
+    """Yield SSE events for one execution until it ends or times out."""
     db = SessionLocal()
     pubsub = None
     try:

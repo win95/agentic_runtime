@@ -1,27 +1,4 @@
-"""FastAPI application factory — Platform API entrypoint (Layer 1).
-
-The API manages configuration and execution lifecycle. It never runs an
-agent inline; execution runs in the Celery worker (Layer 2).
-
-D5 documented exception: this module imports
-``runtime.harness.registry`` (``harness_index_degraded``, in
-``/health``) — the app -> runtime import is allowed (harness/mission
-config lives in ``runtime/``). No NEW cross-boundary imports were
-added in Phase 5b.
-
-D5 (infra, Phase 6): this module also imports
-``infra.langsmith_setup`` / ``infra.mlflow_setup`` (tracing bootstrap
-in the lifespan). Allowed exception, not ported: ``infra/`` is the
-process-level observability setup imported by every entrypoint (API
-lifespan, Celery worker, langgraph dev server) and it itself imports
-``app.config`` — moving it under ``app/`` or behind an interface
-would touch every entrypoint for no behaviour change. No NEW
-``infra`` imports were added in Phase 6.
-
-The lifespan also imports ``runtime.tools.mcp_config_check`` (startup
-config-drift check, lazy import) — same documented app -> runtime
-exception: the check reads the runtime tool registry + skill maps.
-"""
+"""FastAPI application factory — Platform API entrypoint (Layer 1)."""
 
 from __future__ import annotations
 

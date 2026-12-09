@@ -1,35 +1,4 @@
-"""Qdrant payload node linking — Phase 1 (report §3.1, §8 Phase 1).
-
-Every Qdrant point carries ``node_ids[]`` (+ ``asset_id`` /
-``component_id`` / ``building_id`` where known) in its payload, so a
-vector hit is already an entity link — step 4 of the pipeline is a
-payload read, not a model call.
-
-Grounding: the links below are read off ``seeds/demo_data.py`` —
-which asset/component each document is about, plus the
-``DOCUMENTED_BY`` relations in ``RELATIONS``. The demo corpus has
-7 documents; only 3 are ontology ``Document`` nodes (``doc-door-sensor``,
-``doc-motor-overheat``, ``doc-brake-inspection``, all
-``DOCUMENTED_BY`` from O21). The other 4 have no Document node, so
-their links name the Asset/Component/Building they are about instead:
-
-- ``doc-controller-errors`` — O21's controller C1 (F-410 / F-103 in
-  the text); no Document node.
-- ``doc-leveling`` — O21 (F-102); no leveling component node exists.
-- ``doc-rope-inspection`` — O21's traction system (the doc is one of
-  O21's 6 seeded technical documents; no rope component node exists).
-- ``doc-o23-overview`` — O23 in building B2 (title + text name it);
-  no Document node.
-
-Deliberate asymmetry (golden-set case M05): ``doc-motor-overheat``
-names F-204, O21's fault, so it links to O21 / motor-M2 only — NOT
-to O22 / motor-M3, even though the remedy text also fits O22's F-206.
-Linking reflects what the document is *about* / linked to in the
-ontology, never a forced fit to a question. A graph-only retriever
-that follows O22's links therefore misses this doc; the fusion
-(``runtime/retrieval_fusion.py``) keeps the vector arm so it still
-surfaces.
-"""
+"""Qdrant payload node linking — Phase 1 (report §3.1, §8 Phase 1)."""
 
 from __future__ import annotations
 
@@ -83,27 +52,7 @@ DOCUMENT_LINKS: dict[str, dict] = {
 
 
 def compute_document_links(doc: dict, *, allow_demo_links: bool = False) -> dict:
-    """Payload link fields for one document dict (``id``/``title``/``content``).
-
-    Generic rules, from fields already on the row — no model, no
-    guessing:
-    - demo fallback (``allow_demo_links=True`` only): known demo docs
-      keep the grounded table above (it encodes the deliberate M05
-      asymmetry: ``doc-motor-overheat`` links to O21 / motor-M2 only,
-      never O22 / motor-M3). Real ingest passes the default
-      ``False``: a real document whose id happens to collide with a
-      demo id must NOT inherit demo links — only its explicit fields
-      (next rule) count;
-    - any other doc links from its explicit fields: ``asset_id`` /
-      ``component_id`` / ``building_id`` become ``node_ids`` entries,
-      and the doc's own id is included when the doc is an ontology
-      Document node (``doc-`` prefix: the id is the node key — the
-      DOCUMENTED_BY edge targets exactly this id);
-    - a doc with no explicit link field gets no links
-      (``node_ids: []``) — the caller must not invent a link; an
-      unlinked doc simply scores ``graph_score = 0`` and the vector
-      arm carries it (guardrail 3 fallback).
-    """
+    """Payload link fields for one document dict (``id``/``title``/``content``)."""
     if allow_demo_links:
         links = DOCUMENT_LINKS.get(doc.get("id", ""))
         if links is not None:
@@ -138,13 +87,7 @@ def compute_document_links(doc: dict, *, allow_demo_links: bool = False) -> dict
 
 
 def with_document_links(doc: dict, *, allow_demo_links: bool = False) -> dict:
-    """Return a copy of ``doc`` with payload link fields attached.
-
-    Existing explicit link fields win over the table, so a caller that
-    already knows a doc's links is never overwritten. The demo table
-    is consulted only when ``allow_demo_links`` is true (demo/seed
-    sources); real ingest leaves it off.
-    """
+    """Return a copy of ``doc`` with payload link fields attached."""
     out = dict(doc)
     computed = compute_document_links(doc, allow_demo_links=allow_demo_links)
     for key, value in computed.items():
@@ -154,10 +97,7 @@ def with_document_links(doc: dict, *, allow_demo_links: bool = False) -> dict:
 
 
 def linking_coverage(docs: list[dict], *, allow_demo_links: bool = False) -> dict:
-    """Linking coverage over a doc list: share with >=1 ``node_id``.
-
-    Phase 1 target (locked decision): >= 80% of chunks with >=1 node_id.
-    """
+    """Linking coverage over a doc list: share with >=1 ``node_id``."""
     if not docs:
         return {"n_docs": 0, "n_linked": 0, "coverage": 0.0}
     linked = 0

@@ -20,7 +20,7 @@ from app.models.base import Base, _utcnow
 
 
 class Mission(Base):
-    """A Mission is CONFIG (business definition), not a LangGraph."""
+    """Gọi từ: app/services/mission_service.py::create_mission_async"""
 
     __tablename__ = "missions"
 
@@ -61,22 +61,7 @@ class Agent(Base):
 
 
 class AgentVersion(Base):
-    """One immutable snapshot of an agent's full config (Option C).
-
-    A version pins everything that decides the agent's behaviour: the
-    exact system prompt text, the MLflow prompt version it was built
-    from (best-effort, may be NULL), provider/model/temperature, the
-    allowed tool list, and the tool manifest (name, description, schema
-    and permission of every tool the agent could call) with its SHA-256.
-    ``git_sha`` records the code the snapshot was taken from (NULL when
-    taken outside a git checkout). ``session_history`` pins the agent's
-    per-agent history-reading limits (NULL = the global caps at the
-    time) — activating an older version restores its old limits.
-
-    Only one version per agent is active (``is_active``); the runtime
-    uses the active version, and rollback is activating an older one.
-    Rows are never edited in place — a change creates a new version.
-    """
+    """Gọi từ: app/services/agent_version_service.py::create_version_async"""
 
     __tablename__ = "agent_versions"
 

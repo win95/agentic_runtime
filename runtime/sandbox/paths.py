@@ -14,12 +14,7 @@ def _collapse_slashes(path: str) -> str:
 
 
 def resolve_files_api_path(path: str, *, cwd: str = WORKDIR) -> str:
-    """Map cwd-relative and ``/workspace/output`` aliases to real API paths.
-
-    The Files API refuses symlink traversal, so ``/workspace/output`` (symlink
-    to ``/output``) must be rewritten before any list/read/write/search call.
-  Relative paths are resolved against ``cwd`` (default ``/workspace``).
-    """
+    """Map cwd-relative and ``/workspace/output`` aliases to real API paths."""
     raw = (path or "").strip()
     if not raw or raw == ".":
         return cwd
@@ -35,7 +30,7 @@ def resolve_files_api_path(path: str, *, cwd: str = WORKDIR) -> str:
 
 
 def normalize_output_export_path(path: str) -> str | None:
-    """Top-level report file under canonical ``/output/<name>``."""
+    """Gọi từ: runtime/sandbox/opensandbox_backend.py::list_output_files_for_export"""
     canonical = resolve_files_api_path(path)
     parts = canonical.strip("/").split("/")
     if len(parts) == 2 and parts[0] == "output":

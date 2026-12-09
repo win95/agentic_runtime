@@ -39,7 +39,7 @@ def config_without_callbacks(config: dict | None) -> dict:
 
 
 def invoke_with_observability_fallback(invoke, payload, config: dict | None = None):
-    """Invoke a Runnable; retry once without callbacks on observability errors."""
+    """Gọi từ: runtime/deep_agent.py::run_deep_agent"""
     try:
         if config:
             return invoke(payload, config=config)
@@ -56,11 +56,7 @@ def invoke_with_observability_fallback(invoke, payload, config: dict | None = No
 
 
 async def ainvoke_with_observability_fallback(ainvoke, payload, config: dict | None = None):
-    """Async twin of :func:`invoke_with_observability_fallback`.
-
-    Same contract (retry once without callbacks on observability
-    transport errors), for ``ainvoke`` call sites — the Phase B async
-    spine (deep agent, flow subgraph)."""
+    """Async twin of :func:`invoke_with_observability_fallback`."""
     try:
         if config:
             return await ainvoke(payload, config=config)

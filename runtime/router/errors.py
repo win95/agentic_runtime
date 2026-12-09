@@ -8,10 +8,7 @@ class RouterError(Exception):
 
 
 class RouterValidationError(RouterError):
-    """``create_execution`` rejected the merged input (Layer-1 problems).
-
-    Not transient — retrying the same input fails the same way.
-    """
+    """``create_execution`` rejected the merged input (Layer-1 problems)."""
 
     def __init__(self, problems: list[str]):
         super().__init__(f"Invalid execution input: {problems}")
@@ -19,7 +16,4 @@ class RouterValidationError(RouterError):
 
 
 class RouterDispatchError(RouterError):
-    """``create_execution`` raised (usually the broker is down).
-
-    Transient — the caller may retry / the frame returns 500.
-    """
+    """``create_execution`` raised (usually the broker is down)."""

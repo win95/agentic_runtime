@@ -16,19 +16,7 @@ from services.rag_mcp_server.rag.app.models.base import Base, _utcnow
 
 
 class Document(Base):
-    """One version of a managed document (docs/documents.md).
-
-    One row per version, never overwritten: a new upload of the same
-    ``doc_id`` is a new row with ``version`` + 1 and a new MinIO
-    object (``docs/{doc_id}/v{version}/{filename}``). The latest
-    version of a doc is its highest ``version``. ``owner_user_id`` is
-    the JWT ``sub`` that uploaded it, or NULL for a service-key
-    upload (service-owned). ``asset_id`` links the document to the
-    retrieval corpus when known (same meaning as the
-    ``DocumentRow.asset_id`` ingest field). Access is NOT decided
-    here — ``DocumentACL`` + ``app/services/document_service.py``
-    decide it, fail-closed.
-    """
+    """One version of a managed document (docs/documents.md)."""
 
     __tablename__ = "documents"
 
@@ -55,14 +43,7 @@ class Document(Base):
 
 
 class DocumentACL(Base):
-    """One ACL grant on a document (all its versions).
-
-    ``principal_user_id`` is a JWT ``sub``; ``permission`` is
-    ``read`` or ``write`` (a write grant implies read). The owner
-    needs no row. No row + not the owner = no access, for every
-    caller including service-key calls — there is no wildcard
-    principal in this table by design.
-    """
+    """Gọi từ: services/rag_mcp_server/rag/app/services/document_service.py::grant_access_async"""
 
     __tablename__ = "document_acls"
 

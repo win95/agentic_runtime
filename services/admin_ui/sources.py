@@ -1,11 +1,4 @@
-"""File / log / platform-API readers — all read-only, all failure-tolerant.
-
-Every function here returns its data plus an explicit error reason
-instead of raising, so endpoints can report ``unavailable`` rather
-than crash. Nothing in this module writes a file, a key, or a row.
-Secrets: env *values* whose name looks like a secret are never
-returned (see ``SECRET_NAME_HINTS``); only set/unset is reported.
-"""
+"""File / log / platform-API readers — all read-only, all failure-tolerant."""
 
 from __future__ import annotations
 
@@ -23,14 +16,7 @@ logger = logging.getLogger(__name__)
 
 
 def is_secret_name(name: str) -> bool:
-    """True when ``name`` looks like a secret variable.
-
-    Matched on whole ``_``-separated segments (``KEY`` / ``SECRET`` /
-    ``TOKEN`` / ``PASSWORD``) so ``MAX_CONTEXT_TOKENS`` (segments
-    ``MAX``/``CONTEXT``/``TOKENS``) is NOT a secret while
-    ``LARK_VERIFICATION_TOKEN`` is. ``*_FILE`` variables hold a path
-    to a secret file, not the secret itself.
-    """
+    """True when ``name`` looks like a secret variable."""
     upper = name.upper()
     if upper.endswith("_FILE"):
         return False
@@ -56,12 +42,7 @@ def load_yaml_file(path: Path) -> tuple[dict[str, Any] | None, str | None]:
 def load_yaml_dir(
     directory: Path,
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """All ``*.yaml`` files in ``directory`` (sorted by name).
-
-    Returns ``(items, errors)`` where each item is
-    ``{"file": <name>, "path": <relative>, "data": <parsed>}``.
-    A broken file is skipped with its error recorded, never fatal.
-    """
+    """All ``*.yaml`` files in ``directory`` (sorted by name)."""
     items: list[dict[str, Any]] = []
     errors: list[str] = []
     if not directory.is_dir():
@@ -94,7 +75,6 @@ def parse_mcp_capabilities(raw: str | None) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-# --- Log tail + router-metrics / drift parsing ------------------------------
 
 _ROUTER_METRICS_RE = re.compile(
     r"router\.metrics decision=(?P<decision>\S+)"
@@ -105,11 +85,7 @@ _ROUTER_METRICS_RE = re.compile(
 
 
 def tail_log_lines(path: str, max_bytes: int = 200_000) -> list[str] | None:
-    """Last lines of a log file (``None`` when no path / unreadable).
-
-    Reads only the tail (``max_bytes``) so a multi-GB log cannot fill
-    memory. Returns lines without trailing newlines.
-    """
+    """Last lines of a log file (``None`` when no path / unreadable)."""
     if not path:
         return None
     try:
@@ -127,13 +103,7 @@ def tail_log_lines(path: str, max_bytes: int = 200_000) -> list[str] | None:
 
 
 def parse_router_metrics(lines: list[str]) -> dict[str, Any]:
-    """Aggregate ``router.metrics`` log lines (same shape as the in-memory
-    ``RouterMetrics.snapshot()`` in ``runtime/router/metrics.py``).
-
-    Explicitly log-derived, NOT live: the in-memory counters reset on
-    API restart and live in the API process only, so the log lines are
-    the only durable part. Callers must label the numbers as such.
-    """
+    """Aggregate ``router.metrics`` log lines (same shape as the in-memory"""
     decisions: dict[str, int] = {}
     latencies: list[float] = []
     fallback_count = 0
@@ -184,17 +154,11 @@ def grep_log_lines(lines: list[str], needle: str, limit: int = 5) -> list[str]:
     return found[-limit:]
 
 
-# --- Platform API (server-side, API key never leaves the server) ------------
 
 def platform_get(
     settings: AdminUISettings, path: str, params: dict[str, Any] | None = None
 ) -> tuple[int | None, Any, str | None]:
-    """GET one platform-admin endpoint. Returns ``(status, json, error)``.
-
-    ``error`` is set (and ``status``/``json`` are ``None``) when the API
-    is unreachable or answers non-JSON. The API key travels only in
-    the server-side ``X-API-Key`` header, never in a response.
-    """
+    """GET one platform-admin endpoint. Returns ``(status, json, error)``."""
     import httpx
 
     url = settings.api_base_url.rstrip("/") + path

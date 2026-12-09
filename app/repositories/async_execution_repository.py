@@ -1,25 +1,4 @@
-"""Async execution repositories — ``Execution`` and ``ExecutionResult`` rows.
-
-Async mirror of ``app.repositories.execution_repository``: same methods,
-same semantics, ``select()`` / Core ``update()`` API only. No commit
-here — services own it.
-
-The two bulk writes keep their exact pre-repository semantics:
-``try_claim`` is the atomic QUEUED -> RUNNING bulk update (the service
-checks the rows-affected count and commits or rolls back), and
-``upsert_fast_answer_turn`` keeps the dialect-split ``ON CONFLICT``
-upserts (Postgres live, SQLite in tests).
-
-Differences from the sync path (all deliberate, all documented here):
-- Bulk updates use Core ``update()`` via ``await db.execute(...)``
-  instead of legacy ``Query.update(..., synchronize_session=False)``.
-  Like the sync version, in-session objects are NOT refreshed by the
-  bulk update; the service re-reads or commits as before.
-- The Postgres dialect branch of ``upsert_fast_answer_turn`` cannot be
-  live-verified on this VM (no Postgres here); only the SQLite branch
-  is exercised by the Phase 5a probe. A live smoke on tran's machine
-  is required before merge.
-"""
+"""Async execution repositories — ``Execution`` and ``ExecutionResult`` rows."""
 
 from __future__ import annotations
 
@@ -118,14 +97,7 @@ class AsyncExecutionRepository(AsyncBaseRepository):
         now: datetime,
         dialect_insert: Callable[[type[Any]], Insert] | None = None,
     ) -> None:
-        """Upsert one fast_answer/clarify turn as a terminal Execution
-        plus its ``{"answer": reply}`` result. No commit — the service
-        commits (or rolls back, best-effort) around this call.
-
-        ``dialect_insert`` is the ``insert`` function for the backend
-        (Postgres live, SQLite in tests). None resolves it here from
-        the session dialect, as on the sync path.
-        """
+        """Upsert one fast_answer/clarify turn as a terminal Execution"""
         # One upsert dialect per backend (Postgres live, SQLite in
         # tests); both spell ON CONFLICT DO UPDATE the same way.
         if dialect_insert is None:
@@ -189,12 +161,7 @@ class AsyncExecutionResultRepository(AsyncBaseRepository):
     async def get_results_for_execution_ids(
         self, execution_ids: list[str]
     ) -> dict[str, ExecutionResult]:
-        """Results for many executions in ONE query (``IN (...)``).
-
-        This is the N+1 fix for ``load_session_history``: one query
-        for the executions plus one for their results, instead of one
-        result query per execution. Returns ``{execution_id: result}``.
-        """
+        """Results for many executions in ONE query (``IN (...)``)."""
         if not execution_ids:
             return {}
         result = await self.db.execute(

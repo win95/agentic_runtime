@@ -154,8 +154,7 @@ def reset_pending_store_for_tests() -> None:
 
 
 async def _load_row_async(db, session_id: str, pipeline_id: str):
-    """One pending row via ``select()`` (async twin of the sync
-    ``db.query(...)`` lookup in :func:`get_pending`)."""
+    """One pending row via ``select()`` (async twin of the sync"""
     from sqlalchemy import select
 
     from app.models import SessionWritePending
@@ -170,10 +169,7 @@ async def _load_row_async(db, session_id: str, pipeline_id: str):
 
 
 async def aget_pending(session_id: str, pipeline_id: str) -> dict | None:
-    """Async twin of :func:`get_pending` — memory first, then the
-    async DB read (Phase D, R4a). Used on the async path
-    (``subgraph/flow.py::_run_flow``); the sync twin stays for
-    ``write_pipeline_runner`` (sync)."""
+    """Async twin of :func:`get_pending` — memory first, then the"""
     if not session_id or not pipeline_id:
         return None
     mem = _MEMORY.get(_key(session_id, pipeline_id))
@@ -259,7 +255,7 @@ async def amerge_tool_result(
     *,
     initial_status: str = "quoted",
 ) -> None:
-    """Async twin of :func:`merge_tool_result`."""
+    """Gọi từ: runtime/write_pipeline_runner.py::acapture_quote_tools"""
     if not session_id or not pipeline_id:
         return
     if not isinstance(result, dict) or result.get("error"):

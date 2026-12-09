@@ -1,21 +1,4 @@
-"""Read-only data access: Postgres/SQLite (SELECT only) + Redis (read only).
-
-Design notes (kỳ 1, read-only monitor):
-
-- The engine is created **lazily, on first use, never at import/boot**,
-  so a down/missing DB cannot kill the service at startup. Every
-  query is wrapped: a connection failure returns ``(None, reason)``
-  and the endpoint answers HTTP 200 with ``unavailable`` set.
-- Tables are declared here explicitly (SQLAlchemy Core, no ORM, no
-  import of ``app.*``) with only the columns this service reads. The
-  service never writes: no ``INSERT``/``UPDATE``/``DELETE`` anywhere,
-  sessions are opened read-only (``engine.connect()`` + ``SELECT``).
-  If a later migration renames a column, the query fails cleanly and
-  the endpoint reports it as unavailable instead of crashing.
-- Column list is pinned to the schema as of 2026-12-09
-  (``app/models/mission.py``, ``mission_runtime.py``,
-  ``execution.py``, ``schedule.py``).
-"""
+"""Read-only data access: Postgres/SQLite (SELECT only) + Redis (read only)."""
 
 from __future__ import annotations
 
@@ -43,11 +26,7 @@ logger = logging.getLogger(__name__)
 
 
 def short_error(exc: Exception, max_chars: int = 300) -> str:
-    """One-line, truncated ``ClassName: message`` for user-facing reasons.
-
-    DB drivers (psycopg especially) emit multi-line, multi-host error
-    dumps; the UI only needs the first line. Never includes the DB URL.
-    """
+    """One-line, truncated ``ClassName: message`` for user-facing reasons."""
     text = f"{type(exc).__name__}: {exc}".replace("\n", " ").replace("\r", " ")
     text = " ".join(text.split())
     if len(text) > max_chars:
@@ -221,10 +200,7 @@ def reset_engine_cache() -> None:
 def run_select(
     database_url: str, stmt: Any
 ) -> tuple[list[dict[str, Any]] | None, str | None]:
-    """Run one read-only SELECT. Returns ``(rows, None)`` or ``(None, reason)``.
-
-    ``database_url`` is never echoed back (it may hold a password).
-    """
+    """Run one read-only SELECT. Returns ``(rows, None)`` or ``(None, reason)``."""
     if not database_url:
         return None, "DATABASE_URL chưa được cấu hình"
     try:
@@ -257,7 +233,6 @@ def select_all(table: Table, order_by: Any = None, limit: int | None = None) -> 
     return stmt
 
 
-# --- Redis (read-only: GET / SCAN only, never DEL/SET) ----------------------
 
 _REDIS_CLIENT: Any = None
 _REDIS_URL: str | None = None
@@ -303,12 +278,7 @@ def redis_ping(redis_url: str) -> tuple[bool, str]:
 def redis_scan_values(
     redis_url: str, pattern: str, limit: int = 200
 ) -> tuple[list[dict[str, Any]] | None, str | None]:
-    """SCAN keys matching ``pattern`` and GET each value (read-only).
-
-    Returns ``(items, None)`` where each item is ``{"key", "value"}``
-    (``value`` is the raw string, or ``None`` when the key vanished
-    mid-scan), or ``(None, reason)`` when Redis is unreachable.
-    """
+    """SCAN keys matching ``pattern`` and GET each value (read-only)."""
     if not redis_url:
         return None, "CELERY_BROKER_URL/REDIS_URL chưa được cấu hình"
     try:
@@ -332,13 +302,7 @@ def redis_scan_values(
 def redis_scan_lists(
     redis_url: str, pattern: str, limit_keys: int = 200, limit_items: int = 100
 ) -> tuple[list[dict[str, Any]] | None, str | None]:
-    """SCAN keys matching ``pattern`` and LRANGE each (read-only).
-
-    For ``router:pending:*`` keys, whose values are Redis lists of
-    JSON turn records. Returns ``(items, None)`` where each item is
-    ``{"key", "values": [raw strings]}``, or ``(None, reason)`` when
-    Redis is unreachable.
-    """
+    """SCAN keys matching ``pattern`` and LRANGE each (read-only)."""
     if not redis_url:
         return None, "CELERY_BROKER_URL/REDIS_URL chưa được cấu hình"
     try:

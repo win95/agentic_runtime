@@ -15,14 +15,7 @@ from app.repositories.base import BaseRepository
 
 
 class ExecutionRepository(BaseRepository):
-    """Data access for executions. No commit here — services own it.
-
-    The two bulk writes keep their exact pre-repository semantics:
-    ``try_claim`` is the atomic QUEUED -> RUNNING bulk update (the
-    service checks the rows-affected count and commits or rolls
-    back), and ``upsert_fast_answer_turn`` keeps the dialect-split
-    ``ON CONFLICT`` upserts (Postgres live, SQLite in tests).
-    """
+    """Data access for executions. No commit here — services own it."""
 
     def get(self, execution_id: str) -> Execution | None:  # type: ignore[override]
         return self.db.get(Execution, execution_id)
@@ -101,16 +94,7 @@ class ExecutionRepository(BaseRepository):
         now: datetime,
         dialect_insert: Callable[[type[Any]], Insert] | None = None,
     ) -> None:
-        """Upsert one fast_answer/clarify turn as a terminal Execution
-        plus its ``{"answer": reply}`` result. No commit — the service
-        commits (or rolls back, best-effort) around this call.
-
-        ``dialect_insert`` is the ``insert`` function for the backend
-        (Postgres live, SQLite in tests). None resolves it here from
-        the session dialect, as before; the service passes its own
-        resolution so the dialect function stays patchable at the
-        service module (``tests/test_router_fast_answer_history.py``
-        fault-injects ``execution_service.sqlite_insert``)."""
+        """Upsert one fast_answer/clarify turn as a terminal Execution"""
         # One upsert dialect per backend (Postgres live, SQLite in
         # tests); both spell ON CONFLICT DO UPDATE the same way.
         if dialect_insert is None:
@@ -173,12 +157,7 @@ class ExecutionResultRepository(BaseRepository):
     def get_results_for_execution_ids(
         self, execution_ids: list[str]
     ) -> dict[str, ExecutionResult]:
-        """Results for many executions in ONE query (``IN (...)``).
-
-        This is the N+1 fix for ``load_session_history``: one query
-        for the executions plus one for their results, instead of one
-        result query per execution. Returns ``{execution_id: result}``.
-        """
+        """Results for many executions in ONE query (``IN (...)``)."""
         if not execution_ids:
             return {}
         rows = (

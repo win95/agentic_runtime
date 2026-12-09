@@ -27,7 +27,7 @@ def _safe_path_segment(value: str | None, *, fallback: str = "unknown") -> str:
 
 
 def safe_basename(name: str) -> str | None:
-    """Return a safe file basename or None when the name is rejected."""
+    """Gọi từ: runtime/artifacts/sink.py::resolve_file_basename"""
     raw = (name or "").strip()
     if not raw:
         return None
@@ -134,7 +134,7 @@ def persist_output_files_to_minio(
     execution_id: str,
     notes: list[str],
 ) -> list[dict[str, Any]]:
-    """Upload each file entry; never raises."""
+    """Gọi từ: runtime/artifacts/sink.py::apply_output_artifact_storage"""
     updated: list[dict[str, Any]] = []
     for entry in files:
         if not isinstance(entry, dict):
@@ -188,7 +188,7 @@ def apply_output_artifact_storage(
     agent_id: str | None,
     session_id: str | None,
 ) -> dict[str, Any]:
-    """Rewrite ``output.files`` when harness + schema opt in to MinIO storage."""
+    """Gọi từ: app/worker/tasks.py::run_execution"""
     from runtime.harness.registry import effective_harness
 
     output_schema = mission_dict.get("output_schema") or {}
@@ -223,7 +223,6 @@ def apply_output_artifact_storage(
         result["notes"] = notes
     return result
 
-# --- Async twins (Phase F, R3a) --------------------------------------------
 # Same per-file contract (minio upload, presigned URL, inline
 # fallback on failure). The MinIO python SDK is sync-only — there
 # is no async client — so ``upload_bytes`` / ``presigned_get_url``

@@ -1,9 +1,4 @@
-"""Async mission repository — ``Mission`` rows.
-
-Async mirror of ``app.repositories.mission_repository.MissionRepository``:
-same methods, same ordering, ``select()`` API only. No commit here —
-services own it.
-"""
+"""Async mission repository — ``Mission`` rows."""
 
 from __future__ import annotations
 

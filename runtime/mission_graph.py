@@ -1,17 +1,4 @@
-"""Mission Graph — the top-level LangGraph for one workflow family (Layer 3).
-
-Flow: START → understand → router → capability graph and/or deep agent →
-validate → END.
-
-Routing is driven by `mission.execution.mode`:
-- `deterministic`: only the Capability Graph runs.
-- `autonomous`: only the Deep Agent runs.
-- `hybrid` (default): Capability Graph first; the Deep Agent runs only if
-  the collected evidence is too thin (fewer than MIN_EVIDENCE items).
-
-LangGraph is also allowed to call plain Python nodes and Capability Graphs
-directly — a Deep Agent is not required for fixed workflows.
-"""
+"""Mission Graph — the top-level LangGraph for one workflow family (Layer 3)."""
 
 from __future__ import annotations
 
@@ -93,16 +80,7 @@ def _effective_tool_budget_max_calls(
     history_budget_tokens: int,
     reserved_history_tokens: int,
 ) -> dict[str, int]:
-    """Mission tool_budget.max_calls, with a context-derived send cap.
-
-    Only remind runs (input mode == "remind_tasks") get the derived
-    cap: the run's own-turns budget (history budget minus the reserved
-    history block) divided by TOKENS_PER_SEND, floored at 1 send — a
-    batch reminder may use the context it has, no more. All other
-    runs keep the mission's fixed caps (the anti-spam guard for
-    chat). On any unexpected input the harness default is returned
-    and the run never crashes on the cap computation.
-    """
+    """Mission tool_budget.max_calls, with a context-derived send cap."""
     merged = dict(harness.tool_budget.max_calls or {})
     try:
         if not isinstance(input_data, dict):
@@ -128,7 +106,6 @@ def _tools_prompt_text(tools: list) -> str:
     )
 
 
-# --- Nodes ---
 async def understand_mission(state: MissionState) -> dict:
     """Validate the execution input and sketch the plan from the mission."""
     mission = state.get("mission") or {}
@@ -154,11 +131,7 @@ async def understand_mission(state: MissionState) -> dict:
 
 
 async def capability_node(state: MissionState) -> dict:
-    """Run the mission's Capability Graphs (deterministic subgraphs).
-
-    Each named capability maps to a reusable LangGraph subgraph. Unknown
-    capability names are recorded as errors instead of failing the run.
-    """
+    """Run the mission's Capability Graphs (deterministic subgraphs)."""
     mission = state.get("mission") or {}
     capabilities = mission.get("capabilities") or []
     # Capability names do double duty — they route the capability node
@@ -202,19 +175,7 @@ async def capability_node(state: MissionState) -> dict:
 
 
 def _resolve_agent_version(agent_id: str) -> tuple[object | None, bool, bool]:
-    """Resolve the active AgentVersion + drift flag for one agent.
-
-    Returns ``(agent_version, drift, resolution_failed)``.
-    ``resolution_failed`` is True only when the store call itself
-    raised — "no active version" is not a failure (``(None, False,
-    False)``). Best-effort and never raising: any failure returns
-    ``(None, False, True)`` and the caller records an explicit note
-    that the run proceeds without the pinned allowed_tools gate
-    (see :func:`_ungated_version_note`) instead of silently falling
-    back to pre-versioning behaviour. Shared by ``run_mission``
-    (every execution, so capability-only runs record their version
-    too) and ``deep_agent_node``.
-    """
+    """Resolve the active AgentVersion + drift flag for one agent."""
     if not agent_id:
         return None, False, False
     agent_version = None
@@ -252,16 +213,7 @@ def _resolve_agent_version(agent_id: str) -> tuple[object | None, bool, bool]:
 async def _resolve_agent_version_async(
     agent_id: str,
 ) -> tuple[object | None, bool, bool]:
-    """Async twin of :func:`_resolve_agent_version` (Phase D, R4a).
-
-    Same contract — ``(agent_version, drift, resolution_failed)``,
-    best-effort, never raising — but the version read goes through
-    ``agent_version_service.get_active_version_async`` on an
-    ``AsyncSession`` opened on the run's event loop. The sync twin
-    stays for sync callers (tests patch it as a seam) and for the
-    sync ``run_mission`` wrapper path; every async call site uses
-    this twin.
-    """
+    """Async twin of :func:`_resolve_agent_version` (Phase D, R4a)."""
     if not agent_id:
         return None, False, False
     agent_version = None
@@ -297,12 +249,7 @@ async def _resolve_agent_version_async(
 
 
 def _ungated_version_note(agent_id: str, resolution_failed: bool) -> str:
-    """Note recorded when a mission runs without the pinned gate.
-
-    The run still proceeds (pre-versioning fallback: env model +
-    registry prompt, capability check only) — but the execution
-    record must say so, instead of looking like a normal gated run.
-    """
+    """Note recorded when a mission runs without the pinned gate."""
     if resolution_failed:
         return (
             f"Agent version could not be resolved for agent '{agent_id}' "
@@ -315,36 +262,7 @@ def _ungated_version_note(agent_id: str, resolution_failed: bool) -> str:
 
 
 class _LazyWorkerSubagent:
-    """Lazy worker compile (phase 2, §C3).
-
-    The worker used to build unconditionally on every run
-    (``deep_agent_node`` awaited :func:`_build_worker_subagent` before
-    either branch), although only the ``file`` flow can call it — 11/12
-    flows paid the version + sandbox + compile cost for nothing.
-
-    The holder builds at most once per run, on first :meth:`resolve`,
-    and caches the ``_build_worker_subagent`` 4-tuple
-    (``worker, backend, export_started_at, note``). It never raises:
-    a build failure is cached as ``worker=None`` + a note saying why
-    (the best-effort contract of the eager build is preserved).
-
-    Who resolves it, and when:
-
-    - Flow branch: the flow subgraph resolves it, inside ``_run_flow``,
-      only when the routed flow lists ``task`` in its tools — the
-      route node has already picked the flow by then, so "lazy" is
-      real: other flows never trigger a build. See
-      ``runtime/subgraph/flow.py::build_flow_subgraph``
-      (``worker_subagent_provider``).
-    - Free-form branch: there is no flow declaration to key on, so the
-      branch resolves eagerly before building the agent — same
-      behaviour as before, through the same holder.
-
-    ``failed`` is True only when a worker was declared and the build
-    failed (``note`` set, ``worker`` None). A mission with no
-    ``subagents`` declaration resolves to ``worker=None`` with
-    ``note=None`` — not a failure, just no worker.
-    """
+    """Lazy worker compile (phase 2, §C3)."""
 
     def __init__(self, mission, state, context, hook_middleware, registry):
         self._args = (mission, state, context, hook_middleware, registry)
@@ -386,22 +304,7 @@ class _LazyWorkerSubagent:
 
 
 async def _build_worker_subagent(mission, state, context, hook_middleware, registry):
-    """Compile the declared worker subagent (agent_lark_worker, B3).
-
-    Async (Phase D): the worker version + sandbox resolves await the
-    async service impls.
-
-    Reads ``mission["execution"]["subagents"]`` — the first entry with
-    an ``agent_id`` is the worker. Best-effort and never raising: any
-    failure returns ``(None, None, None, note)`` and the run proceeds
-    without the worker (the calling agent just cannot delegate file
-    work). Returns ``(worker, backend, export_started_at, note)``
-    where ``worker`` is the CompiledSubAgent dict (``{"name",
-    "description", "runnable"}``) for the ``task`` tool, ``backend``
-    is the worker's session sandbox backend (None on the in-memory
-    fallback), and ``export_started_at`` is the export clock for that
-    backend (None when there is no backend).
-    """
+    """Compile the declared worker subagent (agent_lark_worker, B3)."""
     from runtime.deep_agent import (
         WORKER_RESPONSE_FORMAT,
         WORKER_SUBAGENT_DESCRIPTION,
@@ -592,12 +495,7 @@ async def _build_worker_subagent(mission, state, context, hook_middleware, regis
 
 
 def _load_agent_session_limits(agent_id: str) -> dict | None:
-    """Best-effort live-row session_history limits for one agent.
-
-    Only used when the resolved AgentVersion carries no limits (older
-    versions predate the field). Never raises: any failure means the
-    caller falls back to the global caps.
-    """
+    """Best-effort live-row session_history limits for one agent."""
     if not agent_id:
         return None
     try:
@@ -618,8 +516,7 @@ def _load_agent_session_limits(agent_id: str) -> dict | None:
 
 
 async def _load_agent_session_limits_async(agent_id: str) -> dict | None:
-    """Async twin of :func:`_load_agent_session_limits` (Phase D,
-    R4a) — same best-effort contract, async repo read."""
+    """Async twin of :func:`_load_agent_session_limits` (Phase D,"""
     if not agent_id:
         return None
     try:
@@ -642,16 +539,7 @@ async def _load_agent_session_limits_async(agent_id: str) -> dict | None:
 async def _apply_todo_approval(
     state: MissionState, mission: dict, input_data: dict, approval: dict
 ) -> dict:
-    """Apply F11 todo approval decisions from a Lark card (phase 3).
-
-    No agent runs: each approval id is decided through
-    ``mission_runtime_service.apply_approval`` (approve → the todo
-    joins the active list; reject → kept as rejected for audit) and
-    the answer reports every decision. The result fills the
-    mission's required output-schema keys so ``validate_results``
-    passes the run — an approval turn is a successful execution, not
-    an empty one.
-    """
+    """Apply F11 todo approval decisions from a Lark card (phase 3)."""
     from runtime.mission_runtime import resolve_run_mission_runtime
 
     decision = str(approval.get("decision") or "")
@@ -730,20 +618,7 @@ async def _apply_todo_approval(
 
 
 async def deep_agent_node(state: MissionState) -> dict:
-    """Run the autonomous Deep Agent (Layer 4) with permission-filtered tools.
-
-    If no LLM is configured (or the deep-agents package/model fails), the
-    error is recorded in state and validation decides the outcome — the
-    graph never crashes on a missing model.
-
-    Phase D note: the node is async and its DB reads are async too
-    (agent version / sandbox / session-history limits / LTM via the
-    ``*_async`` / ``a*`` twins on ``AsyncSession``; the hook dispatch
-    is ``adispatch``). Phase F: the sandbox export is async as well
-    (``export_output_files_async``; MinIO via ``to_thread`` in the
-    artifact sink). Remaining sync I/O in this node: the
-    checkpointer fallback (Phase G).
-    """
+    """Run the autonomous Deep Agent (Layer 4) with permission-filtered tools."""
     mission = state.get("mission") or {}
     input_data = state.get("input") or {}
     # "input" + "execution_config" feed Layer 4 execution scoping in the
@@ -1987,14 +1862,7 @@ async def deep_agent_node(state: MissionState) -> dict:
 
 
 def _root_causes_from_evidence(evidence: list | None) -> list[str]:
-    """One root-cause line per substantive evidence item.
-
-    The line is the item's own summary, which already cites its
-    source (fault code/title, document title, relation). Only real
-    findings count — "error"/"empty"/"summary" items are not causes.
-    With no substantive evidence the honest fallback is the same one
-    the capability path uses. Nothing is invented here.
-    """
+    """One root-cause line per substantive evidence item."""
     causes = [
         str((item or {}).get("summary") or "").strip()
         for item in (evidence or [])
@@ -2023,13 +1891,7 @@ _ACTIONABLE_WORDS = (
 
 
 def _recommendations_from_summary(summary: str) -> list[str]:
-    """Actionable sentences from the agent's own summary (max 3).
-
-    A sentence only qualifies when it reads as an action (see
-    ``_ACTIONABLE_WORDS``) — the returned text is quoted verbatim
-    from the summary. With no actionable sentence, a single honest
-    generic item is returned instead of an invented specific action.
-    """
+    """Actionable sentences from the agent's own summary (max 3)."""
     actions: list[str] = []
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", summary or ""):
         text = sentence.strip()
@@ -2048,11 +1910,7 @@ def _grounding_tokens(text: str) -> set[str]:
 
 
 def _is_grounded(cause: str, evidence: list) -> bool:
-    """True when a root cause is supported by at least one evidence item:
-    it shares a distinctive token with an evidence summary, or an
-    evidence item's id appears in it. The honest "unknown — insufficient
-    evidence" fallback is not a claim, so it counts as grounded. A cause
-    with no checkable tokens (e.g. a bare code) is not punished."""
+    """True when a root cause is supported by at least one evidence item:"""
     lowered = cause.strip().lower()
     if lowered.startswith("unknown"):
         return True
@@ -2073,14 +1931,7 @@ def _allowed_tool_names(
     sandbox_enabled: bool = False,
     harness: MissionHarness | None = None,
 ) -> set[str] | None:
-    """Tool names this mission's capabilities allow (None = cannot tell,
-    e.g. the tool modules failed to import — the trace check is then
-    skipped instead of flagging everything).
-
-    ``harness`` is the run's already-resolved model when the caller
-    has it; without one the helper loads it (cached per mission) —
-    the validate node has no resolved model to pass, so it relies on
-    that cached load (0 extra parses in-run)."""
+    """Tool names this mission's capabilities allow (None = cannot tell,"""
     try:
         import runtime.tools  # noqa: F401 — registers built-in tools
         from runtime.deep_agent import allowed_builtin_tool_names
@@ -2101,12 +1952,7 @@ def _allowed_tool_names(
 
 
 def _execution_diagnostic_errors(errors: list[str] | None) -> list[str]:
-    """Graph / router failures that belong in validation errors.
-
-    Tool-outcome lines (``Tool '…' reported failure``) stay in
-    ``result.tool_failures`` only — they are agent-handled refusals,
-    not missing-evidence failures.
-    """
+    """Graph / router failures that belong in validation errors."""
     if not errors:
         return []
     out: list[str] = []
@@ -2148,29 +1994,7 @@ def build_export_result_warnings(exported: list, export_notes: list[str]) -> lis
 
 
 async def validate_results(state: MissionState) -> dict:
-    """Check evidence, output schema and success criteria.
-
-    Phase D note: the guest-scope DB read (``aget_bound_guest_id``)
-    is async now; the rest is pure computation.
-
-    Layer 5 (prompt-injection defense) adds three checks that FLAG but
-    never fail a run — flags live in result["validation_flags"] and mark
-    the execution for review:
-    - grounding: each root_causes item must be supported by some
-      collected evidence; ungrounded causes move to
-      result["ungrounded_root_causes"] and never reach the official
-      report.
-    - tool trace: actions_taken must be a subset of the tools this
-      mission's capabilities allow.
-    - detection: evidence/root-cause text matching instruction-like
-      patterns (Layer 6) is flagged with the matched signal.
-
-    Layer 3 (tran 2026-11-13) FAILS the run instead of flagging: when
-    collected evidence names data outside the execution's scope — an
-    asset_id other than the input's, or a guest other than the
-    session's bound guest — the run is FAILED. Reads stay open, but
-    out-of-scope data must not reach the result.
-    """
+    """Check evidence, output schema and success criteria."""
     errors = list(state.get("errors") or [])
     from runtime.subgraph.flow import append_unique_errors
 
@@ -2272,7 +2096,6 @@ async def validate_results(state: MissionState) -> dict:
     return {"result": result, "status": "SUCCEEDED"}
 
 
-# --- Routing ---
 def route_after_understand(state: MissionState) -> str:
     mode = state.get("mode", "hybrid")
     if mode == "autonomous":
@@ -2289,8 +2112,7 @@ def route_after_capability(state: MissionState) -> str:
 
 
 def build_mission_graph(checkpointer=None):
-    """Compile the Mission Graph. Pass a checkpointer for persistent state
-    (see get_checkpointer); without one the graph is stateless per run."""
+    """Compile the Mission Graph. Pass a checkpointer for persistent state"""
     graph = StateGraph(MissionState)
     graph.add_node("understand", understand_mission)
     graph.add_node("capability", capability_node)
@@ -2317,19 +2139,7 @@ mission_graph = build_mission_graph()
 
 
 def _to_libpq_dsn(url: str) -> str:
-    """Convert a SQLAlchemy postgres URL to a libpq DSN.
-
-    ``PostgresSaver.from_conn_string`` expects a libpq connection
-    string (``postgresql://...``), but ``settings.database_url`` is a
-    SQLAlchemy URL (``postgresql+psycopg://...``) — passing it through
-    verbatim fails at parse time with ``missing "=" after
-    "postgresql+psycopg://..."`` and the graph silently runs
-    stateless. Strip the driver (``postgresql+psycopg`` ->
-    ``postgresql``) via ``sqlalchemy.make_url``; already-plain
-    ``postgresql://`` URLs and non-postgres URLs pass through
-    untouched. Best-effort: any parse/import problem returns the
-    original URL and the caller's warning path reports the failure.
-    """
+    """Convert a SQLAlchemy postgres URL to a libpq DSN."""
     try:
         from sqlalchemy.engine import make_url
 
@@ -2354,18 +2164,7 @@ _CHECKPOINTER_SETUP_ALOCK = asyncio.Lock()
 
 @contextlib.contextmanager
 def get_checkpointer():
-    """Postgres checkpointer (optional, off by default), as a context manager.
-
-    Needs CHECKPOINT_ENABLED=true and the `postgres-checkpoint` extra.
-    Yields None when unavailable — the graph then runs without persistent
-    checkpoints.
-
-    In langgraph-checkpoint-postgres >= 3, `PostgresSaver.from_conn_string`
-    is itself a context manager: the saver is only usable while that
-    context is open, so callers must hold this context for the whole graph
-    run (see run_mission). Entering it opens the connection and `setup()`
-    creates the checkpoint tables.
-    """
+    """Postgres checkpointer (optional, off by default), as a context manager."""
     global _checkpointer_setup_done
     if not settings.checkpoint_enabled:
         yield None
@@ -2404,19 +2203,7 @@ def get_checkpointer():
 
 @contextlib.asynccontextmanager
 async def get_checkpointer_async():
-    """Async twin of :func:`get_checkpointer` (Phase G, R5(a)).
-
-    Yields an ``AsyncPostgresSaver`` (``langgraph-checkpoint-postgres``)
-    when ``CHECKPOINT_ENABLED=true`` and the package is installed, else
-    None — identical to the sync twin's contract, including the
-    best-effort warning paths. The sync ``PostgresSaver`` must NOT be
-    used on the async path: its ``aput``/``aget_tuple`` are the base
-    class's ``NotImplementedError`` stubs, so a graph run under
-    ``ainvoke`` would fail on the first checkpoint write.
-
-    ``AsyncPostgresSaver.setup()`` is async (unlike the sync saver's)
-    and runs the same once-per-process migration under the async lock.
-    """
+    """Async twin of :func:`get_checkpointer` (Phase G, R5(a))."""
     global _checkpointer_setup_done
     if not settings.checkpoint_enabled:
         yield None
@@ -2454,21 +2241,7 @@ async def get_checkpointer_async():
 
 @contextlib.asynccontextmanager
 async def _mission_checkpointer_async(for_interrupt: bool):
-    """Checkpointer for one :func:`run_mission_async` call (Phase G, R5(a)).
-
-    Interrupt runs prefer the async Postgres saver when enabled (the
-    mission graph resumes via ``ainvoke``); when it yields None the
-    async ``interrupt_checkpointer_async`` fallback applies (InMemorySaver
-    in dev/test, so pause/resume still works there). Plain runs with the
-    flag off consult the sync :func:`get_checkpointer` — in production
-    it yields None immediately (no I/O), and test doubles patching
-    that name keep working. With the flag on, only the async saver is
-    used: consulting the sync one first would open a second (sync)
-    Postgres connection for a saver the async graph cannot write to.
-
-    (The sync ``_mission_checkpointer`` twin was removed in Phase G:
-    its only caller was ``run_mission_async``.)
-    """
+    """Checkpointer for one :func:`run_mission_async` call (Phase G, R5(a))."""
     if for_interrupt:
         async with get_checkpointer_async() as checkpointer:
             if checkpointer is not None:
@@ -2488,11 +2261,7 @@ async def _mission_checkpointer_async(for_interrupt: bool):
 
 
 async def _graph_ainvoke(graph, graph_input, *, config: dict):
-    """Invoke a mission graph, async when it has ``ainvoke``.
-
-    Real CompiledGraphs always have ``ainvoke``; a sync-only test
-    double (``_FakeGraph`` with only ``invoke``) runs off-loop.
-    """
+    """Invoke a mission graph, async when it has ``ainvoke``."""
     ainvoke = getattr(graph, "ainvoke", None)
     if ainvoke is not None:
         return await ainvoke(graph_input, config=config)
@@ -2509,46 +2278,7 @@ async def run_mission_async(
     resume_decision: str | None = None,
     mission_runtime_thread_id: str | None = None,
 ) -> dict:
-    """Run one execution through the Mission Graph and return final state.
-
-    Async core (Phase B): the graph runs via ``graph.ainvoke`` and the
-    four nodes are async. The sync :func:`run_mission` wrapper below
-    exists for the 33 non-worker callers (seeds/scripts/lark_frame —
-    R8); only the Celery worker calls this directly (via
-    ``asyncio.run``).
-
-    Reuses the module-level compiled `mission_graph` unless a Postgres
-    checkpointer is enabled (then a graph is built with it).
-
-    ``session_history`` is the Option B history dict from
-    ``session_service.load_session_history`` ({"turns", "omitted",
-    "total_prior"}) — None means no history, and the run behaves
-    exactly as before (fresh session, or callers that pass nothing).
-
-    ``user_id`` is the authenticated user (JWT "sub", or None for
-    service-key / schedule / admin dispatch). It rides in the state so
-    deep_agent_node can tell the agent who is talking to it.
-
-    ``resume_decision`` resumes a run paused on ``interrupt_on``
-    (docs/interrupt.md): "approve" or "reject". The mission graph is
-    resumed with ``Command(resume=decision)`` on the same thread, so
-    the node continues after its ``interrupt()`` call and resumes the
-    deep agent with the decision. Requires a checkpoint to resume
-    from; anything else raises instead of starting a fresh run.
-
-    ``mission_runtime_thread_id`` (phase 4, F8) is the runtime's
-    per-session thread (``{session_id}:{mission_id}`` for generation
-    1, ``:g{n}`` after) — the worker resolves the DB row before the
-    run and passes it. When it is None, the thread falls back to the
-    slim runtime record in ``input_data`` or the generation-1 thread
-    derived from (session_id, mission_id). The per-execution thread
-    (``thread_id = execution_id``) is gone: two executions in one
-    runtime share one thread, so graph state survives across
-    executions. Resume caveat: a resume reads the runtime thread's
-    LATEST checkpoint, so it must happen before the next execution in
-    the same runtime runs — otherwise the checkpoint may belong to a
-    later run (see docs/mission-runtime.md, pha 4).
-    """
+    """Run one execution through the Mission Graph and return final state."""
 
     # Human-in-the-loop (docs/interrupt.md): a mission that gates
     # tools needs a checkpointer for the pause/resume to work at all.
@@ -2729,23 +2459,7 @@ async def run_mission_async(
 
 
 def fresh_turn_input(initial_state: dict) -> dict:
-    """Graph input for a NEW turn on a thread that already has a checkpoint.
-
-    Phase 4 (F8) shares one checkpointer thread across every execution
-    of a mission runtime, but ``MissionState`` is per execution. A
-    fresh ``ainvoke(initial_state)`` on that thread MERGES the input
-    into the previous turn's channels: the ``add``-reducer channels
-    (``errors``, ``evidence``, ``notes``, ``plan``, ``hook_events``)
-    append to every earlier turn's values — so one failed turn made
-    every later turn on the thread fail with the old errors — and the
-    plain channels this input does not set (``todos``,
-    ``mission_runtime_id``, ``interrupt``) keep the previous turn's
-    values. This returns the input that starts the turn from the same
-    state a brand-new thread would: reducer channels are overwritten
-    (``langgraph.types.Overwrite`` bypasses the reducer), every other
-    ``MissionState`` channel is set from ``initial_state`` or cleared
-    to None (nodes read them with ``state.get(...) or default``).
-    """
+    """Graph input for a NEW turn on a thread that already has a checkpoint."""
     import typing
 
     from langgraph.types import Overwrite
@@ -2773,11 +2487,7 @@ def run_mission(
     resume_decision: str | None = None,
     mission_runtime_thread_id: str | None = None,
 ) -> dict:
-    """Sync wrapper over :func:`run_mission_async` (same signature,
-    same return) for the non-worker callers — seeds, scripts,
-    lark_frame, evals, tests (R8). Must not be called from a running
-    event loop (``asyncio.run``). The Celery worker calls
-    ``run_mission_async`` directly via ``asyncio.run``."""
+    """Sync wrapper over :func:`run_mission_async` (same signature,"""
     return asyncio.run(
         run_mission_async(
             mission,

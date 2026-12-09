@@ -1,13 +1,4 @@
-"""Mission runtime admin — manual active-mode control (phase 5, F9).
-
-Manual activate / deactivate for one runtime, plus the list of
-runtimes currently in active mode. The service functions are the
-source of truth (``app.services.mission_runtime_service``); this
-router is only the HTTP skin over them, API-key authed like the
-other admin routers (missions, schedules). Auto-deactivate (5-round
-cap, setup exhaustion, session expiry) needs no endpoint — the beat
-tick does it.
-"""
+"""Mission runtime admin — manual active-mode control (phase 5, F9)."""
 
 from __future__ import annotations
 
@@ -39,12 +30,7 @@ async def list_active_runtimes() -> list[dict[str, Any]]:
 
 @router.post("/{runtime_id}/activate", response_model=dict[str, Any])
 async def activate_runtime(runtime_id: str) -> dict[str, Any]:
-    """Switch a runtime into active mode (idempotent).
-
-    404 when the runtime does not exist; 409 when it is expired
-    (expired rows never resume — activate the latest generation
-    instead).
-    """
+    """Switch a runtime into active mode (idempotent)."""
     runtime, outcome = await service.activate_runtime_async(runtime_id)
     require_found(runtime, "Mission runtime not found")
     if outcome == "expired":

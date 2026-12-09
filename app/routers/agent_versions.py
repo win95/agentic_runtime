@@ -1,10 +1,4 @@
-"""Agent versions — list and activate immutable agent configs (Option C).
-
-A version pins the agent's system prompt, model, temperature, allowed
-tools and tool manifest in one row. Rollback is activating an older
-version; creating a version is done by the seed loader or by
-``scripts/register_agent_version.py``, not by this router.
-"""
+"""Agent versions — list and activate immutable agent configs (Option C)."""
 
 from __future__ import annotations
 

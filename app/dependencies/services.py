@@ -1,26 +1,4 @@
-"""Service providers (Phase 5b, D1b).
-
-One provider per async service. Each takes the request-scoped
-``AsyncSession`` from ``get_async_db`` and returns a namespace whose
-attributes are the service's async implementations (``<name>_async``)
-bound to that session, exposed under their public sync names — so a
-router calls ``await mission_svc.get_mission("m2")`` instead of
-``await mission_service.get_mission_async(db, "m2")``. Providers are
-plain functions (not async) — binding a session does no I/O.
-
-Two deliberate exceptions (both documented where they occur):
-
-- The lark router does NOT use a provider for ``lark_sync_service``:
-  the user-service helpers take no session, and the router must keep
-  resolving them as module globals (``_user_service_get_by_identity``
-  etc.) because tests monkeypatch those names
-  (``tests/test_lark_sync.py``, ``tests/test_lark_thread_identity.py``).
-- The patch-point call sites (``execution_service.create_execution``
-  in the executions/threads/guest/permissions routers and
-  ``record_fast_answer_turn`` in the fast router) call the public
-  sync wrappers, not these providers, for the same patch reason —
-  see ``app/routers/executions.py``.
-"""
+"""Service providers (Phase 5b, D1b)."""
 
 from __future__ import annotations
 
@@ -47,12 +25,7 @@ from app.services import (
 
 
 def _bind(module, db: AsyncSession, *names: str) -> SimpleNamespace:
-    """Bind a service module's async implementations to one session.
-
-    ``names`` are the public sync names; the async implementation is
-    ``<name>_async`` on the module. The returned namespace exposes
-    each bound implementation under its public name.
-    """
+    """Bind a service module's async implementations to one session."""
     return SimpleNamespace(
         **{name: partial(getattr(module, f"{name}_async"), db) for name in names}
     )

@@ -1,16 +1,4 @@
-"""Router instruction + structured decision parsing.
-
-The ``select_decision`` tool is the router's only model output channel
-(same pattern as the flow router's ``select_flow`` — one function, one
-required enum param, forced ``tool_choice``). A ``DECISION:`` text line
-is the backward-compatible fallback, parsed tolerantly like ``FLOW:``.
-
-Catalog sizing follows ``build_route_instruction`` (catalog first,
-history trimmed to what remains) with one deliberate difference: the
-catalog NEVER drops a flow id. When even bare ids do not fit, history
-is cut to zero first, then the input block — a flow dropped from the
-catalog could never be chosen, silently losing a capability.
-"""
+"""Router instruction + structured decision parsing."""
 
 from __future__ import annotations
 
@@ -91,14 +79,7 @@ NONE_SENTINELS = ("", "none", "null")
 def select_decision_tool_spec(
     reply_keys: list[str] | None = None, flow_ids: list[str] | None = None
 ) -> dict:
-    """OpenAI-style tool schema for structured routing decisions.
-
-    Compact on purpose (AR-21): only ``decision`` is required, and the
-    optional fields are short enums, so the model writes a few tokens
-    instead of an intent sentence. ``flow_ids`` (the catalog's ids)
-    turn ``flow_id`` into an enum plus ``none``; ``reply_keys`` (the
-    mission's ``router.canned_replies`` keys) add ``reply_key``.
-    """
+    """OpenAI-style tool schema for structured routing decisions."""
     flow_prop: dict = {"type": "string"}
     if flow_ids:
         flow_prop["enum"] = [*flow_ids, "none"]
@@ -205,13 +186,7 @@ def parse_router_decision(
     reply_text: str | None = None,
     reply_keys: list[str] | None = None,
 ) -> tuple[dict | None, list[str]]:
-    """Structured tool call first, then tolerant ``DECISION:`` text.
-
-    Returns ``(decision, reasons)``; ``decision`` is None when the
-    model gave no decision, an ambiguous one, or an invalid one
-    (unknown flow, skill/flow mismatch). Callers reprompt once, then
-    default to ``execute`` (fail-open — never drop the turn).
-    """
+    """Structured tool call first, then tolerant ``DECISION:`` text."""
     for call in getattr(message, "tool_calls", None) or []:
         if isinstance(call, dict):
             name = call.get("name")
@@ -259,13 +234,7 @@ def _flow_line(flow: dict, desc_limit: int) -> str:
 
 
 def _catalog_text(catalog: dict, desc_limit: int) -> str:
-    """Flow ids with their ``when`` line — the only part the router picks.
-
-    Skill descriptions are left out (AR-21): the skill is derived from
-    the chosen flow, so the model never names it. A skill header is
-    kept only when several mapped skills share the catalog; skills with
-    no flow map are listed by name (their turns use flow_id none).
-    """
+    """Flow ids with their ``when`` line — the only part the router picks."""
     skills = catalog.get("skills") or []
     lines: list[str] = []
     for skill in skills:
@@ -318,14 +287,7 @@ def _turn_user_text(turn: dict) -> str:
 
 
 def render_router_history(turns: list[dict], max_turns: int, max_tokens: int) -> str:
-    """Compact session history for the router: one line per turn.
-
-    ``user: <message> → <status>: <answer or error>`` for the last
-    ``max_turns`` turns, oldest first, dropping the oldest lines until
-    the block fits ``max_tokens``. The router only needs enough to
-    resolve a reference ("that task", "the second one"); the deep agent
-    gets the full history. Returns "" when nothing fits.
-    """
+    """Compact session history for the router: one line per turn."""
     if max_turns <= 0 or max_tokens <= 0 or not turns:
         return ""
     lines = []
@@ -379,21 +341,7 @@ def build_router_instruction(
     history_max_turns: int = 3,
     history_max_tokens: int = ROUTER_HISTORY_TOKENS,
 ) -> list:
-    """System + human prompt for the routing decision.
-
-    Compact by design (AR-21; the router has a 3s budget): mission gist,
-    flow ids with their ``when`` line, the chat turn, held turns, a
-    short history and the canned reply keys with one-line hints.
-
-    Sizing: the catalog is sized first (desc ladder 80 → 0, never
-    dropping a flow id). History is the router's own small budget
-    (``history_max_turns`` / ``history_max_tokens``, from
-    ``router.history_turns`` / ``router.history_tokens``), rendered from
-    the structured ``history_turns`` when given, else ``history_block``
-    trimmed to that budget, and further cut to whatever ``max_tokens``
-    leaves. Whether the turn refers to history is the model's call: the
-    history goes in whenever the session has one.
-    """
+    """System + human prompt for the routing decision."""
     pending_turns = pending_turns or []
     objective = _clip(mission_objective or "", 120)
     mission_line = f"Mission {mission_id}: {objective}" if objective else f"Mission {mission_id}"

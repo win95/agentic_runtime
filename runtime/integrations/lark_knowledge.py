@@ -1,25 +1,4 @@
-"""Lark knowledge readers for the worker RAG ingest (B3, D6).
-
-Read-only reads of the sources tran points at — Lark Base tables and
-Lark Docs / wiki — through the same official ``lark-oapi`` SDK client
-as ``runtime/integrations/lark_client.py`` (the agent's own Custom App
-credentials, tenant token cached by the SDK). No writes, no chat.
-
-Conventions (same as ``lark_client.py``):
-
-- Lark returns HTTP 200 even on API errors — every call checks the
-  body ``code`` via ``_check`` and turns a non-zero code into a
-  structured ``{"error": ...}`` dict, never an exception.
-- No record / document content is logged — only counts.
-- The SDK is imported lazily (``_bitable_model`` etc., mirroring
-  ``lark_client._task_model``) so importing this module never requires
-  ``lark-oapi`` to be installed; a missing SDK / missing credentials
-  surfaces as an ``{"error": ...}`` dict from the function that needs it.
-
-The ingest side (``app/services/lark_ingest_service.py``) turns what
-these functions return into managed documents — these functions only
-read Lark and render plain text.
-"""
+"""Lark knowledge readers for the worker RAG ingest (B3, D6)."""
 
 from __future__ import annotations
 
@@ -84,12 +63,7 @@ def _wiki_model():
 
 
 def _check(resp, *, what: str) -> dict | None:
-    """None when the Lark call succeeded, else a structured error dict.
-
-    Same rule as ``lark_client._check`` (kept local so this module
-    never imports a private name): Lark answers HTTP 200 even when
-    the call failed, so the body ``code`` is the only signal.
-    """
+    """None when the Lark call succeeded, else a structured error dict."""
     code = getattr(resp, "code", None)
     if code == 0:
         return None
@@ -98,16 +72,10 @@ def _check(resp, *, what: str) -> dict | None:
     return {"error": f"lark {what} failed (code {code}): {msg}"}
 
 
-# --- Base -----------------------------------------------------------------
 
 
 def list_base_tables(*, app_token: str, limit: int = _MAX_TABLES) -> dict:
-    """GET bitable tables — tables the bot can read in one Base.
-
-    Returns ``{"tables": [{table_id, name, revision}], "count": n,
-    "truncated": bool}``, or ``{"error": ...}`` (e.g. Lark 1254001
-    when the Base is not shared with the bot).
-    """
+    """GET bitable tables — tables the bot can read in one Base."""
     capped = max(1, min(int(limit), _MAX_TABLES))
     try:
         client, model = _bitable_model()
@@ -226,13 +194,7 @@ def render_record(fields: dict) -> str:
 def list_base_records(
     *, app_token: str, table_id: str, limit: int = _MAX_RECORDS_PER_TABLE
 ) -> dict:
-    """GET all records of one Base table, fields keyed by field NAME.
-
-    Returns ``{"records": [{record_id, fields}], "count": n,
-    "truncated": bool}``, or ``{"error": ...}``. Record fields arrive
-    keyed by field id, so the table's field list is read first to map
-    ids to names; a field whose name is unknown keeps its id.
-    """
+    """GET all records of one Base table, fields keyed by field NAME."""
     capped = max(1, min(int(limit), _MAX_RECORDS_PER_TABLE))
     field_result = _list_base_fields(app_token=app_token, table_id=table_id)
     if "error" in field_result:
@@ -283,15 +245,10 @@ def list_base_records(
     return {"records": records, "count": len(records), "truncated": has_more}
 
 
-# --- Docs / wiki ------------------------------------------------------------
 
 
 def get_doc_text(*, document_id: str) -> dict:
-    """GET a Lark doc's raw text content (docx ``raw_content``).
-
-    Returns ``{"text": ...}``, or ``{"error": ...}``. Raw content is
-    plain text with newlines — no block parsing needed at ingest.
-    """
+    """GET a Lark doc's raw text content (docx ``raw_content``)."""
     try:
         client, model = _docx_model()
     except RuntimeError as exc:
@@ -312,15 +269,7 @@ def list_wiki_nodes(
     *, space_id: str, parent_node_token: str | None = None,
     limit: int = _MAX_WIKI_NODES,
 ) -> dict:
-    """Walk a wiki space tree (depth-first), yielding every node.
-
-    Returns ``{"nodes": [{node_token, obj_token, obj_type, title,
-    has_child}], "count": n, "truncated": bool}``, or
-    ``{"error": ...}``. Only ``obj_type == "docx"`` nodes are
-    ingestible as text — sheets / bitables / folders are listed and
-    skipped by the caller. Depth is capped so a pathological tree
-    cannot recurse forever.
-    """
+    """Walk a wiki space tree (depth-first), yielding every node."""
     capped = max(1, min(int(limit), _MAX_WIKI_NODES))
     try:
         client, model = _wiki_model()

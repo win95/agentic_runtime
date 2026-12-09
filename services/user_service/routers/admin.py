@@ -1,15 +1,4 @@
-"""Admin routes: list users, enable / disable a user, create a user
-with a linked external identity, look a user up by identity.
-
-An admin cannot disable their own account — that would lock the system
-out of its last admin with no way back except direct DB access.
-
-The identity endpoints (POST /admin/users, GET /admin/users/by-identity)
-are service-to-service only (X-Service-Key, see
-services/user_service/dependencies.py): the platform's Lark sync calls
-them. They are NOT for human admins — a human admin creates users
-through /auth/register.
-"""
+"""Admin routes: list users, enable / disable a user, create a user"""
 
 from __future__ import annotations
 
@@ -33,12 +22,7 @@ router = APIRouter(tags=["admin"])
 
 
 def _require_active(user: User) -> None:
-    """A disabled account must not be (re)linked or returned by sync.
-
-    The JWT path rejects disabled users with 401 (dependencies.py);
-    these service-key endpoints use 403 — the caller is
-    authenticated, the target account is disabled.
-    """
+    """A disabled account must not be (re)linked or returned by sync."""
     if not user.is_active:
         raise HTTPException(status_code=403, detail="User account is disabled")
 
@@ -80,16 +64,7 @@ def create_user_with_identity(
     response: Response,
     db: Session = Depends(get_db),
 ):
-    """Create a user + link one external identity, idempotently.
-
-    Called by the platform's Lark sync (agent_lark_me, D-LARK-11):
-    a Lark user chatting with the bot gets a platform account on first
-    contact. Idempotent — a second sync for the same identity returns
-    the same user (200), so concurrent syncs cannot create duplicates:
-    the (provider, external_id) pair and the email are both unique,
-    and an IntegrityError on the insert falls back to re-reading the
-    row the other request just wrote.
-    """
+    """Create a user + link one external identity, idempotently."""
     email = payload.email.strip().lower()
     provider = payload.provider.strip()
     external_id = payload.external_id.strip()
@@ -209,16 +184,7 @@ def link_identity_to_user(
     response: Response,
     db: Session = Depends(get_db),
 ):
-    """Link one more external identity to an existing user.
-
-    Called by the platform's Lark sync (agent_lark_me): after a user
-    is resolved by one identity (open_id or union_id), the other
-    identity is attached here so the next sync from the other Lark
-    app resolves to the same user. Idempotent — linking an identity
-    the user already holds returns the user (200). A 409 means the
-    identity belongs to a different user: the caller must NOT merge
-    the two accounts silently.
-    """
+    """Link one more external identity to an existing user."""
     user = db.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=404, detail="User not found")
@@ -280,9 +246,7 @@ def update_user_profile(
     payload: schemas.UserProfileUpdate,
     db: Session = Depends(get_db),
 ):
-    """Store the profile the platform's Lark sync read from the
-    contact API. Blank strings are stored as NULL; ``None`` fields are
-    left unchanged."""
+    """Store the profile the platform's Lark sync read from the"""
     user = db.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=404, detail="User not found")
@@ -340,25 +304,7 @@ def sync_tasklist_memberships(
     payload: schemas.TasklistMembershipSync,
     db: Session = Depends(get_db),
 ):
-    """Replace the synced member set of one Lark tasklist (option A).
-
-    Called by agent_lark_me's sync loop (``mode == sync_membership``)
-    once per tasklist, with the member open_ids the run harvested
-    from that tasklist's tasks. Replace-set, idempotent: a second
-    sync with the same list adds and removes nothing (``kept`` counts
-    the members still listed, whose ``last_seen_at`` is refreshed).
-    Members are Lark open_ids only — the endpoint stores no link to
-    a platform user (option B, not built). The sync is per-tasklist:
-    it never touches another tasklist's rows.
-
-    A replace to EMPTY is refused (409) when members are already
-    stored for the tasklist: a successful-but-empty read is
-    indistinguishable from a truly empty tasklist, so a non-empty →
-    empty transition on one read must never wipe stored members
-    (round-2 #5). An empty replace is allowed only when nothing is
-    stored (a no-op). If a tasklist really became empty, clear it
-    out of band (direct DB delete) — the sync cannot prove it.
-    """
+    """Replace the synced member set of one Lark tasklist (option A)."""
     tasklist_guid = payload.tasklist_guid.strip()
     if not tasklist_guid:
         raise HTTPException(

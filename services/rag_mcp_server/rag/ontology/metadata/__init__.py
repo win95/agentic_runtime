@@ -1,6 +1,4 @@
-"""Ontology metadata (design §4.1, B2): CRUD + cache over Neo4j,
-and write-time validation against the metadata.
-"""
+"""Ontology metadata (design §4.1, B2): CRUD + cache over Neo4j,"""
 
 from __future__ import annotations
 

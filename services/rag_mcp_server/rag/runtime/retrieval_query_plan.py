@@ -1,116 +1,4 @@
-"""Phase 4 — QueryPlan: link + intent + gated expansion, one object.
-
-Pilot mission: ``fault_analysis`` only. No live LLM, Qdrant, or
-Neo4j is built here; the generators are pluggable and the live
-ones are built lazily (see ``runtime/retrieval_expansion.py``).
-The adjacency is supplied by the caller (the live graph
-adjacency) — there is no demo adjacency — and the intent
-scorer takes injected embeddings (its vector signal is 0 when
-none are supplied; see ``runtime/retrieval_intent.py``).
-
-A QueryPlan is the per-question understanding that the retriever
-may use. It is built by ``build_query_plan`` in four steps:
-
-(a) linking — ``gazetteer_seeds`` (exact + Phase 4 normalisation,
-    ``runtime/retrieval_graph.py``);
-(b) intent — ``score_intents`` (``runtime/retrieval_intent.py``,
-    fusion-style, deterministic, no LLM);
-(c) decomposition — ``decompose_question``
-    (``runtime/retrieval_decompose.py``), which judges whether a
-    multi-part question's parts are RELATED (shared neighbourhood)
-    or INDEPENDENT;
-(d) gating — ``gating_decision`` on the base retriever's
-    PRE-fusion candidate rows (``runtime/retrieval_expansion.py``:
-    top-1 < ``LOW_TOP1_VEC`` = 0.35, or margin <
-    ``SMALL_MARGIN_VEC`` = 0.15, or gazetteer miss).
-
-GATING INTERPRETATION (the decision this module documents)
-----------------------------------------------------------
-Gating controls the expensive / risky parts ONLY — rewrite
-generation and decomposition-driven expansion. Intent scoring and
-linking are cheap and deterministic, so they run ALWAYS: a
-gated-off plan still carries the scored intent and the linked
-nodes as-is, plus NO rewrite variants (``gated_off=True``,
-``fallback_reason="confident — no expansion"``). This satisfies
-"confident lookups pass through untouched" (no rewrite, no
-expansion) WITHOUT mislabelling a confident question: a
-confident comparison keeps its scored intent (``comparison``),
-it is not relabelled ``lookup`` just because it did not expand.
-
-Two consequences, both deliberate and different from Phase 3:
-
-* In Phase 3, decomposition bypassed gating: a detected
-  multi-part question was decomposed even when confident
-  (C02/C03/C05, M07). In Phase 4 the gate is single: a
-  gated-off plan has NO sub-questions either — the
-  decomposition generator (a live LLM call) is not invoked for
-  a question the vector arm already answers confidently.
-  Detection itself (``detect_multi_part``, cheap regex) still
-  runs always and is recorded on the plan
-  (``is_multi_part`` / ``multi_part_reasons``), so the audit
-  trail shows what was NOT expanded and why.
-* When the gate DOES open, decomposition takes precedence over
-  paraphrasing (the Phase 3 pattern): if the decomposition
-  generator splits the question, the plan carries the
-  sub-questions and no rewrite variants; paraphrases are the
-  fallback when the question is not multi-part or the generator
-  cannot split it (C02/C04/C05 under the stub splitter).
-
-When there is no retriever to gate on (``retriever=None``),
-gating falls back to gazetteer-miss-only: the plan expands iff
-linking found nothing. The unmeasured vector values are
-``None`` in ``plan.gating`` (never invented zeros), and the
-fallback is named in the gating reasons
-(``["gazetteer_miss"]``).
-
-When linking fails entirely (``linked_nodes == []``) the plan
-says so explicitly: ``fallback_reason="no confident link"``,
-and it carries NO rewrite variants, ever (guardrail (c) in
-``check_rewrite_variants``). Decomposition sub-questions MAY
-still be present in that case — they are retrieved as written
-through the vector arm, and the linking-failure rule covers
-rewrites only, not splits.
-
-Rewrite guardrails (``check_rewrite_variants``)
------------------------------------------------
-Pure checks, no LLM. A variant is KEPT only if it passes all of:
-
-(a) exact-preservation floor — it links to every seed the
-    original linked to (``gazetteer_seeds`` on both, so a
-    normalised re-mention counts), it keeps every fault code
-    the original names (``FAULT_CODE_RE`` from
-    ``retrieval_expansion``, imported not copied), and it keeps
-    every number-with-unit the original names (``NUMBER_RE``
-    from ``retrieval_intent``, imported not copied). Known
-    limit: bare numbers with no unit ("20 open/close cycles",
-    "8 faults") are NOT in the floor — ``NUMBER_RE`` only
-    matches a number with a unit — so a variant dropping one
-    passes (a). The floor is what the intent module can prove,
-    not every number in the sentence.
-(b) drift cap — it adds no entity outside the original question
-    plus its 1-hop neighbourhood: ``gazetteer_seeds(variant)``
-    must be a subset of the original seeds union
-    ``expand_one_hop(original seeds)``. The same subset rule
-    applies to the two lexical sets the preservation floor
-    reads: a variant may not name a fault code the original did
-    not name, nor a number-with-unit the original did not name
-    (a variant inventing "92C" is drift, even though "92C" is
-    not a gazetteer node — this is an extension of (b) beyond
-    gazetteer entities, same reason code ``drift``).
-(c) linking-failure rule — if the plan has no seeds, every
-    variant is dropped and the original is used verbatim.
-(d) cap — at most ``MAX_VARIANTS`` (3) variants are kept, in
-    generator order; the rest are dropped as ``over_cap``.
-
-HyDE is EXPLICITLY EXCLUDED: no hypothetical-document
-generation anywhere in this module. Variants come only from
-the existing stub / live paraphrase generators.
-
-``check_rewrite_variants`` returns ``(kept, dropped, reasons)``
-where ``reasons`` maps each dropped variant string to its list
-of reason codes: ``missing_entities``, ``missing_fault_codes``,
-``missing_numbers``, ``drift``, ``no_seeds``, ``over_cap``.
-"""
+"""Phase 4 — QueryPlan: link + intent + gated expansion, one object."""
 
 from __future__ import annotations
 
@@ -150,30 +38,7 @@ FALLBACK_ALL_DROPPED = "all rewrite variants dropped by guardrails"
 
 @dataclass
 class QueryPlan:
-    """Per-question understanding for the retriever seam.
-
-    ``intent`` / ``confidence``: the scored intent and its margin
-    (winner minus runner-up final, from ``score_intents``) — always
-    present, even on a gated-off plan. ``linked_nodes``: gazetteer
-    seeds ``[{"type", "key", "confidence"}]``. ``sub_questions``:
-    decomposition parts ``[{"text", "linked_nodes": [keys]}]`` —
-    empty unless the gate opened AND the generator split the
-    question. ``rewrite_variants``: guardrail-kept paraphrases —
-    empty unless the gate opened, seeds exist, and no
-    decomposition applied. ``gated_off``: True when gating said
-    "no expansion". ``fallback_reason``: why there is no expansion
-    (``None`` when the plan expands normally).
-    Extra audit fields: ``intent_scores`` (full per-intent
-    breakdown), ``gating`` (the ``gating_decision`` dict),
-    ``is_multi_part`` / ``multi_part_reasons`` (cheap detection,
-    always computed), ``related`` / ``shared_nodes`` (the
-    decomposition verdict, ``None``/``[]`` when no decomposition
-    ran). ``base_question`` / ``base_candidate_rows``: when the
-    plan was built with a retriever, the original question's
-    pre-fusion candidate rows the gate already fetched — the
-    retriever reuses them instead of fetching the same question
-    twice (``None`` when built without a retriever).
-    """
+    """Per-question understanding for the retriever seam."""
 
     intent: str
     linked_nodes: list[dict] = field(default_factory=list)
@@ -192,31 +57,19 @@ class QueryPlan:
     base_candidate_rows: tuple | None = None
 
 
-# --- Normalisation helpers (for the preservation floor) -------------------
 
 def _norm_code(text: str) -> str:
-    """Lowercase, diacritics stripped, separators removed.
-
-    "F-204", "F 204" and "F204" all normalise to "f204", so a
-    variant that re-spells a code with a different separator
-    still counts as preserving it.
-    """
+    """Lowercase, diacritics stripped, separators removed."""
     from services.rag_mcp_server.rag.runtime.retrieval_graph import _strip_diacritics
 
     return re.sub(r"[-_\s]", "", _strip_diacritics(text).lower())
 
 
 def _norm_number(text: str) -> str:
-    """Lowercase, whitespace removed (units keep their spelling).
-
-    "6.8 mm/s" -> "6.8mm/s"; "92C" -> "92c". The degree sign is
-    kept: NUMBER_RE matches it, and both sides normalise the
-    same way.
-    """
+    """Lowercase, whitespace removed (units keep their spelling)."""
     return re.sub(r"\s+", "", text.lower())
 
 
-# --- Rewrite guardrails ------------------------------------------------------
 
 def check_rewrite_variants(
     question: str,
@@ -225,18 +78,7 @@ def check_rewrite_variants(
     linked_nodes: list[dict],
     adjacency: dict | None = None,
 ) -> tuple[list[str], list[str], dict[str, list[str]]]:
-    """Guardrail-check paraphrase variants against the original.
-
-    Returns ``(kept, dropped, reasons)``; ``reasons`` maps each
-    dropped variant string to its reason codes (see the module
-    docstring). A variant identical to the original passes
-    trivially — the caller (``build_query_plan``) filters those
-    out before calling, as Phase 3 does; the check itself does
-    not special-case them. Deterministic, no LLM.
-
-    ``adjacency`` is REQUIRED (the live graph adjacency): there
-    is no demo adjacency to fall back to.
-    """
+    """Guardrail-check paraphrase variants against the original."""
     if adjacency is None:
         raise ValueError(
             "check_rewrite_variants requires 'adjacency' (the live graph "
@@ -303,7 +145,6 @@ def check_rewrite_variants(
     return kept, dropped, reasons
 
 
-# --- QueryPlan construction ----------------------------------------------------
 
 def build_query_plan(
     question: str,
@@ -320,28 +161,7 @@ def build_query_plan(
     expansion: dict | None = None,
     adjacency_source: str | None = None,
 ) -> QueryPlan:
-    """Build the QueryPlan for one question.
-
-    Order: link + intent (always) -> gate -> expand only if the
-    gate opens. ``retriever`` is a ``HybridRetriever`` (or None);
-    its ``_candidate_rows`` supply the pre-fusion rows gating
-    reads. ``embeddings`` is passed through to ``score_intents``
-    (``None`` means the intent vector signal is 0 — see
-    ``runtime/retrieval_intent.py``); ``asset_data`` /
-    ``doc_links`` / ``vocabulary`` are the injected intent data,
-    passed through likewise. ``adjacency`` is REQUIRED (the live
-    graph adjacency) and is passed through to ``score_intents``,
-    the guardrails and the decomposition. Generators are pluggable
-    callables; when omitted the LIVE generators apply (lazy
-    model build — no LLM call until a gated query needs one,
-    and no call at all for a gated-off question).
-    B3: ``seeds`` / ``expansion`` / ``adjacency_source`` let a
-    caller that already built them (``hybrid_documents`` on the
-    plan path) pass them in: the seeds are reused for intent
-    scoring, and the expansion/adjacency are passed into the
-    gating ``_candidate_rows`` call instead of rebuilding the
-    same expansion + live-adjacency a second time.
-    """
+    """Build the QueryPlan for one question."""
     if adjacency is None:
         raise ValueError(
             "build_query_plan requires 'adjacency' (the live graph "
@@ -480,18 +300,7 @@ async def abuild_query_plan(
     expansion: dict | None = None,
     adjacency_source: str | None = None,
 ) -> QueryPlan:
-    """Async twin of :func:`build_query_plan` (Phase F, R9a).
-
-    Same order (link + intent -> gate -> expand only if the gate
-    opens), same gating / fallback reasons. Only the I/O steps are
-    async: intent scoring (``ascore_intents``), the base
-    candidate rows (``retriever.a_candidate_rows`` — a retriever
-    without an async twin falls back to ``to_thread`` around the
-    sync rows), decomposition (``adecompose_question``) and the
-    paraphrase generator (``acall_generator``; no generator means
-    the async live generator, ``ainvoke`` model call). Gating,
-    detection and the rewrite guardrails are pure and run inline.
-    """
+    """Async twin of :func:`build_query_plan` (Phase F, R9a)."""
     import asyncio
 
     if adjacency is None:

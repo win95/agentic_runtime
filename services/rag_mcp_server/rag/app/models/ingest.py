@@ -19,11 +19,7 @@ from services.rag_mcp_server.rag.app.models.base import Base, _utcnow
 
 
 class IngestRunStatus(str, Enum):
-    """Batch-ingest run/file status (``IngestRun.status``).
-
-    Distinct from execution statuses (``Execution.status``): the
-    same ``SUCCEEDED``/``FAILED`` spellings, a different domain.
-    """
+    """Batch-ingest run/file status (``IngestRun.status``)."""
 
     SUCCEEDED = "SUCCEEDED"
     PARTIAL = "PARTIAL"
@@ -41,14 +37,7 @@ class IngestQuarantineStatus(str, Enum):
 
 
 class IngestRun(Base):
-    """One batch-ingest run for a single source file (Option B).
-
-    A run is per file, not per batch: ``source`` is the file name, so a
-    re-run can skip files that already succeeded (watermark). ``status``
-    is SUCCEEDED (all rows loaded), PARTIAL (some rows quarantined) or
-    FAILED (the file itself could not be read/parsed). ``errors`` holds
-    file-level errors; row-level failures live in ``ingest_quarantine``.
-    """
+    """Gọi từ: services/rag_mcp_server/rag/ingest/run.py::_record_run"""
 
     __tablename__ = "ingest_runs"
 
@@ -66,12 +55,7 @@ class IngestRun(Base):
 
 
 class IngestQuarantine(Base):
-    """One row that failed validation or loading during an ingest run.
-
-    The raw row is kept as JSON so it can be fixed and re-run (see
-    ``ingest.run --retry``) instead of being silently dropped. ``status``
-    is pending, retried, or discarded.
-    """
+    """Gọi từ: services/rag_mcp_server/rag/ingest/run.py::_quarantine"""
 
     __tablename__ = "ingest_quarantine"
 

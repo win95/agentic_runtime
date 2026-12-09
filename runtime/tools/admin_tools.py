@@ -1,19 +1,4 @@
-"""Admin tools (Layer 5) — administer the agentic-runtime platform itself.
-
-Read tools inspect the platform (executions, missions, agents, dependency
-health). Write tools manage it (save/delete missions, dispatch
-and cancel executions). Every tool here is registered with
-``capability="system_admin"`` and ``permission="admin"``: the registry
-permission check (``runtime/tools/registry.py``) only hands them to a
-mission whose capabilities include ``system_admin`` — the ``fault_analysis``
-mission never sees them.
-
-Implementations delegate to ``app.services`` (never raw SQL, never HTTP
-calls to this same API). Write tools never raise: failures come back as
-structured ``{"error": ...}`` / ``{"refused": ...}`` results. Destructive
-tools (``delete_mission``, ``cancel_execution``) act only on the exact id
-given in the input.
-"""
+"""Admin tools (Layer 5) — administer the agentic-runtime platform itself."""
 
 from __future__ import annotations
 
@@ -30,7 +15,6 @@ from runtime.tools.registry import registry
 logger = logging.getLogger(__name__)
 
 
-# --- Serializers (rows -> JSON-safe dicts) ---
 def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value is not None else None
 
@@ -73,7 +57,6 @@ def _agent_to_dict(agent) -> dict:
     }
 
 
-# --- Read tools ---
 # Phase D (R4a): all eight tools are ``async def`` now — their DB work
 # runs on the async service impls (``*_async``) over one
 # ``AsyncSessionLocal`` session per call, opened on the run's event
@@ -85,10 +68,7 @@ def _agent_to_dict(agent) -> dict:
 async def get_executions(execution_id: str | None = None, status: str | None = None,
                    mission_id: str | None = None, limit: int = 20,
                    include_result: bool = False) -> dict:
-    """Get executions, newest first — or one execution when execution_id is
-    given. Optional list filters: status, mission_id, limit (max 50).
-    A single execution always carries its result and evidence; a list
-    carries them only when include_result is true, so listings stay small."""
+    """Get executions, newest first — or one execution when execution_id is"""
     from sqlalchemy import select
 
     from app import models
@@ -138,8 +118,7 @@ async def get_executions(execution_id: str | None = None, status: str | None = N
 
 @tool
 async def get_missions(mission_id: str | None = None) -> dict:
-    """List all missions (id, name, version, objective, agent, capabilities)
-    — or get one mission's full config when mission_id is given."""
+    """List all missions (id, name, version, objective, agent, capabilities)"""
     db = AsyncSessionLocal()
     try:
         if mission_id:
@@ -155,8 +134,7 @@ async def get_missions(mission_id: str | None = None) -> dict:
 
 @tool
 async def list_agents(agent_id: str | None = None) -> dict:
-    """List all agents (id, name, provider, model, allowed tools) — or one
-    agent when agent_id is given."""
+    """List all agents (id, name, provider, model, allowed tools) — or one"""
     from app.repositories.async_agent_repository import AsyncAgentRepository
 
     db = AsyncSessionLocal()
@@ -223,14 +201,7 @@ def _check_http(name: str, url: str) -> dict:
 
 @tool
 async def system_health() -> dict:
-    """Check the health of each platform dependency (DB, Redis, Qdrant,
-    MLflow, MinIO). Best-effort per dependency: each is reported ok/fail/
-    skipped with its error; this tool never raises.
-
-    The Redis/HTTP checks are sync clients (redis-py, urllib) — they
-    run off-loop via ``to_thread`` so the async tool never blocks the
-    event loop on a socket.
-    """
+    """Check the health of each platform dependency (DB, Redis, Qdrant,"""
     from app.config import settings
 
     checks = {
@@ -260,19 +231,13 @@ async def system_health() -> dict:
     return {"overall": overall, "checks": checks}
 
 
-# --- Write tools ---
 @tool
 async def save_mission(mission_id: str, name: str | None = None, objective: str | None = None,
                  input_schema: dict | None = None, output_schema: dict | None = None,
                  execution_mode: str | None = None, agent_id: str | None = None,
                  capabilities: list | None = None,
                  on_exists: str = "error") -> dict:
-    """Save a mission (create or overwrite). on_exists selects the behaviour
-    when the id already exists: "error" (default) refuses with a structured
-    error, like the old create_mission; "overwrite" updates the existing
-    mission in place, like the old update_mission. When the id does not
-    exist yet, a new mission is created: "error" mode requires a name,
-    "overwrite" mode defaults the name to the mission id."""
+    """Save a mission (create or overwrite). on_exists selects the behaviour"""
     from sqlalchemy.exc import IntegrityError
 
     if on_exists not in ("error", "overwrite"):
@@ -349,8 +314,7 @@ async def save_mission(mission_id: str, name: str | None = None, objective: str 
 
 @tool
 async def delete_mission(mission_id: str) -> dict:
-    """Delete a mission. Refused (structured result, no cascade) when the
-    mission still has executions or schedules — delete those first."""
+    """Delete a mission. Refused (structured result, no cascade) when the"""
     db = AsyncSessionLocal()
     try:
         try:
@@ -380,8 +344,7 @@ async def delete_mission(mission_id: str) -> dict:
 
 @tool
 async def dispatch_execution(mission_id: str, input_data: dict | None = None) -> dict:
-    """Create and dispatch a run of a mission. Returns the execution id
-    (status QUEUED); the worker runs it asynchronously."""
+    """Create and dispatch a run of a mission. Returns the execution id"""
     db = AsyncSessionLocal()
     try:
         try:
@@ -415,9 +378,7 @@ async def dispatch_execution(mission_id: str, input_data: dict | None = None) ->
 
 @tool
 async def cancel_execution(execution_id: str) -> dict:
-    """Cancel a QUEUED or RUNNING execution. The worker checks the flag
-    before starting and after finishing, so a cancelled run never
-    overwrites its result. Already-finished executions keep their status."""
+    """Cancel a QUEUED or RUNNING execution. The worker checks the flag"""
     db = AsyncSessionLocal()
     try:
         execution = await execution_service.cancel_execution_async(db, execution_id)

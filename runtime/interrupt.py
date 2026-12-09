@@ -1,54 +1,4 @@
-"""Human-in-the-loop interrupts (MDA ``interrupt_on``).
-
-A mission may declare, in ``execution.interrupt_on``, the tools that
-must pause for a human decision before they run::
-
-    execution:
-      interrupt_on:
-        delete_mission: true
-        cancel_execution:
-          allowed_decisions: [approve, reject]
-          description: "Cancelling an execution is irreversible."
-
-The values are the ``define_deep_agent`` / ``create_deep_agent``
-``interrupt_on`` mapping: a tool name to ``true`` (interrupt before
-the call, default decisions approve/reject) or to an
-``InterruptOnConfig`` dict (``allowed_decisions`` and ``description``
-only — ``when`` is a callable and cannot come from YAML).
-
-Mechanics (LangGraph-native, three levels):
-
-* the deep agent is built with ``interrupt_on`` + a checkpointer
-  (``runtime.deep_agent.build_deep_agent``). When a gated tool is
-  called the agent pauses with an ``__interrupt__`` whose value is a
-  ``HITLRequest`` (batched mode: one interrupt per model turn).
-* ``deep_agent_node`` turns that into a mission-graph ``interrupt()``
-  pause, so the whole run stops and the worker persists status
-  ``INTERRUPTED`` with the pending calls in the result.
-* ``POST /executions/{id}/resume`` re-dispatches the SAME execution
-  with a decision (``approve`` / ``reject``); ``run_mission`` resumes
-  the mission graph with ``Command(resume=decision)`` and the node
-  resumes the deep agent with ``Command(resume=HITLResponse(...))``.
-
-The existing permission-request flow (``request_permission`` hook,
-``GET/POST /permissions``) is NOT replaced: it still gates
-``delete_mission`` / ``cancel_execution`` for admin_bot by
-re-dispatching a fresh execution. ``interrupt_on`` is the general,
-resume-in-place mechanism for any tool; a mission may use either.
-
-Checkpointer requirement: a pause only survives a worker restart
-when the checkpointer is Postgres (``CHECKPOINT_ENABLED=true`` +
-the ``postgres-checkpoint`` extra). Without it, interrupts are
-fail-closed outside dev/test: a mission that declares
-``interrupt_on`` refuses to run rather than silently running the
-gated tool unapproved. In dev/test the fallback is a process-local
-``InMemorySaver`` singleton (resume only works in the same process).
-
-Flow mode (``flow_subgraph.enabled``) does NOT support
-``interrupt_on`` yet: the flow compiler would need its own
-checkpoint/resume plumbing (flow subgraph + per-flow agent threads).
-A mission that declares both fails fast with a clear error.
-"""
+"""Human-in-the-loop interrupts (MDA ``interrupt_on``)."""
 
 from __future__ import annotations
 
@@ -71,12 +21,7 @@ _CONFIG_KEYS = ("allowed_decisions", "description")
 
 
 def parse_interrupt_on(raw: Any) -> dict[str, Any] | None:
-    """Normalize ``execution.interrupt_on`` into a ``create_deep_agent`` mapping.
-
-    Returns None when nothing is declared. Raises ValueError on a
-    malformed declaration so a typo fails fast at run start instead
-    of silently leaving a tool ungated.
-    """
+    """Normalize ``execution.interrupt_on`` into a ``create_deep_agent`` mapping."""
     if raw is None:
         return None
     if not isinstance(raw, dict):
@@ -115,16 +60,7 @@ def parse_interrupt_on(raw: Any) -> dict[str, Any] | None:
 
 
 def extract_interrupt_requests(interrupt_value: Any) -> list[dict[str, Any]]:
-    """Turn an ``__interrupt__`` value into plain pending-call dicts.
-
-    Two shapes occur: the deep agent's ``HITLRequest`` (batched mode,
-    ``action_requests`` with ``name``/``args``) and the mission-level
-    payload this module builds (``{"requests": [{"tool", "args"}]}`` —
-    see ``interrupt_payload``). Each entry is ``{"tool": name, "args":
-    {...}}`` — JSON-safe for the result. Unknown shapes yield an
-    empty list (the pause still happened; the resume needs only the
-    count, see ``build_resume_command``).
-    """
+    """Turn an ``__interrupt__`` value into plain pending-call dicts."""
     requests: list[dict[str, Any]] = []
     value = interrupt_value
     if isinstance(value, list):
@@ -167,12 +103,7 @@ def interrupt_payload(requests: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def build_resume_command(decision: str, request_count: int):
-    """Build ``Command(resume=HITLResponse(...))`` for a decision.
-
-    One decision per pending call, in order (batched mode matches
-    decisions to calls by position). ``approve`` runs every pending
-    call; ``reject`` skips them with a reviewer message.
-    """
+    """Build ``Command(resume=HITLResponse(...))`` for a decision."""
     if decision not in ALLOWED_DECISIONS:
         raise ValueError(f"resume decision must be one of {list(ALLOWED_DECISIONS)}")
     if request_count < 1:
@@ -209,12 +140,7 @@ def _memory_checkpointer_singleton() -> Any:
 
 @contextlib.contextmanager
 def interrupt_checkpointer():
-    """Yield the checkpointer an interrupt_on run needs, or None.
-
-    Postgres first (durable across worker restarts). In dev/test,
-    when Postgres is unavailable, the process-local memory saver.
-    Anywhere else, None — the caller must fail closed.
-    """
+    """Yield the checkpointer an interrupt_on run needs, or None."""
     from runtime.mission_graph import get_checkpointer
 
     with get_checkpointer() as checkpointer:
@@ -235,17 +161,7 @@ def interrupt_checkpointer():
 
 @contextlib.asynccontextmanager
 async def interrupt_checkpointer_async():
-    """Async twin of :func:`interrupt_checkpointer` (deep-agent checkpointer).
-
-    Same contract, but yields an ``AsyncPostgresSaver`` when
-    ``CHECKPOINT_ENABLED=true`` (via ``get_checkpointer_async``) instead
-    of the sync ``PostgresSaver``. The sync saver must NOT be used on the
-    async path: its ``aput``/``aget_tuple`` are the base class's
-    ``NotImplementedError`` stubs, so a deep-agent run under ``ainvoke``
-    would fail on the first checkpoint write in production. In dev/test
-    the fallback is the same process-local ``InMemorySaver`` singleton
-    (resume only works in the same process).
-    """
+    """Async twin of :func:`interrupt_checkpointer` (deep-agent checkpointer)."""
     from runtime.mission_graph import get_checkpointer_async
 
     async with get_checkpointer_async() as checkpointer:
@@ -265,14 +181,7 @@ async def interrupt_checkpointer_async():
 
 
 def agent_thread_id(execution_id: str, runtime_thread_id: str | None = None) -> str:
-    """Stable thread id for a run's deep agent (pause and resume must match).
-
-    Phase 4 (F8): when the runtime thread is known, the deep agent
-    threads off it (``{runtime_thread}:deep-agent``) so a pause made
-    in one execution of a runtime can be resumed from another
-    execution of the SAME runtime. Without it (legacy callers) the
-    thread stays per-execution (``{execution_id}:deep-agent``).
-    """
+    """Stable thread id for a run's deep agent (pause and resume must match)."""
     if runtime_thread_id:
         return f"{runtime_thread_id}:deep-agent"
     return f"{execution_id}:deep-agent"

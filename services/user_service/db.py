@@ -1,9 +1,4 @@
-"""Database engine / session for the user service.
-
-Own engine, own Base, own tables — nothing is shared with the platform
-app's ``app.core.db`` / ``app.models``. SQLite is supported for tests
-only (StaticPool, same pattern as the platform).
-"""
+"""Database engine / session for the user service."""
 
 from __future__ import annotations
 
@@ -34,10 +29,7 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
 
 def init_db() -> None:
-    """Create tables if they do not exist (dev convenience).
-
-    Production should use migrations instead of create_all.
-    """
+    """Create tables if they do not exist (dev convenience)."""
     Base.metadata.create_all(bind=engine)
 
 

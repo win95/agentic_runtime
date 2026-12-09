@@ -1,11 +1,4 @@
-"""Ontology REST API — canonical reads + knowledge graph + B2 metadata
-and instance CRUD.
-
-Auth is ``require_api_key`` at router level, as before. Restricting
-metadata writes to admin/service-key is an open design question
-(§12) — NOT decided here: any API-key holder can currently edit
-metadata. See the B2 report.
-"""
+"""Ontology REST API — canonical reads + knowledge graph + B2 metadata"""
 
 from __future__ import annotations
 
@@ -63,8 +56,7 @@ def _write_result(result) -> schemas.OntologyWriteResult:
 
 
 def _commit_write(db: Session, fn):
-    """Run a writer call and commit L1; ValueError -> 400, any other
-    failure (including the store being down) -> 503."""
+    """Run a writer call and commit L1; ValueError -> 400, any other"""
     try:
         result = fn()
         db.commit()
@@ -78,8 +70,7 @@ def _commit_write(db: Session, fn):
 
 
 def _run_metadata(fn):
-    """Run a metadata-store call; ValueError -> 400, _NotFound ->
-    404, any other failure (store down) -> 503."""
+    """Run a metadata-store call; ValueError -> 400, _NotFound ->"""
     try:
         return fn()
     except _NotFound as exc:
@@ -91,8 +82,7 @@ def _run_metadata(fn):
 
 
 def _metadata_class_ids() -> set[str]:
-    """Class ids from Neo4j metadata. Empty when the store is down
-    or metadata was never seeded — callers fall back to v1."""
+    """Class ids from Neo4j metadata. Empty when the store is down"""
     try:
         return {
             row["id"]
@@ -163,8 +153,7 @@ def _validate_entity_key(entity_type: str, entity_key: str) -> str:
 
 
 def _run_graph(fn):
-    """Run a graph-query call; ValueError -> 400, any other failure
-    (store down) -> 503. Same shape as ``_run_metadata``."""
+    """Run a graph-query call; ValueError -> 400, any other failure"""
     try:
         return fn()
     except ValueError as exc:
@@ -174,9 +163,7 @@ def _run_graph(fn):
 
 
 def _to_entity_read(row: dict) -> schemas.OntologyEntityRead:
-    """Shape a graph_query entity row (properties may still carry
-    the store's own ``status`` / ``version`` keys) into the API's
-    entity shape."""
+    """Shape a graph_query entity row (properties may still carry"""
     props = dict(row.get("properties") or {})
     status = str(props.pop("status", None) or "active")
     try:
@@ -193,9 +180,7 @@ def _to_entity_read(row: dict) -> schemas.OntologyEntityRead:
 
 
 def _schema_label_and_relation_ids(store) -> tuple[list[str], list[str]]:
-    """Class ids + object-property ids from Neo4j metadata, with the
-    v1 fallback (same rule as B2 validation: no class node at all
-    means metadata was never seeded)."""
+    """Class ids + object-property ids from Neo4j metadata, with the"""
     try:
         meta = metadata_store.get_metadata(store)
         classes = [row["id"] for row in meta["classes"]]
@@ -207,9 +192,7 @@ def _schema_label_and_relation_ids(store) -> tuple[list[str], list[str]]:
 
 
 def _default_constraints() -> list[dict]:
-    """The UNIQUE (label, id) constraints ``ensure_constraints``
-    creates — the fallback when SHOW CONSTRAINTS fails or returns
-    nothing (e.g. a fake store)."""
+    """The UNIQUE (label, id) constraints ``ensure_constraints``"""
     return [
         {
             "name": f"unique_{label}_id",
@@ -221,8 +204,7 @@ def _default_constraints() -> list[dict]:
 
 
 def _parse_constraints(rows: list[dict]) -> list[dict]:
-    """Shape ``SHOW CONSTRAINTS`` rows (Neo4j 5 columns: ``name``,
-    ``labelsOrTypes``, ``properties``) into the schema shape."""
+    """Shape ``SHOW CONSTRAINTS`` rows (Neo4j 5 columns: ``name``,"""
     parsed: list[dict] = []
     for row in rows:
         labels = row.get("labelsOrTypes") or row.get("labels") or []
@@ -247,13 +229,7 @@ def _count(rows: list[dict]) -> int:
 
 
 def _run_cypher_query(store, cypher: str, params: dict, timeout: float):
-    """Run a user Cypher query with a transaction timeout.
-
-    ``Neo4jGraphStore.run_query`` accepts ``timeout``; plain fake
-    stores (whose ``run_query`` takes only ``(cypher, params)``)
-    raise TypeError on the keyword, so fall back to the two-arg call
-    — the timeout is a guard, never a reason to fail the query.
-    """
+    """Run a user Cypher query with a transaction timeout."""
     try:
         return store.run_query(cypher, params, timeout=timeout)
     except TypeError:
@@ -261,9 +237,7 @@ def _run_cypher_query(store, cypher: str, params: dict, timeout: float):
 
 
 def _validate_entity_key_loose(entity_key: str) -> str:
-    """Key check for query endpoints that take no entity type (e.g.
-    ``/reasoning/derived``): non-empty, max 200 chars. The Asset
-    regex does not apply without a type."""
+    """Key check for query endpoints that take no entity type (e.g."""
     key = (entity_key or "").strip()
     if not key or len(key) > 200:
         raise HTTPException(status_code=400, detail="invalid entity_key")
@@ -361,9 +335,7 @@ def trigger_projection_drain(db: Session = Depends(get_db)):
     return schemas.ProjectionDrainResult(**result)
 
 
-# ----------------------------------------------------------------------
 # Metadata — classes (design §7, Ontology Management)
-# ----------------------------------------------------------------------
 
 
 @router.get("/classes", response_model=list[schemas.OntologyClassRead])
@@ -448,9 +420,7 @@ def remove_subclass(class_id: str, parent_id: str):
     return _run_metadata(_remove)
 
 
-# ----------------------------------------------------------------------
 # Metadata — object properties
-# ----------------------------------------------------------------------
 
 
 @router.get(
@@ -524,9 +494,7 @@ def delete_object_property(property_id: str):
     return _run_metadata(_delete)
 
 
-# ----------------------------------------------------------------------
 # Metadata — data properties
-# ----------------------------------------------------------------------
 
 
 @router.get(
@@ -600,9 +568,7 @@ def delete_data_property(property_id: str):
     return _run_metadata(_delete)
 
 
-# ----------------------------------------------------------------------
 # Instance CRUD (design §7, Instance Management)
-# ----------------------------------------------------------------------
 
 
 @router.post("/entities", response_model=schemas.OntologyWriteResult)
@@ -634,10 +600,7 @@ def update_entity(
     body: schemas.OntologyEntityUpdate,
     db: Session = Depends(get_db),
 ):
-    """PATCH replaces the entity's properties wholesale: the body is
-    passed to ``write_entity`` as an explicit dict, so keys absent
-    from the body are removed from the node (an empty dict clears
-    all user properties). 404 when the entity does not exist."""
+    """PATCH replaces the entity's properties wholesale: the body is"""
     entity_type = _validate_entity_type(entity_type)
     entity_key = _validate_entity_key(entity_type, entity_key)
     try:
@@ -668,8 +631,7 @@ def update_entity(
 def delete_entity(
     entity_type: str, entity_key: str, db: Session = Depends(get_db)
 ):
-    """Soft-delete: L1 status -> deleted, Neo4j node DETACH DELETEd
-    (the write service's delete path). 404 when absent."""
+    """Soft-delete: L1 status -> deleted, Neo4j node DETACH DELETEd"""
     entity_type = _validate_entity_type(entity_type)
     entity_key = _validate_entity_key(entity_type, entity_key)
     try:
@@ -728,8 +690,7 @@ def delete_relationship(
     target_key: str = Query(...),
     db: Session = Depends(get_db),
 ):
-    """Soft-delete a relationship (query params identify the edge).
-    404 when the edge does not exist on Neo4j."""
+    """Soft-delete a relationship (query params identify the edge)."""
     relationship_type = _validate_relationship_type(rel_type)
     source_type = _validate_entity_type(source_type)
     target_type = _validate_entity_type(target_type)
@@ -771,8 +732,7 @@ def validate_entity_endpoint(
     entity_key: str,
     body: schemas.OntologyEntityValidate,
 ):
-    """Dry-run validation: runs the metadata validator for the
-    would-be write and reports the outcome. Writes nothing."""
+    """Dry-run validation: runs the metadata validator for the"""
     entity_type = _validate_entity_type(entity_type)
     entity_key = _validate_entity_key(entity_type, entity_key)
     try:
@@ -790,24 +750,12 @@ def validate_entity_endpoint(
     )
 
 
-# ----------------------------------------------------------------------
 # B5 — Query API (design §7, Query and Retrieval) + Reasoning
-# ----------------------------------------------------------------------
 
 
 @router.post("/query", response_model=schemas.CypherQueryResponse)
 def run_cypher_query(body: schemas.CypherQueryRequest):
-    """Run an arbitrary READ-ONLY Cypher query against Neo4j.
-
-    The read-only guard (``graph_query._assert_read_only_cypher``)
-    rejects any write keyword before the query reaches the store:
-    400 on violation. ``limit`` is clamped to 1..500 and applied to
-    the rows returned (it is NOT appended to the Cypher — appending
-    would break queries that already end with LIMIT or ``;``). The
-    transaction timeout (default 30 s, clamp 1..120 s) bounds
-    runaway queries; a store failure is 503. ``columns`` are the
-    keys of the first row, or [] when there are no rows.
-    """
+    """Run an arbitrary READ-ONLY Cypher query against Neo4j."""
     try:
         graph_query._assert_read_only_cypher(body.cypher)
     except ValueError as exc:
@@ -835,10 +783,7 @@ def search_entities_endpoint(
     q: str = Query(..., min_length=1),
     limit: int = Query(50, ge=1, le=500),
 ):
-    """Find entities by id or ``name`` (case-insensitive CONTAINS).
-
-    No full-text index is used — see ``graph_query.search_entities``.
-    """
+    """Find entities by id or ``name`` (case-insensitive CONTAINS)."""
     rows = _run_graph(
         lambda: graph_query.search_entities(get_graph_store(), q, limit=limit)
     )
@@ -851,10 +796,7 @@ def list_entities(
     include_subclasses: bool = Query(True),
     limit: int = Query(100, ge=1, le=500),
 ):
-    """List instances of a class — including its subclasses (R1) by
-    default. No route conflict with ``GET /entities/{type}/{key}``:
-    this path has no extra segments, so FastAPI never matches one
-    for the other."""
+    """List instances of a class — including its subclasses (R1) by"""
     class_id = _validate_entity_type(class_)
     rows = _run_graph(
         lambda: graph_query.entities_by_class(
@@ -875,9 +817,7 @@ def traverse_graph(
     limit: int = Query(100, ge=1, le=500),
     rel_types: list[str] | None = Query(default=None),
 ):
-    """Multi-hop traversal from a root node, optionally filtered by
-    relationship type. ``rel_types`` may repeat (``?rel_types=A&rel_types=B``)
-    or be comma-separated (``?rel_types=A,B``)."""
+    """Multi-hop traversal from a root node, optionally filtered by"""
     root_type = _validate_entity_type(root_type)
     root_key = _validate_entity_key(root_type, root_key)
     parsed: list[str] | None = None
@@ -903,15 +843,7 @@ def traverse_graph(
 
 @router.get("/schema", response_model=schemas.OntologySchemaRead)
 def get_schema():
-    """Ontology schema: classes + object/data properties from Neo4j
-    metadata, uniqueness constraints from ``SHOW CONSTRAINTS``.
-
-    When no metadata was seeded yet, classes/relations fall back to
-    the v1 allowlists (same rule as B2 validation); when the
-    constraints query fails or returns nothing, the fallback is the
-    UNIQUE (label, id) constraint per v1 label that
-    ``ensure_constraints`` creates.
-    """
+    """Ontology schema: classes + object/data properties from Neo4j"""
     try:
         store = get_graph_store()
         meta = metadata_store.get_metadata(store)
@@ -978,8 +910,7 @@ def get_schema():
 
 @router.get("/graph/stats", response_model=schemas.OntologyGraphStatsRead)
 def get_graph_stats():
-    """Node counts per label, edge counts per type, derived-edge
-    count. Labels/types come from metadata with the v1 fallback."""
+    """Node counts per label, edge counts per type, derived-edge"""
     try:
         store = get_graph_store()
         labels, rel_types = _schema_label_and_relation_ids(store)
@@ -1012,8 +943,7 @@ def get_graph_stats():
 
 @router.get("/reasoning/rules", response_model=list[schemas.ReasoningRuleRead])
 def list_reasoning_rules():
-    """The v1 reasoning rule catalog (R1 subclass, R2 inverse,
-    R3 transitive)."""
+    """The v1 reasoning rule catalog (R1 subclass, R2 inverse,"""
     return [schemas.ReasoningRuleRead(**rule) for rule in RULES]
 
 
@@ -1023,9 +953,7 @@ def list_derived_edges_endpoint(
     entity_key: str | None = Query(default=None),
     limit: int = Query(100, ge=1, le=500),
 ):
-    """Derived edges (``derived=true``). Whole graph when no entity
-    is given; when ``entity_key`` is given, only edges touching that
-    entity (``entity_type``, when also given, must be its label)."""
+    """Derived edges (``derived=true``). Whole graph when no entity"""
     if entity_type is not None:
         entity_type = _validate_entity_type(entity_type)
     if entity_key is not None:
@@ -1045,10 +973,7 @@ def list_derived_edges_endpoint(
     "/reasoning/recompute", response_model=schemas.ReasoningRecomputeResponse
 )
 def recompute_reasoning(body: schemas.ReasoningRecomputeRequest):
-    """Re-run derived-edge materialization (design §4.3): for one
-    entity (``entity_type`` + ``entity_key``) or the whole graph
-    (``all=true``). Use after adding a rule or editing ontology
-    metadata. Exactly one scope must be given, else 400."""
+    """Re-run derived-edge materialization (design §4.3): for one"""
     if body.all and (body.entity_type or body.entity_key):
         raise HTTPException(
             status_code=400,

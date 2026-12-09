@@ -32,18 +32,7 @@ def list_entity_keys(
     limit: int = 200,
     store: GraphStore | None = None,
 ) -> list[str]:
-    """Distinct ``id`` values for one entity label, sorted.
-
-    The Phase 5 dynamic gazetteer reads the live ontology's key
-    vocabulary through this (``runtime/retrieval_graph.py::
-    refresh_gazetteer_codes``): one call per label (Asset,
-    Component, Building, Document). The label goes through the
-    same ``_label`` validation as the other read functions, so an
-    arbitrary caller string can never inject Cypher; ``limit``
-    uses the same 1..200 cap. Rows with a missing / non-string
-    ``id`` are skipped; the result is sorted so a refresh is
-    deterministic for the same store contents.
-    """
+    """Gọi từ: services/rag_mcp_server/rag/runtime/retrieval_graph.py::refresh_gazetteer_codes"""
     store = store or get_graph_store()
     label = _label(entity_type)
     limit = max(1, min(limit, 200))
@@ -69,26 +58,7 @@ def neighbors_many(
     limit_per_key: int = 200,
     store: GraphStore | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
-    """1-hop neighbours for MANY nodes in ONE Cypher round trip (B9).
-
-    The expansion + live-adjacency builders used to call ``neighbors``
-    once per seed/node — up to ~51 sequential Neo4j calls inside a
-    single 150 ms budget, so on non-localhost Neo4j the budget
-    almost certainly exhausted mid-way and left a partial
-    adjacency. This one call serves the whole batch:
-    ``MATCH (a)-[r]-(b) WHERE a.id IN [...]``.
-
-    ``keys`` are ``(entity_type, key)`` pairs; a bare key string is
-    matched without a label (ids are unique across labels by
-    construction). Returns ``{key: [row, ...]}`` with rows shaped
-    exactly like ``neighbors`` returns them; rows per key are
-    sorted by (to, type) and capped at ``limit_per_key`` — the cap
-    is applied deterministically in Python after the fetch, so a
-    hub node cannot eat another key's rows, and the same key set
-    always yields the same rows. A key with no neighbours (or an
-    unknown key) maps to []. Raises on store failure (callers
-    degrade to expansion-only / vector-only, as before).
-    """
+    """1-hop neighbours for MANY nodes in ONE Cypher round trip (B9)."""
     wanted: list[str] = []
     for item in keys:
         key = item[1] if isinstance(item, tuple) else item
@@ -202,9 +172,7 @@ def subgraph(
     }
 
 
-# ----------------------------------------------------------------------
 # B5 — query API helpers (design §7, Query and Retrieval)
-# ----------------------------------------------------------------------
 
 #: Labels that hold ontology metadata, never instances — excluded
 #: from entity search so a query never returns a Class node.
@@ -238,26 +206,12 @@ _FIRST_WORD_RE = re.compile(r"^\s*([A-Za-z]+)", re.IGNORECASE)
 
 
 def _strip_cypher_comments(cypher: str) -> str:
-    """Remove ``--`` line comments and ``/* */`` block comments.
-
-    The read-only scan runs on the stripped text so a banned word
-    inside a comment cannot trip (or hide) the guard. String
-    literals are NOT stripped: a banned word inside a string literal
-    (e.g. a property value ``"deleted"``) is still rejected — a
-    deliberate fail-closed choice for a read-only endpoint.
-    """
+    """Remove ``--`` line comments and ``/* */`` block comments."""
     return _BLOCK_COMMENT_RE.sub(" ", _LINE_COMMENT_RE.sub(" ", cypher))
 
 
 def _assert_read_only_cypher(cypher: str) -> str:
-    """Guard for ``POST /ontology/query`` (design §7).
-
-    Raises ValueError unless (a) the first meaningful keyword is one
-    of MATCH / WITH / RETURN / CALL / UNWIND / OPTIONAL, and (b) no
-    banned keyword (MERGE, CREATE, DELETE, DETACH, SET, REMOVE, DROP,
-    LOAD) appears as a standalone word anywhere in the query, and no
-    ``CALL apoc.*`` appears. Returns the original query unchanged.
-    """
+    """Guard for ``POST /ontology/query`` (design §7)."""
     if not isinstance(cypher, str) or not cypher.strip():
         raise ValueError("cypher must be a non-empty string")
     stripped = _strip_cypher_comments(cypher)
@@ -299,14 +253,7 @@ def entities_by_class(
     include_subclasses: bool = True,
     limit: int = 100,
 ) -> list[dict]:
-    """Instances of ``class_id`` — plus its subclasses (R1) by default.
-
-    The subclass set comes from
-    :func:`ontology.reasoning.subclass_descendants` (BFS down
-    ``SUBCLASS_OF``, cycle-safe). One ``MATCH (n:Label)`` per class in
-    the set; rows are merged, sorted by entity key and cut to the
-    total ``limit`` so the result is deterministic.
-    """
+    """Instances of ``class_id`` — plus its subclasses (R1) by default."""
     from services.rag_mcp_server.rag.ontology.reasoning import subclass_descendants
 
     label = _label(class_id)
@@ -338,16 +285,7 @@ def search_entities(
     *,
     limit: int = 50,
 ) -> list[dict]:
-    """Find entities whose ``id`` or ``name`` contains ``query``.
-
-    Case-insensitive ``CONTAINS`` (``toLower`` on both sides), over
-    instance nodes only — ontology metadata nodes (OntologyClass /
-    ObjectProperty / DataProperty) are excluded. No Neo4j full-text
-    index is used (design §12 open question): this is a label scan
-    with a ``CONTAINS`` filter, fine for the demo-scale graph and to
-    be revisited (full-text index or gazetteer prefix) if the graph
-    grows. An empty/blank query returns [] instead of everything.
-    """
+    """Find entities whose ``id`` or ``name`` contains ``query``."""
     text = (query or "").strip()
     if not text:
         return []
@@ -378,19 +316,7 @@ def traverse(
     limit: int = 100,
     rel_types: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Multi-hop traversal from a root, optionally filtered by relation type.
-
-    Same shape as :func:`subgraph` (``nodes`` + ``relationships``).
-    Without ``rel_types`` this is exactly :func:`subgraph`. With
-    ``rel_types`` it runs its own Cypher —
-    ``(a)-[r:T1|T2*1..depth]-(b)`` — so the filter applies to EVERY
-    hop of the path, not just the first: a node reachable only
-    through a filtered-out relationship is dropped with it (the
-    root node always stays). Filtering the ``neighbors`` output
-    instead would be wrong here: ``neighbors`` reports the FIRST
-    hop's type (``r[0]``) for a multi-hop row, so a second hop of a
-    filtered-out type would still look like an allowed one.
-    """
+    """Multi-hop traversal from a root, optionally filtered by relation type."""
     if rel_types is None:
         return subgraph(root_type, root_key, depth=depth, limit=limit, store=store)
     allowed = [_label(rel_type) for rel_type in rel_types]
@@ -437,14 +363,7 @@ def list_derived_edges(
     entity_key: str | None = None,
     limit: int = 100,
 ) -> list[dict]:
-    """Derived edges (``derived=true``, design §4.3).
-
-    Whole graph when no entity is given; when ``entity_key`` is
-    given, only edges touching that entity (either endpoint). When
-    ``entity_type`` is also given, the entity endpoint must carry
-    that label. Each row carries ``rule`` and ``base_ref`` so the
-    edge traces back to its base edge.
-    """
+    """Derived edges (``derived=true``, design §4.3)."""
     limit = max(1, min(limit, 500))
     params: dict[str, Any] = {"limit": limit}
     if entity_key is not None:

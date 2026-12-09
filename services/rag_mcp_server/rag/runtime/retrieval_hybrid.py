@@ -1,43 +1,4 @@
-"""Hybrid retriever — the locked formula (report §4.7).
-
-It does NOT change ``infra.qdrant_client.search_documents`` or the
-``retrieval_context`` hook — those keep their current behaviour
-(see ``docs/hybrid-retrieval.md`` §12 for the follow-up wiring
-step, opt-in behind mission config).
-
-All data sources are INJECTED (see ``build_hybrid_retriever``):
-real LiteLLM query embeddings, a real Qdrant client, and the live
-Neo4j graph. There are no fake embeddings, no fake client, no
-demo corpus and no demo adjacency anywhere in this module.
-
-Pipeline per question:
-1. Vector arm: ``search_documents`` (real code path) top-40 dense,
-   via the injected embeddings + client.
-2. Gazetteer seeds (``runtime/retrieval_graph.py``) from the question
-   — dynamic cache only (see ``refresh_gazetteer_codes``).
-3. Graph arm: 1-hop expansion over the supplied adjacency, or
-   ``expand_via_graph_query`` (live); every doc linked to a seed or
-   a 1-hop neighbour becomes a candidate, with G1/G2/G4/G5 path
-   features plus G6 coverage, G7 PPR and G8 hub. On the
-   live path G6/G7/G8 run over ``build_live_adjacency`` (real edges
-   out to the second hop), degrading to the expansion-only adjacency
-   if the live build fails — never over a fabricated adjacency.
-4. Candidates = vector top-40 UNION graph-linked docs, deduped.
-5. RRF (k=60) over vector rank + graph rank -> top-30.
-6. Fusion (``runtime/retrieval_fusion.py``) -> guardrails -> top-6.
-7. ``exact`` = 1 when a gazetteer code from the question appears
-   verbatim in the candidate's title/content.
-
-Graph score: the locked full formula
-``0.45 * minmax_log(PPR) + 0.30 * z(path_term) + 0.25 * coverage``
-(``runtime/retrieval_graph.py::graph_scores``), with the
-hub penalty inside the path term. ``w_ppr=0`` is the PPR ablation
-flag: it zeroes the PPR sub-weight with no renormalising.
-
-Trace per query (logged by the harness): seeds, expansion nodes
-returned / truncated, graph_missing, per-candidate features and
-scores, guardrail flags.
-"""
+"""Hybrid retriever — the locked formula (report §4.7)."""
 
 from __future__ import annotations
 
@@ -72,15 +33,7 @@ logger = logging.getLogger(__name__)
 
 
 class AdjacencySource(str, Enum):
-    """Where a candidate subgraph's adjacency came from.
-
-    ``LIVE``: ``build_live_adjacency`` over real Neo4j edges (out to
-    the second hop). ``EXPANSION_ONLY``: the fallback adjacency built
-    from the expansion alone (``build_expansion_adjacency``) when the
-    live build failed or came back empty. One spelling for the trace
-    value ``graph_adjacency_source`` — ``retrieval_live.py`` and the
-    plan path pass these members, never raw strings.
-    """
+    """Where a candidate subgraph's adjacency came from."""
 
     LIVE = "live"
     EXPANSION_ONLY = "expansion-only"
@@ -89,15 +42,7 @@ VECTOR_LIMIT = 40
 
 
 async def _acall_source(source, *args):
-    """Resolve an injected data source on the async path (Phase F).
-
-    The live factory supplies callables reading the real stores.
-    An async callable is awaited directly; a sync one (the sync
-    factory's lambdas over the sync Qdrant client) runs off-loop
-    via ``to_thread``; a callable returning an awaitable (an async
-    lambda) is awaited after the call. Plain values pass through
-    unchanged.
-    """
+    """Resolve an injected data source on the async path (Phase F)."""
     if callable(source):
         if inspect.iscoroutinefunction(source):
             return await source(*args)
@@ -109,15 +54,7 @@ async def _acall_source(source, *args):
 
 
 def _exact_match(question: str, doc: dict, seeds: list[dict] | None = None) -> int:
-    """1 if a code the question names appears verbatim in the doc.
-
-    Codes are the gazetteer seeds (asset/component/building/doc
-    codes) plus fault codes found in the question text (``F-204`` —
-    the codes the docs actually print). Only codes the question
-    names count, never the whole fault table. ``seeds`` overrides
-    the gazetteer lookup (the Phase 4 plan seam passes the plan's
-    seeds); ``None`` re-derives them from the question, as before.
-    """
+    """1 if a code the question names appears verbatim in the doc."""
     import re
 
     if seeds is None:
@@ -130,22 +67,7 @@ def _exact_match(question: str, doc: dict, seeds: list[dict] | None = None) -> i
 
 
 class HybridRetriever:
-    """Dense + 1-hop graph + deterministic fusion.
-
-    All data sources are INJECTED — there are no built-in
-    defaults, no demo corpus and no fake embeddings/client.
-    ``embeddings`` and ``client`` are required (a missing one
-    raises ``ValueError`` naming it). ``adjacency`` is the graph
-    substrate for the non-live path; it is required unless the
-    live path applies (``use_live_graph`` or a ``graph_store``),
-    in which case it defaults to ``{}`` and the per-query
-    substrate is built from real store data
-    (``build_live_adjacency``, degrading to
-    ``build_expansion_adjacency``). ``doc_counts`` /
-    ``doc_links`` / ``doc_texts`` default to empty when not
-    supplied; the live factory supplies callables reading the
-    real Qdrant client.
-    """
+    """Dense + 1-hop graph + deterministic fusion."""
 
     def __init__(
         self,
@@ -286,16 +208,7 @@ class HybridRetriever:
         return self._doc_links_cache
 
     def _fetch_doc_texts(self, doc_ids: list[str]) -> dict[str, dict]:
-        """Batch-fetch payloads for doc ids missing from _docs / vector results.
-
-        Only the callable source fetches anything; a missing
-        source and the precomputed-dict source return {} without
-        a call. Ids already fetched, or already known missing, are
-        not re-fetched. A fetch failure propagates (a Qdrant failure
-        surfaces as RuntimeError naming the store, never a silent
-        empty result); ids the store simply does not have stay
-        missing and contribute no text feature.
-        """
+        """Batch-fetch payloads for doc ids missing from _docs / vector results."""
         wanted = [
             d
             for d in dict.fromkeys(doc_ids)
@@ -341,13 +254,7 @@ class HybridRetriever:
         return self.retrieve(question)
 
     def _rank_candidates(self, candidates: list[dict], graph_missing: bool) -> list[dict]:
-        """RRF pre-fusion -> deterministic fusion -> guardrails -> top-6.
-
-        Shared by ``retrieve`` and by the Phase 3 expansion wrapper
-        (``runtime/retrieval_expansion.py``), so a merged multi-variant
-        candidate set is ranked by exactly the same fusion as a
-        single-question set.
-        """
+        """RRF pre-fusion -> deterministic fusion -> guardrails -> top-6."""
         fused = rrf_prefusion(candidates)
         return fuse_candidates(
             fused,
@@ -366,31 +273,7 @@ class HybridRetriever:
         adjacency: dict | None = None,
         adjacency_source: str | None = None,
     ):
-        """Per-question candidate rows (pre-RRF, pre-fusion).
-
-        Returns ``(candidates, seeds, expansion, graph_missing)``.
-        Each candidate carries the full §4.1 feature row
-        (``graph_g1_min_hops`` … ``graph_g8_transit_key``) plus
-        ``vec_score`` / ``graph_score`` / ``exact`` / ``g5_direct`` /
-        ``best_path_rels`` — everything ``fuse_candidates`` needs.
-        Phase 3 expansion calls this once per variant and merges the
-        rows before ranking; ``retrieve`` calls it once.
-        ``seeds`` overrides the gazetteer lookup (the Phase 4 plan
-        seam passes the plan's linked nodes); ``None`` (the
-        default) re-derives them from the question, exactly as
-        before — the no-plan path is unchanged. An explicitly
-        empty list means "no confident link" (vector-only).
-        B3: ``expansion`` / ``adjacency`` let a caller that already
-        built them (``hybrid_documents`` on the plan path) pass
-        them in instead of rebuilding the same seeds +
-        expansion + live-adjacency a second time. When given,
-        they are used as-is (the caller built them from the same
-        question's seeds); ``adjacency_source`` names which build
-        the adjacency came from (``"live"`` /
-        ``"expansion-only"``) so the trace marking matches the
-        build-it-here path. ``None`` (the default) rebuilds them
-        here, exactly as before.
-        """
+        """Per-question candidate rows (pre-RRF, pre-fusion)."""
         from services.rag_mcp_server.rag.infra.qdrant_client import search_documents
 
         # B14: slim vector fetch — doc_id + node_ids (+ title) only,
@@ -565,39 +448,7 @@ class HybridRetriever:
         adjacency: dict | None = None,
         adjacency_source: str | None = None,
     ):
-        """Async twin of :meth:`_candidate_rows` (Phase F, R9a).
-
-        Same candidate rows; only the I/O steps are async: the
-        vector arm (``asearch_documents``), the live graph
-        expansion / adjacency (``aexpand_via_graph_query`` /
-        ``abuild_live_adjacency``, Neo4j via ``to_thread``),
-        the substrate reads and the payload fetches.
-
-        Per-question candidate rows (pre-RRF, pre-fusion).
-
-        Returns ``(candidates, seeds, expansion, graph_missing)``.
-        Each candidate carries the full §4.1 feature row
-        (``graph_g1_min_hops`` … ``graph_g8_transit_key``) plus
-        ``vec_score`` / ``graph_score`` / ``exact`` / ``g5_direct`` /
-        ``best_path_rels`` — everything ``fuse_candidates`` needs.
-        Phase 3 expansion calls this once per variant and merges the
-        rows before ranking; ``retrieve`` calls it once.
-        ``seeds`` overrides the gazetteer lookup (the Phase 4 plan
-        seam passes the plan's linked nodes); ``None`` (the
-        default) re-derives them from the question, exactly as
-        before — the no-plan path is unchanged. An explicitly
-        empty list means "no confident link" (vector-only).
-        B3: ``expansion`` / ``adjacency`` let a caller that already
-        built them (``hybrid_documents`` on the plan path) pass
-        them in instead of rebuilding the same seeds +
-        expansion + live-adjacency a second time. When given,
-        they are used as-is (the caller built them from the same
-        question's seeds); ``adjacency_source`` names which build
-        the adjacency came from (``"live"`` /
-        ``"expansion-only"``) so the trace marking matches the
-        build-it-here path. ``None`` (the default) rebuilds them
-        here, exactly as before.
-        """
+        """Async twin of :meth:`_candidate_rows` (Phase F, R9a)."""
         from services.rag_mcp_server.rag.infra.qdrant_client import asearch_documents
 
         # B14: slim vector fetch — doc_id + node_ids (+ title) only,
@@ -834,15 +685,7 @@ class HybridRetriever:
             row["exact"] = _exact_match(question, doc, seeds=seeds)
 
     def _fill_top_contents(self, final: list[dict], rows: list[dict]) -> None:
-        """Fetch content for the fused top-6 and set it on their rows (B14).
-
-        The final ranking may include a doc whose content was not
-        fetched yet (merged plan rows take their content from the
-        best-graph row, which may not have been in its variant's
-        RRF top-30). One batched ``_fetch_doc_texts`` call,
-        cached — rows that already carry content are untouched.
-        Content is cut to 4,000 chars, same as the plain path.
-        """
+        """Fetch content for the fused top-6 and set it on their rows (B14)."""
         from services.rag_mcp_server.rag.utils.text import clean_text_fields
 
         top_ids = [c["doc_id"] for c in final]
@@ -865,17 +708,7 @@ class HybridRetriever:
             )["content"]
 
     async def _a_fill_top_contents(self, final: list[dict], rows: list[dict]) -> None:
-        """Async twin of :meth:`_fill_top_contents` (Phase F).
-
-        Fetch content for the fused top-6 and set it on their rows (B14).
-
-        The final ranking may include a doc whose content was not
-        fetched yet (merged plan rows take their content from the
-        best-graph row, which may not have been in its variant's
-        RRF top-30). One batched ``_fetch_doc_texts`` call,
-        cached — rows that already carry content are untouched.
-        Content is cut to 4,000 chars, same as the plain path.
-        """
+        """Async twin of :meth:`_fill_top_contents` (Phase F)."""
         from services.rag_mcp_server.rag.utils.text import clean_text_fields
 
         top_ids = [c["doc_id"] for c in final]
@@ -898,27 +731,7 @@ class HybridRetriever:
             )["content"]
 
     def retrieve(self, question: str, query_plan=None):
-        """Rank docs for one question, optionally through a QueryPlan.
-
-        With ``query_plan=None`` (the default) this is exactly the
-        Phase 1–2 path: one ``_candidate_rows`` call, one fusion
-        rank, the same trace — byte-identical to before Phase 4.
-        With a plan (``runtime/retrieval_query_plan.QueryPlan``):
-        the plan's ``linked_nodes`` seed the original question's
-        rows instead of ``gazetteer_seeds(question)``, and — only
-        when the plan is not gated off — its sub-questions (or,
-        failing those, its rewrite variants) are each retrieved
-        via ``_candidate_rows``, merged with
-        ``merge_candidate_rows`` (the Phase 3 merge path, mean
-        vec/graph, max exact) and ranked by the same
-        ``_rank_candidates``. Sub-question rows re-derive their
-        seeds from the sub-question text (identical to the keys
-        the plan stores for them, confidences preserved); the
-        original row uses the plan's seeds directly. The trace
-        gains a ``query_plan`` block (intent, gating, seeds,
-        sub-questions, variants, fallback reason) and an
-        ``expansion`` block; every other trace key is as before.
-        """
+        """Rank docs for one question, optionally through a QueryPlan."""
         if query_plan is None:
             return self._retrieve_no_plan(question)
         # Lazy import: retrieval_expansion imports this module at
@@ -1018,29 +831,7 @@ class HybridRetriever:
         return ranked_ids, trace
 
     async def aretrieve(self, question: str, query_plan=None):
-        """Async twin of :meth:`retrieve` (Phase F, R9a).
-
-        Rank docs for one question, optionally through a QueryPlan.
-
-        With ``query_plan=None`` (the default) this is exactly the
-        Phase 1–2 path: one ``_candidate_rows`` call, one fusion
-        rank, the same trace — byte-identical to before Phase 4.
-        With a plan (``runtime/retrieval_query_plan.QueryPlan``):
-        the plan's ``linked_nodes`` seed the original question's
-        rows instead of ``gazetteer_seeds(question)``, and — only
-        when the plan is not gated off — its sub-questions (or,
-        failing those, its rewrite variants) are each retrieved
-        via ``_candidate_rows``, merged with
-        ``merge_candidate_rows`` (the Phase 3 merge path, mean
-        vec/graph, max exact) and ranked by the same
-        ``_rank_candidates``. Sub-question rows re-derive their
-        seeds from the sub-question text (identical to the keys
-        the plan stores for them, confidences preserved); the
-        original row uses the plan's seeds directly. The trace
-        gains a ``query_plan`` block (intent, gating, seeds,
-        sub-questions, variants, fallback reason) and an
-        ``expansion`` block; every other trace key is as before.
-        """
+        """Async twin of :meth:`retrieve` (Phase F, R9a)."""
         if query_plan is None:
             return await self._a_retrieve_no_plan(question)
         # Lazy import: retrieval_expansion imports this module at
@@ -1210,17 +1001,7 @@ class HybridRetriever:
         return ranked_ids, trace
 
 def trace_feature_rows(candidates: list[dict], final: list[dict]) -> list[dict]:
-    """Full per-candidate feature rows for one query (Phase 3 LTR logging).
-
-    One row per candidate in the fused set (pre-fusion — every
-    fused candidate, not just the final top-6), with the
-    §4.1 feature row (G1–G9), both ranks (``rrf_rank`` = rank before
-    the fusion rerank, ``rank`` = final rank, ``None`` when the
-    candidate was cut by the top-6), the final score, and the
-    retrieval arms that found it. ``fuse_candidates`` copies its
-    inputs, so the rows are rebuilt here from ``candidates`` +
-    ``final`` rather than read off the fused list.
-    """
+    """Full per-candidate feature rows for one query (Phase 3 LTR logging)."""
     rrf_ranked = rrf_prefusion(candidates)
     rrf_rank = {c["doc_id"]: i + 1 for i, c in enumerate(rrf_ranked)}
     final_by_id = {c["doc_id"]: c for c in final}
@@ -1263,55 +1044,7 @@ def  build_hybrid_retriever(
     collection_name: str | None = None,
     **kwargs,
 ):
-    """Hybrid retriever over the REAL stores — THE factory.
-
-    Real LiteLLM query embeddings + real Qdrant + live Neo4j graph.
-    This is the only factory: there is no fake/blurred variant and
-    no demo corpus behind it. ``collection_name`` selects the Qdrant
-    collection (default ``settings.qdrant_collection``) — pass the
-    worker collection (``settings.qdrant_worker_collection``) to
-    retrieve over the worker's documents instead of the technical
-    corpus.
-
-    Reads the embedding model from settings — ``EMBEDDING_MODEL_QUERY``
-    falling back to ``EMBEDDING_MODEL`` (``app/config.py``); set
-    ``EMBEDDING_MODEL`` in ``.env`` to the model name your LiteLLM
-    proxy serves. The retriever only embeds QUERIES, so only the
-    query-time model is built here; the INDEX model governs seeding
-    via the existing ``infra.qdrant_client.embed_texts`` default
-    (index-time embedding), and the two models must produce
-    compatible vectors (same dimension / vector space — changing the
-    index model requires re-indexing Qdrant).
-
-    Construction is lazy: no Qdrant/Neo4j connection is made here —
-    ``get_client()`` only builds the client object, and the graph
-    store stays ``None`` unless passed (``expand_via_graph_query``
-    resolves the default from
-    ``ontology/projection/provider.py::get_graph_store`` on first
-    use). The dynamic gazetteer is refreshed best-effort through
-    ``runtime/retrieval_graph.py::refresh_gazetteer_codes``: on any
-    exception (including the function not existing yet) a warning is
-    logged and the factory continues with whatever gazetteer state
-    results — the refresh itself never raises, and a failed refresh
-    leaves the gazetteer with an empty cache (it links nothing
-    rather than falling back to any built-in vocabulary).
-
-    Fail fast: an empty ``QDRANT_URL`` raises RuntimeError; missing
-    embedding config raises ValueError from ``require_embedding_config``.
-
-    Error contract: a graph-store failure degrades to
-    ``graph_missing`` and the pure-vector fallback (the existing
-    behaviour in ``expand_via_graph_query``); a Qdrant failure
-    surfaces as a RuntimeError naming Qdrant (``search_documents``
-    and the payload helpers raise it) and is never swallowed into
-    empty results.
-
-    NOT wired into any execution path — callers opt in explicitly.
-    No scoring/fusion formula, weight, guardrail or gating threshold
-    changes here: the live retriever is the same ``HybridRetriever``
-    with real sources injected (doc counts / doc links / doc texts
-    are read lazily from Qdrant on first use).
-    """
+    """Hybrid retriever over the REAL stores — THE factory."""
     from services.rag_mcp_server.config import settings
     from services.rag_mcp_server.rag.infra.qdrant_client import (
         count_documents_per_node,
@@ -1381,63 +1114,7 @@ async def build_hybrid_retriever_async(
     collection_name: str | None = None,
     **kwargs,
 ):
-    """Async twin of :func:`build_hybrid_retriever` (Phase F, R9a).
-
-    Hybrid retriever over the REAL stores — THE async factory:
-    the native ``AsyncQdrantClient``, the async gazetteer refresh
-    (Neo4j via ``to_thread``) and async substrate lambdas (awaited
-    by the retriever's async resolvers). The sync factory stays
-    for sync callers.
-
-    Hybrid retriever over the REAL stores — THE factory.
-
-    Real LiteLLM query embeddings + real Qdrant + live Neo4j graph.
-    This is the only factory: there is no fake/blurred variant and
-    no demo corpus behind it. ``collection_name`` selects the Qdrant
-    collection (default ``settings.qdrant_collection``) — pass the
-    worker collection (``settings.qdrant_worker_collection``) to
-    retrieve over the worker's documents instead of the technical
-    corpus.
-
-    Reads the embedding model from settings — ``EMBEDDING_MODEL_QUERY``
-    falling back to ``EMBEDDING_MODEL`` (``app/config.py``); set
-    ``EMBEDDING_MODEL`` in ``.env`` to the model name your LiteLLM
-    proxy serves. The retriever only embeds QUERIES, so only the
-    query-time model is built here; the INDEX model governs seeding
-    via the existing ``infra.qdrant_client.embed_texts`` default
-    (index-time embedding), and the two models must produce
-    compatible vectors (same dimension / vector space — changing the
-    index model requires re-indexing Qdrant).
-
-    Construction is lazy: no Qdrant/Neo4j connection is made here —
-    ``get_client()`` only builds the client object, and the graph
-    store stays ``None`` unless passed (``expand_via_graph_query``
-    resolves the default from
-    ``ontology/projection/provider.py::get_graph_store`` on first
-    use). The dynamic gazetteer is refreshed best-effort through
-    ``runtime/retrieval_graph.py::refresh_gazetteer_codes``: on any
-    exception (including the function not existing yet) a warning is
-    logged and the factory continues with whatever gazetteer state
-    results — the refresh itself never raises, and a failed refresh
-    leaves the gazetteer with an empty cache (it links nothing
-    rather than falling back to any built-in vocabulary).
-
-    Fail fast: an empty ``QDRANT_URL`` raises RuntimeError; missing
-    embedding config raises ValueError from ``require_embedding_config``.
-
-    Error contract: a graph-store failure degrades to
-    ``graph_missing`` and the pure-vector fallback (the existing
-    behaviour in ``expand_via_graph_query``); a Qdrant failure
-    surfaces as a RuntimeError naming Qdrant (``search_documents``
-    and the payload helpers raise it) and is never swallowed into
-    empty results.
-
-    NOT wired into any execution path — callers opt in explicitly.
-    No scoring/fusion formula, weight, guardrail or gating threshold
-    changes here: the live retriever is the same ``HybridRetriever``
-    with real sources injected (doc counts / doc links / doc texts
-    are read lazily from Qdrant on first use).
-    """
+    """Async twin of :func:`build_hybrid_retriever` (Phase F, R9a)."""
     from services.rag_mcp_server.config import settings
     from services.rag_mcp_server.rag.infra.qdrant_client import (
         acount_documents_per_node,
