@@ -14,7 +14,7 @@ map:
   reply_tools: [lark_reply_message, lark_send_message, lark_send_card]
   nodes:
     - id: route
-      goal: "Một lần mỗi lượt — chọn đúng một flow: alert khi user ra lệnh báo sự cố; task-query khi user hỏi trong chat về task/tasklist; calendar-query khi user hỏi trong chat về lịch/rảnh/bận/có họp không; card khi user yêu cầu gửi card/thẻ (thông báo dạng card) cho họ; base-query khi user hỏi trong chat về dữ liệu trong Base (liệt kê bảng, đọc/tìm/đếm record — vd Base CRM); file khi user yêu cầu tạo/xuất một file hoặc báo cáo (CSV, HTML, Markdown) để tải về; answer khi user hỏi/chat chung; resolve khi user ra lệnh đã xử lý xong hoặc bấm nút Đã xử lý trên card; task-remind khi input có mode == remind_tasks (lần chạy định kỳ nhắc task, không phải lệnh trong chat); task-sync khi input có mode == sync_membership (lần chạy định kỳ đồng bộ membership tasklist, không phải lệnh trong chat); active_round khi input có mode == active_round (vòng làm việc tự động của mission runtime active — không phải tin nhắn mới của user; chọn flow theo nội dung todo đang mở, làm xong thì cập nhật todo). Không gọi tool ở bước này."
+      goal: "Một lần mỗi lượt — chọn đúng một flow: alert khi user ra lệnh báo sự cố; task-query khi user hỏi trong chat về task/tasklist; calendar-query khi user hỏi trong chat về lịch/rảnh/bận/có họp không; card khi user yêu cầu gửi card/thẻ (thông báo dạng card) cho họ; base-query khi user hỏi trong chat về dữ liệu trong Base (liệt kê bảng, đọc/tìm/đếm record — vd Base CRM); file khi user yêu cầu tạo/xuất một file hoặc báo cáo (CSV, HTML, Markdown) để tải về, hoặc yêu cầu chạy lại/bổ sung file; answer khi user hỏi/chat chung, kể cả hỏi trạng thái/kết quả của việc đã giao (trả lời từ history — không vào file chỉ để giao lại worker); tin nhắn chỉ là một lựa chọn ngắn (vd \"1\") trả lời câu hỏi trước của bot thì chọn flow làm đúng lựa chọn đó (xem execution_input.resolved_choice), không WAIT; resolve khi user ra lệnh đã xử lý xong hoặc bấm nút Đã xử lý trên card; task-remind khi input có mode == remind_tasks (lần chạy định kỳ nhắc task, không phải lệnh trong chat); task-sync khi input có mode == sync_membership (lần chạy định kỳ đồng bộ membership tasklist, không phải lệnh trong chat); active_round khi input có mode == active_round (vòng làm việc tự động của mission runtime active — không phải tin nhắn mới của user; chọn flow theo nội dung todo đang mở, làm xong thì cập nhật todo). Không gọi tool ở bước này."
       tools: []
       terminal: true
       branches:
@@ -32,9 +32,9 @@ map:
           goto: calendar-query
         - when: "user hỏi về dữ liệu Base (bảng, đọc/tìm/đếm record, vd Base CRM)"
           goto: base-query
-        - when: "user xin tạo/xuất file hoặc báo cáo (CSV/HTML/MD)"
+        - when: "user xin tạo/xuất/chạy lại file hoặc báo cáo (CSV/HTML/MD)"
           goto: file
-        - when: "user hỏi hoặc chat — cần trả lời trong thread"
+        - when: "user hỏi/chat, kể cả hỏi trạng thái việc đã giao"
           goto: answer
         - when: "user ra lệnh đã xử lý xong / bấm nút Đã xử lý — cần retrospective + đổi tên group"
           goto: alert-resolve
@@ -73,14 +73,14 @@ map:
       # "3/32" at the 16k window; at 256k that share would be 24,000,
       # so it is pinned to the number the chat node was sized for.
       history_tokens: 1536
-      goal: "Trả lời đúng thread bằng lark_reply_message (message_id của tin user gửi, reply_in_thread true). Trả lời ngắn; câu hỏi mơ hồ thì hỏi lại 1 câu rồi dừng. Không @all."
+      goal: "Trả lời đúng thread bằng lark_reply_message (message_id của tin user gửi, reply_in_thread true). Trả lời ngắn; câu hỏi mơ hồ thì hỏi lại 1 câu rồi dừng. Trả lời từ session history / khối 'Lần chạy worker gần nhất' mà không kiểm tra lại thì tin nhắn PHẢI ghi rõ 'theo lần chạy gần nhất lúc HH:MM, chưa kiểm tra lại' (giờ lấy từ history, đã là giờ địa phương); danh sách dữ liệu còn thiếu thì chép từ dòng 'Độ phủ (tính từ nội dung file)', không tự nhớ. Không @all."
       tools: [lark_reply_message]
       terminal: true
     - id: file
       # Same slice as the chat flows: the file request often refers to
       # what was said earlier ("xuất danh sách đó ra CSV").
       history_tokens: 1536
-      goal: "User yêu cầu một file/báo cáo: giao việc cho worker bằng task(subagent_type=\"lark-worker\") MỘT lần — description ghi rõ loại file (.csv/.html/.md), nội dung/cột cần có và dữ liệu user đã đưa (không bịa số liệu thật; dữ liệu mẫu chỉ khi user xin mẫu). Worker tự sinh file trong sandbox, upload MinIO và trả JSON {files:[{minio_key, filename, size, url}], summary}. Sau đó trả lời user trong thread bằng lark_reply_message (message_id của tin user, reply_in_thread true): tên file, dung lượng và link url của từng file trong files; nếu files rỗng thì nói rõ chưa tạo được file và lý do từ summary. Không @all."
+      goal: "User yêu cầu một file/báo cáo: giao việc cho worker bằng task(subagent_type=\"lark-worker\") MỘT lần — description ghi rõ loại file (.csv/.html/.md), nội dung/cột cần có và dữ liệu user đã đưa (không bịa số liệu thật; dữ liệu mẫu chỉ khi user xin mẫu). Worker tự sinh file trong sandbox, upload MinIO và trả JSON {files:[{minio_key, filename, size, url}], summary} (file worker chưa kịp upload, kể cả khi dừng vì hết ngân sách, do runtime upload giúp và có trong files; summary/stop_reason cho biết phần còn thiếu — nói rõ cho user). Trình tự tin nhắn: gửi MỘT tin xác nhận ngắn (đã nhận yêu cầu, đang giao worker) bằng lark_reply_message trước hoặc cùng lúc với task; sau khi worker trả về, gửi MỘT tin kết quả bằng lark_reply_message (message_id của tin user, reply_in_thread true): tên file, dung lượng và link url của từng file trong files; nếu files rỗng thì nói rõ chưa tạo được file và lý do từ summary. Kết quả mỗi lark_reply_message có replies_sent_this_run (các tin đã gửi trong lượt này) — đọc nó, không gửi lại nội dung đã gửi. Runtime tự thêm vào description của task ngày hiện tại và kết quả worker lần trước (nếu có) — không cần chép lại. Không @all."
       tools: [task, lark_reply_message]
       terminal: true
     - id: alert-resolve
@@ -132,7 +132,18 @@ Khi yêu cầu tới từ Lark (DM hoặc group) và cần **trả lời trong c
    `chat_id` của group mới vào `actions_taken`.
 3. **Trả lời trong chat.** Dùng `lark_reply_message` với `message_id`
    của tin user gửi (`reply_in_thread: true`) — trả lời đúng thread.
-   Trả lời ngắn; không @all.
+   Trả lời ngắn; không @all. Runtime không chặn tin trả lời thứ hai:
+   mỗi kết quả `lark_reply_message` kèm `replies_sent_this_run` (các
+   tin đã gửi trong lượt, `message_id` + đoạn đầu) — tự đánh giá có cần
+   gửi thêm không và không gửi lại nội dung giống hệt. History lưu
+   đúng những tin đã gửi được (tin lỗi ghi là chưa gửi).
+3a. **Hỏi trạng thái việc đã giao.** User hỏi «đã có kết quả chưa»,
+   «file đâu»: đi flow `answer`, trả lời từ history (khối «Lần chạy
+   worker gần nhất» có giờ, file, link và độ phủ do code tính) và ghi
+   rõ «theo lần chạy gần nhất lúc HH:MM, chưa kiểm tra lại». Không giao
+   lại worker trừ khi user yêu cầu chạy lại. Tin nhắn chỉ là một số /
+   chữ cái («1») trả lời câu hỏi lựa chọn trước của bot: làm đúng lựa
+   chọn đó (`execution_input.resolved_choice`).
 3b. **Hỏi task trong chat (task-query).** Khi user hỏi về task/tasklist
    (không phải lần chạy `mode == remind_tasks`): `lark_list_tasklists` →
    `lark_list_tasklist_tasks` (mỗi `guid`) → `lark_get_task` nếu cần;

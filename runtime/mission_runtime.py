@@ -694,62 +694,62 @@ def setup_items_to_refresh(
 # ``HookMiddleware.for_subagent(worker_budget=...)``): two separate
 # pools, enforced at the same middleware point as the layer-2 gate.
 #
-# The cap values are DEFAULTS, not tran decisions (2026-12-09 — no
-# decision from tran exists yet): max_tool_calls defaults to 10 by
-# analogy with the caps already in force (MCP cap 10 per tool,
-# ``max_tool_calls_per_flow=10``); max_result_tokens defaults to 0 =
-# the token cap is OFF until live worker result sizes are measured
-# (a token number picked without live data would be a guess either
-# way — the call cap is the deterministic bound that ships now).
+# Tran 2026-12-10: the real bound is TOKENS. ``max_tool_calls``
+# (default 100) is only a runaway-loop ceiling; ``max_tokens``
+# (default 300000) caps the cumulative input+output tokens of the
+# worker's model calls in one run, read from each response's real
+# usage metadata (estimated from the prompt/reply text only when a
+# response carries no usage — see HookMiddleware.wrap_model_call).
+# At ~90% the worker is told to write its file, upload and return; at
+# 100% its tool calls are denied and the run returns the partial
+# result plus the stop reason. ``max_result_tokens`` (default 0 = off)
+# still caps the tool-RESULT tokens charged into the worker pool.
 # Per-mission override lives in the mission YAML
-# (``execution.worker_budget: {max_tool_calls, max_result_tokens}``);
-# the global config below is the fallback. Tran can change either
-# number without a code change.
+# (``execution.worker_budget: {max_tool_calls, max_tokens,
+# max_result_tokens}``); the global config below is the fallback.
 #
 # The cap is per worker middleware instance, i.e. per RUN (one
 # ``_build_worker_subagent`` per run, cached by ``_LazyWorkerSubagent``):
 # every ``task`` invocation in the same run draws from the same pool.
 # A round (phase 5) is one run, so the cap is also per round.
 
+DEFAULT_WORKER_MAX_TOOL_CALLS = 100
+DEFAULT_WORKER_MAX_TOKENS = 300_000
+# Fraction of max_tokens at which the "budget nearly exhausted" notice
+# is injected into the worker's next model call.
+WORKER_TOKEN_WARN_RATIO = 0.9
+# The near-cap notice also fires early when the calls left (at the last
+# call's size — each call re-sends the whole context, so calls grow)
+# are no more than it takes to finish: write the file, upload it, return.
+WORKER_FINISH_CALLS = 3
+
 
 @dataclass
 class WorkerBudget:
     """The worker's own budget pool (W2, phase 6)."""
 
-    max_tool_calls: int = 10
+    max_tool_calls: int = DEFAULT_WORKER_MAX_TOOL_CALLS
     max_result_tokens: int = 0
+    max_tokens: int = DEFAULT_WORKER_MAX_TOKENS
 
     @classmethod
     def from_mission(cls, mission: dict | None) -> "WorkerBudget":
         """Per-mission YAML override, else the global config defaults."""
-        budget = cls(
-            max_tool_calls=worker_max_tool_calls(),
-            max_result_tokens=worker_max_result_tokens(),
+        return cls(
+            max_tool_calls=worker_max_tool_calls(mission),
+            max_result_tokens=worker_max_result_tokens(mission),
+            max_tokens=worker_max_tokens(mission),
         )
-        raw = ((mission or {}).get("execution") or {}).get("worker_budget")
-        if not isinstance(raw, dict):
-            return budget
-        try:
-            calls = int(raw.get("max_tool_calls", budget.max_tool_calls))
-            if calls >= 0:
-                budget.max_tool_calls = calls
-        except (TypeError, ValueError):
-            pass
-        try:
-            tokens = int(raw.get("max_result_tokens", budget.max_result_tokens))
-            if tokens >= 0:
-                budget.max_result_tokens = tokens
-        except (TypeError, ValueError):
-            pass
-        return budget
 
 
-def worker_max_tool_calls(mission: dict | None = None) -> int:
-    """The W2 worker call cap: mission YAML override, else config."""
+def _worker_budget_value(
+    mission: dict | None, key: str, setting: str, default: int
+) -> int:
+    """One worker-budget number: mission YAML override, else config."""
     raw = ((mission or {}).get("execution") or {}).get("worker_budget")
-    if isinstance(raw, dict):
+    if isinstance(raw, dict) and key in raw:
         try:
-            value = int(raw.get("max_tool_calls"))
+            value = int(raw.get(key))
             if value >= 0:
                 return value
         except (TypeError, ValueError):
@@ -757,31 +757,40 @@ def worker_max_tool_calls(mission: dict | None = None) -> int:
     try:
         from app.config import settings
 
-        return int(
-            getattr(settings, "mission_runtime_worker_max_tool_calls", 10) or 10
-        )
+        value = getattr(settings, setting, default)
+        return int(default if value is None else value)
     except Exception:  # noqa: BLE001 — config unreadable: safe default
-        return 10
+        return default
+
+
+def worker_max_tool_calls(mission: dict | None = None) -> int:
+    """The W2 worker call ceiling: mission YAML override, else config."""
+    return _worker_budget_value(
+        mission,
+        "max_tool_calls",
+        "mission_runtime_worker_max_tool_calls",
+        DEFAULT_WORKER_MAX_TOOL_CALLS,
+    )
 
 
 def worker_max_result_tokens(mission: dict | None = None) -> int:
     """The W2 worker result-token cap: mission YAML override, else config."""
-    raw = ((mission or {}).get("execution") or {}).get("worker_budget")
-    if isinstance(raw, dict):
-        try:
-            value = int(raw.get("max_result_tokens"))
-            if value >= 0:
-                return value
-        except (TypeError, ValueError):
-            pass
-    try:
-        from app.config import settings
+    return _worker_budget_value(
+        mission,
+        "max_result_tokens",
+        "mission_runtime_worker_max_result_tokens",
+        0,
+    )
 
-        return int(
-            getattr(settings, "mission_runtime_worker_max_result_tokens", 0) or 0
-        )
-    except Exception:  # noqa: BLE001 — config unreadable: safe default
-        return 0
+
+def worker_max_tokens(mission: dict | None = None) -> int:
+    """The worker's model-token cap (input+output per run): YAML, else config."""
+    return _worker_budget_value(
+        mission,
+        "max_tokens",
+        "mission_runtime_worker_max_tokens",
+        DEFAULT_WORKER_MAX_TOKENS,
+    )
 
 
 #

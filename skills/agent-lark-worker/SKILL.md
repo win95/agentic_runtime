@@ -17,13 +17,13 @@ map:
         - when: "file đã sinh xong trong output/, cần upload lên MinIO và trả kết quả"
           goto: upload-verify
     - id: collect
-      goal: "Thu thập dữ liệu cho yêu cầu: tavily_search lấy URL (tối đa 10 kết quả) rồi tavily_extract đọc tối đa 3 URL quan trọng nhất; đọc Lark qua MCP read-only (tasklists, tasks, groups, history, Base tables/records); truy vấn RAG bằng search_worker_documents khi có tài liệu (collection lark_worker_documents). Không gọi tool Lark write nào."
+      goal: "Thu thập dữ liệu cho yêu cầu: tavily_search lấy URL (tối đa 10 kết quả) rồi tavily_extract đọc tối đa 3 URL quan trọng nhất — cần bảng dài (nhiều tháng/năm) thì gọi tavily_extract KHÔNG có query để lấy nguyên trang; giữ lại mọi số liệu đã thấy (kể cả trong snippet search và dữ liệu agent gọi đưa từ lần chạy trước); đọc Lark qua MCP read-only (tasklists, tasks, groups, history, Base tables/records); truy vấn RAG bằng search_worker_documents khi có tài liệu (collection lark_worker_documents). Không gọi tool Lark write nào."
       tools: [tavily_search, tavily_extract, search_worker_documents]
     - id: generate
-      goal: "Chạy code Python trong sandbox (viết script bằng write_file rồi chạy bằng execute) để tính toán và sinh file vào output/ — chỉ .html/.csv/.md, mỗi file ≤ 256KB. HTML sinh bằng script từ template + dữ liệu CSV, không dán toàn bộ qua write_file."
+      goal: "Chạy code Python trong sandbox (viết script bằng write_file rồi chạy bằng execute) để tính toán và sinh file vào output/ (đường dẫn tương đối output/<tên>, cwd là /workspace, output/ = /output) — chỉ .html/.csv/.md, mỗi file ≤ 256KB; không ghi vào /tmp hay thư mục khác. HTML sinh bằng script từ template + dữ liệu CSV, không dán toàn bộ qua write_file."
       tools: []
     - id: upload-verify
-      goal: "Upload MỖI file trong output/ lên MinIO bằng minio_upload_file; đọc lại danh sách file để chắc đủ file và đúng dung lượng. Kết thúc bằng structured JSON {files: [{minio_key, filename, size, url}], summary} — chỉ liệt kê file đã upload thành công."
+      goal: "Upload MỖI file trong output/ lên MinIO bằng minio_upload_file(path=\"output/<tên file>\"); nếu tool báo không thấy file thì đọc danh sách file nó trả về và gọi lại đúng đường dẫn đó; đọc lại danh sách file để chắc đủ file và đúng dung lượng. Kết thúc bằng structured JSON {files: [{minio_key, filename, size, url}], summary} — chỉ liệt kê file đã upload thành công."
       tools: [minio_upload_file]
       terminal: true
 ---
@@ -47,7 +47,24 @@ gọi giao rồi trả kết quả về cho agent đó.
    liệu hay phạm vi, đừng tự mở rộng việc ngoài yêu cầu.
 2. **Thu thập dữ liệu.** Web: `tavily_search` (từ khóa hẹp, tối đa
    10 kết quả) lấy danh sách URL, rồi `tavily_extract` đọc tối đa
-   3 URL quan trọng nhất. Lark: đọc qua các tool MCP **chỉ-đọc** —
+   3 URL quan trọng nhất. Cần **bảng dài** (chuỗi nhiều tháng/năm) thì
+   gọi `tavily_extract` **không có `query`** để lấy nguyên trang —
+   có `query` thì Tavily chỉ trả vài đoạn liên quan nhất (kết quả kèm
+   `note` nói rõ), bảng bị thiếu dòng. Trang dài hơn giới hạn trả về
+   `truncated` + `total_chars`: đọc tiếp đúng phần cần bằng `offset`
+   (vd dữ liệu mới nhất ở cuối bảng: `offset` ≈ `total_chars` trừ độ
+   dài một trang) thay vì đọc lại cả trang. Mỗi kết quả tool nằm lại
+   trong context và bị tính lại ở mọi lần gọi model sau — chỉ đọc
+   trang thật sự cần.
+   **Không bỏ dữ liệu đã thấy:** mọi số liệu đã có trong kết quả tool
+   (kể cả snippet của `tavily_search`) hoặc trong dữ liệu agent gọi đưa
+   (ví dụ kết quả của lần chạy trước) đều phải vào file, kèm nguồn —
+   chỉ bỏ khi có lý do cụ thể (mâu thuẫn nguồn, sai đơn vị) và ghi lý
+   do đó trong `summary`.
+   **Mốc thời gian:** cửa sổ "N tháng/năm gần nhất" tính đến **ngày
+   hiện tại** (tháng hiện tại); nguồn nào chưa có tới tháng hiện tại
+   thì để trống các tháng đó và nói rõ trong `summary` — nếu buộc phải
+   chọn mốc khác, ghi rõ mốc đã chọn và vì sao. Lark: đọc qua các tool MCP **chỉ-đọc** —
    tasklists, tasks, groups, history, Base tables/records. RAG: khi
    có tài liệu đã ingest, truy vấn tri thức bằng
    `search_worker_documents` (collection `lark_worker_documents`) và
@@ -58,7 +75,9 @@ gọi giao rồi trả kết quả về cho agent đó.
    luận), chạy bằng `execute`, đọc kết quả rồi mới kết luận. Tính sai
    thì sửa script và chạy lại — không sửa số liệu bằng tay cho khớp.
 4. **Sinh file — bắt buộc ra file.** Ghi MỌI file vào thư mục
-   `output/` trong sandbox (ví dụ `output/bao-cao.html`) — chỉ
+   `output/` trong sandbox (ví dụ `output/bao-cao.html`; cwd của
+   `execute` là `/workspace`, `output/` chính là `/output`) — KHÔNG ghi
+   vào `/tmp` hay thư mục khác — chỉ
    `.html` / `.csv` / `.md`, mỗi file ≤ 256KB. Báo cáo HTML KHÔNG
    dán toàn bộ qua `write_file` — viết script Python nhỏ sinh HTML
    từ template + dữ liệu CSV rồi chạy trong sandbox; nội dung lớn chỉ
@@ -72,7 +91,11 @@ gọi giao rồi trả kết quả về cho agent đó.
    CDN**; nếu sandbox không có mạng thì dùng **SVG nội tuyến**. Không
    dùng ảnh PNG làm kênh chính.
 5. **Upload lên MinIO — bắt buộc trước khi trả kết quả.** Upload
-   MỖI file đã sinh bằng `minio_upload_file`, lấy về `minio_key`
+   MỖI file đã sinh bằng `minio_upload_file(path="output/<tên file>")`
+   (cũng nhận `/output/<tên>` hoặc `/tmp/output/<tên>`; thư mục khác và
+   `..` bị từ chối). Nếu tool báo không tìm thấy file, nó kèm danh sách
+   file đang có trong thư mục output — gọi lại đúng đường dẫn trong
+   danh sách đó, đừng đoán. Lấy về `minio_key`
    (+ `url` presigned) cho từng file. File chưa upload thì KHÔNG đưa
    vào kết quả — nói rõ trong `summary` là chưa upload được và vì
    sao (vd MinIO chưa cấu hình / lỗi upload).
@@ -100,6 +123,18 @@ gọi giao rồi trả kết quả về cho agent đó.
 - Số liệu từ RAG kèm **tên tài liệu + version**.
 - Số liệu từ file kèm **tên file** (+ dòng/cột khi cần).
 - Không có nguồn thì viết rõ "chưa có dữ liệu" — không bịa.
+
+## Ngân sách
+
+Worker có ngân sách token riêng cho mỗi run (tổng input+output của
+mọi lần gọi model — context càng dài, mỗi lần gọi càng tốn). Khi nhận
+thông báo "budget nearly exhausted", dừng thu thập: ghi file với dữ
+liệu đã có, upload, rồi trả structured JSON ngay (nói rõ phần còn
+thiếu trong `summary`). Tool đã gọi trước khi chạm trần vẫn chạy; lần
+gọi model sau khi chạm trần chỉ được trả kết quả, không gọi tool nữa.
+File bạn đã ghi vào `output/` mà chưa upload (kể cả khi dừng vì hết
+ngân sách) sẽ được runtime upload giúp sau khi bạn trả kết quả — nhưng
+vẫn nên tự upload và liệt kê trong `files` khi còn ngân sách.
 
 ## What NOT to Do
 

@@ -36,3 +36,40 @@ def normalize_output_export_path(path: str) -> str | None:
     if len(parts) == 2 and parts[0] == "output":
         return f"/{parts[0]}/{parts[1]}"
     return None
+
+# Output roots a worker may upload from (minio_upload_file). The agent
+# may name a file as ``output/x``, ``/output/x``, ``/workspace/output/x``
+# or ``/tmp/output/x`` (or a bare ``x`` = ``output/x``); anything else —
+# another directory, or any ``..`` segment — is refused.
+TMP_OUTPUT = "/tmp/output"
+OUTPUT_UPLOAD_ROOTS = (OUTPUT_REAL, WORKSPACE_OUTPUT, TMP_OUTPUT)
+
+
+def resolve_output_upload_path(path: str) -> tuple[str | None, str | None]:
+    """Map an upload path to a Files-API path under an allowed output root."""
+    raw = str(path or "").strip().replace("\\", "/")
+    if not raw:
+        return None, "path must not be empty"
+    if ".." in raw.split("/"):
+        return None, f"path traversal is not allowed: {path!r}"
+    roots = ", ".join(["output/<file>", *(f"{r}/<file>" for r in OUTPUT_UPLOAD_ROOTS)])
+    if raw.startswith("/"):
+        abs_path = _collapse_slashes(raw)
+    else:
+        rel = raw[2:] if raw.startswith("./") else raw
+        if "/" not in rel:
+            rel = f"output/{rel}"
+        if not rel.startswith("output/"):
+            return None, (
+                f"{path!r} is outside the output directories; allowed: {roots}"
+            )
+        abs_path = _collapse_slashes(f"{WORKDIR}/{rel}")
+    for root in OUTPUT_UPLOAD_ROOTS:
+        if abs_path.startswith(f"{root}/") and abs_path[len(root) + 1 :].strip("/"):
+            return resolve_files_api_path(abs_path), None
+    return None, f"{path!r} is outside the output directories; allowed: {roots}"
+
+
+def output_listing_roots() -> tuple[str, ...]:
+    """Real directories to list when an upload path is not found."""
+    return (OUTPUT_REAL, TMP_OUTPUT)

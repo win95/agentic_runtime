@@ -11,7 +11,27 @@ from runtime.tools.registry import registry
 _MAX_SEARCH_RESULTS = 10
 _MAX_EXTRACT_URLS = 3
 _SEARCH_CONTENT_CHARS = 2000
-_EXTRACT_PAGE_CHARS = 6000
+# Default per-page cap; the live value comes from config
+# (TAVILY_EXTRACT_PAGE_CHARS, see _extract_page_chars).
+_EXTRACT_PAGE_CHARS = 10000
+
+
+def _extract_page_chars() -> int:
+    """Per-page char cap for tavily_extract: config, else the default."""
+    try:
+        from app.config import settings
+
+        value = int(getattr(settings, "tavily_extract_page_chars", _EXTRACT_PAGE_CHARS))
+        return value if value > 0 else _EXTRACT_PAGE_CHARS
+    except Exception:  # noqa: BLE001 — config unreadable: default
+        return _EXTRACT_PAGE_CHARS
+
+
+_QUERY_FILTERED_NOTE = (
+    "content was filtered to the chunks most relevant to `query` and may "
+    "miss rows of long tables; call tavily_extract again WITHOUT `query` "
+    "to get the full page"
+)
 
 
 def _client():
@@ -83,8 +103,18 @@ async def tavily_extract(
     urls: list[str],
     query: str = "",
     extract_depth: str = "basic",
+    offset: int = 0,
 ) -> dict:
-    """Fetch the full text of up to 3 web pages with Tavily."""
+    """Fetch the text of up to 3 web pages with Tavily.
+
+    Omit `query` to get the FULL page (whole tables, all years). With a
+    `query`, Tavily returns only the few chunks most relevant to it, so
+    long tables come back partial. Each page returns at most a fixed
+    number of characters; a longer page says `truncated` with
+    `total_chars` — call again with `offset` (a character position,
+    e.g. total_chars minus the page size for the newest rows at the end)
+    to read another window of it.
+    """
     cleaned = [u.strip() for u in (urls or []) if isinstance(u, str) and u.strip()]
     if not cleaned:
         return {"urls": [], "pages": [], "error": "urls must not be empty",
@@ -107,17 +137,25 @@ async def tavily_extract(
     finally:
         if client is not None:
             await client.close()
+    cap = _extract_page_chars()
     pages = []
     for item in (response or {}).get("results") or []:
         if not isinstance(item, dict):
             continue
-        pages.append({
-            "url": item.get("url") or "",
-            "content": str(item.get("raw_content") or "")[:_EXTRACT_PAGE_CHARS],
-        })
+        raw = str(item.get("raw_content") or "")
+        start = max(0, min(int(offset or 0), len(raw)))
+        page = {"url": item.get("url") or "", "content": raw[start:start + cap]}
+        if start or len(raw) > start + cap:
+            page["truncated"] = True
+            page["total_chars"] = len(raw)
+            page["offset"] = start
+        pages.append(page)
     failed = (response or {}).get("failed_results") or []
-    return {"urls": picked, "pages": pages, "failed": failed,
-            "stub": False, "provenance": "tavily:extract"}
+    out = {"urls": picked, "pages": pages, "failed": failed,
+           "stub": False, "provenance": "tavily:extract"}
+    if query and query.strip():
+        out["note"] = _QUERY_FILTERED_NOTE
+    return out
 
 
 # Register both tools under the web-research capability — read-only (Layer 4).

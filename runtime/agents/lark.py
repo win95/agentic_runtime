@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 
 from runtime.agents.base import BaseAgent
@@ -165,15 +166,16 @@ class LarkAgent(BaseAgent):
         self._lark_allowed_chats: set[str] = set()
         self._lark_created_chats: set[str] = set()
         self._lark_own_message_ids: set[str] = set()
-        # lark_reply_message idempotency (per run): reply key (the
-        # input thread, or the own message replied to) -> the first
-        # SUCCESSFUL reply result. A model that emits two
-        # reply calls in one turn (parallel tool calls) must not post
-        # twice. The lock serialises the check + send so parallel
-        # calls cannot both pass the check; a failed send is not
-        # recorded, so a retry after an error is still allowed.
+        # Reply log (per run, tran 2026-12-10): every lark_reply_message
+        # attempt in order — target, text, message_id, sent or the
+        # error. No reply is suppressed (the agent judges whether a
+        # second reply is needed); each reply result carries the list
+        # of replies already sent this run so the agent can see what
+        # the user already has, and reconcile_outcome() records what
+        # was actually delivered. The lock keeps the log ordered when
+        # the model emits parallel reply calls.
         self._lark_reply_lock = threading.Lock()
-        self._lark_replied: dict[str, dict] = {}
+        self._lark_reply_log: list[dict] = []
         self._lark_sender_ids: set[str] = set()
         self._lark_input_message_ids: set[str] = set()
         # Remind mode only: user ids this run may DM as task
@@ -317,6 +319,51 @@ class LarkAgent(BaseAgent):
             "stub": False,
             "provenance": f"lark:{tool_name}",
         }
+
+    def _replies_sent_listing(self) -> list[dict]:
+        """Replies already delivered this run (message_id + short preview)."""
+        return [
+            {"message_id": e["message_id"], "preview": _preview(e["text"])}
+            for e in self._lark_reply_log
+            if e["sent"]
+        ]
+
+    def reconcile_outcome(self, outcome: dict) -> str | None:
+        """Make the run's answer what the reply tool actually delivered.
+
+        The session history and the stored answer are built from
+        ``outcome["summary"]``. When this run called lark_reply_message,
+        that becomes the delivered reply texts in order, plus a marked
+        line for each reply that was NOT sent (with its error) — never
+        the model's own claim. Returns a one-line note, or None when
+        the run sent no reply (outcome untouched).
+        """
+        log = list(self._lark_reply_log)
+        if not log:
+            return None
+        sent = [e for e in log if e["sent"]]
+        failed = [e for e in log if not e["sent"]]
+        parts = [e["text"] for e in sent if e["text"]]
+        for e in failed:
+            parts.append(
+                f"[KHÔNG gửi được tới Lark: «{_preview(e['text'])}» — lỗi: "
+                f"{_preview(e['error'] or 'unknown', 160)}]"
+            )
+        if not sent:
+            parts.insert(0, "[Chưa gửi được tin trả lời nào tới Lark trong lượt này.]")
+        answer = "\n\n".join(parts)
+        outcome["summary"] = answer
+        for item in outcome.get("evidence") or []:
+            if isinstance(item, dict) and item.get("kind") == "guest_reply":
+                item["summary"] = answer
+        outcome["lark_replies"] = [
+            {k: e[k] for k in ("message_id", "sent", "error")} | {"preview": _preview(e["text"])}
+            for e in log
+        ]
+        return (
+            f"Lark delivery: {len(sent)} reply(s) sent, {len(failed)} not sent"
+            + (f" ({'; '.join(_preview(e['error'] or '', 80) for e in failed)})" if failed else "")
+        )
 
     def scope_tool(self, tool, session_id: str, mission_id: str = ""):
         """Wrap a Lark tool with this run's chat scope."""
@@ -529,39 +576,28 @@ class LarkAgent(BaseAgent):
                         f"message_id '{target}' is not a thread this run "
                         "takes part in",
                     )
-                # Replies to any of this run's input message ids (the
-                # user's message and its thread root) are the same
-                # thread -> one reply key; a reply to one of the bot's
-                # own messages keys on that message.
-                reply_key = (
-                    "input-thread"
-                    if target in self._lark_input_message_ids
-                    else target
-                )
                 with self._lark_reply_lock:
-                    first = self._lark_replied.get(reply_key)
-                    if first is not None:
-                        # Duplicate in the same run: do not send again;
-                        # tell the model the reply is already posted.
-                        return {
-                            "ok": True,
-                            "duplicate_suppressed": True,
-                            "message_id": first.get("message_id"),
-                            "root_id": first.get("root_id"),
-                            "note": (
-                                "A reply to this message was already sent "
-                                "in this run; this one was NOT sent again. "
-                                "Do not call lark_reply_message again."
-                            ),
-                            "stub": False,
-                            "provenance": "lark:reply_message",
-                        }
                     result = tool.invoke(kwargs)
-                    if isinstance(result, dict) and "error" not in result:
-                        self._lark_replied[reply_key] = result
-                        mid = result.get("message_id")
-                        if isinstance(mid, str) and mid:
-                            self._lark_own_message_ids.add(mid)
+                    sent = isinstance(result, dict) and "error" not in result
+                    mid = result.get("message_id") if isinstance(result, dict) else None
+                    if sent and isinstance(mid, str) and mid:
+                        self._lark_own_message_ids.add(mid)
+                    self._lark_reply_log.append(
+                        {
+                            "target": target,
+                            "text": _reply_plain_text(kwargs.get("text")),
+                            "message_id": mid if sent else None,
+                            "sent": sent,
+                            "error": (
+                                None
+                                if sent
+                                else str((result or {}).get("error") if isinstance(result, dict) else result)
+                            ),
+                        }
+                    )
+                    sent_so_far = self._replies_sent_listing()
+                if isinstance(result, dict):
+                    result = {**result, "replies_sent_this_run": sent_so_far}
                 return result
             if name == "lark_create_group":
                 result = tool.invoke(kwargs)
@@ -584,6 +620,29 @@ class LarkAgent(BaseAgent):
         # in its threadpool under ``ainvoke`` — the guard applies, and
         # the sync SDK calls inside it never block the event loop.
         return tool.model_copy(update={"func": _guarded, "coroutine": None})
+
+
+REPLY_PREVIEW_CHARS = 80
+
+
+def _reply_plain_text(text) -> str:
+    """The reply text as the user reads it (JSON text content unwrapped)."""
+    if not isinstance(text, str):
+        return "" if text is None else str(text)
+    stripped = text.strip()
+    if stripped.startswith("{"):
+        try:
+            data = json.loads(stripped)
+        except ValueError:
+            return text
+        if isinstance(data, dict) and isinstance(data.get("text"), str):
+            return data["text"]
+    return text
+
+
+def _preview(text, limit: int = REPLY_PREVIEW_CHARS) -> str:
+    flat = " ".join(str(text or "").split())
+    return flat if len(flat) <= limit else flat[: limit - 1] + "…"
 
 
 register_agent_class("agent_lark_me", LarkAgent)

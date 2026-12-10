@@ -525,6 +525,11 @@ def build_route_instruction(
         "only what is still unhandled.",
         f"Execution input:\n{wrap_data('execution_input', input_json)}",
     ]
+    from runtime.choice_reply import route_choice_line
+
+    choice_line = route_choice_line(state.get("input_data"))
+    if choice_line:
+        prefix_lead.append(choice_line)
     # Mission runtime: the run's open todos are routing context. A
     # run that is not a user message (an active round) has nothing
     # else to route on — the skill's route goal says to pick the flow
@@ -1523,6 +1528,12 @@ async def run_flow_subgraph_async(
 ) -> dict:
     """Async twin of :func:`run_flow_subgraph` — same signature, same"""
     objective = mission.get("objective", "")
+    # A bare option reply ("1") resolved against the bot's previous
+    # question (runtime/choice_reply.py) — the router and flows read
+    # the chosen option from execution_input.resolved_choice.
+    from runtime.choice_reply import with_resolved_choice
+
+    input_data = with_resolved_choice(input_data, session_history)
     input_json = json.dumps(input_data, ensure_ascii=False)[:MAX_INPUT_JSON_BYTES]
     prompt = (
         f"Mission: {mission.get('mission_id')}\n"

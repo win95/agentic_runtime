@@ -7,6 +7,7 @@ import threading
 
 from langchain.agents.middleware import AgentMiddleware, hook_config
 from langchain_core.messages import (
+    AIMessage,
     HumanMessage,
     RemoveMessage,
     SystemMessage,
@@ -77,6 +78,30 @@ WORKER_BUDGET_EXHAUSTED_TEMPLATE = (
     "return what you have so far — do not retry the tool call."
 )
 
+# Worker token budget (tran 2026-12-10): the worker's real bound is the
+# cumulative input+output tokens of its MODEL calls in one run (real
+# usage metadata; a text estimate only when a response has none). Near
+# the cap the worker's next model call carries a notice to finish; at
+# the cap its tool calls are denied, it gets one last model call to
+# return, and a model that still asks for tools is stopped with the
+# partial result + the stop reason.
+WORKER_TOKENS_NEARLY_EXHAUSTED_TEMPLATE = (
+    "Worker budget nearly exhausted: {used} of {cap} model tokens used "
+    "in this run ({pct}%, about {calls_left} model call(s) left at the "
+    "current context size). Stop researching now: write the file into "
+    "output/, upload it with minio_upload_file and return the "
+    "structured result with what you already have."
+)
+WORKER_TOKENS_EXHAUSTED_TEMPLATE = (
+    "Worker token budget exhausted: this worker run already used "
+    "{used} model tokens (cap {cap} per run). Stop calling tools and "
+    "return the structured result with what you have so far — do not "
+    "retry the tool call."
+)
+WORKER_TOKEN_STOP_REASON_TEMPLATE = (
+    "worker token budget exhausted ({used}/{cap} model tokens)"
+)
+
 # Subagent hooks: tool-level events only — derived from BUILTIN_HOOKS so new
 # PreToolUse/PostToolUse handlers apply automatically.
 SUBAGENT_EXCLUDED_HOOK_EVENTS = frozenset(
@@ -113,6 +138,47 @@ def builtin_subagent_hook_names() -> list[str]:
         if events & SUBAGENT_TOOL_HOOK_EVENTS:
             names.append(name)
     return names
+
+
+def _plain_text(content) -> str:
+    """Text of a message content (str or content blocks)."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, dict):
+                text = block.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+            elif isinstance(block, str):
+                parts.append(block)
+        return "".join(parts)
+    return str(content or "")
+
+
+def _cache_tokens(usage: dict) -> tuple[int, int]:
+    """(cache read, cache write) tokens of one usage_metadata dict."""
+    details = usage.get("input_token_details")
+    details = details if isinstance(details, dict) else {}
+
+    def _num(*values) -> int:
+        for value in values:
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return max(0, int(value))
+        return 0
+
+    read = _num(
+        details.get("cache_read"),
+        usage.get("cache_read_input_tokens"),
+        usage.get("cache_read"),
+    )
+    write = _num(
+        details.get("cache_creation"),
+        usage.get("cache_creation_input_tokens"),
+        usage.get("cache_creation"),
+    )
+    return read, write
 
 
 class SharedRunCounters:
@@ -245,6 +311,34 @@ class HookMiddleware(AgentMiddleware):
         # counts this instance's own tool calls (its own
         # SharedRunCounters — see for_subagent), never the caller's.
         self.worker_budget = worker_budget
+        # Worker token meter (tran 2026-12-10): cumulative input+output
+        # tokens of this worker instance's model calls in the run.
+        self.worker_tokens_used = 0
+        # Raw input+output, and the cached part, for the report only
+        # (the cap counts worker_tokens_used = raw minus cache reads).
+        self.worker_raw_tokens = 0
+        self.worker_cached_tokens = 0
+        self.worker_cache_creation_tokens = 0
+        self.worker_model_calls = 0
+        self.worker_estimated_calls = 0
+        self.worker_stop_reason: str | None = None
+        self.worker_uploaded_files: list[dict] = []
+        self.worker_auto_upload_errors: list[str] = []
+        # Filled by the worker build site (lazy, after the flow's
+        # shallow copy of this middleware is made — so it is a shared
+        # dict, not an attribute): "auto_uploader" = object with
+        # upload_new() (runtime/worker_upload.py), run once each time a
+        # `task` call to the worker returns.
+        self.worker_shared: dict = {}
+        self._worker_final_call_granted = False
+        self._worker_last_text = ""
+        self._worker_last_call_tokens = 0
+        # Re-dispatch context (tran 2026-12-10, D): a block the run
+        # builds from session history (prior worker result + files +
+        # current date — runtime/worker_context.py). Appended to every
+        # `task` description this (caller) instance sends, so the
+        # worker starts from what an earlier run already produced.
+        self.task_context_block: str | None = None
         self.events_sink = events_sink
         self.subagent_mode = subagent_mode
         self.tool_calls_made = 0
@@ -451,6 +545,36 @@ class HookMiddleware(AgentMiddleware):
         """Phase 6 (W2): deny a tool call past the worker's own cap."""
         if self.worker_budget is None:
             return None
+        token_cap = self._worker_token_cap()
+        # Tools requested by a call that STARTED under the cap still run
+        # (the file write / upload the near-cap notice asked for); only
+        # the final call granted past the cap gets its tools denied.
+        if token_cap and self._worker_final_call_granted:
+            message = WORKER_TOKENS_EXHAUSTED_TEMPLATE.format(
+                used=self.worker_tokens_used, cap=token_cap
+            )
+            self.worker_stop_reason = WORKER_TOKEN_STOP_REASON_TEMPLATE.format(
+                used=self.worker_tokens_used, cap=token_cap
+            )
+            logger.info(
+                "Worker token budget denied tool call %s: %d/%d tokens "
+                "(execution=%s mission=%s)",
+                tool_name,
+                self.worker_tokens_used,
+                token_cap,
+                self.execution_id,
+                self.mission_id,
+            )
+            self._record(
+                HookEvent.PRE_TOOL_USE,
+                [HookDecision.deny(message)],
+                tool=tool_name,
+            )
+            return ToolMessage(
+                content=message,
+                tool_call_id=tool_call_id,
+                status="error",
+            )
         cap = int(getattr(self.worker_budget, "max_tool_calls", 0) or 0)
         used = self.shared_counters.snapshot_tool_calls()
         if used < cap:
@@ -475,6 +599,198 @@ class HookMiddleware(AgentMiddleware):
             tool_call_id=tool_call_id,
             status="error",
         )
+
+    # -- Worker token meter (tran 2026-12-10) ----------------------------
+    def _worker_token_cap(self) -> int:
+        if self.worker_budget is None:
+            return 0
+        try:
+            return max(0, int(getattr(self.worker_budget, "max_tokens", 0) or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    @staticmethod
+    def _response_messages(response) -> list:
+        result = getattr(response, "result", None)
+        if result is None:
+            return [response] if response is not None else []
+        return list(result or [])
+
+    def _count_worker_tokens(self, request, response) -> int:
+        """Charge one model call: real usage, else a text estimate."""
+        from runtime.context_budget import estimate_text_tokens
+
+        # What the cap counts (tran 2026-12-10): input tokens NOT served
+        # from the prompt cache + output tokens. Each call re-sends the
+        # whole context, so counting cache hits at full price burned the
+        # cap on repeats (live run: >90% of input was cached). LangChain
+        # usage_metadata.input_tokens already includes cache reads and
+        # cache writes; the cached part is in
+        # input_token_details.cache_read (or the provider's own
+        # cache_read_input_tokens). Cache WRITES are counted: those
+        # tokens are processed for the first time. A provider that
+        # reports no cache field has cached == 0, so everything counts.
+        real = 0
+        raw = 0
+        cached = 0
+        created = 0
+        found = False
+        for msg in self._response_messages(response):
+            usage = getattr(msg, "usage_metadata", None)
+            if isinstance(usage, dict) and (
+                "input_tokens" in usage or "output_tokens" in usage
+            ):
+                found = True
+                in_tok = int(usage.get("input_tokens") or 0)
+                out_tok = int(usage.get("output_tokens") or 0)
+                read, write = _cache_tokens(usage)
+                read = min(read, in_tok)
+                raw += in_tok + out_tok
+                cached += read
+                created += write
+                real += (in_tok - read) + out_tok
+        if found:
+            charged = real
+            self.worker_raw_tokens += raw
+            self.worker_cached_tokens += cached
+            self.worker_cache_creation_tokens += created
+        else:
+            # Fallback ONLY when the provider returned no usage: estimate
+            # prompt (system + messages) + reply from their text.
+            self.worker_estimated_calls += 1
+            parts = []
+            system = getattr(request, "system_message", None)
+            if system is not None:
+                parts.append(_plain_text(getattr(system, "content", "")))
+            for msg in getattr(request, "messages", None) or []:
+                parts.append(_plain_text(getattr(msg, "content", "")))
+            for msg in self._response_messages(response):
+                parts.append(_plain_text(getattr(msg, "content", "")))
+                for call in getattr(msg, "tool_calls", None) or []:
+                    parts.append(str(call.get("args") or ""))
+            charged = sum(estimate_text_tokens(p) for p in parts if p)
+            self.worker_raw_tokens += charged
+        self.worker_tokens_used += charged
+        self.worker_model_calls += 1
+        self._worker_last_call_tokens = charged
+        for msg in self._response_messages(response):
+            text = _plain_text(getattr(msg, "content", ""))
+            if text.strip():
+                self._worker_last_text = text.strip()
+        return charged
+
+    def _worker_budget_request(self, request):
+        """Add the near/at-cap notice to this model call (not persisted)."""
+        cap = self._worker_token_cap()
+        if not cap:
+            return request
+        from runtime.mission_runtime import WORKER_FINISH_CALLS, WORKER_TOKEN_WARN_RATIO
+
+        used = self.worker_tokens_used
+        last = self._worker_last_call_tokens
+        calls_left = (cap - used) // last if last else None
+        if used >= cap:
+            notice = WORKER_TOKENS_EXHAUSTED_TEMPLATE.format(used=used, cap=cap)
+        elif used >= cap * WORKER_TOKEN_WARN_RATIO or (
+            calls_left is not None and calls_left <= WORKER_FINISH_CALLS
+        ):
+            notice = WORKER_TOKENS_NEARLY_EXHAUSTED_TEMPLATE.format(
+                used=used,
+                cap=cap,
+                pct=int(used * 100 / cap),
+                calls_left=calls_left if calls_left is not None else "?",
+            )
+        else:
+            return request
+        messages = [*list(getattr(request, "messages", None) or []), HumanMessage(content=notice)]
+        try:
+            return request.override(messages=messages)
+        except Exception:  # noqa: BLE001 — a request double without override
+            return request
+
+    def _worker_stop_response(self):
+        """Partial result + stop reason once the token cap is spent."""
+        import json as _json
+
+        cap = self._worker_token_cap()
+        self.worker_stop_reason = WORKER_TOKEN_STOP_REASON_TEMPLATE.format(
+            used=self.worker_tokens_used, cap=cap
+        )
+        summary = f"Stopped: {self.worker_stop_reason}. Partial result."
+        if self._worker_last_text:
+            summary += " Last worker notes: " + self._worker_last_text[:2000]
+        payload = {
+            "files": list(self.worker_uploaded_files),
+            "summary": summary,
+            "stop_reason": self.worker_stop_reason,
+        }
+        from langchain.agents.middleware.types import ModelResponse
+
+        return ModelResponse(
+            result=[AIMessage(content=_json.dumps(payload, ensure_ascii=False))]
+        )
+
+    def _worker_should_hard_stop(self) -> bool:
+        cap = self._worker_token_cap()
+        if not cap or self.worker_tokens_used < cap:
+            return False
+        if not self._worker_final_call_granted:
+            # One last model call to return the structured result.
+            self._worker_final_call_granted = True
+            return False
+        return True
+
+    def _worker_after_call(self, request, response):
+        self._count_worker_tokens(request, response)
+        if getattr(response, "structured_response", None) is not None:
+            # The structured result is the return itself — keep it.
+            return response
+        cap = self._worker_token_cap()
+        if cap and self._worker_final_call_granted and any(
+            getattr(m, "tool_calls", None) for m in self._response_messages(response)
+        ) and self.worker_tokens_used >= cap:
+            # The last call still asked for tools: stop here.
+            return self._worker_stop_response()
+        return response
+
+    def _note_worker_tool_result(self, tool_name: str, result) -> None:
+        """Remember successful uploads for a partial result on stop."""
+        if self.worker_budget is None or tool_name != "minio_upload_file":
+            return
+        import json as _json
+
+        content = getattr(result, "content", result)
+        data = content
+        if isinstance(content, str):
+            try:
+                data = _json.loads(content)
+            except (TypeError, ValueError):
+                return
+        if isinstance(data, dict) and data.get("object_key") and not data.get("error"):
+            self.worker_uploaded_files.append(
+                {
+                    "minio_key": data.get("object_key"),
+                    "filename": data.get("filename"),
+                    "size": data.get("size"),
+                    "url": data.get("url"),
+                }
+            )
+
+    def wrap_model_call(self, request, handler):
+        if not self._worker_token_cap():
+            return handler(request)
+        if self._worker_should_hard_stop():
+            return self._worker_stop_response()
+        response = handler(self._worker_budget_request(request))
+        return self._worker_after_call(request, response)
+
+    async def awrap_model_call(self, request, handler):
+        if not self._worker_token_cap():
+            return await handler(request)
+        if self._worker_should_hard_stop():
+            return self._worker_stop_response()
+        response = await handler(self._worker_budget_request(request))
+        return self._worker_after_call(request, response)
 
     def _record(self, event: HookEvent, decisions, **extra) -> None:
         record = {
@@ -639,6 +955,78 @@ class HookMiddleware(AgentMiddleware):
             return None
 
     # -- Pre/PostToolUse + PostToolUseFailure --------------------------
+    def _merge_auto_uploads(self, tool_name: str, result):
+        """After a `task` call: upload the worker's leftover output files.
+
+        Runs for a normal worker return and for a budget stop alike
+        (both come back as the `task` result). Never raises.
+        """
+        uploader = self.worker_shared.get("auto_uploader")
+        if tool_name != "task" or uploader is None or self.worker_budget is not None:
+            return result
+        try:
+            uploads, errors = uploader.upload_new()
+            return self._rewrite_task_result(result, uploads, errors)
+        except Exception as exc:  # noqa: BLE001 — auto-upload never breaks a run
+            logger.warning("Worker auto-upload failed: %s", exc)
+            return result
+
+    async def _amerge_auto_uploads(self, tool_name: str, result):
+        uploader = self.worker_shared.get("auto_uploader")
+        if tool_name != "task" or uploader is None or self.worker_budget is not None:
+            return result
+        try:
+            import asyncio
+
+            uploads, errors = await asyncio.to_thread(uploader.upload_new)
+            return self._rewrite_task_result(result, uploads, errors)
+        except Exception as exc:  # noqa: BLE001 — auto-upload never breaks a run
+            logger.warning("Worker auto-upload failed: %s", exc)
+            return result
+
+    @staticmethod
+    def _rewrite_task_result(result, uploads, errors):
+        from runtime.worker_upload import merge_into_task_output
+
+        if not uploads and not errors:
+            return result
+        messages = None
+        update = getattr(result, "update", None)
+        if isinstance(update, dict):
+            messages = update.get("messages")
+        elif isinstance(result, ToolMessage):
+            messages = [result]
+        for message in messages or []:
+            if isinstance(message, ToolMessage):
+                merged = merge_into_task_output(message.content, uploads, errors)
+                if merged is not None:
+                    message.content = merged
+                    break
+        return result
+
+    def _task_with_context(self, request, tool_name: str, tool_input: dict):
+        """Append the run's re-dispatch context to a `task` description.
+
+        Only the caller instance (no worker_budget) does this, only for
+        `task`, and only once per description (a retried call that
+        already carries the block is left as is).
+        """
+        block = (self.task_context_block or "").strip()
+        if tool_name != "task" or not block or self.worker_budget is not None:
+            return request, tool_input
+        description = str(tool_input.get("description") or "")
+        if block in description:
+            return request, tool_input
+        new_input = dict(tool_input)
+        new_input["description"] = f"{description}\n\n{block}" if description else block
+        tool_call = dict(request.tool_call or {})
+        tool_call["args"] = new_input
+        try:
+            request = request.override(tool_call=tool_call)
+        except Exception:  # noqa: BLE001 — a request without override keeps its args
+            return request, tool_input
+        return request, new_input
+
     def wrap_tool_call(self, request, handler):
         from runtime.tool_call_enforcement import call_with_tool_limits_sync
         from runtime.tool_call_policy import (
@@ -672,6 +1060,7 @@ class HookMiddleware(AgentMiddleware):
         denied = self._worker_budget_denial(tool_name, tool_call_id)
         if denied is not None:
             return denied
+        request, tool_input = self._task_with_context(request, tool_name, tool_input)
 
         # mcp_budget: MCP-origin tools are charged into the same token
         # pool as the YAML-listed tools (they are not in
@@ -753,6 +1142,8 @@ class HookMiddleware(AgentMiddleware):
                 entry=tool_registry.get(tool_name),
                 tool_name=tool_name,
             )
+            self._note_worker_tool_result(tool_name, result)
+            result = self._merge_auto_uploads(tool_name, result)
         except Exception as exc:  # noqa: BLE001 — tool errors are evidence
             if cap_reserved:
                 self.shared_counters.release_budget_call(tool_name)
@@ -847,6 +1238,7 @@ class HookMiddleware(AgentMiddleware):
         denied = self._worker_budget_denial(tool_name, tool_call_id)
         if denied is not None:
             return denied
+        request, tool_input = self._task_with_context(request, tool_name, tool_input)
 
         is_mcp = tool_registry.is_mcp_tool(tool_name)
 
@@ -928,6 +1320,8 @@ class HookMiddleware(AgentMiddleware):
                 entry=tool_registry.get(tool_name),
                 tool_name=tool_name,
             )
+            self._note_worker_tool_result(tool_name, result)
+            result = await self._amerge_auto_uploads(tool_name, result)
         except Exception as exc:  # noqa: BLE001 — tool errors are evidence
             if cap_reserved:
                 self.shared_counters.release_budget_call(tool_name)

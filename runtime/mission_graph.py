@@ -453,6 +453,32 @@ async def _build_worker_subagent(mission, state, context, hook_middleware, regis
         allowed_tools=list(worker_version.allowed_tools or []),
         worker_budget=WorkerBudget.from_mission(mission),
     )
+    # The run's notes report the worker's spend (model tokens, model
+    # calls, tool calls, stop reason) from this meter.
+    try:
+        hook_middleware.worker_meter = worker_hook
+    except Exception:  # noqa: BLE001 — a middleware double without attrs
+        pass
+    # Auto-upload (tran 2026-12-10): when a `task` call to the worker
+    # returns, the caller uploads output files the worker left behind
+    # (runtime/worker_upload.py) with the same bound upload tool.
+    if worker_backend is not None:
+        try:
+            from runtime.worker_upload import WorkerAutoUploader
+
+            _upload_tool = next(
+                (t for t in worker_tools if getattr(t, "name", None) == "minio_upload_file"),
+                None,
+            )
+            if _upload_tool is not None:
+                hook_middleware.worker_shared["auto_uploader"] = WorkerAutoUploader(
+                    _upload_tool,
+                    worker_backend,
+                    run_started_at=worker_export_started_at,
+                    meter=worker_hook,
+                )
+        except Exception as exc:  # noqa: BLE001 — auto-upload never breaks a run
+            logger.warning("Could not set up worker auto-upload: %s", exc)
     worker_model_cfg = settings.model_copy(
         update={
             "llm_model": worker_version.model,
@@ -1075,6 +1101,20 @@ async def deep_agent_node(state: MissionState) -> dict:
                 if history_block
                 else _base_config_block
             )
+        # Re-dispatch context (tran 2026-12-10, D/E): the earlier worker
+        # turn's reply + files + code-computed coverage, from session
+        # history (runtime/worker_context.py). The prompt gets the facts
+        # without file content (a status question answers from them);
+        # the `task` description gets the full block with content (set
+        # on the middleware below). Active rounds keep their own
+        # runtime context and get only the current-date line.
+        from runtime.worker_context import prior_work_summary, task_context_block
+
+        _context_turns = [] if is_active_round_input(input_data) else list(_history.get("turns") or [])
+        _prior_work = prior_work_summary(_context_turns, input_data)
+        if _prior_work:
+            history_block = f"{history_block}\n\n{_prior_work}" if history_block else _prior_work
+        _task_context = task_context_block(_context_turns, input_data)
         # Hooks (in-agent half): one middleware instance per run, over
         # the same registry the node already dispatched UserPromptSubmit
         # on. It denies dangerous tool calls, injects feedback on tool
@@ -1164,6 +1204,7 @@ async def deep_agent_node(state: MissionState) -> dict:
         # Other missions keep the default list (fault_analysis needs
         # `execute` in its sandbox). See
         # runtime/deep_agent.py::builtin_tools_exclusion.
+        hook_middleware.task_context_block = _task_context
         middleware = [hook_middleware]
         exclusion = builtin_tools_exclusion(
             state.get("mission_id"),
@@ -1618,6 +1659,17 @@ async def deep_agent_node(state: MissionState) -> dict:
         worker_export_started_at = lazy_worker.export_started_at
         worker_note = lazy_worker.note
         notes = [f"Deep agent: {outcome.get('summary', '')}"] if outcome.get("summary") else []
+        # Lark delivery (tran 2026-12-10, A): the answer the session
+        # history keeps is what the reply tools actually delivered, not
+        # what the model's final text claims ("Deep agent:" above keeps
+        # the claim for audit). Agents without a delivery log no-op.
+        _delivery_note = None
+        try:
+            _delivery_note = agent_obj.reconcile_outcome(outcome)
+        except Exception as exc:  # noqa: BLE001 — reconciliation never breaks a run
+            logger.warning("Delivery reconciliation failed: %s", exc)
+        if _delivery_note:
+            notes.append(_delivery_note)
         if version_note and version_note not in (state.get("notes") or []):
             notes.append(version_note)
         # Sandbox backend (docs/sandbox.md): one line saying which
@@ -1629,6 +1681,28 @@ async def deep_agent_node(state: MissionState) -> dict:
         # was available and which backend it ran on (or why not).
         if worker_note:
             notes.append(worker_note)
+        _worker_meter = getattr(hook_middleware, "worker_meter", None)
+        if _worker_meter is not None and getattr(_worker_meter, "worker_budget", None) is not None:
+            _wb = _worker_meter.worker_budget
+            _spend = (
+                f"Worker budget: {_worker_meter.worker_tokens_used} counted tokens "
+                f"(uncached input + output; cap {getattr(_wb, 'max_tokens', 0)}; "
+                f"raw {_worker_meter.worker_raw_tokens}, cached "
+                f"{_worker_meter.worker_cached_tokens}) over "
+                f"{_worker_meter.worker_model_calls} model call(s)"
+            )
+            if _worker_meter.worker_estimated_calls:
+                _spend += (
+                    f" ({_worker_meter.worker_estimated_calls} estimated — "
+                    "no usage metadata)"
+                )
+            _spend += (
+                f", {_worker_meter.shared_counters.snapshot_tool_calls()} tool call(s) "
+                f"(ceiling {getattr(_wb, 'max_tool_calls', 0)})"
+            )
+            if _worker_meter.worker_stop_reason:
+                _spend += f"; stopped: {_worker_meter.worker_stop_reason}"
+            notes.append(_spend)
         # Option B session history: one line saying how many prior
         # turns the agent was shown (the turns themselves are in the
         # system prompt, not in the result). Counts are the turns
@@ -1728,6 +1802,23 @@ async def deep_agent_node(state: MissionState) -> dict:
             result["summary"] = summary
         if "actions_taken" in required_keys:
             result["actions_taken"] = outcome.get("actions_taken") or []
+        # Worker files + spend (tran 2026-12-10): what the worker
+        # uploaded (MinIO key/link) and what it cost, so a later turn's
+        # history and the operator see them without opening the trace.
+        if _worker_meter is not None and getattr(_worker_meter, "worker_budget", None) is not None:
+            if _worker_meter.worker_uploaded_files:
+                result["worker_files"] = list(_worker_meter.worker_uploaded_files)
+            result["worker_usage"] = {
+                "tokens": _worker_meter.worker_tokens_used,
+                "raw_tokens": _worker_meter.worker_raw_tokens,
+                "cached_tokens": _worker_meter.worker_cached_tokens,
+                "cache_creation_tokens": _worker_meter.worker_cache_creation_tokens,
+                "auto_upload_errors": list(_worker_meter.worker_auto_upload_errors),
+                "model_calls": _worker_meter.worker_model_calls,
+                "estimated_calls": _worker_meter.worker_estimated_calls,
+                "tool_calls": _worker_meter.shared_counters.snapshot_tool_calls(),
+                "stop_reason": _worker_meter.worker_stop_reason,
+            }
         if "evidence" in required_keys:
             result["evidence"] = list(state.get("evidence") or []) or (
                 outcome.get("evidence") or []

@@ -151,10 +151,117 @@ def summarize_turn(execution, result=None) -> dict:
         "summary": summary,
         "evidence_count": len(result.evidence or []) if result is not None else 0,
         "error": None,
+        # Not rendered (render_turn): what the turn did and produced,
+        # for the re-dispatch context (runtime/worker_context.py) — the
+        # tools that succeeded, the files it made, and the chat
+        # message ids that tie a later turn to the same thread.
+        "actions": [a for a in (output.get("actions_taken") or []) if isinstance(a, str)],
+        "files": _turn_files(output),
+        "thread_keys": _thread_keys(execution.input),
     }
     if execution.status != "SUCCEEDED" and execution.error:
         turn["error"] = truncate_text(execution.error, MAX_TURN_ERROR_CHARS)
     return turn
+
+
+MAX_TURN_FILES = 3
+MAX_TURN_FILE_CHARS = 8_000
+_THREAD_KEY_FIELDS = ("message_id", "root_id", "parent_id", "thread_id")
+
+
+def _turn_files(output: dict) -> list[dict]:
+    """The files a turn produced (name/path/size/link + capped content)."""
+    files = []
+    for item in (output.get("files") or [])[:MAX_TURN_FILES]:
+        if not isinstance(item, dict):
+            continue
+        entry = {
+            k: item[k]
+            for k in ("name", "filename", "path", "size", "url", "minio_key", "content_type")
+            if item.get(k) not in (None, "")
+        }
+        content = item.get("content")
+        if isinstance(content, str) and content:
+            entry["size"] = entry.get("size") or len(content.encode("utf-8"))
+            entry["content"] = content[:MAX_TURN_FILE_CHARS]
+            if len(content) > MAX_TURN_FILE_CHARS:
+                entry["content_truncated"] = True
+        if entry:
+            files.append(entry)
+    # Worker uploads (result["worker_files"]): attach the MinIO link to
+    # the exported file of the same name, or list the upload on its own.
+    for item in (output.get("worker_files") or [])[:MAX_TURN_FILES]:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("filename") or ""
+        match = next(
+            (
+                f
+                for f in files
+                if name and name in (f.get("name"), f.get("filename"))
+                or (name and str(f.get("path") or "").endswith("/" + name))
+            ),
+            None,
+        )
+        link = {k: item[k] for k in ("url", "minio_key", "size") if item.get(k) not in (None, "")}
+        if match is not None:
+            for k, v in link.items():
+                match.setdefault(k, v)
+        elif len(files) < MAX_TURN_FILES:
+            files.append({"name": name or item.get("minio_key") or "file", **link})
+    return files
+
+
+def _thread_keys(raw_input) -> list[str]:
+    """Chat message ids in a turn's input (its message + thread root)."""
+    if not isinstance(raw_input, dict):
+        return []
+    keys = []
+    for field in _THREAD_KEY_FIELDS:
+        value = raw_input.get(field)
+        if isinstance(value, str) and value and value not in keys:
+            keys.append(value)
+    return keys
+
+
+def local_time_label(created_at) -> str | None:
+    """A stored UTC timestamp as local time (settings.agent_timezone)."""
+    if not created_at:
+        return None
+    from datetime import datetime, timezone
+
+    try:
+        when = (
+            created_at
+            if isinstance(created_at, datetime)
+            else datetime.fromisoformat(str(created_at))
+        )
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    tz, label = agent_zone()
+    return f"{when.astimezone(tz).strftime('%Y-%m-%d %H:%M')} {label}"
+
+
+def agent_zone():
+    """(tzinfo, label) for settings.agent_timezone; UTC when unknown."""
+    from datetime import timezone
+
+    try:
+        from app.config import settings
+
+        name = str(getattr(settings, "agent_timezone", "") or "")
+    except Exception:  # noqa: BLE001 — settings never break rendering
+        name = ""
+    if name:
+        try:
+            from zoneinfo import ZoneInfo
+
+            return ZoneInfo(name), name
+        except Exception:  # noqa: BLE001 — unknown zone: fall back to UTC
+            pass
+    return timezone.utc, "UTC"
 
 
 def history_turn_input(raw_input) -> str | None:
@@ -227,7 +334,11 @@ def render_turn(turn: dict, index: int) -> str:
     input_text = turn["prompt_input"] if "prompt_input" in turn else turn.get("input")
     lines = [
         f"[Turn {index}] {turn['execution_id']} · {turn['status']}"
-        + (f" · {turn['created_at']}" if turn.get("created_at") else ""),
+        + (
+            f" · {local_time_label(turn['created_at']) or turn['created_at']}"
+            if turn.get("created_at")
+            else ""
+        ),
     ]
     if input_text:
         lines.append(f"Input: {input_text}")

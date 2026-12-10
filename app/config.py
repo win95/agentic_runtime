@@ -305,15 +305,39 @@ class Settings(BaseSettings):
     # outcome text shrinks first, then the oldest artifacts drop.
     mission_runtime_work_state_max_chars: int = 8000
     # Worker budget (phase 6, W2): the worker subagent's OWN pool,
-    # separate from the main agent's tool_budget. max_tool_calls is
-    # the total tool calls a worker may make in one run (default 10 —
-    # analogy with the MCP cap 10 / max_tool_calls_per_flow=10, NOT a
-    # tran decision yet); max_result_tokens is the worker's total
-    # tool-result token cap in one run (default 0 = OFF — no live
-    # measurement exists yet to ground a token number). Per-mission
-    # YAML override: execution.worker_budget in the mission YAML.
-    mission_runtime_worker_max_tool_calls: int = 10
+    # separate from the main agent's tool_budget. Tran 2026-12-10: the
+    # real bound is TOKENS, the call cap is only a loop ceiling.
+    # max_tool_calls (default 100) is the total tool calls a worker may
+    # make in one run — a runaway-loop ceiling, not the working limit.
+    # max_tokens (default 300000, MISSION_RUNTIME_WORKER_MAX_TOKENS) is
+    # the cumulative UNCACHED input + output tokens of the worker's
+    # MODEL calls in one run, read from each response's real usage
+    # metadata: input_tokens minus the cache-read part
+    # (input_token_details.cache_read / cache_read_input_tokens), plus
+    # output_tokens; cache writes count (processed for the first time).
+    # A provider that reports no cache field is counted in full. An
+    # estimate from the prompt/reply text is used only when a response
+    # carries no usage at all. worker_usage also reports the raw total
+    # and the cached tokens. At ~90% the worker is told to write, upload
+    # and return now; at 100% its tool calls are denied and the run
+    # returns its partial result + the stop reason. 0 = token cap off.
+    # max_result_tokens is the worker's total tool-RESULT token cap
+    # (default 0 = OFF). Per-mission YAML override:
+    # execution.worker_budget in the mission YAML.
+    mission_runtime_worker_max_tool_calls: int = 100
+    mission_runtime_worker_max_tokens: int = 300000
     mission_runtime_worker_max_result_tokens: int = 0
+    # Web extraction (worker, tavily_extract): max characters kept per
+    # page (tran 2026-12-10; evidence: live traces of the gold-CSV
+    # request). Page sizes seen: 2.2k, 2.4k, 2.8k, 8.0k, 11.1k chars for
+    # real article/table pages, and one 192k-char xlsx dump whose first
+    # 20000 chars cost ~33k tokens on every later model call. 10000
+    # keeps 5 of those 6 pages whole; a longer page returns `truncated`
+    # + `total_chars` and the worker reads more with `offset`.
+    tavily_extract_page_chars: int = 10000
+    # Local time zone the agent reports times in (session history turn
+    # times, the "current date" line handed to the worker). IANA name.
+    agent_timezone: str = "Asia/Saigon"
     execution_timeout_seconds: int = 3600
     # Celery: must exceed worst-case task runtime so unacked work is not redelivered early.
     celery_visibility_timeout_seconds: int = 0  # 0 => execution_timeout + 600
