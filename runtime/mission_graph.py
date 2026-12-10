@@ -438,8 +438,8 @@ async def _build_worker_subagent(mission, state, context, hook_middleware, regis
     # files would not be visible to it anyway.
     # Phase 6 (final, W2): the worker does NOT share the caller's
     # counters — it gets its own budget pool (WorkerBudget: per-mission
-    # YAML override else the global config defaults; max 10 tool calls
-    # per run by default, token cap off — see
+    # YAML override else the global config defaults; max 100 tool calls
+    # per run by default, token cap 300000/run by default — see
     # runtime/mission_runtime.WorkerBudget). This is the single
     # mechanism that distinguishes a worker call from a main/GP call:
     # only this build site passes worker_budget, so only this
@@ -1089,6 +1089,9 @@ async def deep_agent_node(state: MissionState) -> dict:
         _work_state_block = render_work_state_block(
             runtime_work_state,
             shown_last_result=(_shown_turns[-1].get("summary") if _shown_turns else None),
+            shown_last_execution_id=(
+                _shown_turns[-1].get("execution_id") if _shown_turns else None
+            ),
         )
         if _work_state_block:
             history_block = (
@@ -1140,7 +1143,7 @@ async def deep_agent_node(state: MissionState) -> dict:
         from runtime.context_budget import (
             default_max_result_tokens,
             effective_history_tokens,
-            estimate_tokens,
+            estimate_text_tokens,
         )
         from runtime.harness.registry import harness_requires_output_files
 
@@ -1148,7 +1151,9 @@ async def deep_agent_node(state: MissionState) -> dict:
         # history block) — bound once so the middleware args and the
         # remind send-cap derivation below read the same numbers.
         _history_budget_tokens = effective_history_tokens(mission, harness=_run_harness)
-        _reserved_history_tokens = estimate_tokens(history_block)
+        # Real tokens: the history block is measured by the trimmer in
+        # real tokens, so reserving in estimate units over-allocates.
+        _reserved_history_tokens = estimate_text_tokens(history_block)
 
         hook_middleware = HookMiddleware(
             hook_registry,

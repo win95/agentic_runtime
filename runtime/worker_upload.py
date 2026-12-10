@@ -15,8 +15,9 @@ Safeguards: only files written since the run started (``/output``, by
 modification time) or not present when the worker was built
 (``/tmp/output``); at most ``MAX_AUTO_UPLOADS`` per run; files over the
 upload size cap are skipped and reported; a file is never uploaded
-twice (by path, or by the file name a worker upload already used);
-every failure is logged and returned, never raised.
+twice (by path+size, or by the file name+size a worker upload already
+used); a transient failure is retried on the next `task` call instead
+of dropping the file; every failure is logged and returned, never raised.
 """
 
 from __future__ import annotations
@@ -69,7 +70,8 @@ class WorkerAutoUploader:
         self._max_bytes = max_bytes if max_bytes is not None else _MAX_FILE_BYTES
         self._tmp_root = TMP_OUTPUT
         self._lock = threading.Lock()
-        self._attempted: set[str] = set()
+        # (path, size) pairs already uploaded or permanently skipped.
+        self._attempted: set[tuple[str, int | None]] = set()
         self._uploaded = 0
         # /tmp/output has no modification time in a listing: files
         # already there when the worker was built belong to earlier runs.
@@ -103,12 +105,13 @@ class WorkerAutoUploader:
                 found.append((path, None))
         return found, errors
 
-    def _known_names(self) -> set[str]:
-        names: set[str] = set()
+    def _known_names(self) -> dict[str, int | None]:
+        """Filenames the worker already uploaded, with their sizes."""
+        known: dict[str, int | None] = {}
         for item in getattr(self._meter, "worker_uploaded_files", None) or []:
             if isinstance(item, dict) and item.get("filename"):
-                names.add(str(item["filename"]))
-        return names
+                known[str(item["filename"])] = item.get("size")
+        return known
 
     def upload_new(self) -> tuple[list[dict], list[str]]:
         """Upload the run's not-yet-uploaded output files.
@@ -121,13 +124,19 @@ class WorkerAutoUploader:
             names = self._known_names()
             for path, size in candidates:
                 name = path.rsplit("/", 1)[-1]
-                if path in self._attempted or name in names:
+                # Same path+size was already uploaded or permanently
+                # skipped; a rewritten file has a different size.
+                if (path, size) in self._attempted:
                     continue
-                self._attempted.add(path)
+                known_size = names.get(name)
+                if name in names and (known_size is None or size is None or known_size == size):
+                    continue
                 if self._uploaded >= self._max_files:
+                    self._attempted.add((path, size))
                     errors.append(f"{path}: skipped, over {self._max_files} auto-uploads")
                     continue
                 if size is not None and int(size) > self._max_bytes:
+                    self._attempted.add((path, size))
                     errors.append(f"{path}: skipped, {size} bytes is over the {self._max_bytes} byte cap")
                     continue
                 try:
@@ -135,10 +144,13 @@ class WorkerAutoUploader:
                 except Exception as exc:  # noqa: BLE001 — failure is data
                     result = {"error": str(exc)[:200]}
                 if not isinstance(result, dict) or result.get("error") or not result.get("object_key"):
+                    # Transient: not marked attempted, so the next
+                    # task call retries it instead of dropping the file.
                     errors.append(f"{path}: {str((result or {}).get('error') if isinstance(result, dict) else result)[:200]}")
                     continue
+                self._attempted.add((path, size))
                 self._uploaded += 1
-                names.add(name)
+                names[name] = result.get("size")
                 entry = {
                     "minio_key": result.get("object_key"),
                     "filename": result.get("filename") or name,
@@ -167,20 +179,26 @@ class WorkerAutoUploader:
 
 
 def merge_into_task_output(content, uploads: list[dict], errors: list[str]):
-    """The worker's JSON result with auto-uploaded files merged in.
+    """The worker's result with auto-uploaded files merged in.
 
-    Returns the new content string, or None when it is not the
-    worker's JSON object (left untouched).
+    Returns the new content string, or None when there is nothing to
+    merge or the content is not the worker's JSON object (a dict, or a
+    JSON string of one) — plain text is left untouched.
     """
     import json
 
     if not uploads and not errors:
         return None
-    try:
-        data = json.loads(content) if isinstance(content, str) else None
-    except ValueError:
-        data = None
-    if not isinstance(data, dict):
+    if isinstance(content, dict):
+        data = dict(content)
+    elif isinstance(content, str):
+        try:
+            data = json.loads(content)
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            return None
+    else:
         return None
     files = [f for f in (data.get("files") or []) if isinstance(f, dict)]
     have = {str(f.get("filename") or "") for f in files}

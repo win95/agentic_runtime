@@ -18,6 +18,7 @@ from runtime.builtin_tools import BUILTIN_TOOL_NAMES
 from runtime.context_budget import (
     ROUTE_INSTRUCTION_TOKENS,
     ROUTE_TODO_TOKENS,
+    estimate_text_tokens,
     estimate_tokens,
     trim_text_to_token_budget,
 )
@@ -568,7 +569,9 @@ def build_route_instruction(
     catalog = build_compact_flow_catalog(flows, catalog_when, catalog_budget)
 
     assembled_no_history = "\n\n".join(prefix_lead + [f"Flows (choose one):\n{catalog}", *suffix])
-    tokens_no_history = estimate_tokens(assembled_no_history)
+    # The history trimmer counts real tokens, so the residual budget
+    # must be real tokens too (else the slice is ~2x smaller in chars).
+    tokens_no_history = estimate_text_tokens(assembled_no_history)
 
     history_block = (state.get("history_block") or "").strip()
     if history_tokens is not None:
@@ -577,7 +580,7 @@ def build_route_instruction(
         else:
             history_block = trim_history_block_to_token_budget(history_block, history_tokens)
     history_intro = "Session history (prior turns):\n"
-    intro_tokens = estimate_tokens(history_intro)
+    intro_tokens = estimate_text_tokens(history_intro)
     history_token_budget = max(0, max_tokens - tokens_no_history - intro_tokens)
 
     def _assemble(cat: str, hist: str | None) -> str:
@@ -598,11 +601,11 @@ def build_route_instruction(
             trimmed_history = "(session history omitted to preserve the flow catalog)"
 
     text = _assemble(catalog, trimmed_history)
-    while estimate_tokens(text) > max_tokens and catalog_budget > 48:
+    while estimate_text_tokens(text) > max_tokens and catalog_budget > 48:
         catalog_budget = max(48, catalog_budget // 2)
         catalog = build_compact_flow_catalog(flows, catalog_when, catalog_budget)
         assembled_no_history = _assemble(catalog, None)
-        tokens_no_history = estimate_tokens(assembled_no_history)
+        tokens_no_history = estimate_text_tokens(assembled_no_history)
         history_token_budget = max(0, max_tokens - tokens_no_history - intro_tokens)
         if history_block and history_token_budget > 0:
             trimmed_history = trim_history_block_to_token_budget(

@@ -476,14 +476,23 @@ def _same_outcome(outcome: str, shown_summary: str | None) -> bool:
 
 
 def render_work_state_block(
-    work_state: dict | None, *, shown_last_result: str | None = None
+    work_state: dict | None,
+    *,
+    shown_last_result: str | None = None,
+    shown_last_execution_id: str | None = None,
 ) -> str:
     """The work-state block a prompt carries (previous run's leftovers)."""
     state = normalize_work_state(work_state)
     # The previous run's outcome is already in the history block as its
     # turn Result: repeating it cost ~300-500 tokens per history copy.
     outcome = state["last_outcome"]
-    if _same_outcome(outcome, shown_last_result):
+    # Same text only hides the outcome when it is the same execution.
+    ids_differ = (
+        bool(shown_last_execution_id)
+        and bool(state["last_execution_id"])
+        and shown_last_execution_id != state["last_execution_id"]
+    )
+    if not ids_differ and _same_outcome(outcome, shown_last_result):
         outcome = ""
     if not state["artifacts"] and not outcome:
         return ""

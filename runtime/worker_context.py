@@ -147,6 +147,22 @@ def _turn_header(turn: dict) -> str:
     return f"{turn.get('execution_id') or '?'} ({turn.get('status') or '?'}) lúc {when}"
 
 
+def _entry_coverage(entry: dict) -> str | None:
+    """Coverage of a stored turn file: the full-content value when the
+    turn was summarized after the fix, else the stored (possibly
+    truncated) content, marked partial so it is not read as fact."""
+    stored = entry.get("coverage")
+    if stored:
+        return str(stored)
+    content = entry.get("content") or ""
+    coverage = file_coverage(content, str(entry.get("name") or ""))
+    if not coverage:
+        return None
+    if entry.get("content_truncated"):
+        return f"{coverage} (chỉ tính trên phần đầu đã lưu — file còn dài hơn)"
+    return coverage
+
+
 def prior_work_summary(turns: list[dict], input_data=None) -> str | None:
     """Facts of the earlier worker turn for the prompt (no file content)."""
     turn = prior_worker_turn(turns, input_data)
@@ -165,7 +181,7 @@ def prior_work_summary(turns: list[dict], input_data=None) -> str | None:
         lines.append("- File: không có file nào được lưu ở lần chạy này.")
     for entry in files:
         lines.append(f"- File: {_file_line(entry)}")
-        coverage = file_coverage(entry.get("content") or "", str(entry.get("name") or ""))
+        coverage = _entry_coverage(entry)
         if coverage:
             lines.append(f"  Độ phủ (tính từ nội dung file): {coverage}")
     return "\n".join(lines)
@@ -193,7 +209,7 @@ def task_context_block(
         for entry in turn.get("files") or []:
             lines.append(f"- File: {_file_line(entry)}")
             content = entry.get("content") or ""
-            coverage = file_coverage(content, str(entry.get("name") or ""))
+            coverage = _entry_coverage(entry)
             if coverage:
                 lines.append(f"  Độ phủ (tính từ nội dung file): {coverage}")
             if content:

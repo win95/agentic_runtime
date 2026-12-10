@@ -183,6 +183,13 @@ def _turn_files(output: dict) -> list[dict]:
         content = item.get("content")
         if isinstance(content, str) and content:
             entry["size"] = entry.get("size") or len(content.encode("utf-8"))
+            # Coverage is measured on the FULL content before the cap:
+            # counting the stored (truncated) copy would understate it.
+            from runtime.worker_context import file_coverage
+
+            coverage = file_coverage(content, entry.get("name") or entry.get("filename") or "")
+            if coverage:
+                entry["coverage"] = coverage
             entry["content"] = content[:MAX_TURN_FILE_CHARS]
             if len(content) > MAX_TURN_FILE_CHARS:
                 entry["content_truncated"] = True

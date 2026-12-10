@@ -138,17 +138,27 @@ async def tavily_extract(
         if client is not None:
             await client.close()
     cap = _extract_page_chars()
+    try:
+        offset_int = int(offset or 0)
+    except (TypeError, ValueError):
+        return {"urls": picked, "pages": [], "error": f"offset must be an integer, got {offset!r}",
+                "stub": False, "provenance": "tavily:extract"}
     pages = []
     for item in (response or {}).get("results") or []:
         if not isinstance(item, dict):
             continue
         raw = str(item.get("raw_content") or "")
-        start = max(0, min(int(offset or 0), len(raw)))
+        start = max(0, min(offset_int, len(raw)))
+        # truncated is True only while more content remains: a worker
+        # paging on it must stop on the final window, not loop forever.
+        has_more = len(raw) > start + cap
         page = {"url": item.get("url") or "", "content": raw[start:start + cap]}
-        if start or len(raw) > start + cap:
-            page["truncated"] = True
+        if start or has_more:
+            page["truncated"] = has_more
             page["total_chars"] = len(raw)
             page["offset"] = start
+            if has_more:
+                page["next_offset"] = start + cap
         pages.append(page)
     failed = (response or {}).get("failed_results") or []
     out = {"urls": picked, "pages": pages, "failed": failed,

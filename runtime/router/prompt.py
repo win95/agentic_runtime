@@ -19,6 +19,7 @@ from runtime.router.catalog import (
     catalog_skill_for_flow,
 )
 from runtime.security import wrap_data
+from runtime.session_history import trim_history_block_to_token_budget
 
 logger = logging.getLogger(__name__)
 
@@ -391,7 +392,9 @@ def build_router_instruction(
             history_turns, history_max_turns, history_max_tokens
         )
     elif (history_block or "").strip() and history_max_turns > 0 and history_max_tokens > 0:
-        history_text = trim_text_to_token_budget(history_block.strip(), history_max_tokens)
+        # Turn-aware trim: the block is fenced <data> turns, so drop
+        # whole turns instead of cutting one mid-way (orphan fragments).
+        history_text = trim_history_block_to_token_budget(history_block.strip(), history_max_tokens)
     else:
         history_text = ""
 
@@ -432,7 +435,7 @@ def build_router_instruction(
         if remaining <= 0:
             history = _HISTORY_OMITTED_NOTE
         elif estimate_tokens(history) > remaining:
-            history = trim_text_to_token_budget(history, remaining)
+            history = trim_history_block_to_token_budget(history, remaining)
     text = assemble(catalog_text, history, input_json)
     # Last resorts, in order: drop history, then trim the input message.
     if estimate_tokens(text) > max_tokens and history:
