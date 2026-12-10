@@ -314,6 +314,12 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
                 execution,
                 status,
                 worker_stop_reason=(output.get("worker_usage") or {}).get("stop_reason"),
+                # No-progress signals for this round: a plan change
+                # (stashed by the graph) or files this run produced.
+                round_progress={
+                    "todo_changed": bool(output.get("todos_changed")),
+                    "new_artifact": bool(output.get("files")),
+                },
             )
             if _chain.get("action") not in ("skipped", "not_a_round"):
                 logger.info("Round chain for %s: %s", execution_id, _chain)

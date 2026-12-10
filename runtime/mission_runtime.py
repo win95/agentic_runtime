@@ -359,6 +359,27 @@ def _normalize_budget_stops(raw: object) -> dict:
     return dict(list(stops.items())[-BUDGET_STOP_MAX_TODOS:])
 
 
+def _normalize_no_progress(raw: object) -> dict:
+    """Validate the no-progress map: {todo_id: {count, cycle}}."""
+    if not isinstance(raw, dict):
+        return {}
+    stagnant: dict[str, dict] = {}
+    for todo_id, entry in raw.items():
+        if not isinstance(todo_id, str) or not todo_id:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        try:
+            count = int(entry.get("count") or 0)
+            cycle = int(entry.get("cycle") or 0)
+        except (TypeError, ValueError):
+            continue
+        if count <= 0 or cycle < 0:
+            continue
+        stagnant[todo_id] = {"count": count, "cycle": cycle}
+    return dict(list(stagnant.items())[-NO_PROGRESS_MAX_TODOS:])
+
+
 def normalize_work_state(raw: object) -> dict:
     """Validate a stored work_state dict into its canonical shape."""
     if not isinstance(raw, dict):
@@ -391,6 +412,14 @@ def normalize_work_state(raw: object) -> dict:
     stops = _normalize_budget_stops(raw.get("budget_stops"))
     if stops:
         state["budget_stops"] = stops
+    # Same treatment for the no-progress map and the previous outcome
+    # (the chain's outcome-change signal) — out while empty.
+    stagnant = _normalize_no_progress(raw.get("no_progress"))
+    if stagnant:
+        state["no_progress"] = stagnant
+    previous = raw.get("previous_outcome")
+    if isinstance(previous, str) and previous.strip():
+        state["previous_outcome"] = previous[:WORK_STATE_MAX_OUTCOME_CHARS]
     return state
 
 
@@ -437,10 +466,21 @@ def merge_work_state(
         seen[key] = normalized
     state["artifacts"] = list(seen.values())[-WORK_STATE_MAX_ARTIFACTS:]
     if last_outcome is not None:
+        # The outcome this merge replaces is the next chain's
+        # "previous" outcome (its change signal) — stash it first.
+        old_outcome = state.get("last_outcome") or ""
         state["last_outcome"] = str(last_outcome)[:WORK_STATE_MAX_OUTCOME_CHARS]
+        if old_outcome:
+            state["previous_outcome"] = old_outcome[:WORK_STATE_MAX_OUTCOME_CHARS]
+        else:
+            state.pop("previous_outcome", None)
     if last_execution_id is not None:
         state["last_execution_id"] = str(last_execution_id)
     cap = work_state_max_chars() if max_chars is None else int(max_chars)
+    # The previous outcome is the most expendable part: drop it
+    # before shrinking the outcome or the artifacts.
+    if "previous_outcome" in state and len(json.dumps(state, ensure_ascii=False)) > cap:
+        state.pop("previous_outcome", None)
     while len(json.dumps(state, ensure_ascii=False)) > cap and (
         state["artifacts"] or state["last_outcome"]
     ):
@@ -501,6 +541,69 @@ def reset_budget_stop(work_state: dict | None, todo_id: object) -> dict:
         state["budget_stops"] = stops
     else:
         state.pop("budget_stops", None)
+    return state
+
+
+def _normalized_outcome(text: object) -> str:
+    """Outcome text for comparison: stripped, whitespace collapsed."""
+    return " ".join(str(text or "").split())
+
+
+def round_outcome_changed(work_state: dict | None) -> bool:
+    """True when this round's outcome really differs from the last."""
+    state = normalize_work_state(work_state)
+    new = _normalized_outcome(state.get("last_outcome"))
+    if not new:
+        return False
+    return new != _normalized_outcome(state.get("previous_outcome"))
+
+
+def _no_progress_cycle(entry: dict) -> int | None:
+    """The cycle a no-progress entry belongs to (None when absent/invalid)."""
+    try:
+        value = entry.get("cycle")
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def no_progress_count(work_state: dict | None, todo_id: object, cycle: int) -> int:
+    """Consecutive stagnant rounds on a todo in this cycle (0 if none/other cycle)."""
+    stagnant = normalize_work_state(work_state).get("no_progress") or {}
+    entry = stagnant.get(str(todo_id))
+    if not isinstance(entry, dict) or _no_progress_cycle(entry) != int(cycle):
+        return 0
+    return max(0, int(entry.get("count") or 0))
+
+
+def is_todo_no_progress_stuck(work_state: dict | None, todo_id: object, cycle: int) -> bool:
+    """True when a todo hit the no-progress limit this cycle."""
+    return no_progress_count(work_state, todo_id, cycle) >= active_no_progress_limit()
+
+
+def record_no_progress(work_state: dict | None, todo_id: object, cycle: int) -> dict:
+    """One more consecutive stagnant round on a todo (this cycle)."""
+    state = normalize_work_state(work_state)
+    stagnant = dict(state.get("no_progress") or {})
+    key = str(todo_id)
+    entry = stagnant.get(key) or {}
+    if not isinstance(entry, dict) or _no_progress_cycle(entry) != int(cycle):
+        stagnant[key] = {"count": 1, "cycle": int(cycle)}
+    else:
+        stagnant[key] = {"count": int(entry.get("count") or 0) + 1, "cycle": int(cycle)}
+    state["no_progress"] = dict(list(stagnant.items())[-NO_PROGRESS_MAX_TODOS:])
+    return state
+
+
+def reset_no_progress(work_state: dict | None, todo_id: object) -> dict:
+    """A round that made progress clears the todo's consecutive count."""
+    state = normalize_work_state(work_state)
+    stagnant = dict(state.get("no_progress") or {})
+    stagnant.pop(str(todo_id), None)
+    if stagnant:
+        state["no_progress"] = stagnant
+    else:
+        state.pop("no_progress", None)
     return state
 
 
@@ -654,6 +757,16 @@ def active_max_todos_per_cycle() -> int:
         return int(getattr(settings, "mission_runtime_active_max_todos_per_cycle", 20) or 20)
     except Exception:  # noqa: BLE001 — config unreadable: safe default
         return 20
+
+
+def active_no_progress_limit() -> int:
+    """Stagnant rounds before a todo stops chaining (default 3)."""
+    try:
+        from app.config import settings
+
+        return int(getattr(settings, "mission_runtime_active_no_progress_limit", 3) or 3)
+    except Exception:  # noqa: BLE001 — config unreadable: safe default
+        return 3
 
 
 def active_tick_lock_key(runtime_id: str) -> str:
@@ -814,6 +927,8 @@ WORKER_FINISH_CALLS = 3
 BUDGET_STOP_BREAKER_LIMIT = 2
 # Max budget-stop entries kept in work_state (one per todo).
 BUDGET_STOP_MAX_TODOS = 20
+# Max no-progress entries kept in work_state (one per todo).
+NO_PROGRESS_MAX_TODOS = 20
 
 
 @dataclass

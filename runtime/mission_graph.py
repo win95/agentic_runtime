@@ -80,7 +80,7 @@ def _effective_tool_budget_max_calls(
     history_budget_tokens: int,
     reserved_history_tokens: int,
 ) -> dict[str, int]:
-    """Mission tool_budget.max_calls, with a context-derived send cap."""
+    """Mission tool_budget.max_calls, YAML cap as the hard ceiling."""
     merged = dict(harness.tool_budget.max_calls or {})
     try:
         if not isinstance(input_data, dict):
@@ -89,8 +89,17 @@ def _effective_tool_budget_max_calls(
             return merged
         if "lark_send_message" not in set(harness.tool_budget.tools or []):
             return merged
+        # The context-derived cap only ever LOWERS the YAML cap: it
+        # bounds sends by what the history budget affords (one send
+        # costs ~TOKENS_PER_SEND of the run's own-turns budget), while
+        # the YAML cap stays the anti-spam ceiling in every mode.
         available = int(history_budget_tokens) - int(reserved_history_tokens)
-        merged["lark_send_message"] = max(1, available // TOKENS_PER_SEND)
+        derived = max(1, available // TOKENS_PER_SEND)
+        yaml_cap = merged.get("lark_send_message")
+        if yaml_cap is None:
+            merged["lark_send_message"] = derived
+        else:
+            merged["lark_send_message"] = min(int(yaml_cap), derived)
     except Exception:  # noqa: BLE001 — fall back to the harness default
         logger.warning("Falling back to harness max_calls for the remind send cap")
     return merged
@@ -1758,6 +1767,7 @@ async def deep_agent_node(state: MissionState) -> dict:
         # into result["todos"] below and into the returned state, so
         # the next execution loads it from the DB.
         persisted_todos: list = list(runtime_todos)
+        _sync_summary: dict = {}
         if runtime_id:
             try:
                 from app.services import mission_runtime_service as _mr_service
@@ -1803,6 +1813,13 @@ async def deep_agent_node(state: MissionState) -> dict:
             result["summary"] = summary
         if "actions_taken" in required_keys:
             result["actions_taken"] = outcome.get("actions_taken") or []
+        # No-progress signal for the chain: whether this round changed
+        # the plan (a status change, a new todo, or a new proposal).
+        result["todos_changed"] = bool(
+            (_sync_summary.get("updated") or [])
+            or (_sync_summary.get("added") or [])
+            or (_sync_summary.get("pending_approval") or [])
+        )
         # Worker files + spend (tran 2026-12-10): what the worker
         # uploaded (MinIO key/link) and what it cost, so a later turn's
         # history and the operator see them without opening the trace.

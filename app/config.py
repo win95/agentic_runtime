@@ -300,6 +300,12 @@ class Settings(BaseSettings):
     mission_runtime_active_tick_minutes: int = 5
     mission_runtime_active_cycle_rest_minutes: int = 60
     mission_runtime_active_max_todos_per_cycle: int = 20
+    # No-progress stop (2026-12-10): a todo with this many CONSECUTIVE
+    # stagnant rounds in one cycle is not chained again that cycle.
+    mission_runtime_active_no_progress_limit: int = 3
+    # Anti-spam (2026-12-10): scheduled/active runs send at most this
+    # many DMs per user per day (interactive DMs are not capped).
+    mission_runtime_scheduled_dm_per_user_per_day: int = 3
     # Work-state cap (phase 4, B3 cách (ii)): max JSON size of one
     # runtime's stored leftovers (artifacts + last outcome). The
     # outcome text shrinks first, then the oldest artifacts drop.

@@ -15,6 +15,10 @@ logger = logging.getLogger(__name__)
 DEFAULT_TOOL_TIMEOUT_SECONDS = 60
 DEFAULT_TOOL_RETRY_COUNT = 1
 
+# No-repeat rule (2026-12-10): the same tool call with the same
+# arguments is denied from the 3rd identical call in one run.
+MAX_IDENTICAL_TOOL_CALLS_PER_RUN = 2
+
 # Transport-level exception class names from HTTP clients we do not
 # want a hard dependency on. Matched by class name (plus the builtin
 # isinstance checks in is_transient_error); message text is never
