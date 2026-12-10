@@ -10,7 +10,7 @@ worker did not already upload is uploaded with the same bound
 size cap), and the links are added to the worker's result and to the
 run's ``worker_files``.
 
-Generic: any file type; no names or extensions are special-cased.
+Generic: any file type; only scratch names are skipped (hidden, *.tmp, *~).
 Safeguards: only files written since the run started (``/output``, by
 modification time) or not present when the worker was built
 (``/tmp/output``); at most ``MAX_AUTO_UPLOADS`` per run; files over the
@@ -28,6 +28,12 @@ import threading
 logger = logging.getLogger(__name__)
 
 MAX_AUTO_UPLOADS = 10
+
+
+def _is_scratch_name(path: str) -> bool:
+    """Scratch files the auto-upload must never send (hidden, temp, backup)."""
+    name = path.rsplit("/", 1)[-1]
+    return name.startswith(".") or name.endswith(".tmp") or name.endswith("~")
 
 
 def _entry_paths(listing) -> list[str]:
@@ -103,7 +109,9 @@ class WorkerAutoUploader:
         for path in self._list_tmp():
             if path not in self._baseline:
                 found.append((path, None))
-        return found, errors
+        # Scratch is filtered here, before the cap loop in upload_new,
+        # so it never consumes one of the MAX_AUTO_UPLOADS slots.
+        return [(p, s) for p, s in found if not _is_scratch_name(p)], errors
 
     def _known_names(self) -> dict[str, int | None]:
         """Filenames the worker already uploaded, with their sizes."""

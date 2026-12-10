@@ -579,7 +579,7 @@ def update_approval_card(
 
 
 def _resolve_round_labels(agent_todos: list[dict] | None, rows: list) -> list[dict] | None:
-    """Map items labelled ``#<id> — …`` onto that runtime row's exact content."""
+    """Map items labelled ``#<id> — …`` or ``#<id> - …`` onto that runtime row's exact content."""
     # A round names its target as round_todo_label(id, content); the
     # agent echoes the label, sometimes with paraphrased text. The id is
     # the stable key: when it names one of THIS runtime's rows, the

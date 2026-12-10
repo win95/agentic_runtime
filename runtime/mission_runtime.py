@@ -100,11 +100,11 @@ _WHITESPACE_RE = re.compile(r"\s+")
 
 # A round names its target todo to the agent as "#<id> — <content>"
 # (round_todo_label, used in build_round_input). Agents echo that label
-# back as the todo content in write_todos, so the agent-side normalizer
-# strips exactly this label before content matching — otherwise an
-# agent-reported completion lands as a new "outside setup list" row
-# instead of closing the runtime todo.
-_ROUND_TODO_LABEL_RE = re.compile(r"^#\d+\s+—\s+")
+# back as the todo content in write_todos, with either dash (— or -),
+# so the agent-side normalizer strips this label before content
+# matching — otherwise an agent-reported completion lands as a new
+# "outside setup list" row instead of closing the runtime todo.
+_ROUND_TODO_LABEL_RE = re.compile(r"^#\d+\s+[—-]\s+")
 
 
 def round_todo_label(todo_id: int, content: str) -> str:
@@ -112,16 +112,16 @@ def round_todo_label(todo_id: int, content: str) -> str:
     return f"#{todo_id} — {content}"
 
 
-_ROUND_TODO_LABEL_ID_RE = re.compile(r"^#(\d+)\s+—\s+")
+_ROUND_TODO_LABEL_ID_RE = re.compile(r"^#(\d+)\s+[—-]\s+")
 
 
 def strip_round_todo_label(content: str) -> str:
-    """Drop a leading ``#<id> — `` round label from agent-written todo content."""
+    """Drop a leading round label (``#<id> — `` or ``#<id> - ``) from todo content."""
     return _ROUND_TODO_LABEL_RE.sub("", content, count=1)
 
 
 def round_todo_label_id(content: object) -> int | None:
-    """The todo id in a leading ``#<id> — `` round label, or None."""
+    """The todo id in a leading round label (either dash), or None."""
     if not isinstance(content, str):
         return None
     match = _ROUND_TODO_LABEL_ID_RE.match(normalize_todo_content(content))

@@ -1002,6 +1002,17 @@ class HookMiddleware(AgentMiddleware):
                 if merged is not None:
                     message.content = merged
                     break
+                # Plain text is untouched by the merge (pinned) — append links here instead.
+                if uploads and isinstance(message.content, str):
+                    lines = ["", "Files uploaded:"]
+                    for u in uploads:
+                        target = u.get("url") or u.get("minio_key") or ""
+                        lines.append(
+                            f"- {u.get('filename') or 'file'}"
+                            + (f": {target}" if target else "")
+                        )
+                    message.content = message.content + "\n".join(lines)
+                    break
         return result
 
     def _task_with_context(self, request, tool_name: str, tool_input: dict):

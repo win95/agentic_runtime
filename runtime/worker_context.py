@@ -11,8 +11,9 @@ description (HookMiddleware.task_context_block):
   nhất" are anchored to today, not to whatever the pages say);
 * the most relevant earlier turn that dispatched the worker: the turn
   in the same chat thread when the input names one, else the most
-  recent worker turn — its time, its reply, and its files (name, link,
-  content capped);
+  recent worker turn — but only when it is one of the last 2 turns;
+  older prior work is left out. Its time, its reply, and its files
+  (name, link, content capped);
 * a coverage line per file computed by code (``file_coverage``): row
   count, key range, and per-column missing rows, so "what is still
   missing" is quoted from the file, not recalled by the model.
@@ -32,6 +33,7 @@ from runtime.session_history import agent_zone, local_time_label
 WORKER_TOOL = "task"
 MAX_CONTEXT_FILE_CHARS = 6_000
 MAX_MISSING_LABELS = 12
+RECENT_PRIOR_TURNS = 2
 _INPUT_THREAD_FIELDS = ("root_id", "parent_id", "thread_id", "message_id")
 
 
@@ -50,6 +52,16 @@ def _input_thread_keys(input_data) -> set[str]:
         for f in _INPUT_THREAD_FIELDS
         if isinstance(input_data.get(f), str) and input_data.get(f)
     }
+
+
+def _prior_turn_is_recent(turns: list[dict], turn: dict | None) -> bool:
+    """True when turn is one of the last RECENT_PRIOR_TURNS turns (recency gate)."""
+    if turn is None or not turns:
+        return False
+    return any(
+        t is turn or t.get("execution_id") == turn.get("execution_id")
+        for t in turns[-RECENT_PRIOR_TURNS:]
+    )
 
 
 def prior_worker_turn(turns: list[dict], input_data=None) -> dict | None:
@@ -198,6 +210,9 @@ def task_context_block(
         "thì nêu rõ lý do trong summary.",
     ]
     turn = prior_worker_turn(turns, input_data)
+    # Prior work only when recent — older turns stay out of the prompt.
+    if turn is not None and not _prior_turn_is_recent(turns, turn):
+        turn = None
     if turn is not None:
         lines.append(
             "Kết quả worker lần trước trong session này (giữ lại dữ liệu đã "

@@ -1106,17 +1106,13 @@ async def deep_agent_node(state: MissionState) -> dict:
             )
         # Re-dispatch context (tran 2026-12-10, D/E): the earlier worker
         # turn's reply + files + code-computed coverage, from session
-        # history (runtime/worker_context.py). The prompt gets the facts
-        # without file content (a status question answers from them);
-        # the `task` description gets the full block with content (set
-        # on the middleware below). Active rounds keep their own
-        # runtime context and get only the current-date line.
-        from runtime.worker_context import prior_work_summary, task_context_block
+        # history (runtime/worker_context.py) — only into the `task`
+        # description (set on the middleware below), never the history
+        # block (its facts already sit in Result:). Active rounds keep
+        # their own runtime context and get only the current-date line.
+        from runtime.worker_context import task_context_block
 
         _context_turns = [] if is_active_round_input(input_data) else list(_history.get("turns") or [])
-        _prior_work = prior_work_summary(_context_turns, input_data)
-        if _prior_work:
-            history_block = f"{history_block}\n\n{_prior_work}" if history_block else _prior_work
         _task_context = task_context_block(_context_turns, input_data)
         # Hooks (in-agent half): one middleware instance per run, over
         # the same registry the node already dispatched UserPromptSubmit
