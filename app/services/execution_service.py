@@ -46,25 +46,37 @@ def validate_execution_input(mission: Mission, input_data: dict) -> list[str]:
 # Một chỗ duy nhất — worker-lark consume queue "lark", worker chung
 # consume queue "celery" (xem docs/worker-per-agent.md).
 DEFAULT_QUEUE = "celery"
+# A worker is split per AGENT: worker-lark is the only worker with the
+# Lark app credentials and LARK_MCP_SERVER_URL (Base / Task read tools),
+# so every mission run by agent_lark_me (chat mission, mission-runtime
+# missions, ...) must land on its queue. MISSION_QUEUE_MAP stays as an
+# explicit per-mission override (checked first, backward compatible).
+AGENT_QUEUE_MAP: dict[str, str] = {"agent_lark_me": "lark"}
 MISSION_QUEUE_MAP: dict[str, str] = {"agent_lark_me_mission": "lark"}
 
 
-def queue_for_mission(mission_id: str | None) -> str:
-    """Celery queue for a mission id (None / unknown -> default queue)."""
-    if not mission_id:
-        return DEFAULT_QUEUE
-    return MISSION_QUEUE_MAP.get(mission_id, DEFAULT_QUEUE)
+def queue_for_mission(mission_id: str | None, agent_id: str | None = None) -> str:
+    """Celery queue for a mission (mission override, then its agent, else default)."""
+    if mission_id and mission_id in MISSION_QUEUE_MAP:
+        return MISSION_QUEUE_MAP[mission_id]
+    if agent_id and agent_id in AGENT_QUEUE_MAP:
+        return AGENT_QUEUE_MAP[agent_id]
+    return DEFAULT_QUEUE
 
 
 class Dispatcher(Protocol):
     """Enqueue executions for the worker (Phase 6 seam)."""
 
     def dispatch_execution(
-        self, execution_id: str, mission_id: str | None = None
+        self, execution_id: str, mission_id: str | None = None, agent_id: str | None = None
     ) -> None: ...
 
     def dispatch_resume(
-        self, execution_id: str, decision: str, mission_id: str | None = None
+        self,
+        execution_id: str,
+        decision: str,
+        mission_id: str | None = None,
+        agent_id: str | None = None,
     ) -> None: ...
 
 
@@ -72,23 +84,27 @@ class _CeleryDispatcher:
     """Default dispatcher: Celery, via a lazy import at call time."""
 
     def dispatch_execution(
-        self, execution_id: str, mission_id: str | None = None
+        self, execution_id: str, mission_id: str | None = None, agent_id: str | None = None
     ) -> None:
         from app.worker.tasks import run_execution
 
         run_execution.apply_async(
-            args=[execution_id], queue=queue_for_mission(mission_id)
+            args=[execution_id], queue=queue_for_mission(mission_id, agent_id)
         )
 
     def dispatch_resume(
-        self, execution_id: str, decision: str, mission_id: str | None = None
+        self,
+        execution_id: str,
+        decision: str,
+        mission_id: str | None = None,
+        agent_id: str | None = None,
     ) -> None:
         from app.worker.tasks import run_execution
 
         run_execution.apply_async(
             args=[execution_id],
             kwargs={"resume_decision": decision},
-            queue=queue_for_mission(mission_id),
+            queue=queue_for_mission(mission_id, agent_id),
         )
 
 
@@ -103,16 +119,27 @@ def set_dispatcher(dispatcher: Dispatcher | None) -> None:
     _dispatcher = dispatcher if dispatcher is not None else _CeleryDispatcher()
 
 
-def dispatch_execution(execution_id: str, mission_id: str | None = None) -> None:
-    """Enqueue only the execution id, on the queue for its mission."""
-    _dispatcher.dispatch_execution(execution_id, mission_id)
+def dispatch_execution(
+    execution_id: str, mission_id: str | None = None, agent_id: str | None = None
+) -> None:
+    """Enqueue only the execution id, on the queue for its mission / agent."""
+    if agent_id is None:
+        _dispatcher.dispatch_execution(execution_id, mission_id)
+    else:
+        _dispatcher.dispatch_execution(execution_id, mission_id, agent_id=agent_id)
 
 
 def dispatch_resume(
-    execution_id: str, decision: str, mission_id: str | None = None
+    execution_id: str,
+    decision: str,
+    mission_id: str | None = None,
+    agent_id: str | None = None,
 ) -> None:
     """Enqueue a resume of an INTERRUPTED execution with a human decision"""
-    _dispatcher.dispatch_resume(execution_id, decision, mission_id)
+    if agent_id is None:
+        _dispatcher.dispatch_resume(execution_id, decision, mission_id)
+    else:
+        _dispatcher.dispatch_resume(execution_id, decision, mission_id, agent_id=agent_id)
 
 
 async def create_execution_async(
@@ -165,7 +192,7 @@ async def create_execution_async(
     await db.refresh(execution)
 
     try:
-        dispatch_execution(execution.id, mission.id)
+        dispatch_execution(execution.id, mission.id, agent_id=mission.agent_id)
     except Exception as exc:  # broker down etc. — do not leave a stuck QUEUED row
         execution.status = "FAILED"
         execution.error = f"dispatch failed: {exc}"
@@ -429,7 +456,9 @@ async def resume_execution_async(
     execution.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
     await db.commit()
     try:
-        dispatch_resume(execution_id, decision, execution.mission_id)
+        dispatch_resume(
+            execution_id, decision, execution.mission_id, agent_id=execution.agent_id
+        )
     except Exception:  # noqa: BLE001 — broker down: keep the pause
         execution.status = "INTERRUPTED"
         execution.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)

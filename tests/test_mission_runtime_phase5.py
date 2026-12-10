@@ -70,10 +70,10 @@ class FakeDispatcher:
     def __init__(self):
         self.calls: list[str] = []
 
-    def dispatch_execution(self, execution_id, mission_id=None):
+    def dispatch_execution(self, execution_id, mission_id=None, agent_id=None):
         self.calls.append(execution_id)
 
-    def dispatch_resume(self, execution_id, decision, mission_id=None):
+    def dispatch_resume(self, execution_id, decision, mission_id=None, agent_id=None):
         self.calls.append(execution_id)
 
 

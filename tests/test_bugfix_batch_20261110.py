@@ -153,7 +153,7 @@ _RANGE = {"asset_id": "O21", "start_date": "2026-10-01", "end_date": "2026-10-31
 # --- P1-14: ExecutionRead carries agent version fields --------------------
 def test_execution_create_response_includes_agent_fields(client, db_session, monkeypatch):
     monkeypatch.setattr(
-        execution_service, "dispatch_execution", lambda eid, mission_id=None: None
+        execution_service, "dispatch_execution", lambda eid, mission_id=None, agent_id=None: None
     )
     client.post("/missions", json={**MISSION_PAYLOAD, "agent_id": "fault_investigator"})
     response = client.post(
@@ -171,7 +171,7 @@ def test_execution_create_response_includes_agent_fields(client, db_session, mon
 def test_dispatch_failure_sets_finished_at(db_session, monkeypatch):
     monkeypatch.setattr(
         execution_service, "dispatch_execution",
-        lambda eid, mission_id=None: (_ for _ in ()).throw(RuntimeError("broker down")),
+        lambda eid, mission_id=None, agent_id=None: (_ for _ in ()).throw(RuntimeError("broker down")),
     )
     mission_service.create_mission(db_session, {"id": "m1", "name": "M1"})
     with pytest.raises(RuntimeError, match="broker down"):

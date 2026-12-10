@@ -30,7 +30,7 @@ def _mock_dispatch(monkeypatch):
     calls: list[str] = []
     monkeypatch.setattr(
         execution_service, "dispatch_execution",
-        lambda execution_id, mission_id=None: calls.append(execution_id),
+        lambda execution_id, mission_id=None, agent_id=None: calls.append(execution_id),
     )
     return calls
 

@@ -44,6 +44,8 @@ from runtime.mission_runtime import (
     normalize_todo_content,
     normalize_work_state,
     round_target_todo_id,
+    round_todo_label_id,
+    strip_round_todo_label,
     runtime_thread_id,
     session_is_stale,
     session_max_age_days,
@@ -576,6 +578,31 @@ def update_approval_card(
     return dict(result or {})
 
 
+def _resolve_round_labels(agent_todos: list[dict] | None, rows: list) -> list[dict] | None:
+    """Map items labelled ``#<id> — …`` onto that runtime row's exact content."""
+    # A round names its target as round_todo_label(id, content); the
+    # agent echoes the label, sometimes with paraphrased text. The id is
+    # the stable key: when it names one of THIS runtime's rows, the
+    # item is that row (status carried over), whatever the text says.
+    # A label naming no row of this runtime is dropped, leaving the
+    # text to the normal content match / F11 gate. The label survives
+    # normalize_agent_todos upstream so this is the one place it is read.
+    if not isinstance(agent_todos, list):
+        return agent_todos
+    by_id = {r.id: r for r in rows}
+    out: list = []
+    for item in agent_todos:
+        if isinstance(item, dict):
+            content = item.get("content")
+            row = by_id.get(round_todo_label_id(content))
+            if row is not None:
+                item = {**item, "content": row.content}
+            elif isinstance(content, str):
+                item = {**item, "content": strip_round_todo_label(normalize_todo_content(content))}
+        out.append(item)
+    return out
+
+
 def sync_todos_from_agent(
     db: Session,
     runtime: MissionRuntimeRow,
@@ -588,10 +615,9 @@ def sync_todos_from_agent(
     """Reconcile the agent's final todo list with the DB (end of run)."""
     if runtime.status != RUNTIME_STATUS_ACTIVE:
         return {"updated": [], "added": [], "pending_approval": [], "cards_sent": 0}
-    normalized = normalize_agent_todos(agent_todos)
-    existing = [
-        todo_to_dict(r) for r in list_todos(db, runtime.id) if r.status != TODO_STATUS_REJECTED
-    ]
+    rows = [r for r in list_todos(db, runtime.id) if r.status != TODO_STATUS_REJECTED]
+    normalized = normalize_agent_todos(_resolve_round_labels(agent_todos, rows))
+    existing = [todo_to_dict(r) for r in rows]
     setup_set = {normalize_todo_content(c) for c in (runtime.setup_todos or [])}
     cap = mission_runtime_todo_max()
     # F12 merge: the canonical union of the DB list and the agent's

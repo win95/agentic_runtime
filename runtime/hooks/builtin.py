@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import re
@@ -130,9 +131,29 @@ enforce_write_preconditions._async = (  # noqa: SLF001 — twin link
 )
 
 
+@functools.lru_cache(maxsize=1)
+def _planning_tool_names() -> frozenset[str]:
+    """Tools the deep-agent TodoListMiddleware injects (``write_todos``)."""
+    # Every deep agent carries TodoListMiddleware (runtime.deep_agent.
+    # _with_todo_middleware): its tool only updates the run's own todo
+    # state (persisted to mission-runtime todos at the end of the run),
+    # never an external system, so it is not a registry tool and must
+    # pass the layer gate. Names come from the middleware itself; an
+    # import failure exempts nothing (gate stays closed).
+    try:
+        from langchain.agents.middleware import TodoListMiddleware
+
+        return frozenset(t.name for t in TodoListMiddleware().tools)
+    except Exception as exc:  # noqa: BLE001 — fail closed
+        logger.warning("TodoListMiddleware tool names unavailable: %s", exc)
+        return frozenset()
+
+
 def enforce_layer(context: HookContext) -> HookDecision | None:
     """PreToolUse: the L2 call-time layer gate."""
     if context.tool_name in _BUILTIN_FILE_TOOLS:
+        return None
+    if context.tool_name in _planning_tool_names():
         return None
     try:
         import runtime.tools  # noqa: F401 — registers the built-in tools

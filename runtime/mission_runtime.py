@@ -98,6 +98,35 @@ TODO_AGENT_STATUSES = frozenset({"pending", "in_progress", "completed"})
 
 _WHITESPACE_RE = re.compile(r"\s+")
 
+# A round names its target todo to the agent as "#<id> — <content>"
+# (round_todo_label, used in build_round_input). Agents echo that label
+# back as the todo content in write_todos, so the agent-side normalizer
+# strips exactly this label before content matching — otherwise an
+# agent-reported completion lands as a new "outside setup list" row
+# instead of closing the runtime todo.
+_ROUND_TODO_LABEL_RE = re.compile(r"^#\d+\s+—\s+")
+
+
+def round_todo_label(todo_id: int, content: str) -> str:
+    """How a round shows its target todo to the agent: ``#<id> — <content>``."""
+    return f"#{todo_id} — {content}"
+
+
+_ROUND_TODO_LABEL_ID_RE = re.compile(r"^#(\d+)\s+—\s+")
+
+
+def strip_round_todo_label(content: str) -> str:
+    """Drop a leading ``#<id> — `` round label from agent-written todo content."""
+    return _ROUND_TODO_LABEL_RE.sub("", content, count=1)
+
+
+def round_todo_label_id(content: object) -> int | None:
+    """The todo id in a leading ``#<id> — `` round label, or None."""
+    if not isinstance(content, str):
+        return None
+    match = _ROUND_TODO_LABEL_ID_RE.match(normalize_todo_content(content))
+    return int(match.group(1)) if match else None
+
 
 def normalize_todo_content(content: object) -> str:
     """One line, single spaces, no surrounding whitespace."""
@@ -561,18 +590,35 @@ def build_round_input(
     runtime_id = None
     if isinstance(runtime, dict):
         runtime_id = runtime.get("id")
-    message = (
+    header = (
         "Vòng làm việc tự động của mission runtime active — không phải tin nhắn "
-        "mới của user. Làm các todo đang mở theo thứ tự (đã load từ todo list "
-        "của runtime), cập nhật todo khi xong, rồi sắp xếp lại todo cho vòng sau. "
-        "Chỉ trả lời trong chat khi input có chat_id."
+        "mới của user. Chỉ trả lời trong chat khi input có chat_id."
     )
     target_id = target_todo.get("id") if isinstance(target_todo, dict) else None
     target_content = normalize_todo_content((target_todo or {}).get("content"))
     if isinstance(target_id, int) and not isinstance(target_id, bool) and target_content:
-        message += f" Todo của vòng này (làm đúng việc này): #{target_id} — {target_content}"
+        # One todo per round: name only that todo (no "work the whole
+        # list" instruction to contradict it) and how to close it. The
+        # input gate caps string fields, so the todo text is shortened
+        # when needed; the #id label is what the sync matches on.
+        from runtime.security import MAX_STRING_FIELD_CHARS
+
+        lead = f"{header} Todo của vòng này: "
+        tail = (
+            ". Làm xong bằng tool thật thì gọi write_todos với todo này "
+            "(giữ nguyên nhãn #id), status completed."
+        )
+        label = round_todo_label(target_id, target_content)
+        room = MAX_STRING_FIELD_CHARS - len(lead) - len(tail)
+        if len(label) > room:
+            label = label[: max(room - 1, 0)].rstrip() + "…"
+        message = lead + label + tail
     else:
         target_id = None
+        message = (
+            f"{header} Làm các todo đang mở theo thứ tự (đã load từ todo list "
+            "của runtime), cập nhật todo khi xong, rồi sắp xếp lại todo cho vòng sau."
+        )
     input_data: dict = {
         "mode": ROUND_MODE,
         "message": message,
