@@ -1036,8 +1036,14 @@ async def deep_agent_node(state: MissionState) -> dict:
                     [render_turn(t, i + 1) for i, t in enumerate(_dropped_turns)],
                     source="session_cap",
                 )
-            from runtime.long_term_memory import apast_context_block
+        from runtime.long_term_memory import apast_context_block
+        from runtime.mission_runtime import is_active_round_input
 
+        # Long-term memory is keyword-retrieved against this run's
+        # input. An active round's input is the runtime's fixed round
+        # text, so retrieval only brought back older copies of the same
+        # round (MLflow 2026-12-10: ~1.3k tokens per copy, ~6k per round).
+        if _session_id and not is_active_round_input(input_data):
             history_block = await apast_context_block(
                 _session_id,
                 json.dumps(input_data or {}, ensure_ascii=False),
@@ -1054,7 +1060,10 @@ async def deep_agent_node(state: MissionState) -> dict:
         # already excludes them (F11).
         from runtime.mission_runtime import render_base_config_block, render_work_state_block
 
-        _work_state_block = render_work_state_block(runtime_work_state)
+        _work_state_block = render_work_state_block(
+            runtime_work_state,
+            shown_last_result=(_shown_turns[-1].get("summary") if _shown_turns else None),
+        )
         if _work_state_block:
             history_block = (
                 f"{history_block}\n\n{_work_state_block}" if history_block else _work_state_block

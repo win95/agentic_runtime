@@ -462,14 +462,34 @@ def render_base_config_block(mission: dict | None) -> str:
     return "\n".join(lines)
 
 
-def render_work_state_block(work_state: dict | None) -> str:
+def _same_outcome(outcome: str, shown_summary: str | None) -> bool:
+    """True when the history already shows ``outcome`` as a turn Result."""
+    if not outcome or not shown_summary:
+        return False
+    a = re.sub(r"\s+", " ", outcome).strip()
+    b = re.sub(r"\s+", " ", shown_summary).strip()
+    if a == b:
+        return True
+    # session_history.truncate_text cuts a long Result and marks the cut.
+    cut = " … (truncated)"
+    return b.endswith(cut) and len(b) > len(cut) and a.startswith(b[: -len(cut)].rstrip())
+
+
+def render_work_state_block(
+    work_state: dict | None, *, shown_last_result: str | None = None
+) -> str:
     """The work-state block a prompt carries (previous run's leftovers)."""
     state = normalize_work_state(work_state)
-    if not state["artifacts"] and not state["last_outcome"]:
+    # The previous run's outcome is already in the history block as its
+    # turn Result: repeating it cost ~300-500 tokens per history copy.
+    outcome = state["last_outcome"]
+    if _same_outcome(outcome, shown_last_result):
+        outcome = ""
+    if not state["artifacts"] and not outcome:
         return ""
     lines = ["Việc đang làm dở (mission runtime — tiếp tục từ lần trước):"]
-    if state["last_outcome"]:
-        lines.append(f"Kết quả lần trước: {state['last_outcome']}")
+    if outcome:
+        lines.append(f"Kết quả lần trước: {outcome}")
     for item in state["artifacts"]:
         ref = item.get("minio_key") or item.get("url") or ""
         size = f" ({item['size']} bytes)" if item.get("size") else ""
@@ -494,6 +514,11 @@ def render_work_state_block(work_state: dict | None) -> str:
 #: ``message_id`` and ``sender_id`` are attached best-effort from the
 #: session's latest message so the round can reply and check freebusy).
 ROUND_MODE = "active_round"
+
+
+def is_active_round_input(input_data: object) -> bool:
+    """True for an execution input the runtime generated for an active round."""
+    return isinstance(input_data, dict) and input_data.get("mode") == ROUND_MODE
 
 #: Tick-lock margin: the lock lives one tick interval plus this, so a
 #: slow tick still holds the lock while it decides, but a crashed tick

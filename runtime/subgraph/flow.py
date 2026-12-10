@@ -30,6 +30,7 @@ from runtime.observability_resilience import (
     filter_observability_errors,
 )
 from runtime.security import wrap_data
+from runtime.session_history import trim_history_block_to_token_budget
 from runtime.session_write_pending import aget_pending
 from runtime.skills.map_plan import SkillMap
 from runtime.subgraph.common import (
@@ -473,6 +474,39 @@ def build_compact_flow_catalog(
     return "\n".join(lines)
 
 
+#: State stand-ins for instructions that already served their model
+#: call. The router reads state["messages"] on every later route call;
+#: re-sending the full instructions re-sent the session history 2-3
+#: more times per turn (MLflow 2026-12-10: ~6-16k tokens per round).
+ROUTE_INSTRUCTION_STUB = (
+    "(Routing instruction for this turn — already answered by the "
+    "select_flow call below; the current instruction comes last.)"
+)
+FLOW_INSTRUCTION_STUB = (
+    "Flow '{flow_id}' ran for this request (its instruction is omitted "
+    "here); its tool calls and its reply follow."
+)
+
+
+def flow_instruction_stub(flow: Flow) -> HumanMessage:
+    """The short stand-in a flow's instruction leaves in state."""
+    return HumanMessage(content=FLOW_INSTRUCTION_STUB.format(flow_id=flow.id))
+
+
+def compact_context_message(messages: list, original, stub_text: str) -> list:
+    """``messages`` with ``original`` (by identity) replaced by a stub."""
+    return [
+        HumanMessage(content=stub_text) if message is original else message
+        for message in messages
+    ]
+
+
+def route_history_after_flow_tokens(skill_map: SkillMap | None) -> int:
+    """History budget of a route call after a flow ran (default 0)."""
+    value = getattr(skill_map, "route_history_after_flow_tokens", None)
+    return 0 if value is None else value
+
+
 def build_route_instruction(
     state: dict,
     flows: list[Flow],
@@ -536,7 +570,7 @@ def build_route_instruction(
         if history_tokens <= 0:
             history_block = ""
         else:
-            history_block = trim_text_to_token_budget(history_block, history_tokens)
+            history_block = trim_history_block_to_token_budget(history_block, history_tokens)
     history_intro = "Session history (prior turns):\n"
     intro_tokens = estimate_tokens(history_intro)
     history_token_budget = max(0, max_tokens - tokens_no_history - intro_tokens)
@@ -552,7 +586,9 @@ def build_route_instruction(
     trimmed_history: str | None = None
     if history_block:
         if history_token_budget > 0:
-            trimmed_history = trim_text_to_token_budget(history_block, history_token_budget)
+            trimmed_history = trim_history_block_to_token_budget(
+                history_block, history_token_budget
+            )
         else:
             trimmed_history = "(session history omitted to preserve the flow catalog)"
 
@@ -564,7 +600,9 @@ def build_route_instruction(
         tokens_no_history = estimate_tokens(assembled_no_history)
         history_token_budget = max(0, max_tokens - tokens_no_history - intro_tokens)
         if history_block and history_token_budget > 0:
-            trimmed_history = trim_text_to_token_budget(history_block, history_token_budget)
+            trimmed_history = trim_history_block_to_token_budget(
+                history_block, history_token_budget
+            )
         elif history_block:
             trimmed_history = "(session history omitted to preserve the flow catalog)"
         text = _assemble(catalog, trimmed_history)
@@ -1040,7 +1078,7 @@ def build_flow_subgraph(
         history_block = state.get("history_block") or ""
         if history_block and flow.history_tokens is not None:
             history_block = (
-                trim_text_to_token_budget(history_block, flow.history_tokens)
+                trim_history_block_to_token_budget(history_block, flow.history_tokens)
                 if flow.history_tokens > 0
                 else ""
             )
@@ -1116,16 +1154,26 @@ def build_flow_subgraph(
                         errors,
                         [f"Router hint '{hint}' rejected: {reasons[0] if reasons else 'invalid'}"],
                     )
-            messages = list(state.get("messages") or []) + [
-                HumanMessage(
-                    content=build_route_instruction(
-                        state,
-                        route_flows,
-                        when_by_entry,
-                        history_tokens=skill_map.route_history_tokens,
-                    )
+            # After a flow ran this turn the router decides only what is
+            # still unhandled: the flow's own messages (its tool calls +
+            # reply) are in state["messages"], and the session history
+            # it already routed on is not re-sent (map key
+            # route_history_after_flow_tokens, default 0).
+            ran_flow = bool(state.get("visited"))
+            route_history = (
+                route_history_after_flow_tokens(skill_map)
+                if ran_flow
+                else skill_map.route_history_tokens
+            )
+            route_instruction = HumanMessage(
+                content=build_route_instruction(
+                    state,
+                    route_flows,
+                    when_by_entry,
+                    history_tokens=route_history,
                 )
-            ]
+            )
+            messages = list(state.get("messages") or []) + [route_instruction]
             config = _config()
             # Route attempts (harness max_route_attempts, default 2):
             # attempt 1 + a reprompt per failed attempt, up to the cap.
@@ -1157,7 +1205,12 @@ def build_flow_subgraph(
                     break
                 new_messages = new_messages + [HumanMessage(content=ROUTE_REPROMPT)]
             return {
-                "messages": new_messages,
+                # The full routing instruction (input, todos, catalog,
+                # history) served this call; later route calls build a
+                # fresh one, so state keeps a short stand-in.
+                "messages": compact_context_message(
+                    new_messages, route_instruction, ROUTE_INSTRUCTION_STUB
+                ),
                 "current": "route",
                 "visited": list(state.get("visited") or []),
                 "declared_flow": declared,
@@ -1230,7 +1283,7 @@ def build_flow_subgraph(
                 if auto_answer or auto_errs:
                     append_unique_errors(errors, auto_errs)
                     return {
-                        "messages": history + [instruction],
+                        "messages": history + [flow_instruction_stub(flow)],
                         "current": flow.id,
                         "visited": list(state.get("visited") or []) + [flow.id],
                         "declared_flow": None,
@@ -1272,7 +1325,7 @@ def build_flow_subgraph(
                         reason,
                     )
                     return {
-                        "messages": history + [instruction],
+                        "messages": history + [flow_instruction_stub(flow)],
                         "current": flow.id,
                         "visited": list(state.get("visited") or []) + [flow.id],
                         "declared_flow": None,
@@ -1398,7 +1451,7 @@ def build_flow_subgraph(
                 errors.append(f"Plan step cap ({max_steps} nodes) reached at flow '{flow.id}'")
             turn_complete = flow.ends_turn and flow_delivered_reply(new_messages, reply_tools)
             return {
-                "messages": history + [instruction] + added,
+                "messages": history + [flow_instruction_stub(flow)] + added,
                 "current": flow.id,
                 "visited": list(state.get("visited") or []) + [flow.id],
                 "declared_flow": None,
