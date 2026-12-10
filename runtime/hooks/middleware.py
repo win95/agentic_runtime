@@ -102,6 +102,12 @@ WORKER_TOKEN_STOP_REASON_TEMPLATE = (
     "worker token budget exhausted ({used}/{cap} model tokens)"
 )
 
+# Call-cap twin of the token stop reason: the worker stopped because its
+# tool-call budget ran out (recorded the same way, for the same breaker).
+WORKER_CALL_STOP_REASON_TEMPLATE = (
+    "worker tool budget exhausted ({used}/{cap} tool calls)"
+)
+
 # Subagent hooks: tool-level events only — derived from BUILTIN_HOOKS so new
 # PreToolUse/PostToolUse handlers apply automatically.
 SUBAGENT_EXCLUDED_HOOK_EVENTS = frozenset(
@@ -580,6 +586,8 @@ class HookMiddleware(AgentMiddleware):
         if used < cap:
             return None
         message = WORKER_BUDGET_EXHAUSTED_TEMPLATE.format(used=used, cap=cap)
+        # Call-cap stop, same signal as the token-cap stop (service call).
+        self.worker_stop_reason = WORKER_CALL_STOP_REASON_TEMPLATE.format(used=used, cap=cap)
         logger.info(
             "Worker budget denied tool call %s: %d/%d calls used "
             "(execution=%s mission=%s)",

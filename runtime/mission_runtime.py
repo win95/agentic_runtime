@@ -338,6 +338,27 @@ def work_state_max_chars() -> int:
         return 8000
 
 
+def _normalize_budget_stops(raw: object) -> dict:
+    """Validate the budget-stop map: {todo_id: {count, cycle}}."""
+    if not isinstance(raw, dict):
+        return {}
+    stops: dict[str, dict] = {}
+    for todo_id, entry in raw.items():
+        if not isinstance(todo_id, str) or not todo_id:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        try:
+            count = int(entry.get("count") or 0)
+            cycle = int(entry.get("cycle") or 0)
+        except (TypeError, ValueError):
+            continue
+        if count <= 0 or cycle < 0:
+            continue
+        stops[todo_id] = {"count": count, "cycle": cycle}
+    return dict(list(stops.items())[-BUDGET_STOP_MAX_TODOS:])
+
+
 def normalize_work_state(raw: object) -> dict:
     """Validate a stored work_state dict into its canonical shape."""
     if not isinstance(raw, dict):
@@ -360,11 +381,17 @@ def normalize_work_state(raw: object) -> dict:
         )
     outcome = raw.get("last_outcome")
     execution_id = raw.get("last_execution_id")
-    return {
+    state = {
         "artifacts": artifacts[-WORK_STATE_MAX_ARTIFACTS:],
         "last_outcome": str(outcome or "")[:WORK_STATE_MAX_OUTCOME_CHARS],
         "last_execution_id": str(execution_id or ""),
     }
+    # The breaker map rides in work_state but stays out of the canonical
+    # shape while empty, so the empty state keeps its pinned 3-key form.
+    stops = _normalize_budget_stops(raw.get("budget_stops"))
+    if stops:
+        state["budget_stops"] = stops
+    return state
 
 
 def artifact_from_result_file(entry: object) -> dict | None:
@@ -425,6 +452,55 @@ def merge_work_state(
                 continue
         else:
             state["artifacts"] = state["artifacts"][1:]
+    return state
+
+
+def _budget_stop_cycle(entry: dict) -> int | None:
+    """The cycle a budget-stop entry belongs to (None when absent/invalid)."""
+    try:
+        value = entry.get("cycle")
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def budget_stop_count(work_state: dict | None, todo_id: object, cycle: int) -> int:
+    """Consecutive budget-stops on a todo in this cycle (0 if none/other cycle)."""
+    stops = normalize_work_state(work_state).get("budget_stops") or {}
+    entry = stops.get(str(todo_id))
+    if not isinstance(entry, dict) or _budget_stop_cycle(entry) != int(cycle):
+        return 0
+    return max(0, int(entry.get("count") or 0))
+
+
+def is_todo_circuit_broken(work_state: dict | None, todo_id: object, cycle: int) -> bool:
+    """True when a todo hit the breaker limit this cycle."""
+    return budget_stop_count(work_state, todo_id, cycle) >= BUDGET_STOP_BREAKER_LIMIT
+
+
+def record_budget_stop(work_state: dict | None, todo_id: object, cycle: int) -> dict:
+    """One more consecutive budget-stop on a todo (this cycle)."""
+    state = normalize_work_state(work_state)
+    stops = dict(state.get("budget_stops") or {})
+    key = str(todo_id)
+    entry = stops.get(key) or {}
+    if not isinstance(entry, dict) or _budget_stop_cycle(entry) != int(cycle):
+        stops[key] = {"count": 1, "cycle": int(cycle)}
+    else:
+        stops[key] = {"count": int(entry.get("count") or 0) + 1, "cycle": int(cycle)}
+    state["budget_stops"] = dict(list(stops.items())[-BUDGET_STOP_MAX_TODOS:])
+    return state
+
+
+def reset_budget_stop(work_state: dict | None, todo_id: object) -> dict:
+    """A round that did not stop clears the todo's consecutive count."""
+    state = normalize_work_state(work_state)
+    stops = dict(state.get("budget_stops") or {})
+    stops.pop(str(todo_id), None)
+    if stops:
+        state["budget_stops"] = stops
+    else:
+        state.pop("budget_stops", None)
     return state
 
 
@@ -731,6 +807,13 @@ WORKER_TOKEN_WARN_RATIO = 0.9
 # call's size — each call re-sends the whole context, so calls grow)
 # are no more than it takes to finish: write the file, upload it, return.
 WORKER_FINISH_CALLS = 3
+
+# Budget-stop circuit breaker (item 5, tran 2026-12-10): after this many
+# CONSECUTIVE budget-stops on the same todo within one cycle, the todo
+# is not chained again that cycle — it stays open and retries next cycle.
+BUDGET_STOP_BREAKER_LIMIT = 2
+# Max budget-stop entries kept in work_state (one per todo).
+BUDGET_STOP_MAX_TODOS = 20
 
 
 @dataclass

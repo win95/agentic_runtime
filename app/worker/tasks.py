@@ -309,7 +309,12 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
         try:
             from app.services import mission_runtime_service as _mr_chain
 
-            _chain = _mr_chain.chain_after_round(db, execution, status)
+            _chain = _mr_chain.chain_after_round(
+                db,
+                execution,
+                status,
+                worker_stop_reason=(output.get("worker_usage") or {}).get("stop_reason"),
+            )
             if _chain.get("action") not in ("skipped", "not_a_round"):
                 logger.info("Round chain for %s: %s", execution_id, _chain)
         except Exception as exc:  # noqa: BLE001 — never fails a finished run
