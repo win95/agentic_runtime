@@ -1,0 +1,67 @@
+# Mission agent_manager_crm_mission — quản lý/điều hành sale trên CRM
+# Awing (Lark Base) qua MCP server awing-base. API-only v1: chạy qua
+# POST /executions (mẫu system_admin), không qua Lark chat, không loop,
+# không active runtime. A Mission is CONFIG, not a LangGraph.
+mission_id: agent_manager_crm_mission
+version: 1
+name: Agent Manager Crm Mission
+objective: >
+  Quản lý/điều hành sale trên CRM Awing (Lark Base): tra cứu, tạo và cập
+  nhật dữ liệu CRM, audit, KPI và pipeline theo playbook của MCP server
+  awing-base. Mọi con số phải lấy từ kết quả tool — không bịa.
+
+input_schema:
+  type: object
+  properties:
+    message:
+      type: string
+    request:
+      type: string
+  # API-only: message (dạng chat) hoặc request (dạng admin) — một trong hai.
+  anyOf:
+    - required: [message]
+    - required: [request]
+
+execution:
+  mode: autonomous
+  agent_id: agent_manager_crm
+  skills:
+    - agent-manager-crm
+    - session-memory
+  # No sandbox (v1): agent CRM chỉ gọi MCP awing-base — không chạy code,
+  # không sinh file. Sandbox chỉ hợp agent có việc file/shell thật.
+  sandbox: false
+
+capabilities:
+  - crm_read
+  - crm_write
+
+# Harness: security.user_runnable: false (chỉ admin / API key chạy được
+# mission này — giống system_admin); tool_budget caps chống spam: mỗi tool
+# base_* tối đa 10 lần gọi/run (tran 2026-12-08: "đặt 10 hết"). MCP tools
+# không nằm trong danh sách tools (chỉ tool tự viết mới liệt kê — seed
+# fail loudly nếu liệt kê tên MCP ở đó); chúng chỉ bị cap ở max_calls.
+harness:
+  security:
+    user_runnable: false
+  tool_budget:
+    max_calls:
+      base_skill: 10
+      base_manager_skill: 10
+      base_inventory: 10
+      base_cbc_guide: 10
+      base_schema: 10
+      base_explore: 10
+      base_record_read: 10
+      base_record_relations: 10
+      base_analytics: 10
+      base_record_mutate: 10
+      base_record_delete: 10
+
+output_schema:
+  type: object
+  properties:
+    answer:
+      type: string
+    actions_taken:
+      type: array
