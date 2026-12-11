@@ -80,6 +80,16 @@ class Settings(BaseSettings):
     # model. Set ROUTER_LLM_MODEL to point every router at one small,
     # fast model without touching the deep agent's LLM_MODEL.
     router_llm_model: str = ""
+    # Per-role output caps (max_tokens) — group 4, 2026-12-10. Output
+    # tokens are the priciest kind (Haiku output is 5x its input
+    # price), and until now every role shared one 8,192-token reserve
+    # (OUTPUT_RESERVE_TOKENS) — or the 2,048 AUTO_THINKING cap on the
+    # OpenAI path with thinking mode "auto". Each role gets its own
+    # cap, applied in runtime/llm_factory.build_chat_model; an
+    # explicit max_tokens= passed by the caller still wins.
+    router_llm_max_tokens: int = 512
+    agent_llm_max_tokens: int = 4000
+    worker_llm_max_tokens: int = 8192
 
     # The MLflow LLM judge has its OWN provider/model, independent of
     # LLM_PROVIDER (which the router and other roles depend on).
@@ -333,6 +343,33 @@ class Settings(BaseSettings):
     mission_runtime_worker_max_tool_calls: int = 100
     mission_runtime_worker_max_tokens: int = 300000
     mission_runtime_worker_max_result_tokens: int = 0
+    # Execution cost caps (group 1, 2026-12-10): USD, not tokens.
+    # The price table is JSON {"model": {"input_usd_per_mtok": x,
+    # "output_usd_per_mtok": y}} merged over the built-in table in
+    # runtime/llm_cost.py (claude-haiku-5-5: 0.10 in / 0.50 out per
+    # MTok, base tier). A model missing from the table costs $0 here
+    # — its spend is governed by the neuron quota (group 5), not USD.
+    # Caps: $0.50/execution (checked in the middleware alongside the
+    # worker token budget — whichever hits first stops the run with a
+    # partial result), $5/mission/day and $20/day account breaker
+    # (checked at dispatch: scheduled/active runs pause until
+    # tomorrow; interactive runs keep a halved worker budget).
+    llm_cost_table_json: str = ""
+    cost_cap_execution_usd: float = 0.50
+    cost_cap_mission_day_usd: float = 5.0
+    cost_cap_account_day_usd: float = 20.0
+    cost_cap_degraded_worker_budget_ratio: float = 0.5
+    # Group 6: work_state older than this (days) is marked stale in
+    # the prompt ("verify before acting"). The RAG 7-day target has
+    # no config yet — retrieved docs carry no timestamp (see
+    # runtime/mission_runtime.py::render_work_state_block), so there
+    # is nothing to enforce it against until ingest stores one.
+    freshness_work_state_max_age_days: float = 1.0
+    # Group 7: a todo that hit the worker token cap last cycle while
+    # still making progress earns a higher worker budget next cycle
+    # (factor x base, capped at the ceiling — never above it).
+    adaptive_worker_budget_factor: float = 1.5
+    adaptive_worker_budget_ceiling_tokens: int = 600000
     # Web extraction (worker, tavily_extract): max characters kept per
     # page (tran 2026-12-10; evidence: live traces of the gold-CSV
     # request). Page sizes seen: 2.2k, 2.4k, 2.8k, 8.0k, 11.1k chars for

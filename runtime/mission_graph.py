@@ -273,8 +273,9 @@ def _ungated_version_note(agent_id: str, resolution_failed: bool) -> str:
 class _LazyWorkerSubagent:
     """Lazy worker compile (phase 2, §C3)."""
 
-    def __init__(self, mission, state, context, hook_middleware, registry):
+    def __init__(self, mission, state, context, hook_middleware, registry, runtime_info=None):
         self._args = (mission, state, context, hook_middleware, registry)
+        self._runtime_info = runtime_info
         self._resolved = False
         self.worker = None
         self.backend = None
@@ -297,12 +298,25 @@ class _LazyWorkerSubagent:
             return self.worker, self.backend, self.export_started_at, self.note
         self._resolved = True
         try:
-            (
-                self.worker,
-                self.backend,
-                self.export_started_at,
-                self.note,
-            ) = await _build_worker_subagent(*self._args)
+            # runtime_info rides only when the execute node supplied
+            # it — the bare 5-arg call keeps fakes/monkeypatches that
+            # replace _build_worker_subagent working.
+            if self._runtime_info is None:
+                (
+                    self.worker,
+                    self.backend,
+                    self.export_started_at,
+                    self.note,
+                ) = await _build_worker_subagent(*self._args)
+            else:
+                (
+                    self.worker,
+                    self.backend,
+                    self.export_started_at,
+                    self.note,
+                ) = await _build_worker_subagent(
+                    *self._args, runtime_info=self._runtime_info
+                )
         except Exception as exc:  # noqa: BLE001 — worker never breaks a run
             logger.warning("Worker agent could not be built: %s", exc)
             self.worker = None
@@ -312,7 +326,9 @@ class _LazyWorkerSubagent:
         return self.worker, self.backend, self.export_started_at, self.note
 
 
-async def _build_worker_subagent(mission, state, context, hook_middleware, registry):
+async def _build_worker_subagent(
+    mission, state, context, hook_middleware, registry, runtime_info=None
+):
     """Compile the declared worker subagent (agent_lark_worker, B3)."""
     from runtime.deep_agent import (
         WORKER_RESPONSE_FORMAT,
@@ -456,11 +472,67 @@ async def _build_worker_subagent(mission, state, context, hook_middleware, regis
     # keeps sharing the caller's pool (runtime/deep_agent.py).
     from runtime.mission_runtime import WorkerBudget
 
+    worker_budget = WorkerBudget.from_mission(mission)
+    # Group 7: a todo that hit the budget cap last cycle while still
+    # making progress earns a higher worker budget this cycle (bounded
+    # by the ceiling). Runs before the group-1 degraded halving, so a
+    # tripped cost cap still wins over the productivity raise.
+    try:
+        from runtime.mission_runtime import adaptive_worker_max_tokens, round_target_todo_id
+
+        _target = round_target_todo_id(hook_middleware.input_data or {})
+        if _target is not None and isinstance(runtime_info, dict):
+            _base_tokens = worker_budget.max_tokens
+            _raised = adaptive_worker_max_tokens(
+                runtime_info.get("work_state"),
+                _target,
+                int(runtime_info.get("cycles_completed") or 0),
+                _base_tokens,
+            )
+            if _raised != _base_tokens:
+                import dataclasses as _dc
+
+                worker_budget = _dc.replace(worker_budget, max_tokens=_raised)
+                logger.info(
+                    "Worker budget raised %d -> %d tokens for todo %s (productive cap-hit)",
+                    _base_tokens,
+                    _raised,
+                    _target,
+                )
+    except Exception:  # noqa: BLE001 — adaptive raise never breaks a build
+        pass
+    # Group 1: an interactive run keeps a halved worker budget when
+    # the mission/account daily cost cap is already tripped
+    # (scheduled/active runs are blocked at dispatch instead).
+    try:
+        import dataclasses
+
+        from runtime.hooks.middleware import SCHEDULED_ACTIVE_MODES
+        from runtime.llm_cost import cost_degraded, degraded_worker_budget_ratio
+
+        mode = (hook_middleware.input_data or {}).get("mode")
+        if mode not in SCHEDULED_ACTIVE_MODES and cost_degraded(
+            state.get("mission_id") or ""
+        ):
+            ratio = degraded_worker_budget_ratio()
+            if worker_budget.max_tokens > 0:
+                worker_budget = dataclasses.replace(
+                    worker_budget,
+                    max_tokens=max(1, int(worker_budget.max_tokens * ratio)),
+                )
+                logger.warning(
+                    "Worker budget halved for degraded interactive run "
+                    "(mission=%s, ratio=%s)",
+                    state.get("mission_id") or "",
+                    ratio,
+                )
+    except Exception:  # noqa: BLE001 — degraded check never breaks a build
+        pass
     worker_hook = HookMiddleware.for_subagent(
         hook_middleware,
         extra_capabilities=("web_research", "minio", "worker_rag"),
         allowed_tools=list(worker_version.allowed_tools or []),
-        worker_budget=WorkerBudget.from_mission(mission),
+        worker_budget=worker_budget,
     )
     # The run's notes report the worker's spend (model tokens, model
     # calls, tool calls, stop reason) from this meter.
@@ -507,6 +579,8 @@ async def _build_worker_subagent(mission, state, context, hook_middleware, regis
             middleware=[worker_hook],
             backend=worker_backend,
             response_format=WORKER_RESPONSE_FORMAT,
+            # Group 4: the worker's own output cap (not the agent's).
+            role="worker",
         )
     except Exception as exc:  # noqa: BLE001 — worker never breaks a run
         logger.warning("Worker agent could not be built: %s", exc)
@@ -927,6 +1001,9 @@ async def deep_agent_node(state: MissionState) -> dict:
         runtime_todos: list = list(state.get("todos") or [])
         runtime_thread_id: str | None = None
         runtime_work_state: dict = {}
+        # Group 7: the adaptive worker budget reads last cycle's
+        # budget-stops + progress from this runtime's work_state.
+        runtime_info: dict | None = None
         if state.get("session_id") and state.get("mission_id"):
             try:
                 from app.services import mission_runtime_service as _mr_service
@@ -946,6 +1023,10 @@ async def deep_agent_node(state: MissionState) -> dict:
                 runtime_id = _resolved["id"]
                 runtime_thread_id = _resolved["thread_id"]
                 runtime_work_state = normalize_work_state(_resolved.get("work_state"))
+                runtime_info = {
+                    "work_state": runtime_work_state,
+                    "cycles_completed": int(_resolved.get("cycles_completed") or 0),
+                }
                 if _outcome == "new_generation":
                     logger.info(
                         "Mission runtime: new generation %s for %s/%s (F5 — "
@@ -1036,6 +1117,27 @@ async def deep_agent_node(state: MissionState) -> dict:
         )
         _shown_turns, _render_omitted = cap_turns(_history.get("turns") or [], limits=_limits)
         _shown_omitted = (_history.get("omitted") or 0) + _render_omitted
+        # Group 7 measurement: history actually loaded vs the pin, so
+        # the adaptive rule (and the next tuning round) reads real
+        # numbers instead of the estimate the budget was planned on.
+        try:
+            from runtime.context_budget import estimate_tokens as _estimate_tokens
+
+            _history_tokens = _estimate_tokens(
+                "\n".join(
+                    f"{t.get('summary') or ''}" for t in _shown_turns
+                )
+            )
+        except Exception:  # noqa: BLE001 — measurement never breaks a run
+            _history_tokens = -1
+        logger.info(
+            "History loaded: %d turns shown, %d omitted (pin %d turns / %d tokens; ~%d est.)",
+            len(_shown_turns),
+            _shown_omitted,
+            _limits.max_turns,
+            _limits.max_tokens,
+            _history_tokens,
+        )
         history_block = render_session_history(
             _shown_turns,
             omitted=_shown_omitted,
@@ -1079,12 +1181,23 @@ async def deep_agent_node(state: MissionState) -> dict:
         # text, so retrieval only brought back older copies of the same
         # round (MLflow 2026-12-10: ~1.3k tokens per copy, ~6k per round).
         if _session_id and not is_active_round_input(input_data):
+            # Group 7 measurement: LTM read-backs per round (chars the
+            # LTM join adds — 0 when it returns nothing).
+            _pre_ltm_len = len(history_block)
             history_block = await apast_context_block(
                 _session_id,
                 json.dumps(input_data or {}, ensure_ascii=False),
                 history_block=history_block,
                 shown_execution_ids={t.get("execution_id") for t in _shown_turns},
             )
+            _ltm_chars = len(history_block) - _pre_ltm_len
+            if _ltm_chars:
+                logger.info(
+                    "LTM read-back: %d chars (~%d est. tokens) joined for execution %s",
+                    _ltm_chars,
+                    _ltm_chars // 4,
+                    state.get("execution_id") or "",
+                )
         # Phase 4 (work state, B3 cách (ii)): the previous execution's
         # leftovers ride as one block beside the history block, so the
         # agent continues the unfinished work instead of starting
@@ -1093,7 +1206,11 @@ async def deep_agent_node(state: MissionState) -> dict:
         # todos never appear here — work state carries artifacts +
         # outcome only; the active todo list is loaded separately and
         # already excludes them (F11).
-        from runtime.mission_runtime import render_base_config_block, render_work_state_block
+        from runtime.mission_runtime import (
+            render_base_config_block,
+            render_work_state_block,
+            work_state_last_updated,
+        )
 
         _work_state_block = render_work_state_block(
             runtime_work_state,
@@ -1101,6 +1218,10 @@ async def deep_agent_node(state: MissionState) -> dict:
             shown_last_execution_id=(
                 _shown_turns[-1].get("execution_id") if _shown_turns else None
             ),
+            # Group 6: the work_state's age is its writer's turn
+            # timestamp (None when that turn was trimmed away — then
+            # no stale marker rather than a guessed one).
+            last_updated=work_state_last_updated(runtime_work_state, _shown_turns),
         )
         if _work_state_block:
             history_block = (
@@ -1307,7 +1428,9 @@ async def deep_agent_node(state: MissionState) -> dict:
         # The compiled runnable used to be shared by every flow agent
         # below (via extra_subagents) and by the free-form branch
         # (via definition.subagents); both now go through the holder.
-        lazy_worker = _LazyWorkerSubagent(mission, state, context, hook_middleware, registry)
+        lazy_worker = _LazyWorkerSubagent(
+            mission, state, context, hook_middleware, registry, runtime_info=runtime_info
+        )
         worker_subagent = None
         worker_backend = None
         worker_export_started_at = None
@@ -1836,7 +1959,19 @@ async def deep_agent_node(state: MissionState) -> dict:
                 "estimated_calls": _worker_meter.worker_estimated_calls,
                 "tool_calls": _worker_meter.shared_counters.snapshot_tool_calls(),
                 "stop_reason": _worker_meter.worker_stop_reason,
+                # Group 1: this worker's metered USD cost.
+                "cost_usd": round(_worker_meter.cost_usd_cents / 100, 4),
             }
+        # Group 1: the whole run's metered USD cost (main agent +
+        # worker), from the process-local ledger.
+        try:
+            from runtime.llm_cost import LEDGER
+
+            _exec_cost = LEDGER.total_cents(state.get("execution_id") or "")
+            if _exec_cost > 0:
+                result["cost_usd"] = round(_exec_cost / 100, 4)
+        except Exception:  # noqa: BLE001 — cost reporting never breaks a run
+            pass
         if "evidence" in required_keys:
             result["evidence"] = list(state.get("evidence") or []) or (
                 outcome.get("evidence") or []

@@ -115,7 +115,7 @@ def invoke_router_model(
             "llm_enable_thinking": False,
         }
     )
-    model = build_chat_model(cfg, max_tokens=256, role="router")
+    model = build_chat_model(cfg, role="router")
     if tool_spec is not None:
         model = model.bind_tools([tool_spec], tool_choice=DECISION_TOOL_NAME)
     reply = model.invoke(messages, config=router_trace_config(state))
@@ -154,7 +154,7 @@ async def ainvoke_router_model(
             "llm_enable_thinking": False,
         }
     )
-    model = build_chat_model(cfg, max_tokens=256, role="router")
+    model = build_chat_model(cfg, role="router")
     if tool_spec is not None:
         model = model.bind_tools([tool_spec], tool_choice=DECISION_TOOL_NAME)
     reply = await model.ainvoke(messages, config=router_trace_config(state))

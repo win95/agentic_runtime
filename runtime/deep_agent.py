@@ -193,12 +193,15 @@ def build_deep_agent(
     checkpointer=None,
     response_format=None,
     extra_subagents: list | None = None,
+    # Group 4: the worker builds with role="worker" (own output cap);
+    # every other caller keeps the default "agent" role.
+    role: str = "agent",
 ):
     """Create a Deep Agent (compiled LangGraph) over the given tools."""
     from deepagents import create_deep_agent
 
     model = (
-        build_chat_model(model_config, role="agent")
+        build_chat_model(model_config, role=role)
         if model_config is not None
         else get_chat_model()
     )

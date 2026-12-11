@@ -654,11 +654,31 @@ def _same_outcome(outcome: str, shown_summary: str | None) -> bool:
     return b.endswith(cut) and len(b) > len(cut) and a.startswith(b[: -len(cut)].rstrip())
 
 
+def work_state_last_updated(work_state: dict | None, turns: list | None) -> object:
+    """Group 6: when the work_state was written, from the history turn.
+
+    The work_state carries no timestamp of its own — its age is the
+    previous execution's ``created_at`` (the turn whose execution_id
+    matches ``last_execution_id``). None when that turn is not in the
+    loaded history (trimmed away): the age cannot be established, so
+    no stale marker is drawn rather than a guessed one.
+    """
+    state = normalize_work_state(work_state)
+    last_id = state.get("last_execution_id") or ""
+    if not last_id:
+        return None
+    for turn in turns or []:
+        if isinstance(turn, dict) and str(turn.get("execution_id") or "") == str(last_id):
+            return turn.get("created_at")
+    return None
+
+
 def render_work_state_block(
     work_state: dict | None,
     *,
     shown_last_result: str | None = None,
     shown_last_execution_id: str | None = None,
+    last_updated: object = None,
 ) -> str:
     """The work-state block a prompt carries (previous run's leftovers)."""
     state = normalize_work_state(work_state)
@@ -676,6 +696,22 @@ def render_work_state_block(
     if not state["artifacts"] and not outcome:
         return ""
     lines = ["Việc đang làm dở (mission runtime — tiếp tục từ lần trước):"]
+    # Group 6: work_state older than the TTL is marked stale so the
+    # agent verifies it before acting. RAG docs have no such marker:
+    # retrieved chunks carry no timestamp (the Qdrant payload stores
+    # doc_id/title/content only; ingest never wrote one), so the
+    # 7-day doc TTL cannot be enforced until ingest stores an
+    # indexed_at — see the proposal doc §6. History turns already
+    # show their own created_at and never reach the TTL: F5 expires
+    # a session after 1 day idle, so a continued session's turns are
+    # younger than the TTL by construction.
+    if last_updated is not None:
+        age_days = session_age_days(last_updated)
+        if age_days > freshness_work_state_max_age_days():
+            lines.append(
+                "(Cảnh báo: nội dung này đã cũ hơn "
+                f"{freshness_work_state_max_age_days():g} ngày — kiểm chứng trước khi dùng.)"
+            )
     if outcome:
         lines.append(f"Kết quả lần trước: {outcome}")
     for item in state["artifacts"]:
@@ -767,6 +803,65 @@ def active_no_progress_limit() -> int:
         return int(getattr(settings, "mission_runtime_active_no_progress_limit", 3) or 3)
     except Exception:  # noqa: BLE001 — config unreadable: safe default
         return 3
+
+
+def freshness_work_state_max_age_days() -> float:
+    """Group 6: work_state older than this (days) is marked stale."""
+    try:
+        from app.config import settings
+
+        return float(getattr(settings, "freshness_work_state_max_age_days", 1.0) or 1.0)
+    except Exception:  # noqa: BLE001 — config unreadable: safe default
+        return 1.0
+
+
+def adaptive_worker_budget_factor() -> float:
+    """Group 7: budget multiplier for a productive cap-hit (default 1.5x)."""
+    try:
+        from app.config import settings
+
+        return float(getattr(settings, "adaptive_worker_budget_factor", 1.5) or 1.5)
+    except Exception:  # noqa: BLE001 — config unreadable: safe default
+        return 1.5
+
+
+def adaptive_worker_budget_ceiling_tokens() -> int:
+    """Group 7: ceiling for the adaptive worker budget (default 600k)."""
+    try:
+        from app.config import settings
+
+        return int(getattr(settings, "adaptive_worker_budget_ceiling_tokens", 600000) or 600000)
+    except Exception:  # noqa: BLE001 — config unreadable: safe default
+        return 600000
+
+
+def adaptive_worker_max_tokens(
+    work_state: dict | None, todo_id: object, cycle: int, base_tokens: int
+) -> int:
+    """Group 7: the worker token cap for one todo's round this cycle.
+
+    A todo that hit the budget cap LAST cycle while still making
+    progress (no stagnant streak recorded for it that cycle) earns a
+    higher budget this cycle — base x factor, never above the ceiling.
+    The raise applies while the last recorded stop is from the
+    previous cycle: a fresh stop this cycle consumes it (the budget
+    returns to base instead of escalating mid-cycle), and a stagnant
+    todo never earns it (the no-progress stop already handles it).
+    """
+    if todo_id is None or int(cycle or 0) <= 0 or int(base_tokens or 0) <= 0:
+        return int(base_tokens or 0)
+    stops = normalize_work_state(work_state).get("budget_stops") or {}
+    entry = stops.get(str(todo_id))
+    if not isinstance(entry, dict):
+        return int(base_tokens)
+    if int(entry.get("cycle") or -1) != int(cycle) - 1:
+        return int(base_tokens)
+    if int(entry.get("count") or 0) < 1:
+        return int(base_tokens)
+    if no_progress_count(work_state, todo_id, int(cycle) - 1) > 0:
+        return int(base_tokens)
+    raised = int(int(base_tokens) * adaptive_worker_budget_factor())
+    return min(raised, adaptive_worker_budget_ceiling_tokens())
 
 
 def active_tick_lock_key(runtime_id: str) -> str:

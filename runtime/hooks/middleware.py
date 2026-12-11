@@ -110,6 +110,25 @@ WORKER_CALL_STOP_REASON_TEMPLATE = (
     "worker tool budget exhausted ({used}/{cap} tool calls)"
 )
 
+# Execution cost cap (group 1, 2026-12-10): the run stops when its
+# metered USD spend reaches the per-execution cap — same stop shape
+# as the worker token budget, whichever hits first.
+COST_CAP_STOP_REASON_TEMPLATE = (
+    "execution cost budget exhausted (${spent:.2f}/${cap:.2f})"
+)
+COST_CAP_FINAL_NOTICE_TEMPLATE = (
+    "Execution cost budget exhausted (${spent:.2f} spent, cap ${cap:.2f}). "
+    "Do not call any more tools. Write your final answer now from the "
+    "evidence and results already gathered, and note briefly that the "
+    "run stopped early on cost."
+)
+
+# Group 7 measurement: search-tool calls per execution (the RAG /
+# web-research read-backs the adaptive rule may later weigh).
+SEARCH_TOOL_NAMES = frozenset(
+    {"search_worker_documents", "tavily_search", "tavily_extract"}
+)
+
 # Anti-spam DM cap (2026-12-10): only scheduled/active runs are
 # capped, and only DMs addressed to a user (open_id/user_id) count.
 SCHEDULED_ACTIVE_MODES = frozenset({"remind_tasks", "sync_membership", "active_round"})
@@ -353,6 +372,14 @@ class HookMiddleware(AgentMiddleware):
         self.worker_model_calls = 0
         self.worker_estimated_calls = 0
         self.worker_stop_reason: str | None = None
+        # Execution cost meter (group 1): USD cents metered by THIS
+        # instance's model calls (the run-wide total lives in the
+        # process-local ledger in runtime/llm_cost.py).
+        self.cost_usd_cents = 0
+        self._cost_final_call_granted = False
+        self._last_model_text = ""
+        # Group 7 measurement: search-tool calls this instance made.
+        self.search_tool_calls = 0
         self.worker_uploaded_files: list[dict] = []
         self.worker_auto_upload_errors: list[str] = []
         # Filled by the worker build site (lazy, after the flow's
@@ -809,21 +836,202 @@ class HookMiddleware(AgentMiddleware):
                 }
             )
 
+    # -- Execution cost cap (group 1) ----------------------------------
+    def _cost_cap_cents(self) -> int:
+        """Per-execution USD cap in cents (0 = off)."""
+        try:
+            from runtime.llm_cost import execution_cost_cap_cents
+
+            return execution_cost_cap_cents()
+        except Exception:  # noqa: BLE001 — cost unreadable: cap off
+            return 0
+
+    def _cost_cap_tripped(self) -> bool:
+        """Whether this execution already spent its cost cap."""
+        if not self.execution_id:
+            return False
+        cap = self._cost_cap_cents()
+        if not cap:
+            return False
+        try:
+            from runtime.llm_cost import LEDGER
+
+            return LEDGER.total_cents(self.execution_id) >= cap
+        except Exception:  # noqa: BLE001 — ledger unreadable: not tripped
+            return False
+
+    def _meter_model_cost(self, response) -> None:
+        """Charge this model call's USD cost into the run ledger."""
+        try:
+            from runtime.llm_cost import LEDGER
+        except Exception:  # noqa: BLE001 — ledger unavailable: skip
+            return
+        for msg in self._response_messages(response):
+            usage = getattr(msg, "usage_metadata", None)
+            if not isinstance(usage, dict):
+                continue
+            in_tok = int(usage.get("input_tokens") or 0)
+            out_tok = int(usage.get("output_tokens") or 0)
+            if not in_tok and not out_tok:
+                continue
+            meta = getattr(msg, "response_metadata", None) or {}
+            model = str(meta.get("model") or "")
+            charged = LEDGER.add(self.execution_id, model, in_tok, out_tok)
+            self.cost_usd_cents += charged
+            text = _plain_text(getattr(msg, "content", ""))
+            if text.strip():
+                self._last_model_text = text.strip()
+
+    def _cost_spent_and_cap(self) -> tuple[float, float]:
+        """(spent USD, cap USD) for this execution, for messages."""
+        try:
+            from runtime.llm_cost import LEDGER, execution_cost_cap_cents
+
+            return (
+                LEDGER.total_cents(self.execution_id) / 100,
+                execution_cost_cap_cents() / 100,
+            )
+        except Exception:  # noqa: BLE001 — cap unreadable: plain reason
+            return 0.0, 0.0
+
+    def _cost_budget_request(self, request):
+        """Append the cost-exhausted notice to the one final model call."""
+        spent, cap = self._cost_spent_and_cap()
+        notice = COST_CAP_FINAL_NOTICE_TEMPLATE.format(spent=spent, cap=cap)
+        messages = [
+            *list(getattr(request, "messages", None) or []),
+            HumanMessage(content=notice),
+        ]
+        try:
+            return request.override(messages=messages)
+        except Exception:  # noqa: BLE001 — a request double without override
+            return request
+
+    def _cost_stop_response(self):
+        """Partial result once the execution cost cap is spent."""
+        import json as _json
+
+        spent, cap = self._cost_spent_and_cap()
+        self.worker_stop_reason = COST_CAP_STOP_REASON_TEMPLATE.format(
+            spent=spent, cap=cap
+        )
+        summary = f"Stopped: {self.worker_stop_reason}. Partial result."
+        last = self._worker_last_text or self._last_model_text
+        if last:
+            summary += " Last notes: " + last[:2000]
+        from langchain.agents.middleware.types import ModelResponse
+
+        if self.worker_budget is not None:
+            # Worker shape: the structured result the caller parses.
+            payload = {
+                "files": list(self.worker_uploaded_files),
+                "summary": summary,
+                "stop_reason": self.worker_stop_reason,
+            }
+            return ModelResponse(
+                result=[AIMessage(content=_json.dumps(payload, ensure_ascii=False))]
+            )
+        # Main-agent shape: plain text — this IS the user-visible answer.
+        return ModelResponse(result=[AIMessage(content=summary)])
+
+    def _cost_cap_denial(self, tool_name: str, tool_call_id: str):  # -> ToolMessage | None
+        """Deny tool calls after the cost-cap final call (group 1)."""
+        if not self._cost_final_call_granted or not self._cost_cap_tripped():
+            return None
+        spent, cap = self._cost_spent_and_cap()
+        message = (
+            f"Tool '{tool_name}' is blocked: the execution cost budget "
+            f"is exhausted (${spent:.2f} spent, cap ${cap:.2f}). Do not "
+            "call any more tools; write the final answer from the "
+            "results already gathered."
+        )
+        logger.info(
+            "Cost cap denied tool call %s: $%.2f/$%.2f (execution=%s)",
+            tool_name,
+            spent,
+            cap,
+            self.execution_id,
+        )
+        self._record(
+            HookEvent.PRE_TOOL_USE,
+            [HookDecision.deny(message)],
+            tool=tool_name,
+        )
+        return ToolMessage(
+            content=message,
+            tool_call_id=tool_call_id,
+            status="error",
+        )
+
+    def _flush_execution_cost(self) -> None:
+        """Record this run's metered USD cost to the daily counters."""
+        if not self.execution_id or not self.mission_id:
+            return
+        try:
+            from runtime.llm_cost import LEDGER, record_execution_cost
+
+            if LEDGER.is_flushed(self.execution_id):
+                return
+            total = LEDGER.total_cents(self.execution_id)
+            if total <= 0:
+                LEDGER.mark_flushed(self.execution_id)
+                return
+            record_execution_cost(self.mission_id, total)
+            LEDGER.mark_flushed(self.execution_id)
+        except Exception as exc:  # noqa: BLE001 — cost flush never breaks a run
+            logger.warning(
+                "Cost flush failed for execution %s: %s", self.execution_id, exc
+            )
+
     def wrap_model_call(self, request, handler):
+        # Group 1: the execution cost cap is checked alongside the
+        # worker token budget — whichever hits first stops the run.
+        if self._cost_cap_tripped():
+            if self.worker_budget is not None:
+                # Worker: stop now with the partial result (the caller
+                # wraps up through its own final call).
+                return self._cost_stop_response()
+            if not self._cost_final_call_granted:
+                self._cost_final_call_granted = True
+                response = handler(self._cost_budget_request(request))
+                self._meter_model_cost(response)
+                return response
+            return self._cost_stop_response()
         if not self._worker_token_cap():
-            return handler(request)
+            response = handler(request)
+            self._meter_model_cost(response)
+            return response
         if self._worker_should_hard_stop():
             return self._worker_stop_response()
         response = handler(self._worker_budget_request(request))
-        return self._worker_after_call(request, response)
+        response = self._worker_after_call(request, response)
+        self._meter_model_cost(response)
+        return response
 
     async def awrap_model_call(self, request, handler):
+        # Group 1: the execution cost cap is checked alongside the
+        # worker token budget — whichever hits first stops the run.
+        if self._cost_cap_tripped():
+            if self.worker_budget is not None:
+                # Worker: stop now with the partial result (the caller
+                # wraps up through its own final call).
+                return self._cost_stop_response()
+            if not self._cost_final_call_granted:
+                self._cost_final_call_granted = True
+                response = await handler(self._cost_budget_request(request))
+                self._meter_model_cost(response)
+                return response
+            return self._cost_stop_response()
         if not self._worker_token_cap():
-            return await handler(request)
+            response = await handler(request)
+            self._meter_model_cost(response)
+            return response
         if self._worker_should_hard_stop():
             return self._worker_stop_response()
         response = await handler(self._worker_budget_request(request))
-        return self._worker_after_call(request, response)
+        response = self._worker_after_call(request, response)
+        self._meter_model_cost(response)
+        return response
 
     def _record(self, event: HookEvent, decisions, **extra) -> None:
         record = {
@@ -1197,6 +1405,10 @@ class HookMiddleware(AgentMiddleware):
         denied = self._worker_budget_denial(tool_name, tool_call_id)
         if denied is not None:
             return denied
+        # Group 1: after the cost-cap final call, no more tools.
+        denied = self._cost_cap_denial(tool_name, tool_call_id)
+        if denied is not None:
+            return denied
         request, tool_input = self._task_with_context(request, tool_name, tool_input)
 
         # mcp_budget: MCP-origin tools are charged into the same token
@@ -1319,6 +1531,9 @@ class HookMiddleware(AgentMiddleware):
         self.shared_counters.increment_tool_calls()
         if not self.subagent_mode:
             self.tool_calls_made += 1
+        # Group 7 measurement: search-tool calls per execution.
+        if tool_name in SEARCH_TOOL_NAMES:
+            self.search_tool_calls += 1
         result_content = result.content if isinstance(result, ToolMessage) else ""
         is_error = isinstance(result, ToolMessage) and result.status == "error"
         if is_error and dm_cap_key:
@@ -1386,6 +1601,10 @@ class HookMiddleware(AgentMiddleware):
         if denied is not None:
             return denied
         denied = self._worker_budget_denial(tool_name, tool_call_id)
+        if denied is not None:
+            return denied
+        # Group 1: after the cost-cap final call, no more tools.
+        denied = self._cost_cap_denial(tool_name, tool_call_id)
         if denied is not None:
             return denied
         request, tool_input = self._task_with_context(request, tool_name, tool_input)
@@ -1510,6 +1729,9 @@ class HookMiddleware(AgentMiddleware):
         self.shared_counters.increment_tool_calls()
         if not self.subagent_mode:
             self.tool_calls_made += 1
+        # Group 7 measurement: search-tool calls per execution.
+        if tool_name in SEARCH_TOOL_NAMES:
+            self.search_tool_calls += 1
         result_content = result.content if isinstance(result, ToolMessage) else ""
         is_error = isinstance(result, ToolMessage) and result.status == "error"
         if is_error and dm_cap_key:
@@ -1651,6 +1873,17 @@ class HookMiddleware(AgentMiddleware):
     def after_agent(self, state, runtime):  # noqa: ARG002 - unused
         if self.subagent_mode:
             return None
+        # Group 1: record this run's metered USD cost to the daily
+        # counters (once — the worker instance never reaches here).
+        self._flush_execution_cost()
+        # Group 7 measurement: search-tool calls this execution made
+        # (worker instance's own count rides in its worker_usage).
+        if self.search_tool_calls:
+            logger.info(
+                "Search calls this execution: %d (execution %s)",
+                self.search_tool_calls,
+                self.execution_id,
+            )
         context = self._base_context()
         context.reason = "agent_finished"
         decisions = self.registry.dispatch(HookEvent.SESSION_END, context)

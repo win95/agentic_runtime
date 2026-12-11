@@ -982,6 +982,17 @@ def _dispatch_round_locked(db: Session, row: MissionRuntimeRow) -> dict:
     """Dispatch one round for the first actionable todo (caller holds the lock)."""
     if not row.is_active or row.status != RUNTIME_STATUS_ACTIVE:
         return {"action": "not_active"}
+    # Group 1: the daily cost cap pauses scheduled/active dispatch
+    # until tomorrow (interactive runs never dispatch here).
+    try:
+        from runtime.llm_cost import cost_caps_allow_dispatch
+
+        allowed, reason = cost_caps_allow_dispatch(row.mission_id)
+        if not allowed:
+            logger.info("Active runtime %s: dispatch paused: %s", row.id, reason)
+            return {"action": "cost_capped", "reason": reason}
+    except Exception as exc:  # noqa: BLE001 — cost check never breaks a tick
+        logger.warning("Active runtime %s: cost check failed open: %s", row.id, exc)
     if has_inflight_round(db, row):
         return {"action": "in_flight"}
     open_todos = list_actionable_todos(db, row.id)
@@ -1095,6 +1106,17 @@ def chain_after_round(
         cycle = int(row.cycles_completed or 0)
         if worker_stop_reason:
             row.work_state = record_budget_stop(row.work_state, target_todo_id, cycle)
+            # Group 7 measurement: worker budget hits per todo (the
+            # signal the adaptive rule reads next cycle).
+            from runtime.mission_runtime import budget_stop_count
+
+            logger.info(
+                "Worker budget hit: todo %s, cycle %d, consecutive stops %d (reason: %s)",
+                target_todo_id,
+                cycle,
+                budget_stop_count(row.work_state, target_todo_id, cycle),
+                worker_stop_reason,
+            )
         else:
             row.work_state = reset_budget_stop(row.work_state, target_todo_id)
         # No-progress stop: same chain-time ordering — a #id close
