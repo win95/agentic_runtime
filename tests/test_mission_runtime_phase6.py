@@ -8,10 +8,10 @@ với các test pha 2/3/4.
 
 Quy ước được test ở đây (ghi rõ trong docs/mission-runtime.md):
 - W2: worker có pool riêng (SharedRunCounters riêng qua
-  for_subagent(worker_budget=...)); cap mặc định 10 tool call / run
-  (analogy cap MCP 10 / max_tool_calls_per_flow=10 — CHƯA ĐƯỢC TRAN
-  QUYẾT), token cap mặc định TẮT (0). Cap tính theo run, không theo
-  từng lần gọi `task`.
+  for_subagent(worker_budget=...)); tran 2026-12-10: trần 100 tool
+  call / run (chống lặp) + 300000 token model (input+output) / run;
+  token cap kết quả tool mặc định TẮT (0). Cap tính theo run, không
+  theo từng lần gọi `task`.
 - W4: `task` với subagent_type không khai → deny (kèm danh sách type
   khả dụng); thiếu type cũng deny khi mission đã khai subagents
   (ngay cả mission 1 worker vẫn có GP subagent ẩn nên không có "type
@@ -120,10 +120,11 @@ def _worker_middleware(parent, budget=None, allowed_tools=None):
 # --- W2: cap riêng worker ------------------------------------------------
 
 
-def test_worker_budget_defaults_are_undecided_defaults():
-    """Defaults ghi rõ là mặc định chưa quyết: 10 calls, token cap OFF."""
+def test_worker_budget_defaults_are_tran_decisions():
+    """Tran 2026-12-10: 100 calls (loop ceiling) + 300000 model tokens."""
     budget = WorkerBudget.from_mission({})
-    assert budget.max_tool_calls == 10
+    assert budget.max_tool_calls == 100
+    assert budget.max_tokens == 300000
     assert budget.max_result_tokens == 0
     # Ghi đè theo mission YAML thắng config.
     budget = WorkerBudget.from_mission(
@@ -135,7 +136,7 @@ def test_worker_budget_defaults_are_undecided_defaults():
     budget = WorkerBudget.from_mission(
         {"execution": {"worker_budget": {"max_tool_calls": "nhiều"}}}
     )
-    assert budget.max_tool_calls == 10
+    assert budget.max_tool_calls == 100
 
 
 def test_declared_subagent_types():

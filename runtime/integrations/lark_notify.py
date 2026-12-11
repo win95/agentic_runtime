@@ -25,6 +25,15 @@ def notify_lark_execution_failed(
             or mission_id != LARK_MISSION_ID
         ):
             return
+        # An active round is system-initiated (beat / worker chain), not
+        # a message the user is waiting on. Its chat_id is only context,
+        # so a failed round must never post "lỗi khi xử lý tin của bạn"
+        # into the user's chat (once per failed round, up to the
+        # per-cycle cap). Rounds are tracked on the runtime itself.
+        from runtime.mission_runtime import ROUND_MODE
+
+        if (execution_input or {}).get("mode") == ROUND_MODE:
+            return
         chat_id = (execution_input or {}).get("chat_id")
         if not isinstance(chat_id, str) or not chat_id:
             return

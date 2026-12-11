@@ -61,6 +61,10 @@ class SkillMap:
     # forms as MapNode.history_tokens (int absolute, or a window-share
     # string like "3/32").
     route_history_tokens: int | None = None
+    # Session-history budget of a route call AFTER a flow already ran
+    # this turn. None = 0: that router call decides from the flow's own
+    # messages + the catalog; the history it routed on is not re-sent.
+    route_history_after_flow_tokens: int | None = None
 
     @property
     def node_ids(self) -> list[str]:
@@ -133,6 +137,7 @@ def parse_skill_map(
         if key not in {
             "start", "nodes", "reply_tools", "pipelines",
             "write_preconditions", "route_history_tokens",
+            "route_history_after_flow_tokens",
         }:
             logger.debug("Skill %s: ignoring unknown map key %r", skill_name, key)
     nodes_raw = raw.get("nodes")
@@ -316,6 +321,11 @@ def parse_skill_map(
         reply_tools=reply_tools,
         route_history_tokens=_parse_token_budget(
             raw.get("route_history_tokens"), skill_name, "map route_history_tokens"
+        ),
+        route_history_after_flow_tokens=_parse_token_budget(
+            raw.get("route_history_after_flow_tokens"),
+            skill_name,
+            "map route_history_after_flow_tokens",
         ),
     )
 

@@ -98,6 +98,35 @@ TODO_AGENT_STATUSES = frozenset({"pending", "in_progress", "completed"})
 
 _WHITESPACE_RE = re.compile(r"\s+")
 
+# A round names its target todo to the agent as "#<id> — <content>"
+# (round_todo_label, used in build_round_input). Agents echo that label
+# back as the todo content in write_todos, with either dash (— or -),
+# so the agent-side normalizer strips this label before content
+# matching — otherwise an agent-reported completion lands as a new
+# "outside setup list" row instead of closing the runtime todo.
+_ROUND_TODO_LABEL_RE = re.compile(r"^#\d+\s+[—-]\s+")
+
+
+def round_todo_label(todo_id: int, content: str) -> str:
+    """How a round shows its target todo to the agent: ``#<id> — <content>``."""
+    return f"#{todo_id} — {content}"
+
+
+_ROUND_TODO_LABEL_ID_RE = re.compile(r"^#(\d+)\s+[—-]\s+")
+
+
+def strip_round_todo_label(content: str) -> str:
+    """Drop a leading round label (``#<id> — `` or ``#<id> - ``) from todo content."""
+    return _ROUND_TODO_LABEL_RE.sub("", content, count=1)
+
+
+def round_todo_label_id(content: object) -> int | None:
+    """The todo id in a leading round label (either dash), or None."""
+    if not isinstance(content, str):
+        return None
+    match = _ROUND_TODO_LABEL_ID_RE.match(normalize_todo_content(content))
+    return int(match.group(1)) if match else None
+
 
 def normalize_todo_content(content: object) -> str:
     """One line, single spaces, no surrounding whitespace."""
@@ -309,6 +338,48 @@ def work_state_max_chars() -> int:
         return 8000
 
 
+def _normalize_budget_stops(raw: object) -> dict:
+    """Validate the budget-stop map: {todo_id: {count, cycle}}."""
+    if not isinstance(raw, dict):
+        return {}
+    stops: dict[str, dict] = {}
+    for todo_id, entry in raw.items():
+        if not isinstance(todo_id, str) or not todo_id:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        try:
+            count = int(entry.get("count") or 0)
+            cycle = int(entry.get("cycle") or 0)
+        except (TypeError, ValueError):
+            continue
+        if count <= 0 or cycle < 0:
+            continue
+        stops[todo_id] = {"count": count, "cycle": cycle}
+    return dict(list(stops.items())[-BUDGET_STOP_MAX_TODOS:])
+
+
+def _normalize_no_progress(raw: object) -> dict:
+    """Validate the no-progress map: {todo_id: {count, cycle}}."""
+    if not isinstance(raw, dict):
+        return {}
+    stagnant: dict[str, dict] = {}
+    for todo_id, entry in raw.items():
+        if not isinstance(todo_id, str) or not todo_id:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        try:
+            count = int(entry.get("count") or 0)
+            cycle = int(entry.get("cycle") or 0)
+        except (TypeError, ValueError):
+            continue
+        if count <= 0 or cycle < 0:
+            continue
+        stagnant[todo_id] = {"count": count, "cycle": cycle}
+    return dict(list(stagnant.items())[-NO_PROGRESS_MAX_TODOS:])
+
+
 def normalize_work_state(raw: object) -> dict:
     """Validate a stored work_state dict into its canonical shape."""
     if not isinstance(raw, dict):
@@ -331,11 +402,25 @@ def normalize_work_state(raw: object) -> dict:
         )
     outcome = raw.get("last_outcome")
     execution_id = raw.get("last_execution_id")
-    return {
+    state = {
         "artifacts": artifacts[-WORK_STATE_MAX_ARTIFACTS:],
         "last_outcome": str(outcome or "")[:WORK_STATE_MAX_OUTCOME_CHARS],
         "last_execution_id": str(execution_id or ""),
     }
+    # The breaker map rides in work_state but stays out of the canonical
+    # shape while empty, so the empty state keeps its pinned 3-key form.
+    stops = _normalize_budget_stops(raw.get("budget_stops"))
+    if stops:
+        state["budget_stops"] = stops
+    # Same treatment for the no-progress map and the previous outcome
+    # (the chain's outcome-change signal) — out while empty.
+    stagnant = _normalize_no_progress(raw.get("no_progress"))
+    if stagnant:
+        state["no_progress"] = stagnant
+    previous = raw.get("previous_outcome")
+    if isinstance(previous, str) and previous.strip():
+        state["previous_outcome"] = previous[:WORK_STATE_MAX_OUTCOME_CHARS]
+    return state
 
 
 def artifact_from_result_file(entry: object) -> dict | None:
@@ -381,10 +466,21 @@ def merge_work_state(
         seen[key] = normalized
     state["artifacts"] = list(seen.values())[-WORK_STATE_MAX_ARTIFACTS:]
     if last_outcome is not None:
+        # The outcome this merge replaces is the next chain's
+        # "previous" outcome (its change signal) — stash it first.
+        old_outcome = state.get("last_outcome") or ""
         state["last_outcome"] = str(last_outcome)[:WORK_STATE_MAX_OUTCOME_CHARS]
+        if old_outcome:
+            state["previous_outcome"] = old_outcome[:WORK_STATE_MAX_OUTCOME_CHARS]
+        else:
+            state.pop("previous_outcome", None)
     if last_execution_id is not None:
         state["last_execution_id"] = str(last_execution_id)
     cap = work_state_max_chars() if max_chars is None else int(max_chars)
+    # The previous outcome is the most expendable part: drop it
+    # before shrinking the outcome or the artifacts.
+    if "previous_outcome" in state and len(json.dumps(state, ensure_ascii=False)) > cap:
+        state.pop("previous_outcome", None)
     while len(json.dumps(state, ensure_ascii=False)) > cap and (
         state["artifacts"] or state["last_outcome"]
     ):
@@ -396,6 +492,118 @@ def merge_work_state(
                 continue
         else:
             state["artifacts"] = state["artifacts"][1:]
+    return state
+
+
+def _budget_stop_cycle(entry: dict) -> int | None:
+    """The cycle a budget-stop entry belongs to (None when absent/invalid)."""
+    try:
+        value = entry.get("cycle")
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def budget_stop_count(work_state: dict | None, todo_id: object, cycle: int) -> int:
+    """Consecutive budget-stops on a todo in this cycle (0 if none/other cycle)."""
+    stops = normalize_work_state(work_state).get("budget_stops") or {}
+    entry = stops.get(str(todo_id))
+    if not isinstance(entry, dict) or _budget_stop_cycle(entry) != int(cycle):
+        return 0
+    return max(0, int(entry.get("count") or 0))
+
+
+def is_todo_circuit_broken(work_state: dict | None, todo_id: object, cycle: int) -> bool:
+    """True when a todo hit the breaker limit this cycle."""
+    return budget_stop_count(work_state, todo_id, cycle) >= BUDGET_STOP_BREAKER_LIMIT
+
+
+def record_budget_stop(work_state: dict | None, todo_id: object, cycle: int) -> dict:
+    """One more consecutive budget-stop on a todo (this cycle)."""
+    state = normalize_work_state(work_state)
+    stops = dict(state.get("budget_stops") or {})
+    key = str(todo_id)
+    entry = stops.get(key) or {}
+    if not isinstance(entry, dict) or _budget_stop_cycle(entry) != int(cycle):
+        stops[key] = {"count": 1, "cycle": int(cycle)}
+    else:
+        stops[key] = {"count": int(entry.get("count") or 0) + 1, "cycle": int(cycle)}
+    state["budget_stops"] = dict(list(stops.items())[-BUDGET_STOP_MAX_TODOS:])
+    return state
+
+
+def reset_budget_stop(work_state: dict | None, todo_id: object) -> dict:
+    """A round that did not stop clears the todo's consecutive count."""
+    state = normalize_work_state(work_state)
+    stops = dict(state.get("budget_stops") or {})
+    stops.pop(str(todo_id), None)
+    if stops:
+        state["budget_stops"] = stops
+    else:
+        state.pop("budget_stops", None)
+    return state
+
+
+def _normalized_outcome(text: object) -> str:
+    """Outcome text for comparison: stripped, whitespace collapsed."""
+    return " ".join(str(text or "").split())
+
+
+def round_outcome_changed(work_state: dict | None) -> bool:
+    """True when this round's outcome really differs from the last."""
+    state = normalize_work_state(work_state)
+    new = _normalized_outcome(state.get("last_outcome"))
+    if not new:
+        return False
+    return new != _normalized_outcome(state.get("previous_outcome"))
+
+
+def _no_progress_cycle(entry: dict) -> int | None:
+    """The cycle a no-progress entry belongs to (None when absent/invalid)."""
+    try:
+        value = entry.get("cycle")
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def no_progress_count(work_state: dict | None, todo_id: object, cycle: int) -> int:
+    """Consecutive stagnant rounds on a todo in this cycle (0 if none/other cycle)."""
+    stagnant = normalize_work_state(work_state).get("no_progress") or {}
+    entry = stagnant.get(str(todo_id))
+    if not isinstance(entry, dict) or _no_progress_cycle(entry) != int(cycle):
+        return 0
+    return max(0, int(entry.get("count") or 0))
+
+
+def is_todo_no_progress_stuck(work_state: dict | None, todo_id: object, cycle: int) -> bool:
+    """True when a todo hit the no-progress limit this cycle."""
+    return no_progress_count(work_state, todo_id, cycle) >= active_no_progress_limit()
+
+
+def record_no_progress(work_state: dict | None, todo_id: object, cycle: int) -> dict:
+    """One more consecutive stagnant round on a todo (this cycle)."""
+    state = normalize_work_state(work_state)
+    stagnant = dict(state.get("no_progress") or {})
+    key = str(todo_id)
+    entry = stagnant.get(key) or {}
+    if not isinstance(entry, dict) or _no_progress_cycle(entry) != int(cycle):
+        stagnant[key] = {"count": 1, "cycle": int(cycle)}
+    else:
+        stagnant[key] = {"count": int(entry.get("count") or 0) + 1, "cycle": int(cycle)}
+    state["no_progress"] = dict(list(stagnant.items())[-NO_PROGRESS_MAX_TODOS:])
+    return state
+
+
+def reset_no_progress(work_state: dict | None, todo_id: object) -> dict:
+    """A round that made progress clears the todo's consecutive count."""
+    state = normalize_work_state(work_state)
+    stagnant = dict(state.get("no_progress") or {})
+    stagnant.pop(str(todo_id), None)
+    if stagnant:
+        state["no_progress"] = stagnant
+    else:
+        state.pop("no_progress", None)
     return state
 
 
@@ -433,14 +641,79 @@ def render_base_config_block(mission: dict | None) -> str:
     return "\n".join(lines)
 
 
-def render_work_state_block(work_state: dict | None) -> str:
+def _same_outcome(outcome: str, shown_summary: str | None) -> bool:
+    """True when the history already shows ``outcome`` as a turn Result."""
+    if not outcome or not shown_summary:
+        return False
+    a = re.sub(r"\s+", " ", outcome).strip()
+    b = re.sub(r"\s+", " ", shown_summary).strip()
+    if a == b:
+        return True
+    # session_history.truncate_text cuts a long Result and marks the cut.
+    cut = " … (truncated)"
+    return b.endswith(cut) and len(b) > len(cut) and a.startswith(b[: -len(cut)].rstrip())
+
+
+def work_state_last_updated(work_state: dict | None, turns: list | None) -> object:
+    """Group 6: when the work_state was written, from the history turn.
+
+    The work_state carries no timestamp of its own — its age is the
+    previous execution's ``created_at`` (the turn whose execution_id
+    matches ``last_execution_id``). None when that turn is not in the
+    loaded history (trimmed away): the age cannot be established, so
+    no stale marker is drawn rather than a guessed one.
+    """
+    state = normalize_work_state(work_state)
+    last_id = state.get("last_execution_id") or ""
+    if not last_id:
+        return None
+    for turn in turns or []:
+        if isinstance(turn, dict) and str(turn.get("execution_id") or "") == str(last_id):
+            return turn.get("created_at")
+    return None
+
+
+def render_work_state_block(
+    work_state: dict | None,
+    *,
+    shown_last_result: str | None = None,
+    shown_last_execution_id: str | None = None,
+    last_updated: object = None,
+) -> str:
     """The work-state block a prompt carries (previous run's leftovers)."""
     state = normalize_work_state(work_state)
-    if not state["artifacts"] and not state["last_outcome"]:
+    # The previous run's outcome is already in the history block as its
+    # turn Result: repeating it cost ~300-500 tokens per history copy.
+    outcome = state["last_outcome"]
+    # Same text only hides the outcome when it is the same execution.
+    ids_differ = (
+        bool(shown_last_execution_id)
+        and bool(state["last_execution_id"])
+        and shown_last_execution_id != state["last_execution_id"]
+    )
+    if not ids_differ and _same_outcome(outcome, shown_last_result):
+        outcome = ""
+    if not state["artifacts"] and not outcome:
         return ""
     lines = ["Việc đang làm dở (mission runtime — tiếp tục từ lần trước):"]
-    if state["last_outcome"]:
-        lines.append(f"Kết quả lần trước: {state['last_outcome']}")
+    # Group 6: work_state older than the TTL is marked stale so the
+    # agent verifies it before acting. RAG docs have no such marker:
+    # retrieved chunks carry no timestamp (the Qdrant payload stores
+    # doc_id/title/content only; ingest never wrote one), so the
+    # 7-day doc TTL cannot be enforced until ingest stores an
+    # indexed_at — see the proposal doc §6. History turns already
+    # show their own created_at and never reach the TTL: F5 expires
+    # a session after 1 day idle, so a continued session's turns are
+    # younger than the TTL by construction.
+    if last_updated is not None:
+        age_days = session_age_days(last_updated)
+        if age_days > freshness_work_state_max_age_days():
+            lines.append(
+                "(Cảnh báo: nội dung này đã cũ hơn "
+                f"{freshness_work_state_max_age_days():g} ngày — kiểm chứng trước khi dùng.)"
+            )
+    if outcome:
+        lines.append(f"Kết quả lần trước: {outcome}")
     for item in state["artifacts"]:
         ref = item.get("minio_key") or item.get("url") or ""
         size = f" ({item['size']} bytes)" if item.get("size") else ""
@@ -465,6 +738,11 @@ def render_work_state_block(work_state: dict | None) -> str:
 #: ``message_id`` and ``sender_id`` are attached best-effort from the
 #: session's latest message so the round can reply and check freebusy).
 ROUND_MODE = "active_round"
+
+
+def is_active_round_input(input_data: object) -> bool:
+    """True for an execution input the runtime generated for an active round."""
+    return isinstance(input_data, dict) and input_data.get("mode") == ROUND_MODE
 
 #: Tick-lock margin: the lock lives one tick interval plus this, so a
 #: slow tick still holds the lock while it decides, but a crashed tick
@@ -517,6 +795,75 @@ def active_max_todos_per_cycle() -> int:
         return 20
 
 
+def active_no_progress_limit() -> int:
+    """Stagnant rounds before a todo stops chaining (default 3)."""
+    try:
+        from app.config import settings
+
+        return int(getattr(settings, "mission_runtime_active_no_progress_limit", 3) or 3)
+    except Exception:  # noqa: BLE001 — config unreadable: safe default
+        return 3
+
+
+def freshness_work_state_max_age_days() -> float:
+    """Group 6: work_state older than this (days) is marked stale."""
+    try:
+        from app.config import settings
+
+        return float(getattr(settings, "freshness_work_state_max_age_days", 1.0) or 1.0)
+    except Exception:  # noqa: BLE001 — config unreadable: safe default
+        return 1.0
+
+
+def adaptive_worker_budget_factor() -> float:
+    """Group 7: budget multiplier for a productive cap-hit (default 1.5x)."""
+    try:
+        from app.config import settings
+
+        return float(getattr(settings, "adaptive_worker_budget_factor", 1.5) or 1.5)
+    except Exception:  # noqa: BLE001 — config unreadable: safe default
+        return 1.5
+
+
+def adaptive_worker_budget_ceiling_tokens() -> int:
+    """Group 7: ceiling for the adaptive worker budget (default 600k)."""
+    try:
+        from app.config import settings
+
+        return int(getattr(settings, "adaptive_worker_budget_ceiling_tokens", 600000) or 600000)
+    except Exception:  # noqa: BLE001 — config unreadable: safe default
+        return 600000
+
+
+def adaptive_worker_max_tokens(
+    work_state: dict | None, todo_id: object, cycle: int, base_tokens: int
+) -> int:
+    """Group 7: the worker token cap for one todo's round this cycle.
+
+    A todo that hit the budget cap LAST cycle while still making
+    progress (no stagnant streak recorded for it that cycle) earns a
+    higher budget this cycle — base x factor, never above the ceiling.
+    The raise applies while the last recorded stop is from the
+    previous cycle: a fresh stop this cycle consumes it (the budget
+    returns to base instead of escalating mid-cycle), and a stagnant
+    todo never earns it (the no-progress stop already handles it).
+    """
+    if todo_id is None or int(cycle or 0) <= 0 or int(base_tokens or 0) <= 0:
+        return int(base_tokens or 0)
+    stops = normalize_work_state(work_state).get("budget_stops") or {}
+    entry = stops.get(str(todo_id))
+    if not isinstance(entry, dict):
+        return int(base_tokens)
+    if int(entry.get("cycle") or -1) != int(cycle) - 1:
+        return int(base_tokens)
+    if int(entry.get("count") or 0) < 1:
+        return int(base_tokens)
+    if no_progress_count(work_state, todo_id, int(cycle) - 1) > 0:
+        return int(base_tokens)
+    raised = int(int(base_tokens) * adaptive_worker_budget_factor())
+    return min(raised, adaptive_worker_budget_ceiling_tokens())
+
+
 def active_tick_lock_key(runtime_id: str) -> str:
     """Redis lock key for one runtime's tick (SET NX, one round at a time)."""
     return f"active-runtime:tick:{runtime_id}"
@@ -561,18 +908,35 @@ def build_round_input(
     runtime_id = None
     if isinstance(runtime, dict):
         runtime_id = runtime.get("id")
-    message = (
+    header = (
         "Vòng làm việc tự động của mission runtime active — không phải tin nhắn "
-        "mới của user. Làm các todo đang mở theo thứ tự (đã load từ todo list "
-        "của runtime), cập nhật todo khi xong, rồi sắp xếp lại todo cho vòng sau. "
-        "Chỉ trả lời trong chat khi input có chat_id."
+        "mới của user. Chỉ trả lời trong chat khi input có chat_id."
     )
     target_id = target_todo.get("id") if isinstance(target_todo, dict) else None
     target_content = normalize_todo_content((target_todo or {}).get("content"))
     if isinstance(target_id, int) and not isinstance(target_id, bool) and target_content:
-        message += f" Todo của vòng này (làm đúng việc này): #{target_id} — {target_content}"
+        # One todo per round: name only that todo (no "work the whole
+        # list" instruction to contradict it) and how to close it. The
+        # input gate caps string fields, so the todo text is shortened
+        # when needed; the #id label is what the sync matches on.
+        from runtime.security import MAX_STRING_FIELD_CHARS
+
+        lead = f"{header} Todo của vòng này: "
+        tail = (
+            ". Làm xong bằng tool thật thì gọi write_todos với todo này "
+            "(giữ nguyên nhãn #id), status completed."
+        )
+        label = round_todo_label(target_id, target_content)
+        room = MAX_STRING_FIELD_CHARS - len(lead) - len(tail)
+        if len(label) > room:
+            label = label[: max(room - 1, 0)].rstrip() + "…"
+        message = lead + label + tail
     else:
         target_id = None
+        message = (
+            f"{header} Làm các todo đang mở theo thứ tự (đã load từ todo list "
+            "của runtime), cập nhật todo khi xong, rồi sắp xếp lại todo cho vòng sau."
+        )
     input_data: dict = {
         "mode": ROUND_MODE,
         "message": message,
@@ -623,62 +987,71 @@ def setup_items_to_refresh(
 # ``HookMiddleware.for_subagent(worker_budget=...)``): two separate
 # pools, enforced at the same middleware point as the layer-2 gate.
 #
-# The cap values are DEFAULTS, not tran decisions (2026-12-09 — no
-# decision from tran exists yet): max_tool_calls defaults to 10 by
-# analogy with the caps already in force (MCP cap 10 per tool,
-# ``max_tool_calls_per_flow=10``); max_result_tokens defaults to 0 =
-# the token cap is OFF until live worker result sizes are measured
-# (a token number picked without live data would be a guess either
-# way — the call cap is the deterministic bound that ships now).
+# Tran 2026-12-10: the real bound is TOKENS. ``max_tool_calls``
+# (default 100) is only a runaway-loop ceiling; ``max_tokens``
+# (default 300000) caps the cumulative input+output tokens of the
+# worker's model calls in one run, read from each response's real
+# usage metadata (estimated from the prompt/reply text only when a
+# response carries no usage — see HookMiddleware.wrap_model_call).
+# At ~90% the worker is told to write its file, upload and return; at
+# 100% its tool calls are denied and the run returns the partial
+# result plus the stop reason. ``max_result_tokens`` (default 0 = off)
+# still caps the tool-RESULT tokens charged into the worker pool.
 # Per-mission override lives in the mission YAML
-# (``execution.worker_budget: {max_tool_calls, max_result_tokens}``);
-# the global config below is the fallback. Tran can change either
-# number without a code change.
+# (``execution.worker_budget: {max_tool_calls, max_tokens,
+# max_result_tokens}``); the global config below is the fallback.
 #
 # The cap is per worker middleware instance, i.e. per RUN (one
 # ``_build_worker_subagent`` per run, cached by ``_LazyWorkerSubagent``):
 # every ``task`` invocation in the same run draws from the same pool.
 # A round (phase 5) is one run, so the cap is also per round.
 
+DEFAULT_WORKER_MAX_TOOL_CALLS = 100
+DEFAULT_WORKER_MAX_TOKENS = 300_000
+# Fraction of max_tokens at which the "budget nearly exhausted" notice
+# is injected into the worker's next model call.
+WORKER_TOKEN_WARN_RATIO = 0.9
+# The near-cap notice also fires early when the calls left (at the last
+# call's size — each call re-sends the whole context, so calls grow)
+# are no more than it takes to finish: write the file, upload it, return.
+WORKER_FINISH_CALLS = 3
+
+# Budget-stop circuit breaker (item 5, tran 2026-12-10): after this many
+# CONSECUTIVE budget-stops on the same todo within one cycle, the todo
+# is not chained again that cycle — it stays open and retries next cycle.
+BUDGET_STOP_BREAKER_LIMIT = 2
+# Max budget-stop entries kept in work_state (one per todo).
+BUDGET_STOP_MAX_TODOS = 20
+# Max no-progress entries kept in work_state (one per todo).
+NO_PROGRESS_MAX_TODOS = 20
+
 
 @dataclass
 class WorkerBudget:
     """The worker's own budget pool (W2, phase 6)."""
 
-    max_tool_calls: int = 10
+    max_tool_calls: int = DEFAULT_WORKER_MAX_TOOL_CALLS
     max_result_tokens: int = 0
+    max_tokens: int = DEFAULT_WORKER_MAX_TOKENS
 
     @classmethod
     def from_mission(cls, mission: dict | None) -> "WorkerBudget":
         """Per-mission YAML override, else the global config defaults."""
-        budget = cls(
-            max_tool_calls=worker_max_tool_calls(),
-            max_result_tokens=worker_max_result_tokens(),
+        return cls(
+            max_tool_calls=worker_max_tool_calls(mission),
+            max_result_tokens=worker_max_result_tokens(mission),
+            max_tokens=worker_max_tokens(mission),
         )
-        raw = ((mission or {}).get("execution") or {}).get("worker_budget")
-        if not isinstance(raw, dict):
-            return budget
-        try:
-            calls = int(raw.get("max_tool_calls", budget.max_tool_calls))
-            if calls >= 0:
-                budget.max_tool_calls = calls
-        except (TypeError, ValueError):
-            pass
-        try:
-            tokens = int(raw.get("max_result_tokens", budget.max_result_tokens))
-            if tokens >= 0:
-                budget.max_result_tokens = tokens
-        except (TypeError, ValueError):
-            pass
-        return budget
 
 
-def worker_max_tool_calls(mission: dict | None = None) -> int:
-    """The W2 worker call cap: mission YAML override, else config."""
+def _worker_budget_value(
+    mission: dict | None, key: str, setting: str, default: int
+) -> int:
+    """One worker-budget number: mission YAML override, else config."""
     raw = ((mission or {}).get("execution") or {}).get("worker_budget")
-    if isinstance(raw, dict):
+    if isinstance(raw, dict) and key in raw:
         try:
-            value = int(raw.get("max_tool_calls"))
+            value = int(raw.get(key))
             if value >= 0:
                 return value
         except (TypeError, ValueError):
@@ -686,31 +1059,40 @@ def worker_max_tool_calls(mission: dict | None = None) -> int:
     try:
         from app.config import settings
 
-        return int(
-            getattr(settings, "mission_runtime_worker_max_tool_calls", 10) or 10
-        )
+        value = getattr(settings, setting, default)
+        return int(default if value is None else value)
     except Exception:  # noqa: BLE001 — config unreadable: safe default
-        return 10
+        return default
+
+
+def worker_max_tool_calls(mission: dict | None = None) -> int:
+    """The W2 worker call ceiling: mission YAML override, else config."""
+    return _worker_budget_value(
+        mission,
+        "max_tool_calls",
+        "mission_runtime_worker_max_tool_calls",
+        DEFAULT_WORKER_MAX_TOOL_CALLS,
+    )
 
 
 def worker_max_result_tokens(mission: dict | None = None) -> int:
     """The W2 worker result-token cap: mission YAML override, else config."""
-    raw = ((mission or {}).get("execution") or {}).get("worker_budget")
-    if isinstance(raw, dict):
-        try:
-            value = int(raw.get("max_result_tokens"))
-            if value >= 0:
-                return value
-        except (TypeError, ValueError):
-            pass
-    try:
-        from app.config import settings
+    return _worker_budget_value(
+        mission,
+        "max_result_tokens",
+        "mission_runtime_worker_max_result_tokens",
+        0,
+    )
 
-        return int(
-            getattr(settings, "mission_runtime_worker_max_result_tokens", 0) or 0
-        )
-    except Exception:  # noqa: BLE001 — config unreadable: safe default
-        return 0
+
+def worker_max_tokens(mission: dict | None = None) -> int:
+    """The worker's model-token cap (input+output per run): YAML, else config."""
+    return _worker_budget_value(
+        mission,
+        "max_tokens",
+        "mission_runtime_worker_max_tokens",
+        DEFAULT_WORKER_MAX_TOKENS,
+    )
 
 
 #

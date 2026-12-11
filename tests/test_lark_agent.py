@@ -256,7 +256,10 @@ def test_empty_input_is_fail_closed(stub_client):
     assert "error" in out
 
 
-# --- lark_reply_message idempotency (one reply per input thread) ----------
+# --- lark_reply_message: no suppression, sent list (tran 2026-12-10) ------
+# The per-run "input-thread" single-reply suppression is gone (user
+# decision 2026-12-10): every reply is sent, and every reply result
+# lists the replies already sent this run so the agent judges.
 
 
 def _count_replies(monkeypatch, *, fail_first=False):
@@ -272,37 +275,39 @@ def _count_replies(monkeypatch, *, fail_first=False):
     return sent
 
 
-def test_duplicate_reply_in_one_run_is_not_sent_twice(agent, monkeypatch):
+def test_second_reply_in_one_run_is_sent(agent, monkeypatch):
     sent = _count_replies(monkeypatch)
     reply = _scoped(agent, "lark_reply_message")
     first = reply.invoke({"message_id": "om_in", "text": "một"})
     second = reply.invoke({"message_id": "om_in", "text": "hai"})
-    assert len(sent) == 1
-    assert sent[0]["text"] == "một"
+    assert [kw["text"] for kw in sent] == ["một", "hai"]
     assert first["message_id"] == "om_reply_1"
-    assert second["duplicate_suppressed"] is True
-    assert second["ok"] is True
-    assert second["message_id"] == "om_reply_1"
+    assert second["message_id"] == "om_reply_2"
+    assert "duplicate_suppressed" not in second
     assert "error" not in second
 
 
-def test_reply_to_input_message_and_thread_root_is_one_thread(agent, monkeypatch):
-    sent = _count_replies(monkeypatch)
+def test_reply_results_list_replies_sent_this_run(agent, monkeypatch):
+    _count_replies(monkeypatch)
     reply = _scoped(agent, "lark_reply_message")
-    reply.invoke({"message_id": "om_in", "text": "a"})
-    out = reply.invoke({"message_id": "om_root", "text": "b"})
-    assert out["duplicate_suppressed"] is True
-    assert len(sent) == 1
+    first = reply.invoke({"message_id": "om_in", "text": "Đã nhận, đang giao worker"})
+    assert first["replies_sent_this_run"] == [
+        {"message_id": "om_reply_1", "preview": "Đã nhận, đang giao worker"}
+    ]
+    second = reply.invoke({"message_id": "om_root", "text": "x" * 200})
+    listed = second["replies_sent_this_run"]
+    assert [r["message_id"] for r in listed] == ["om_reply_1", "om_reply_2"]
+    assert len(listed[1]["preview"]) <= 80 and listed[1]["preview"].endswith("…")
 
 
-def test_parallel_duplicate_replies_send_once(agent, monkeypatch):
+def test_parallel_replies_all_send_and_log_in_order(agent, monkeypatch):
     import threading
     import time
 
     sent = []
 
     def _slow_reply(**kw):
-        time.sleep(0.05)  # widen the race window
+        time.sleep(0.02)
         sent.append(kw)
         return {"message_id": f"om_reply_{len(sent)}", "root_id": "om_root"}
 
@@ -318,9 +323,8 @@ def test_parallel_duplicate_replies_send_once(agent, monkeypatch):
         t.start()
     for t in threads:
         t.join()
-    assert len(sent) == 1
-    assert sum(1 for r in results if r.get("duplicate_suppressed")) == 3
-    assert sum(1 for r in results if not r.get("duplicate_suppressed")) == 1
+    assert len(sent) == 4
+    assert sorted(len(r["replies_sent_this_run"]) for r in results) == [1, 2, 3, 4]
 
 
 def test_failed_reply_is_not_recorded_so_a_retry_still_sends(agent, monkeypatch):
@@ -333,7 +337,7 @@ def test_failed_reply_is_not_recorded_so_a_retry_still_sends(agent, monkeypatch)
     assert len(sent) == 2
 
 
-def test_dedup_state_is_per_run_instance(monkeypatch):
+def test_reply_log_is_per_run_instance(monkeypatch):
     sent = _count_replies(monkeypatch)
     for _ in range(2):
         obj = resolve_agent("agent_lark_me", {})

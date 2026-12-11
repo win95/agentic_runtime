@@ -151,6 +151,20 @@ COMPONENT_BUDGETS = {
 
 CHARS_PER_TOKEN = 4
 
+# Realistic token estimate (estimate_text_tokens) for the SESSION
+# HISTORY budgets. Measured on 354 claude-haiku-5-5 LLM calls in MLflow
+# (2026-12-10; Vietnamese prompts + JSON input + tool schemas): ~1.9
+# chars/token overall, so ceil(chars / 4) under-counts by ~2x and a
+# "1,536-token" history slice let ~3,000 real tokens through. A
+# least-squares fit gave ~3.3 ASCII chars/token and ~2 tokens per
+# non-ASCII char (Vietnamese diacritics, typographic punctuation).
+# estimate_tokens keeps chars / 4: the router / route-instruction /
+# tool-result budgets and their size guards are tuned in that unit
+# (switching them needs a coordinated budget retune, see
+# docs/history-context.md).
+ASCII_CHARS_PER_TOKEN = 3.3
+NON_ASCII_TOKENS_PER_CHAR = 2.0
+
 
 def effective_history_tokens(
     mission: dict | None,
@@ -177,6 +191,21 @@ def estimate_tokens(text) -> int:
     if not isinstance(text, str):
         text = str(text)
     return math.ceil(len(text) / CHARS_PER_TOKEN)
+
+
+def estimate_text_tokens(text) -> int:
+    """Realistic token estimate: ASCII chars / 3.3 + 2 per non-ASCII char."""
+    if text is None:
+        return 0
+    if not isinstance(text, str):
+        text = str(text)
+    if not text:
+        return 0
+    if text.isascii():
+        return math.ceil(len(text) / ASCII_CHARS_PER_TOKEN)
+    non_ascii = sum(1 for ch in text if ord(ch) > 127)
+    ascii_chars = len(text) - non_ascii
+    return math.ceil(ascii_chars / ASCII_CHARS_PER_TOKEN + non_ascii * NON_ASCII_TOKENS_PER_CHAR)
 
 
 def retrieval_max_chars() -> int:

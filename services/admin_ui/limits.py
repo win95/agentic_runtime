@@ -49,6 +49,35 @@ _ENV_LIMIT_VARS: tuple[tuple[str, str, str], ...] = (
         ".env",
         "restart service worker",
     ),
+    (
+        "MISSION_RUNTIME_ACTIVE_NO_PROGRESS_LIMIT",
+        ".env",
+        "restart service worker/beat",
+    ),
+    (
+        "MISSION_RUNTIME_SCHEDULED_DM_PER_USER_PER_DAY",
+        ".env",
+        "restart service worker",
+    ),
+    ("COST_CAP_EXECUTION_USD", ".env", "restart service API/worker"),
+    ("COST_CAP_MISSION_DAY_USD", ".env", "restart service API/worker/beat"),
+    ("COST_CAP_ACCOUNT_DAY_USD", ".env", "restart service API/worker/beat"),
+    (
+        "COST_CAP_DEGRADED_WORKER_BUDGET_RATIO",
+        ".env",
+        "restart service API/worker",
+    ),
+    (
+        "FRESHNESS_WORK_STATE_MAX_AGE_DAYS",
+        ".env",
+        "restart service worker",
+    ),
+    ("ADAPTIVE_WORKER_BUDGET_FACTOR", ".env", "restart service worker"),
+    (
+        "ADAPTIVE_WORKER_BUDGET_CEILING_TOKENS",
+        ".env",
+        "restart service worker",
+    ),
     ("HARNESS_SOURCE", ".env", "restart service API/worker"),
     ("HARNESS_INDEX_TTL_SECONDS", ".env", "restart service API/worker"),
     ("HARNESS_INDEX_DB_TIMEOUT_SECONDS", ".env", "restart service API/worker"),
@@ -58,8 +87,47 @@ _ENV_LIMIT_VARS: tuple[tuple[str, str, str], ...] = (
     ("CHECKPOINT_ENABLED", ".env", "restart service API/worker"),
     ("LLM_REQUEST_TIMEOUT_SECONDS", ".env", "restart service API/worker"),
     ("LLM_REQUEST_MAX_RETRIES", ".env", "restart service API/worker"),
+    ("ROUTER_LLM_MAX_TOKENS", ".env", "restart service API/worker"),
+    ("AGENT_LLM_MAX_TOKENS", ".env", "restart service API/worker"),
+    ("WORKER_LLM_MAX_TOKENS", ".env", "restart service worker"),
     ("MAX_CONTEXT_TOKENS", ".env", "restart service API/worker"),
 )
+
+# Code defaults for the newer env vars (nhóm 1/2/3/4/6/7, 2026-12-10/11).
+# Source of truth: app/config.py Settings field defaults — update together
+# when a default changes. Used when the var is set nowhere (.env nor
+# .env.example): the row then shows value=None + this default, so the
+# table never hides a cap that is actually enforced.
+_NEW_VAR_DEFAULTS: dict[str, Any] = {
+    "MISSION_RUNTIME_ACTIVE_NO_PROGRESS_LIMIT": 3,
+    "MISSION_RUNTIME_SCHEDULED_DM_PER_USER_PER_DAY": 3,
+    "COST_CAP_EXECUTION_USD": 0.50,
+    "COST_CAP_MISSION_DAY_USD": 5.0,
+    "COST_CAP_ACCOUNT_DAY_USD": 20.0,
+    "COST_CAP_DEGRADED_WORKER_BUDGET_RATIO": 0.5,
+    "FRESHNESS_WORK_STATE_MAX_AGE_DAYS": 1.0,
+    "ADAPTIVE_WORKER_BUDGET_FACTOR": 1.5,
+    "ADAPTIVE_WORKER_BUDGET_CEILING_TOKENS": 600000,
+    "ROUTER_LLM_MAX_TOKENS": 512,
+    "AGENT_LLM_MAX_TOKENS": 4000,
+    "WORKER_LLM_MAX_TOKENS": 8192,
+}
+
+# Units for the newer env vars (older env rows keep unit "" as before).
+_ENV_VAR_UNITS: dict[str, str] = {
+    "MISSION_RUNTIME_ACTIVE_NO_PROGRESS_LIMIT": "round",
+    "MISSION_RUNTIME_SCHEDULED_DM_PER_USER_PER_DAY": "DM/user/ngày",
+    "COST_CAP_EXECUTION_USD": "USD",
+    "COST_CAP_MISSION_DAY_USD": "USD/ngày",
+    "COST_CAP_ACCOUNT_DAY_USD": "USD/ngày",
+    "COST_CAP_DEGRADED_WORKER_BUDGET_RATIO": "×",
+    "FRESHNESS_WORK_STATE_MAX_AGE_DAYS": "ngày",
+    "ADAPTIVE_WORKER_BUDGET_FACTOR": "×",
+    "ADAPTIVE_WORKER_BUDGET_CEILING_TOKENS": "tokens",
+    "ROUTER_LLM_MAX_TOKENS": "tokens",
+    "AGENT_LLM_MAX_TOKENS": "tokens",
+    "WORKER_LLM_MAX_TOKENS": "tokens",
+}
 
 # Context-window shares, read from runtime/context_budget.py when the
 # module imports (name -> label). Fractions come from the module, so a
@@ -98,6 +166,7 @@ def _row(
     effective_when: str,
     unit: str = "tokens",
     note: str | None = None,
+    default: Any = None,
 ) -> dict[str, Any]:
     return {
         "group": group,
@@ -108,6 +177,7 @@ def _row(
         "change_where": change_where,
         "effective_when": effective_when,
         "note": note,
+        "default": default,
     }
 
 
@@ -325,8 +395,9 @@ def _env_limit_rows(
                 source,
                 f"sửa {change_where}",
                 effective_when,
-                unit="",
+                unit=_ENV_VAR_UNITS.get(name, ""),
                 note=None if value is not None else "chưa đặt ở đâu — dùng default của code",
+                default=_NEW_VAR_DEFAULTS.get(name),
             )
         )
 
@@ -407,6 +478,105 @@ def _timeout_retry_rows(rows: list[dict[str, Any]], notes: list[str]) -> None:
     )
 
 
+def _breaker_rows(rows: list[dict[str, Any]], notes: list[str]) -> None:
+    """Budget-stop circuit breaker (item 5) — a code constant, not env."""
+    try:
+        import runtime.mission_runtime as mission_runtime
+    except Exception as exc:  # noqa: BLE001 — code import must not break /api/limits
+        notes.append(f"không import được runtime/mission_runtime.py ({exc})")
+        return
+    limit = getattr(mission_runtime, "BUDGET_STOP_BREAKER_LIMIT", None)
+    rows.append(
+        _row(
+            "circuit_breaker",
+            "BUDGET_STOP_BREAKER_LIMIT (budget-stop liên tiếp trên cùng todo trong 1 cycle)",
+            limit if isinstance(limit, int) else None,
+            "runtime/mission_runtime.py:BUDGET_STOP_BREAKER_LIMIT",
+            "sửa code hằng số rồi deploy",
+            "sau deploy",
+            unit="lần",
+            note=(
+                "sau từng này lần budget-stop liên tiếp thì todo không được "
+                "chain nữa trong cycle đó — todo vẫn mở, cycle sau thử lại"
+                if isinstance(limit, int)
+                else "không đọc được từ code"
+            ),
+        )
+    )
+
+
+def _cost_price_rows(rows: list[dict[str, Any]], notes: list[str]) -> None:
+    """LLM price table (group 1) — built-in table + long-context tier."""
+    try:
+        import runtime.llm_cost as llm_cost
+    except Exception as exc:  # noqa: BLE001 — code import must not break /api/limits
+        notes.append(f"không import được runtime/llm_cost.py ({exc})")
+        return
+    table = getattr(llm_cost, "DEFAULT_COST_TABLE", None)
+    if not isinstance(table, dict) or not table:
+        notes.append("DEFAULT_COST_TABLE không đọc được từ runtime/llm_cost.py")
+        return
+    for model in sorted(table):
+        rates = table[model]
+        if not isinstance(rates, dict):
+            continue
+        for key, label in (
+            ("input_usd_per_mtok", "input"),
+            ("output_usd_per_mtok", "output"),
+        ):
+            value = rates.get(key)
+            rows.append(
+                _row(
+                    "llm_cost",
+                    f"{model} {label} (giá cơ bản, <=100k prompt tokens)",
+                    value if isinstance(value, (int, float)) else None,
+                    "runtime/llm_cost.py:DEFAULT_COST_TABLE",
+                    "sửa code bảng giá, hoặc env LLM_COST_TABLE_JSON (JSON) rồi restart",
+                    "sau deploy (JSON override: sau restart)",
+                    unit="USD/1M tokens",
+                    note=(
+                        "model không có trong bảng = $0 ở đây — chi tiêu của nó "
+                        "do quota neuron (nhóm 5) quản, không phải USD"
+                    ),
+                )
+            )
+    tier_tokens = getattr(llm_cost, "LONG_CONTEXT_TIER_INPUT_TOKENS", None)
+    tier_mult = getattr(llm_cost, "LONG_CONTEXT_TIER_MULTIPLIER", None)
+    rows.append(
+        _row(
+            "llm_cost",
+            "long-context tier (prompt trên ngưỡng thì cả call tính theo hệ số)",
+            tier_mult if isinstance(tier_mult, (int, float)) else None,
+            "runtime/llm_cost.py:LONG_CONTEXT_TIER_MULTIPLIER",
+            "sửa code hằng số rồi deploy",
+            "sau deploy",
+            unit="×",
+            note=(
+                f"ngưỡng {tier_tokens} input tokens — tính thừa, không tính thiếu, có lợi cho cap"
+                if isinstance(tier_tokens, int)
+                else "không đọc được ngưỡng từ code"
+            ),
+        )
+    )
+
+
+def cost_view_caps(settings: AdminUISettings) -> dict[str, Any]:
+    """Cap values for the /api/cost view (live env -> .env.example -> code default)."""
+    example = read_env_file(settings.env_example_path)
+    out: dict[str, Any] = {}
+    for name in (
+        "COST_CAP_EXECUTION_USD",
+        "COST_CAP_MISSION_DAY_USD",
+        "COST_CAP_ACCOUNT_DAY_USD",
+        "MISSION_RUNTIME_SCHEDULED_DM_PER_USER_PER_DAY",
+    ):
+        value = _env_value(name, example)
+        if value is None:
+            value = _NEW_VAR_DEFAULTS.get(name)
+        out[name] = value
+    return out
+
+
 def build_limits(settings: AdminUISettings) -> tuple[list[dict[str, Any]], list[str]]:
     """All limit rows + notes about any source that could not be read."""
     rows: list[dict[str, Any]] = []
@@ -415,4 +585,6 @@ def build_limits(settings: AdminUISettings) -> tuple[list[dict[str, Any]], list[
     _env_limit_rows(settings, rows, notes)
     _context_budget_rows(rows, notes)
     _timeout_retry_rows(rows, notes)
+    _breaker_rows(rows, notes)
+    _cost_price_rows(rows, notes)
     return rows, notes

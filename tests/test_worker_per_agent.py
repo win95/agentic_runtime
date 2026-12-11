@@ -111,7 +111,7 @@ def test_create_execution_dispatches_with_mission_id(db_session, monkeypatch):
     monkeypatch.setattr(
         execution_service,
         "dispatch_execution",
-        lambda execution_id, mission_id=None: calls.append(
+        lambda execution_id, mission_id=None, agent_id=None: calls.append(
             (execution_id, mission_id)
         ),
     )

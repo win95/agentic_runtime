@@ -37,13 +37,22 @@ from runtime.mission_runtime import (
     active_tick_lock_key,
     active_tick_lock_ttl_seconds,
     build_round_input,
+    is_todo_circuit_broken,
+    is_todo_no_progress_stuck,
     merge_todos,
     merge_work_state,
     mission_runtime_todo_max,
     normalize_agent_todos,
     normalize_todo_content,
     normalize_work_state,
+    record_budget_stop,
+    record_no_progress,
+    reset_budget_stop,
+    reset_no_progress,
+    round_outcome_changed,
     round_target_todo_id,
+    round_todo_label_id,
+    strip_round_todo_label,
     runtime_thread_id,
     session_is_stale,
     session_max_age_days,
@@ -277,6 +286,38 @@ def list_open_todos(db: Session, runtime_id: str) -> list[dict]:
             db, runtime_id, statuses=(TODO_STATUS_PENDING, TODO_STATUS_IN_PROGRESS)
         )
     ]
+
+
+def list_actionable_todos(db: Session, runtime_id: str) -> list[dict]:
+    """Open todos the chain may still dispatch (stuck-filtered)."""
+    row = db.get(MissionRuntimeRow, runtime_id)
+    if row is None:
+        return []
+    cycle = int(row.cycles_completed or 0)
+    return [
+        todo
+        for todo in list_open_todos(db, runtime_id)
+        if not is_todo_circuit_broken(row.work_state, todo["id"], cycle)
+        and not is_todo_no_progress_stuck(row.work_state, todo["id"], cycle)
+    ]
+
+
+def _no_actionable_reason(db: Session, row: MissionRuntimeRow) -> str:
+    """Why a cycle with open todos has nothing actionable (recorded)."""
+    cycle = int(row.cycles_completed or 0)
+    broken = any(
+        is_todo_circuit_broken(row.work_state, todo["id"], cycle)
+        for todo in list_open_todos(db, row.id)
+    )
+    stuck = any(
+        is_todo_no_progress_stuck(row.work_state, todo["id"], cycle)
+        for todo in list_open_todos(db, row.id)
+    )
+    if broken and not stuck:
+        return "cycle_budget_breaker"
+    if stuck and not broken:
+        return "cycle_no_progress"
+    return "cycle_no_actionable"
 
 
 def get_runtime_with_open_todos(
@@ -576,6 +617,31 @@ def update_approval_card(
     return dict(result or {})
 
 
+def _resolve_round_labels(agent_todos: list[dict] | None, rows: list) -> list[dict] | None:
+    """Map items labelled ``#<id> — …`` or ``#<id> - …`` onto that runtime row's exact content."""
+    # A round names its target as round_todo_label(id, content); the
+    # agent echoes the label, sometimes with paraphrased text. The id is
+    # the stable key: when it names one of THIS runtime's rows, the
+    # item is that row (status carried over), whatever the text says.
+    # A label naming no row of this runtime is dropped, leaving the
+    # text to the normal content match / F11 gate. The label survives
+    # normalize_agent_todos upstream so this is the one place it is read.
+    if not isinstance(agent_todos, list):
+        return agent_todos
+    by_id = {r.id: r for r in rows}
+    out: list = []
+    for item in agent_todos:
+        if isinstance(item, dict):
+            content = item.get("content")
+            row = by_id.get(round_todo_label_id(content))
+            if row is not None:
+                item = {**item, "content": row.content}
+            elif isinstance(content, str):
+                item = {**item, "content": strip_round_todo_label(normalize_todo_content(content))}
+        out.append(item)
+    return out
+
+
 def sync_todos_from_agent(
     db: Session,
     runtime: MissionRuntimeRow,
@@ -588,10 +654,9 @@ def sync_todos_from_agent(
     """Reconcile the agent's final todo list with the DB (end of run)."""
     if runtime.status != RUNTIME_STATUS_ACTIVE:
         return {"updated": [], "added": [], "pending_approval": [], "cards_sent": 0}
-    normalized = normalize_agent_todos(agent_todos)
-    existing = [
-        todo_to_dict(r) for r in list_todos(db, runtime.id) if r.status != TODO_STATUS_REJECTED
-    ]
+    rows = [r for r in list_todos(db, runtime.id) if r.status != TODO_STATUS_REJECTED]
+    normalized = normalize_agent_todos(_resolve_round_labels(agent_todos, rows))
+    existing = [todo_to_dict(r) for r in rows]
     setup_set = {normalize_todo_content(c) for c in (runtime.setup_todos or [])}
     cap = mission_runtime_todo_max()
     # F12 merge: the canonical union of the DB list and the agent's
@@ -914,14 +979,25 @@ def complete_cycle(
 
 
 def _dispatch_round_locked(db: Session, row: MissionRuntimeRow) -> dict:
-    """Dispatch one round for the first open todo (caller holds the lock)."""
+    """Dispatch one round for the first actionable todo (caller holds the lock)."""
     if not row.is_active or row.status != RUNTIME_STATUS_ACTIVE:
         return {"action": "not_active"}
+    # Group 1: the daily cost cap pauses scheduled/active dispatch
+    # until tomorrow (interactive runs never dispatch here).
+    try:
+        from runtime.llm_cost import cost_caps_allow_dispatch
+
+        allowed, reason = cost_caps_allow_dispatch(row.mission_id)
+        if not allowed:
+            logger.info("Active runtime %s: dispatch paused: %s", row.id, reason)
+            return {"action": "cost_capped", "reason": reason}
+    except Exception as exc:  # noqa: BLE001 — cost check never breaks a tick
+        logger.warning("Active runtime %s: cost check failed open: %s", row.id, exc)
     if has_inflight_round(db, row):
         return {"action": "in_flight"}
-    open_todos = list_open_todos(db, row.id)
+    open_todos = list_actionable_todos(db, row.id)
     if not open_todos:
-        return {"action": "no_open_todos"}
+        return {"action": "no_actionable_todos"}
     if int(row.cycle_rounds or 0) >= active_max_todos_per_cycle():
         return {"action": "cycle_capped"}
     context = _latest_message_context(db, row.session_id)
@@ -982,8 +1058,23 @@ def dispatch_round(db: Session, row: MissionRuntimeRow, *, redis_client=None) ->
             logger.debug("Active runtime chain %s: lock release failed", row.id)
 
 
+def _round_made_progress(round_progress: dict | None, work_state: dict | None) -> bool:
+    """Progress = plan changed, artifact produced, or outcome really changed."""
+    signals = round_progress if isinstance(round_progress, dict) else {}
+    if signals.get("todo_changed") or signals.get("new_artifact"):
+        return True
+    return round_outcome_changed(work_state)
+
+
 def chain_after_round(
-    db: Session, execution, status: str, *, redis_client=None, now: datetime | None = None
+    db: Session,
+    execution,
+    status: str,
+    *,
+    redis_client=None,
+    now: datetime | None = None,
+    worker_stop_reason: str | None = None,
+    round_progress: dict | None = None,
 ) -> dict:
     """Worker hook: chain the next round, or complete the cycle."""
     from app.models.base import _utcnow
@@ -992,7 +1083,8 @@ def chain_after_round(
     if status not in ("SUCCEEDED", "FAILED"):
         return {"action": "skipped", "reason": f"status_{status}"}
     input_data = execution.input or {}
-    if round_target_todo_id(input_data) is None:
+    target_todo_id = round_target_todo_id(input_data)
+    if target_todo_id is None:
         return {"action": "not_a_round"}
     runtime_id = input_data.get("mission_runtime_id") or execution.mission_runtime_id
     if not runtime_id:
@@ -1006,11 +1098,39 @@ def chain_after_round(
         row.deactivated_reason = "session_expired"
         db.commit()
         return {"action": "expired"}
-    if list_open_todos(db, row.id):
+    # Item 5: the todo sync already ran inside the graph, so a #id close
+    # in this round already left the open list — only a still-open target
+    # counts (or clears) a budget-stop, never a closed one.
+    open_todos = list_open_todos(db, row.id)
+    if target_todo_id in {todo["id"] for todo in open_todos}:
+        cycle = int(row.cycles_completed or 0)
+        if worker_stop_reason:
+            row.work_state = record_budget_stop(row.work_state, target_todo_id, cycle)
+            # Group 7 measurement: worker budget hits per todo (the
+            # signal the adaptive rule reads next cycle).
+            from runtime.mission_runtime import budget_stop_count
+
+            logger.info(
+                "Worker budget hit: todo %s, cycle %d, consecutive stops %d (reason: %s)",
+                target_todo_id,
+                cycle,
+                budget_stop_count(row.work_state, target_todo_id, cycle),
+                worker_stop_reason,
+            )
+        else:
+            row.work_state = reset_budget_stop(row.work_state, target_todo_id)
+        # No-progress stop: same chain-time ordering — a #id close
+        # already left the open list, so it wins over the count.
+        if _round_made_progress(round_progress, row.work_state):
+            row.work_state = reset_no_progress(row.work_state, target_todo_id)
+        else:
+            row.work_state = record_no_progress(row.work_state, target_todo_id, cycle)
+        db.commit()
+    if list_actionable_todos(db, row.id):
         if int(row.cycle_rounds or 0) >= active_max_todos_per_cycle():
             return complete_cycle(db, row, now=now, ended="cycle_todo_limit")
         return dispatch_round(db, row, redis_client=redis_client)
-    return complete_cycle(db, row, now=now)
+    return complete_cycle(db, row, now=now, ended=_no_actionable_reason(db, row))
 
 
 def _start_cycle_and_dispatch(db: Session, row: MissionRuntimeRow, *, now: datetime) -> dict:
@@ -1099,8 +1219,7 @@ def tick_runtime(
         # turn works those directly; the next cycle picks up the rest).
         if row.cycle_rest_until is not None and now < row.cycle_rest_until:
             return _done("idle")
-        open_todos = list_open_todos(db, row.id)
-        if open_todos:
+        if list_actionable_todos(db, row.id):
             # Rest over (or mid-cycle after a skipped chain): resume
             # the list. A rest-over resume starts a new cycle.
             if row.cycle_rest_until is not None:
@@ -1110,6 +1229,10 @@ def tick_runtime(
             if int(row.cycle_rounds or 0) >= active_max_todos_per_cycle():
                 return _done(**complete_cycle(db, row, now=now, ended="cycle_todo_limit"))
             return _done(**_dispatch_round_locked(db, row))
+        if list_open_todos(db, row.id):
+            # Open todos exist but all are stuck this cycle (breaker
+            # or no-progress) — the cycle ends, they retry next cycle.
+            return _done(**complete_cycle(db, row, now=now, ended=_no_actionable_reason(db, row)))
         # No open todos.
         if row.cycle_rest_until is not None:
             # Rest over: start a new cycle (fresh list from the mission).

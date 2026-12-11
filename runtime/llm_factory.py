@@ -7,6 +7,7 @@ import logging
 from langchain_openai import ChatOpenAI
 
 from app.config import Settings, settings
+from runtime.context_budget import OUTPUT_RESERVE_TOKENS
 
 logger = logging.getLogger(__name__)
 
@@ -401,11 +402,22 @@ def thinking_policy_for_role(cfg: Settings, role: str) -> str:
     """How reasoning is applied for one role: auto | always | first_turn | off."""
     if role == "router":
         return "off"
-    if role == "agent":
+    if role in ("agent", "worker"):
         if not cfg.agent_llm_enable_thinking:
             return "off"
         return cfg.agent_llm_thinking_mode
     return "always" if cfg.llm_enable_thinking else "off"
+
+
+def max_tokens_for_role(cfg: Settings, role: str) -> int:
+    """Per-role output cap (group 4): config value, else the reserve."""
+    if role == "router":
+        return max(1, int(cfg.router_llm_max_tokens or 512))
+    if role == "agent":
+        return max(1, int(cfg.agent_llm_max_tokens or 4000))
+    if role == "worker":
+        return max(1, int(cfg.worker_llm_max_tokens or 8192))
+    return OUTPUT_RESERVE_TOKENS
 
 
 def thinking_for_role(cfg: Settings, role: str) -> bool:
@@ -420,24 +432,18 @@ def build_chat_model(
     role: str = "default",
 ):
     """Build the chat model via the effective provider."""
-    from runtime.context_budget import (
-        AUTO_THINKING_MAX_TOKENS,
-        OUTPUT_RESERVE_TOKENS,
-    )
-
     cfg = cfg or settings
     require_llm_config(cfg)
     provider = effective_llm_provider(cfg)
     policy = thinking_policy_for_role(cfg, role)
     if max_tokens is not None:
         out_tokens = max_tokens
-    elif provider == "anthropic":
-        # No Gemma-thinking cap on this path (see docstring).
-        out_tokens = OUTPUT_RESERVE_TOKENS
-    elif policy == "auto":
-        out_tokens = AUTO_THINKING_MAX_TOKENS
     else:
-        out_tokens = OUTPUT_RESERVE_TOKENS
+        # Group 4: the per-role cap replaces both the shared 8,192
+        # reserve (Anthropic path) and the 2,048 AUTO_THINKING cap
+        # (OpenAI path, thinking mode "auto") — the role cap is the
+        # total output bound now; thinking still follows `policy`.
+        out_tokens = max_tokens_for_role(cfg, role)
     if provider == "bedrock":
         kwargs = _bedrock_chat_kwargs(cfg, max_tokens=out_tokens)
         return _SystemFirstChatBedrock(**kwargs)

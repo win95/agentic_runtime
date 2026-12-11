@@ -170,18 +170,19 @@ mặc định `API_KEY` trong `.env`) — key không bao giờ ra browser.
 
 ### `GET /api/limits`
 
-Bảng limits gộp — **array row phẳng**, mỗi row đủ 8 trường:
+Bảng limits gộp — **array row phẳng**, mỗi row đủ 9 trường:
 
 ```json
-{"data": [{"group": "flow_subgraph|tool_budget|router|loops|worker_budget|env|context_budget|timeout_retry",
+{"data": [{"group": "flow_subgraph|tool_budget|router|loops|worker_budget|env|context_budget|timeout_retry|circuit_breaker|llm_cost",
            "name": "agent_lark_me_mission.harness.flow_subgraph.max_steps",
            "value": 12 | "execute" | {"cron": "0 2 * * 1-5", "enabled": false, ...} | null,
-           "unit": "tokens" | "calls/run" | "giây" | "lần" | "",
+           "unit": "tokens" | "calls/run" | "giây" | "lần" | "USD" | "USD/ngày" | "DM/user/ngày" | "round" | "ngày" | "×" | "",
            "source": "seeds/missions/agent_lark_me_mission.yaml",
            "change_where": "sửa seeds/missions/agent_lark_me_mission.yaml rồi re-seed (make seed)",
            "effective_when": "sau re-seed",
-           "note": null | "không khai trong YAML — lấy default chung" | "CẢ HAI GIÁ TRỊ ĐỀU LÀ MẶC ĐỊNH CHƯA ĐƯỢC TRAN QUYẾT — YAML đang comment"}],
- "source": "seeds/missions/*.yaml + runtime/harness/defaults.yaml + .env/.env.example + runtime/context_budget.py + runtime/tool_call_enforcement.py",
+           "note": null | "không khai trong YAML — lấy default chung" | "CẢ HAI GIÁ TRỊ ĐỀU LÀ MẶC ĐỊNH CHƯA ĐƯỢC TRAN QUYẾT — YAML đang comment",
+           "default": null | 3 | 0.50 | 5.0 | 20.0 | 512 | 4000 | 8192 | 600000}],
+ "source": "seeds/missions/*.yaml + runtime/harness/defaults.yaml + .env/.env.example + runtime/context_budget.py + runtime/tool_call_enforcement.py + runtime/mission_runtime.py + runtime/llm_cost.py",
  ...}
 ```
 
@@ -193,6 +194,17 @@ Bảng limits gộp — **array row phẳng**, mỗi row đủ 8 trường:
   `GRAPH_RECURSION_LIMIT`, `CHECKPOINT_ENABLED`, `LLM_REQUEST_*`,
   `MAX_CONTEXT_TOKENS` — giá trị live từ env, fallback `.env.example`;
   `change_where` = sửa `.env`, `effective_when` = sau restart.
+  Nhóm env còn có các cap mới (nhóm 1/2/3/4/6/7, 2026-12-10/11):
+  `MISSION_RUNTIME_ACTIVE_NO_PROGRESS_LIMIT` (3 round),
+  `MISSION_RUNTIME_SCHEDULED_DM_PER_USER_PER_DAY` (3 DM/user/ngày),
+  `COST_CAP_EXECUTION_USD` (0.50), `COST_CAP_MISSION_DAY_USD` (5.0),
+  `COST_CAP_ACCOUNT_DAY_USD` (20.0), `COST_CAP_DEGRADED_WORKER_BUDGET_RATIO` (0.5),
+  `FRESHNESS_WORK_STATE_MAX_AGE_DAYS` (1.0),
+  `ADAPTIVE_WORKER_BUDGET_FACTOR` (1.5),
+  `ADAPTIVE_WORKER_BUDGET_CEILING_TOKENS` (600000),
+  `ROUTER_LLM_MAX_TOKENS` (512), `AGENT_LLM_MAX_TOKENS` (4000),
+  `WORKER_LLM_MAX_TOKENS` (8192) — `default` là default của code
+  (`app/config.py` Settings), hiện cả khi biến chưa đặt ở đâu.
 - Nhóm `context_budget`: tỉ lệ cửa sổ từ `runtime/context_budget.py`
   (share × `MAX_CONTEXT_TOKENS` hiện tại) + fixed caps
   (`ROUTER_PROMPT_TOKENS=1024`, `ROUTER_HISTORY_TOKENS=307`, ...);
@@ -200,7 +212,37 @@ Bảng limits gộp — **array row phẳng**, mỗi row đủ 8 trường:
 - Nhóm `timeout_retry`: `DEFAULT_TOOL_TIMEOUT_SECONDS=60`,
   `DEFAULT_TOOL_RETRY_COUNT=1` từ `runtime/tool_call_enforcement.py`
   (chỉ read tool retry, lỗi transient; write tool retry 0).
+- Nhóm `circuit_breaker`: `BUDGET_STOP_BREAKER_LIMIT=2` từ
+  `runtime/mission_runtime.py` (hằng số, không phải env — sửa code rồi deploy).
+- Nhóm `llm_cost`: bảng giá từ `runtime/llm_cost.py:DEFAULT_COST_TABLE`
+  (Haiku input 0.10 / output 0.50 USD/1M tokens, tier long-context ×5
+  khi prompt >100k tokens); override bằng env `LLM_COST_TABLE_JSON`.
 - `value: null` + `note` khi không xác định được — không bịa số.
+
+### `GET /api/cost`
+
+Chi phí LLM hôm nay (UTC) + DM usage so với cap — đọc counter Redis, chỉ đọc.
+
+```json
+{"data": {"date": "2026-12-11",
+           "caps": {"execution_usd": 0.50, "mission_day_usd": 5.0,
+                    "account_day_usd": 20.0, "dm_per_user_per_day": 3},
+           "account": {"spent_cents": 123, "spent_usd": 1.23,
+                       "cap_usd": 20.0, "pct": 6.2} | null,
+           "missions": [{"mission_id": "agent_lark_me_mission", "spent_cents": 45,
+                         "spent_usd": 0.45, "cap_usd": 5.0, "pct": 9.0}],
+           "dm": [{"user_id": "ou_...", "sent_today": 2, "cap": 3}]},
+ "source": "Redis (llm:cost:* / lark:dm_cap:*) + .env/.env.example (caps, fallback default của code)",
+ ...}
+```
+
+- `account`: `null` khi chưa có chi phí nào hôm nay (key chưa tồn tại là
+  bình thường). `missions`/`dm`: rỗng khi chưa có gì hôm nay.
+- Counter chi phí là USD cents (`INCRBY` mỗi execution, nhóm 1);
+  counter DM là số tin (`INCR` mỗi DM của run theo lịch/active).
+  Chỉ key của đúng ngày hôm nay (UTC) mới được tính.
+- Redis vắng → `account: null`, `missions: []`, `dm: []` + `unavailable`
+  nêu lý do, vẫn HTTP 200 — không 500.
 
 ### `GET /api/router`
 

@@ -80,7 +80,7 @@ def _effective_tool_budget_max_calls(
     history_budget_tokens: int,
     reserved_history_tokens: int,
 ) -> dict[str, int]:
-    """Mission tool_budget.max_calls, with a context-derived send cap."""
+    """Mission tool_budget.max_calls, YAML cap as the hard ceiling."""
     merged = dict(harness.tool_budget.max_calls or {})
     try:
         if not isinstance(input_data, dict):
@@ -89,8 +89,17 @@ def _effective_tool_budget_max_calls(
             return merged
         if "lark_send_message" not in set(harness.tool_budget.tools or []):
             return merged
+        # The context-derived cap only ever LOWERS the YAML cap: it
+        # bounds sends by what the history budget affords (one send
+        # costs ~TOKENS_PER_SEND of the run's own-turns budget), while
+        # the YAML cap stays the anti-spam ceiling in every mode.
         available = int(history_budget_tokens) - int(reserved_history_tokens)
-        merged["lark_send_message"] = max(1, available // TOKENS_PER_SEND)
+        derived = max(1, available // TOKENS_PER_SEND)
+        yaml_cap = merged.get("lark_send_message")
+        if yaml_cap is None:
+            merged["lark_send_message"] = derived
+        else:
+            merged["lark_send_message"] = min(int(yaml_cap), derived)
     except Exception:  # noqa: BLE001 — fall back to the harness default
         logger.warning("Falling back to harness max_calls for the remind send cap")
     return merged
@@ -264,8 +273,9 @@ def _ungated_version_note(agent_id: str, resolution_failed: bool) -> str:
 class _LazyWorkerSubagent:
     """Lazy worker compile (phase 2, §C3)."""
 
-    def __init__(self, mission, state, context, hook_middleware, registry):
+    def __init__(self, mission, state, context, hook_middleware, registry, runtime_info=None):
         self._args = (mission, state, context, hook_middleware, registry)
+        self._runtime_info = runtime_info
         self._resolved = False
         self.worker = None
         self.backend = None
@@ -288,12 +298,25 @@ class _LazyWorkerSubagent:
             return self.worker, self.backend, self.export_started_at, self.note
         self._resolved = True
         try:
-            (
-                self.worker,
-                self.backend,
-                self.export_started_at,
-                self.note,
-            ) = await _build_worker_subagent(*self._args)
+            # runtime_info rides only when the execute node supplied
+            # it — the bare 5-arg call keeps fakes/monkeypatches that
+            # replace _build_worker_subagent working.
+            if self._runtime_info is None:
+                (
+                    self.worker,
+                    self.backend,
+                    self.export_started_at,
+                    self.note,
+                ) = await _build_worker_subagent(*self._args)
+            else:
+                (
+                    self.worker,
+                    self.backend,
+                    self.export_started_at,
+                    self.note,
+                ) = await _build_worker_subagent(
+                    *self._args, runtime_info=self._runtime_info
+                )
         except Exception as exc:  # noqa: BLE001 — worker never breaks a run
             logger.warning("Worker agent could not be built: %s", exc)
             self.worker = None
@@ -303,7 +326,9 @@ class _LazyWorkerSubagent:
         return self.worker, self.backend, self.export_started_at, self.note
 
 
-async def _build_worker_subagent(mission, state, context, hook_middleware, registry):
+async def _build_worker_subagent(
+    mission, state, context, hook_middleware, registry, runtime_info=None
+):
     """Compile the declared worker subagent (agent_lark_worker, B3)."""
     from runtime.deep_agent import (
         WORKER_RESPONSE_FORMAT,
@@ -438,8 +463,8 @@ async def _build_worker_subagent(mission, state, context, hook_middleware, regis
     # files would not be visible to it anyway.
     # Phase 6 (final, W2): the worker does NOT share the caller's
     # counters — it gets its own budget pool (WorkerBudget: per-mission
-    # YAML override else the global config defaults; max 10 tool calls
-    # per run by default, token cap off — see
+    # YAML override else the global config defaults; max 100 tool calls
+    # per run by default, token cap 300000/run by default — see
     # runtime/mission_runtime.WorkerBudget). This is the single
     # mechanism that distinguishes a worker call from a main/GP call:
     # only this build site passes worker_budget, so only this
@@ -447,12 +472,94 @@ async def _build_worker_subagent(mission, state, context, hook_middleware, regis
     # keeps sharing the caller's pool (runtime/deep_agent.py).
     from runtime.mission_runtime import WorkerBudget
 
+    worker_budget = WorkerBudget.from_mission(mission)
+    # Group 7: a todo that hit the budget cap last cycle while still
+    # making progress earns a higher worker budget this cycle (bounded
+    # by the ceiling). Runs before the group-1 degraded halving, so a
+    # tripped cost cap still wins over the productivity raise.
+    try:
+        from runtime.mission_runtime import adaptive_worker_max_tokens, round_target_todo_id
+
+        _target = round_target_todo_id(hook_middleware.input_data or {})
+        if _target is not None and isinstance(runtime_info, dict):
+            _base_tokens = worker_budget.max_tokens
+            _raised = adaptive_worker_max_tokens(
+                runtime_info.get("work_state"),
+                _target,
+                int(runtime_info.get("cycles_completed") or 0),
+                _base_tokens,
+            )
+            if _raised != _base_tokens:
+                import dataclasses as _dc
+
+                worker_budget = _dc.replace(worker_budget, max_tokens=_raised)
+                logger.info(
+                    "Worker budget raised %d -> %d tokens for todo %s (productive cap-hit)",
+                    _base_tokens,
+                    _raised,
+                    _target,
+                )
+    except Exception:  # noqa: BLE001 — adaptive raise never breaks a build
+        pass
+    # Group 1: an interactive run keeps a halved worker budget when
+    # the mission/account daily cost cap is already tripped
+    # (scheduled/active runs are blocked at dispatch instead).
+    try:
+        import dataclasses
+
+        from runtime.hooks.middleware import SCHEDULED_ACTIVE_MODES
+        from runtime.llm_cost import cost_degraded, degraded_worker_budget_ratio
+
+        mode = (hook_middleware.input_data or {}).get("mode")
+        if mode not in SCHEDULED_ACTIVE_MODES and cost_degraded(
+            state.get("mission_id") or ""
+        ):
+            ratio = degraded_worker_budget_ratio()
+            if worker_budget.max_tokens > 0:
+                worker_budget = dataclasses.replace(
+                    worker_budget,
+                    max_tokens=max(1, int(worker_budget.max_tokens * ratio)),
+                )
+                logger.warning(
+                    "Worker budget halved for degraded interactive run "
+                    "(mission=%s, ratio=%s)",
+                    state.get("mission_id") or "",
+                    ratio,
+                )
+    except Exception:  # noqa: BLE001 — degraded check never breaks a build
+        pass
     worker_hook = HookMiddleware.for_subagent(
         hook_middleware,
         extra_capabilities=("web_research", "minio", "worker_rag"),
         allowed_tools=list(worker_version.allowed_tools or []),
-        worker_budget=WorkerBudget.from_mission(mission),
+        worker_budget=worker_budget,
     )
+    # The run's notes report the worker's spend (model tokens, model
+    # calls, tool calls, stop reason) from this meter.
+    try:
+        hook_middleware.worker_meter = worker_hook
+    except Exception:  # noqa: BLE001 — a middleware double without attrs
+        pass
+    # Auto-upload (tran 2026-12-10): when a `task` call to the worker
+    # returns, the caller uploads output files the worker left behind
+    # (runtime/worker_upload.py) with the same bound upload tool.
+    if worker_backend is not None:
+        try:
+            from runtime.worker_upload import WorkerAutoUploader
+
+            _upload_tool = next(
+                (t for t in worker_tools if getattr(t, "name", None) == "minio_upload_file"),
+                None,
+            )
+            if _upload_tool is not None:
+                hook_middleware.worker_shared["auto_uploader"] = WorkerAutoUploader(
+                    _upload_tool,
+                    worker_backend,
+                    run_started_at=worker_export_started_at,
+                    meter=worker_hook,
+                )
+        except Exception as exc:  # noqa: BLE001 — auto-upload never breaks a run
+            logger.warning("Could not set up worker auto-upload: %s", exc)
     worker_model_cfg = settings.model_copy(
         update={
             "llm_model": worker_version.model,
@@ -472,6 +579,8 @@ async def _build_worker_subagent(mission, state, context, hook_middleware, regis
             middleware=[worker_hook],
             backend=worker_backend,
             response_format=WORKER_RESPONSE_FORMAT,
+            # Group 4: the worker's own output cap (not the agent's).
+            role="worker",
         )
     except Exception as exc:  # noqa: BLE001 — worker never breaks a run
         logger.warning("Worker agent could not be built: %s", exc)
@@ -892,6 +1001,9 @@ async def deep_agent_node(state: MissionState) -> dict:
         runtime_todos: list = list(state.get("todos") or [])
         runtime_thread_id: str | None = None
         runtime_work_state: dict = {}
+        # Group 7: the adaptive worker budget reads last cycle's
+        # budget-stops + progress from this runtime's work_state.
+        runtime_info: dict | None = None
         if state.get("session_id") and state.get("mission_id"):
             try:
                 from app.services import mission_runtime_service as _mr_service
@@ -911,6 +1023,10 @@ async def deep_agent_node(state: MissionState) -> dict:
                 runtime_id = _resolved["id"]
                 runtime_thread_id = _resolved["thread_id"]
                 runtime_work_state = normalize_work_state(_resolved.get("work_state"))
+                runtime_info = {
+                    "work_state": runtime_work_state,
+                    "cycles_completed": int(_resolved.get("cycles_completed") or 0),
+                }
                 if _outcome == "new_generation":
                     logger.info(
                         "Mission runtime: new generation %s for %s/%s (F5 — "
@@ -1001,6 +1117,27 @@ async def deep_agent_node(state: MissionState) -> dict:
         )
         _shown_turns, _render_omitted = cap_turns(_history.get("turns") or [], limits=_limits)
         _shown_omitted = (_history.get("omitted") or 0) + _render_omitted
+        # Group 7 measurement: history actually loaded vs the pin, so
+        # the adaptive rule (and the next tuning round) reads real
+        # numbers instead of the estimate the budget was planned on.
+        try:
+            from runtime.context_budget import estimate_tokens as _estimate_tokens
+
+            _history_tokens = _estimate_tokens(
+                "\n".join(
+                    f"{t.get('summary') or ''}" for t in _shown_turns
+                )
+            )
+        except Exception:  # noqa: BLE001 — measurement never breaks a run
+            _history_tokens = -1
+        logger.info(
+            "History loaded: %d turns shown, %d omitted (pin %d turns / %d tokens; ~%d est.)",
+            len(_shown_turns),
+            _shown_omitted,
+            _limits.max_turns,
+            _limits.max_tokens,
+            _history_tokens,
+        )
         history_block = render_session_history(
             _shown_turns,
             omitted=_shown_omitted,
@@ -1036,14 +1173,31 @@ async def deep_agent_node(state: MissionState) -> dict:
                     [render_turn(t, i + 1) for i, t in enumerate(_dropped_turns)],
                     source="session_cap",
                 )
-            from runtime.long_term_memory import apast_context_block
+        from runtime.long_term_memory import apast_context_block
+        from runtime.mission_runtime import is_active_round_input
 
+        # Long-term memory is keyword-retrieved against this run's
+        # input. An active round's input is the runtime's fixed round
+        # text, so retrieval only brought back older copies of the same
+        # round (MLflow 2026-12-10: ~1.3k tokens per copy, ~6k per round).
+        if _session_id and not is_active_round_input(input_data):
+            # Group 7 measurement: LTM read-backs per round (chars the
+            # LTM join adds — 0 when it returns nothing).
+            _pre_ltm_len = len(history_block)
             history_block = await apast_context_block(
                 _session_id,
                 json.dumps(input_data or {}, ensure_ascii=False),
                 history_block=history_block,
                 shown_execution_ids={t.get("execution_id") for t in _shown_turns},
             )
+            _ltm_chars = len(history_block) - _pre_ltm_len
+            if _ltm_chars:
+                logger.info(
+                    "LTM read-back: %d chars (~%d est. tokens) joined for execution %s",
+                    _ltm_chars,
+                    _ltm_chars // 4,
+                    state.get("execution_id") or "",
+                )
         # Phase 4 (work state, B3 cách (ii)): the previous execution's
         # leftovers ride as one block beside the history block, so the
         # agent continues the unfinished work instead of starting
@@ -1052,9 +1206,23 @@ async def deep_agent_node(state: MissionState) -> dict:
         # todos never appear here — work state carries artifacts +
         # outcome only; the active todo list is loaded separately and
         # already excludes them (F11).
-        from runtime.mission_runtime import render_base_config_block, render_work_state_block
+        from runtime.mission_runtime import (
+            render_base_config_block,
+            render_work_state_block,
+            work_state_last_updated,
+        )
 
-        _work_state_block = render_work_state_block(runtime_work_state)
+        _work_state_block = render_work_state_block(
+            runtime_work_state,
+            shown_last_result=(_shown_turns[-1].get("summary") if _shown_turns else None),
+            shown_last_execution_id=(
+                _shown_turns[-1].get("execution_id") if _shown_turns else None
+            ),
+            # Group 6: the work_state's age is its writer's turn
+            # timestamp (None when that turn was trimmed away — then
+            # no stale marker rather than a guessed one).
+            last_updated=work_state_last_updated(runtime_work_state, _shown_turns),
+        )
         if _work_state_block:
             history_block = (
                 f"{history_block}\n\n{_work_state_block}" if history_block else _work_state_block
@@ -1066,6 +1234,16 @@ async def deep_agent_node(state: MissionState) -> dict:
                 if history_block
                 else _base_config_block
             )
+        # Re-dispatch context (tran 2026-12-10, D/E): the earlier worker
+        # turn's reply + files + code-computed coverage, from session
+        # history (runtime/worker_context.py) — only into the `task`
+        # description (set on the middleware below), never the history
+        # block (its facts already sit in Result:). Active rounds keep
+        # their own runtime context and get only the current-date line.
+        from runtime.worker_context import task_context_block
+
+        _context_turns = [] if is_active_round_input(input_data) else list(_history.get("turns") or [])
+        _task_context = task_context_block(_context_turns, input_data)
         # Hooks (in-agent half): one middleware instance per run, over
         # the same registry the node already dispatched UserPromptSubmit
         # on. It denies dangerous tool calls, injects feedback on tool
@@ -1091,7 +1269,7 @@ async def deep_agent_node(state: MissionState) -> dict:
         from runtime.context_budget import (
             default_max_result_tokens,
             effective_history_tokens,
-            estimate_tokens,
+            estimate_text_tokens,
         )
         from runtime.harness.registry import harness_requires_output_files
 
@@ -1099,7 +1277,9 @@ async def deep_agent_node(state: MissionState) -> dict:
         # history block) — bound once so the middleware args and the
         # remind send-cap derivation below read the same numbers.
         _history_budget_tokens = effective_history_tokens(mission, harness=_run_harness)
-        _reserved_history_tokens = estimate_tokens(history_block)
+        # Real tokens: the history block is measured by the trimmer in
+        # real tokens, so reserving in estimate units over-allocates.
+        _reserved_history_tokens = estimate_text_tokens(history_block)
 
         hook_middleware = HookMiddleware(
             hook_registry,
@@ -1155,6 +1335,7 @@ async def deep_agent_node(state: MissionState) -> dict:
         # Other missions keep the default list (fault_analysis needs
         # `execute` in its sandbox). See
         # runtime/deep_agent.py::builtin_tools_exclusion.
+        hook_middleware.task_context_block = _task_context
         middleware = [hook_middleware]
         exclusion = builtin_tools_exclusion(
             state.get("mission_id"),
@@ -1247,7 +1428,9 @@ async def deep_agent_node(state: MissionState) -> dict:
         # The compiled runnable used to be shared by every flow agent
         # below (via extra_subagents) and by the free-form branch
         # (via definition.subagents); both now go through the holder.
-        lazy_worker = _LazyWorkerSubagent(mission, state, context, hook_middleware, registry)
+        lazy_worker = _LazyWorkerSubagent(
+            mission, state, context, hook_middleware, registry, runtime_info=runtime_info
+        )
         worker_subagent = None
         worker_backend = None
         worker_export_started_at = None
@@ -1609,6 +1792,17 @@ async def deep_agent_node(state: MissionState) -> dict:
         worker_export_started_at = lazy_worker.export_started_at
         worker_note = lazy_worker.note
         notes = [f"Deep agent: {outcome.get('summary', '')}"] if outcome.get("summary") else []
+        # Lark delivery (tran 2026-12-10, A): the answer the session
+        # history keeps is what the reply tools actually delivered, not
+        # what the model's final text claims ("Deep agent:" above keeps
+        # the claim for audit). Agents without a delivery log no-op.
+        _delivery_note = None
+        try:
+            _delivery_note = agent_obj.reconcile_outcome(outcome)
+        except Exception as exc:  # noqa: BLE001 — reconciliation never breaks a run
+            logger.warning("Delivery reconciliation failed: %s", exc)
+        if _delivery_note:
+            notes.append(_delivery_note)
         if version_note and version_note not in (state.get("notes") or []):
             notes.append(version_note)
         # Sandbox backend (docs/sandbox.md): one line saying which
@@ -1620,6 +1814,28 @@ async def deep_agent_node(state: MissionState) -> dict:
         # was available and which backend it ran on (or why not).
         if worker_note:
             notes.append(worker_note)
+        _worker_meter = getattr(hook_middleware, "worker_meter", None)
+        if _worker_meter is not None and getattr(_worker_meter, "worker_budget", None) is not None:
+            _wb = _worker_meter.worker_budget
+            _spend = (
+                f"Worker budget: {_worker_meter.worker_tokens_used} counted tokens "
+                f"(uncached input + output; cap {getattr(_wb, 'max_tokens', 0)}; "
+                f"raw {_worker_meter.worker_raw_tokens}, cached "
+                f"{_worker_meter.worker_cached_tokens}) over "
+                f"{_worker_meter.worker_model_calls} model call(s)"
+            )
+            if _worker_meter.worker_estimated_calls:
+                _spend += (
+                    f" ({_worker_meter.worker_estimated_calls} estimated — "
+                    "no usage metadata)"
+                )
+            _spend += (
+                f", {_worker_meter.shared_counters.snapshot_tool_calls()} tool call(s) "
+                f"(ceiling {getattr(_wb, 'max_tool_calls', 0)})"
+            )
+            if _worker_meter.worker_stop_reason:
+                _spend += f"; stopped: {_worker_meter.worker_stop_reason}"
+            notes.append(_spend)
         # Option B session history: one line saying how many prior
         # turns the agent was shown (the turns themselves are in the
         # system prompt, not in the result). Counts are the turns
@@ -1674,6 +1890,7 @@ async def deep_agent_node(state: MissionState) -> dict:
         # into result["todos"] below and into the returned state, so
         # the next execution loads it from the DB.
         persisted_todos: list = list(runtime_todos)
+        _sync_summary: dict = {}
         if runtime_id:
             try:
                 from app.services import mission_runtime_service as _mr_service
@@ -1719,6 +1936,42 @@ async def deep_agent_node(state: MissionState) -> dict:
             result["summary"] = summary
         if "actions_taken" in required_keys:
             result["actions_taken"] = outcome.get("actions_taken") or []
+        # No-progress signal for the chain: whether this round changed
+        # the plan (a status change, a new todo, or a new proposal).
+        result["todos_changed"] = bool(
+            (_sync_summary.get("updated") or [])
+            or (_sync_summary.get("added") or [])
+            or (_sync_summary.get("pending_approval") or [])
+        )
+        # Worker files + spend (tran 2026-12-10): what the worker
+        # uploaded (MinIO key/link) and what it cost, so a later turn's
+        # history and the operator see them without opening the trace.
+        if _worker_meter is not None and getattr(_worker_meter, "worker_budget", None) is not None:
+            if _worker_meter.worker_uploaded_files:
+                result["worker_files"] = list(_worker_meter.worker_uploaded_files)
+            result["worker_usage"] = {
+                "tokens": _worker_meter.worker_tokens_used,
+                "raw_tokens": _worker_meter.worker_raw_tokens,
+                "cached_tokens": _worker_meter.worker_cached_tokens,
+                "cache_creation_tokens": _worker_meter.worker_cache_creation_tokens,
+                "auto_upload_errors": list(_worker_meter.worker_auto_upload_errors),
+                "model_calls": _worker_meter.worker_model_calls,
+                "estimated_calls": _worker_meter.worker_estimated_calls,
+                "tool_calls": _worker_meter.shared_counters.snapshot_tool_calls(),
+                "stop_reason": _worker_meter.worker_stop_reason,
+                # Group 1: this worker's metered USD cost.
+                "cost_usd": round(_worker_meter.cost_usd_cents / 100, 4),
+            }
+        # Group 1: the whole run's metered USD cost (main agent +
+        # worker), from the process-local ledger.
+        try:
+            from runtime.llm_cost import LEDGER
+
+            _exec_cost = LEDGER.total_cents(state.get("execution_id") or "")
+            if _exec_cost > 0:
+                result["cost_usd"] = round(_exec_cost / 100, 4)
+        except Exception:  # noqa: BLE001 — cost reporting never breaks a run
+            pass
         if "evidence" in required_keys:
             result["evidence"] = list(state.get("evidence") or []) or (
                 outcome.get("evidence") or []

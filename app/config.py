@@ -80,6 +80,16 @@ class Settings(BaseSettings):
     # model. Set ROUTER_LLM_MODEL to point every router at one small,
     # fast model without touching the deep agent's LLM_MODEL.
     router_llm_model: str = ""
+    # Per-role output caps (max_tokens) — group 4, 2026-12-10. Output
+    # tokens are the priciest kind (Haiku output is 5x its input
+    # price), and until now every role shared one 8,192-token reserve
+    # (OUTPUT_RESERVE_TOKENS) — or the 2,048 AUTO_THINKING cap on the
+    # OpenAI path with thinking mode "auto". Each role gets its own
+    # cap, applied in runtime/llm_factory.build_chat_model; an
+    # explicit max_tokens= passed by the caller still wins.
+    router_llm_max_tokens: int = 512
+    agent_llm_max_tokens: int = 4000
+    worker_llm_max_tokens: int = 8192
 
     # The MLflow LLM judge has its OWN provider/model, independent of
     # LLM_PROVIDER (which the router and other roles depend on).
@@ -300,20 +310,77 @@ class Settings(BaseSettings):
     mission_runtime_active_tick_minutes: int = 5
     mission_runtime_active_cycle_rest_minutes: int = 60
     mission_runtime_active_max_todos_per_cycle: int = 20
+    # No-progress stop (2026-12-10): a todo with this many CONSECUTIVE
+    # stagnant rounds in one cycle is not chained again that cycle.
+    mission_runtime_active_no_progress_limit: int = 3
+    # Anti-spam (2026-12-10): scheduled/active runs send at most this
+    # many DMs per user per day (interactive DMs are not capped).
+    mission_runtime_scheduled_dm_per_user_per_day: int = 3
     # Work-state cap (phase 4, B3 cách (ii)): max JSON size of one
     # runtime's stored leftovers (artifacts + last outcome). The
     # outcome text shrinks first, then the oldest artifacts drop.
     mission_runtime_work_state_max_chars: int = 8000
     # Worker budget (phase 6, W2): the worker subagent's OWN pool,
-    # separate from the main agent's tool_budget. max_tool_calls is
-    # the total tool calls a worker may make in one run (default 10 —
-    # analogy with the MCP cap 10 / max_tool_calls_per_flow=10, NOT a
-    # tran decision yet); max_result_tokens is the worker's total
-    # tool-result token cap in one run (default 0 = OFF — no live
-    # measurement exists yet to ground a token number). Per-mission
-    # YAML override: execution.worker_budget in the mission YAML.
-    mission_runtime_worker_max_tool_calls: int = 10
+    # separate from the main agent's tool_budget. Tran 2026-12-10: the
+    # real bound is TOKENS, the call cap is only a loop ceiling.
+    # max_tool_calls (default 100) is the total tool calls a worker may
+    # make in one run — a runaway-loop ceiling, not the working limit.
+    # max_tokens (default 300000, MISSION_RUNTIME_WORKER_MAX_TOKENS) is
+    # the cumulative UNCACHED input + output tokens of the worker's
+    # MODEL calls in one run, read from each response's real usage
+    # metadata: input_tokens minus the cache-read part
+    # (input_token_details.cache_read / cache_read_input_tokens), plus
+    # output_tokens; cache writes count (processed for the first time).
+    # A provider that reports no cache field is counted in full. An
+    # estimate from the prompt/reply text is used only when a response
+    # carries no usage at all. worker_usage also reports the raw total
+    # and the cached tokens. At ~90% the worker is told to write, upload
+    # and return now; at 100% its tool calls are denied and the run
+    # returns its partial result + the stop reason. 0 = token cap off.
+    # max_result_tokens is the worker's total tool-RESULT token cap
+    # (default 0 = OFF). Per-mission YAML override:
+    # execution.worker_budget in the mission YAML.
+    mission_runtime_worker_max_tool_calls: int = 100
+    mission_runtime_worker_max_tokens: int = 300000
     mission_runtime_worker_max_result_tokens: int = 0
+    # Execution cost caps (group 1, 2026-12-10): USD, not tokens.
+    # The price table is JSON {"model": {"input_usd_per_mtok": x,
+    # "output_usd_per_mtok": y}} merged over the built-in table in
+    # runtime/llm_cost.py (claude-haiku-5-5: 0.10 in / 0.50 out per
+    # MTok, base tier). A model missing from the table costs $0 here
+    # — its spend is governed by the neuron quota (group 5), not USD.
+    # Caps: $0.50/execution (checked in the middleware alongside the
+    # worker token budget — whichever hits first stops the run with a
+    # partial result), $5/mission/day and $20/day account breaker
+    # (checked at dispatch: scheduled/active runs pause until
+    # tomorrow; interactive runs keep a halved worker budget).
+    llm_cost_table_json: str = ""
+    cost_cap_execution_usd: float = 0.50
+    cost_cap_mission_day_usd: float = 5.0
+    cost_cap_account_day_usd: float = 20.0
+    cost_cap_degraded_worker_budget_ratio: float = 0.5
+    # Group 6: work_state older than this (days) is marked stale in
+    # the prompt ("verify before acting"). The RAG 7-day target has
+    # no config yet — retrieved docs carry no timestamp (see
+    # runtime/mission_runtime.py::render_work_state_block), so there
+    # is nothing to enforce it against until ingest stores one.
+    freshness_work_state_max_age_days: float = 1.0
+    # Group 7: a todo that hit the worker token cap last cycle while
+    # still making progress earns a higher worker budget next cycle
+    # (factor x base, capped at the ceiling — never above it).
+    adaptive_worker_budget_factor: float = 1.5
+    adaptive_worker_budget_ceiling_tokens: int = 600000
+    # Web extraction (worker, tavily_extract): max characters kept per
+    # page (tran 2026-12-10; evidence: live traces of the gold-CSV
+    # request). Page sizes seen: 2.2k, 2.4k, 2.8k, 8.0k, 11.1k chars for
+    # real article/table pages, and one 192k-char xlsx dump whose first
+    # 20000 chars cost ~33k tokens on every later model call. 10000
+    # keeps 5 of those 6 pages whole; a longer page returns `truncated`
+    # + `total_chars` and the worker reads more with `offset`.
+    tavily_extract_page_chars: int = 10000
+    # Local time zone the agent reports times in (session history turn
+    # times, the "current date" line handed to the worker). IANA name.
+    agent_timezone: str = "Asia/Saigon"
     execution_timeout_seconds: int = 3600
     # Celery: must exceed worst-case task runtime so unacked work is not redelivered early.
     celery_visibility_timeout_seconds: int = 0  # 0 => execution_timeout + 600

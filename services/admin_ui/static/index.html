@@ -89,6 +89,7 @@
   <button data-screen="runtimes">Runtimes &amp; Todos</button>
   <button data-screen="executions">Executions</button>
   <button data-screen="limits">Harness Limits</button>
+  <button data-screen="cost">Chi phí</button>
   <button data-screen="router">Router</button>
   <button data-screen="schedules">Schedules &amp; Loops</button>
   <button data-screen="tools">Tools / MCP / Lark</button>
@@ -216,6 +217,13 @@
   <div class="callout red"><b>Thao tác nguy hiểm (kỳ 3 mới có):</b> sửa limit trên UI rồi “áp dụng” — thực chất là sửa YAML/.env + re-seed/restart. UI kỳ 1 <b>không có nút sửa limit</b>; khi build kỳ 3, nút “Áp dụng” phải hiện rõ bước hiệu lực (re-seed / restart / deploy) và yêu cầu xác nhận, vì sửa sai có thể làm agent chạy vượt budget hoặc dừng hẳn.</div>
 </section>
 
+<!-- ============ CHI PHÍ ============ -->
+<section class="screen" id="cost">
+  <h2>Chi phí (cost) + DM cap</h2>
+  <p class="screen-desc">Chi phí LLM hôm nay (theo UTC) so với cap nhóm 1, và số DM đã gửi/user hôm nay so với cap chống spam. Đọc từ <code>GET /api/cost</code> — counter Redis <code>llm:cost:*</code> (USD cents, cộng dồn mỗi execution) và <code>lark:dm_cap:*</code> (số DM). Kỳ 1 chỉ đọc: không có nút reset counter.</p>
+  <div id="body-cost"><div class="loading">Đang tải dữ liệu…</div></div>
+</section>
+
 <!-- ============ ROUTER ============ -->
 <section class="screen" id="router">
   <h2>Router</h2>
@@ -293,7 +301,7 @@
 'use strict';
 /* Admin UI kỳ 1 — chỉ đọc. Mọi dữ liệu đều lấy từ /api/ theo contract:
    GET /api/{health,overview,missions,agents,runtimes,runtimes/{id}/todos,
-   executions?limit=,limits,router,schedules,tools,settings}
+   executions?limit=,limits,cost,router,schedules,tools,settings}
    Envelope: {"data": ..., "source": "...", "retrieved_at": "...",
               "unavailable": null | "<lý do>"}.
    Hình dạng của "data" chưa được backend chốt cứng nên mọi renderer đều
@@ -308,6 +316,7 @@ var API = {
   todos: function (id) { return '/api/runtimes/' + encodeURIComponent(id) + '/todos'; },
   executions: function (limit) { return '/api/executions?limit=' + limit; },
   limits: '/api/limits',
+  cost: '/api/cost',
   router: '/api/router',
   schedules: '/api/schedules',
   tools: '/api/tools',
@@ -903,6 +912,7 @@ function renderLimitsData(data) {
           return {
             'Tên': r.name,
             'Giá trị': r.value == null ? '—' : fmtVal(r.value) + (r.unit ? ' ' + r.unit : ''),
+            'Mặc định': r.default == null ? '—' : fmtVal(r.default) + (r.unit ? ' ' + r.unit : ''),
             'Nguồn': r.source,
             'Đổi ở đâu': r.change_where,
             'Hiệu lực khi nào': r.effective_when,
@@ -941,6 +951,48 @@ function renderLimitsData(data) {
   }
   return '<div class="section"><pre class="log">' + esc(String(data)) + '</pre></div>';
 }
+
+/* ---------- COST ---------- */
+loaders.cost = async function () {
+  var el = document.getElementById('body-cost');
+  el.innerHTML = loadingHtml();
+  var env = await getEnv(API.cost);
+  var d = asObj(env.data);
+  if (!Object.keys(d).length) {
+    el.innerHTML = env.unavailable ? unavailableHtml(env, 'cost') : emptyHtml('Chưa có dữ liệu chi phí', 'GET /api/cost trả về rỗng.');
+    return;
+  }
+  var caps = asObj(pick(d, ['caps']));
+  var account = asObj(pick(d, ['account']));
+  var missions = asList(pick(d, ['missions']));
+  var dm = asList(pick(d, ['dm']));
+  var parts = [];
+  var accSpent = pick(account, ['spent_usd']);
+  var accCap = pick(caps, ['account_day_usd']);
+  var accPct = pick(account, ['pct']);
+  parts.push('<div class="grid">'
+    + '<div class="card"><h3>Account hôm nay (' + esc(fmtVal(pick(d, ['date']))) + ' UTC)</h3><div class="big">' + (accSpent != null ? '$' + esc(fmtVal(accSpent)) : '—') + '</div><div class="note">cap $' + esc(fmtVal(accCap)) + (accPct != null ? ' · ' + esc(fmtVal(accPct)) + '%' : '') + '</div>' + srcLine(env, 'GET /api/cost · Redis llm:cost:account:{date}') + '</div>'
+    + '<div class="card"><h3>Cap mỗi execution</h3><div class="big">' + (pick(caps, ['execution_usd']) != null ? '$' + esc(fmtVal(pick(caps, ['execution_usd']))) : '—') + '</div><div class="note">vượt thì dừng run, trả kết quả dở dang</div>' + srcLine(env, 'GET /api/cost') + '</div>'
+    + '<div class="card"><h3>Cap mỗi mission / ngày</h3><div class="big">' + (pick(caps, ['mission_day_usd']) != null ? '$' + esc(fmtVal(pick(caps, ['mission_day_usd']))) : '—') + '</div><div class="note">vượt thì run theo lịch/active của mission đó tạm dừng tới hôm sau</div>' + srcLine(env, 'GET /api/cost') + '</div>'
+    + '</div>');
+  if (missions.length) {
+    var rows = missions.map(function (m) {
+      return '<tr><td><code>' + esc(fmtVal(pick(m, ['mission_id']))) + '</code></td><td>' + (pick(m, ['spent_usd']) != null ? '$' + esc(fmtVal(pick(m, ['spent_usd']))) : '—') + '</td><td>' + (pick(m, ['cap_usd']) != null ? '$' + esc(fmtVal(pick(m, ['cap_usd']))) : '—') + '</td><td>' + (pick(m, ['pct']) != null ? esc(fmtVal(pick(m, ['pct']))) + '%' : '—') + '</td></tr>';
+    }).join('');
+    parts.push('<div class="section"><h3>Chi phí theo mission (hôm nay)</h3><table><tr><th>Mission</th><th>Đã chi</th><th>Cap/ngày</th><th>% cap</th></tr>' + rows + '</table>' + srcLine(env, 'GET /api/cost · Redis llm:cost:mission:{id}:{date}') + '</div>');
+  } else {
+    parts.push('<div class="section"><h3>Chi phí theo mission (hôm nay)</h3>' + emptyHtml('Chưa có chi phí nào hôm nay', 'Counter llm:cost:mission:{id}:{date} chỉ xuất hiện sau execution đầu tiên tính phí. Trống là bình thường khi chưa chạy gì hôm nay.') + '<span class="src">Đọc từ <b>GET /api/cost</b></span></div>');
+  }
+  if (dm.length) {
+    var dmRows = dm.map(function (u) {
+      return '<tr><td><code>' + esc(fmtVal(pick(u, ['user_id']))) + '</code></td><td>' + esc(fmtVal(pick(u, ['sent_today']))) + '</td><td>' + esc(fmtVal(pick(u, ['cap']))) + '</td></tr>';
+    }).join('');
+    parts.push('<div class="section"><h3>DM đã gửi / user (hôm nay, run theo lịch/active)</h3><table><tr><th>User</th><th>Đã gửi</th><th>Cap/ngày</th></tr>' + dmRows + '</table>' + srcLine(env, 'GET /api/cost · Redis lark:dm_cap:{user}:{date}') + '<p class="muted-note">DM interactive (user nhắn bot trước) không bị cap — chỉ run theo lịch/active mới đếm.</p></div>');
+  } else {
+    parts.push('<div class="section"><h3>DM đã gửi / user (hôm nay, run theo lịch/active)</h3>' + emptyHtml('Chưa có DM nào hôm nay', 'Counter lark:dm_cap:{user}:{date} chỉ xuất hiện sau DM đầu tiên của run theo lịch/active. Trống là bình thường.') + '<span class="src">Đọc từ <b>GET /api/cost</b></span></div>');
+  }
+  el.innerHTML = warnHtml(env) + parts.join('');
+};
 
 /* ---------- ROUTER ---------- */
 loaders.router = async function () {

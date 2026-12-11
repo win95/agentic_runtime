@@ -12,7 +12,7 @@ from fastapi import APIRouter, Query
 from services.admin_ui import store
 from services.admin_ui.config import get_settings
 from services.admin_ui.envelope import envelope, join_reasons
-from services.admin_ui.limits import build_limits
+from services.admin_ui.limits import build_limits, cost_view_caps
 from services.admin_ui.sources import (
     grep_log_lines,
     is_secret_name,
@@ -549,6 +549,119 @@ def list_limits() -> dict[str, Any]:
             "runtime/tool_call_enforcement.py"
         ),
         unavailable=join_reasons(notes),
+    )
+
+
+@router.get("/cost")
+def cost_view() -> dict[str, Any]:
+    """Daily LLM cost (Redis counters) + DM usage vs caps — read-only."""
+    settings = get_settings()
+    reasons: list[str] = []
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    caps = cost_view_caps(settings)
+
+    def _usd(cents: int | None) -> float | None:
+        return round(cents / 100, 2) if cents is not None else None
+
+    def _pct(spent: float | None, cap: Any) -> float | None:
+        if spent is None or not isinstance(cap, (int, float)) or not cap:
+            return None
+        return round(spent / float(cap) * 100, 1)
+
+    # Cost counters are integer USD cents (INCRBY per execution, group 1).
+    account: dict[str, Any] | None = None
+    missions: list[dict[str, Any]] = []
+    cost_raw, cost_error = store.redis_scan_values(settings.redis_url, "llm:cost:*")
+    if cost_raw is None:
+        reasons.append(f"chi phí (Redis): {cost_error}")
+    else:
+        skipped = 0
+        for entry in cost_raw:
+            key = str(entry.get("key") or "")
+            try:
+                cents = int(str(entry.get("value")))
+            except (TypeError, ValueError):
+                skipped += 1
+                continue
+            if key.startswith("llm:cost:account:"):
+                if key.removeprefix("llm:cost:account:") == today:
+                    spent = _usd(cents)
+                    account = {
+                        "spent_cents": cents,
+                        "spent_usd": spent,
+                        "cap_usd": caps.get("COST_CAP_ACCOUNT_DAY_USD"),
+                        "pct": _pct(spent, caps.get("COST_CAP_ACCOUNT_DAY_USD")),
+                    }
+            elif key.startswith("llm:cost:mission:"):
+                rest = key.removeprefix("llm:cost:mission:")
+                mission_id, _, date = rest.rpartition(":")
+                if date == today and mission_id:
+                    spent = _usd(cents)
+                    missions.append(
+                        {
+                            "mission_id": mission_id,
+                            "spent_cents": cents,
+                            "spent_usd": spent,
+                            "cap_usd": caps.get("COST_CAP_MISSION_DAY_USD"),
+                            "pct": _pct(spent, caps.get("COST_CAP_MISSION_DAY_USD")),
+                        }
+                    )
+                else:
+                    skipped += 1
+            else:
+                skipped += 1
+        if skipped:
+            reasons.append(f"chi phí (Redis): bỏ qua {skipped} key không parse được")
+        missions.sort(key=lambda m: m["spent_cents"], reverse=True)
+
+    # DM cap counters are integer counts (INCR per scheduled/active DM).
+    dm: list[dict[str, Any]] = []
+    dm_raw, dm_error = store.redis_scan_values(settings.redis_url, "lark:dm_cap:*")
+    if dm_raw is None:
+        reasons.append(f"DM cap (Redis): {dm_error}")
+    else:
+        skipped = 0
+        for entry in dm_raw:
+            key = str(entry.get("key") or "")
+            try:
+                sent = int(str(entry.get("value")))
+            except (TypeError, ValueError):
+                skipped += 1
+                continue
+            rest = key.removeprefix("lark:dm_cap:")
+            user_id, _, date = rest.rpartition(":")
+            if date == today and user_id:
+                dm.append(
+                    {
+                        "user_id": user_id,
+                        "sent_today": sent,
+                        "cap": caps.get("MISSION_RUNTIME_SCHEDULED_DM_PER_USER_PER_DAY"),
+                    }
+                )
+            else:
+                skipped += 1
+        if skipped:
+            reasons.append(f"DM cap (Redis): bỏ qua {skipped} key không parse được")
+        dm.sort(key=lambda d: d["sent_today"], reverse=True)
+
+    return envelope(
+        {
+            "date": today,
+            "caps": {
+                "execution_usd": caps.get("COST_CAP_EXECUTION_USD"),
+                "mission_day_usd": caps.get("COST_CAP_MISSION_DAY_USD"),
+                "account_day_usd": caps.get("COST_CAP_ACCOUNT_DAY_USD"),
+                "dm_per_user_per_day": caps.get("MISSION_RUNTIME_SCHEDULED_DM_PER_USER_PER_DAY"),
+            },
+            "account": account,
+            "missions": missions,
+            "dm": dm,
+        },
+        source=(
+            "Redis (llm:cost:* / lark:dm_cap:*) + .env/.env.example "
+            "(caps, fallback default của code)"
+        ),
+        unavailable=join_reasons(reasons),
     )
 
 

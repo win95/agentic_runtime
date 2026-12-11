@@ -111,14 +111,19 @@ execution:
       name: lark-worker
       sandbox: true
   # Worker budget riêng (pha cuối, W2 — pool tách khỏi tool_budget
-  # của main; xem runtime/mission_runtime.WorkerBudget). Mặc định
-  # (khi không khai ở đây): max_tool_calls=10 / run theo analogy cap
-  # MCP 10 + max_tool_calls_per_flow=10, max_result_tokens=0 (tắt).
-  # CẢ HAI GIÁ TRỊ ĐỀU LÀ MẶC ĐỊNH CHƯA ĐƯỢC TRAN QUYẾT — đổi ở đây
-  # (hoặc .env MISSION_RUNTIME_WORKER_MAX_*) sau khi đo live, rồi
-  # re-seed. Bỏ comment để ghi đè theo mission:
+  # của main; xem runtime/mission_runtime.WorkerBudget). Tran
+  # 2026-12-10: giới hạn thật là TOKEN — max_tokens=300000 / run (tổng
+  # input KHÔNG cached + output của các lần gọi model của worker, đọc từ
+  # usage thật: cache read không tính, provider không báo cache thì tính
+  # hết; chỉ ước lượng khi response không có usage; ~90% thì worker được nhắc
+  # ghi file + upload + trả kết quả, 100% thì chặn tool và trả kết quả
+  # dở + lý do dừng). max_tool_calls=100 chỉ là trần chống vòng lặp.
+  # max_result_tokens=0 (tắt). Đổi ở đây (hoặc .env
+  # MISSION_RUNTIME_WORKER_MAX_*) rồi re-seed. Bỏ comment để ghi đè
+  # theo mission:
   # worker_budget:
-  #   max_tool_calls: 10
+  #   max_tool_calls: 100
+  #   max_tokens: 300000
   #   max_result_tokens: 0
   # RAG (worker, B3 — 2026-12-03; PR #21 hard-cut: platform không đọc
   # Qdrant/Neo4j trực tiếp nữa): SessionStart pre-retrieval gọi rag

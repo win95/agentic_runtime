@@ -139,6 +139,16 @@ class BaseAgent:
         """Wrap one tool with this agent's data-scope policy."""
         return tool
 
+    def reconcile_outcome(self, outcome: dict) -> str | None:
+        """Align the run's answer with what was actually delivered.
+
+        Agents whose replies go out through their own tools (LarkAgent)
+        override this so the stored answer — and so the session history
+        — is what the user received, not what the model claims. The
+        default changes nothing and returns no note.
+        """
+        return None
+
     def confirm_tool_name(self, pipeline_id: str) -> str:
         """The confirm tool's name for one pipeline — pipeline-id-based."""
         return f"confirm_{pipeline_id}"
