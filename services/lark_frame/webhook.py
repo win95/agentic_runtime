@@ -18,6 +18,7 @@ from services.lark_frame.routing import (
     CARD_APPROVAL_MISSING_TEXT,
     CARD_MISSION_MISMATCH_TEXT,
     CARD_UNKNOWN_ACTION_TEXT,
+    DEFAULT_LARK_MISSION_ID,
     MISSION_UNDETERMINED_TEXT,
     PLATFORM_DOWN_TEXT,
     RATE_LIMIT_TEXT,
@@ -33,7 +34,9 @@ from services.lark_frame.routing import (
 
 logger = logging.getLogger(__name__)
 
-MISSION_ID = "agent_lark_me_mission"
+# One source for the default mission: routing.DEFAULT_LARK_MISSION_ID
+# (env LARK_MISSION_ID overrides it in __main__.load_config).
+MISSION_ID = DEFAULT_LARK_MISSION_ID
 
 # Phase 6 (final, F6 hardening): the only card actions the bot knows.
 # Anything else is refused at the card path instead of enqueued as a
@@ -310,7 +313,7 @@ def handle_routed_message(
     except Exception as exc:  # noqa: BLE001 — the frame must never die here
         state.log_event(event_id=msg.message_id, decision="error", error=str(exc)[:200])
         return 500
-    session_id = decision.session_id or session_id_for(msg.chat_id, open_id)
+    session_id = decision.session_id or session_id_for(msg.chat_id, open_id, cfg.mission_id)
     status, resp = _route_via_router(state, msg, session_id, user_id)
     if status == 200 and isinstance(resp, dict):
         action = resp.get("action")
@@ -470,6 +473,7 @@ def handle_message_event(state: FrameState, event: dict) -> int:
         bot_open_id=state.bot_open_id,
         allowlist=state.config.allowlist,
         rate_limiter=state.rate_limiter,
+        mission_id=state.config.mission_id,
     )
     if decision.action == "route":
         return handle_routed_message(state, msg, decision)
@@ -561,6 +565,7 @@ def handle_card_action(state: FrameState, payload: dict) -> None:
         allowlist=cfg.allowlist,
         rate_limiter=state.rate_limiter,
         via_card_action=True,
+        mission_id=cfg.mission_id,
     )
     if decision.action == "refuse":
         platform_io.send_or_reply_text(
@@ -612,7 +617,7 @@ def handle_card_action(state: FrameState, payload: dict) -> None:
         )
         state.log_event(decision="card_unknown_action", action=action_name, chat_id=chat_id)
         return
-    card_session_id = decision.session_id or session_id_for(chat_id, open_id)
+    card_session_id = decision.session_id or session_id_for(chat_id, open_id, cfg.mission_id)
     if action_name in ("todo_approve", "todo_reject"):
         approval_ids = list(value.get("approval_ids") or [])
         if value.get("approval_id") is not None:

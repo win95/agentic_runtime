@@ -10,7 +10,7 @@ from dotenv import load_dotenv
 
 from runtime.env_secrets import getenv_secret
 from services.lark_frame.log_redaction import install_secret_redaction
-from services.lark_frame.webhook import FrameConfig, FrameState, run_webhook
+from services.lark_frame.webhook import MISSION_ID, FrameConfig, FrameState, run_webhook
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +71,9 @@ def load_config() -> FrameConfig:
         redis_url=_env("REDIS_URL") or None,
         broker_redis_url=_env("CELERY_BROKER_URL") or None,
         transport=transport,
-        mission_id=_env("LARK_MISSION_ID", "agent_lark_me_mission"),
+        # Default agent_lark_me_mission (webhook.MISSION_ID); set
+        # LARK_MISSION_ID=agent_manager_crm_mission to switch the bot.
+        mission_id=_env("LARK_MISSION_ID", MISSION_ID),
     )
 
 

@@ -369,6 +369,13 @@ services:
       # (mcp-tools service in this compose file) — worker-lark points
       # at it; the map lives in .env (LARK_MCP_TOOL_CAPABILITIES).
       LARK_MCP_SERVER_URL: http://mcp-tools:3000/mcp
+      # AWING Base MCP server (agent_manager_crm, crm_read/crm_write):
+      # runs on the host, outside this compose file. The server must
+      # listen on an address the docker bridge reaches (0.0.0.0 or the
+      # bridge IP), not 127.0.0.1. The tool map stays in .env
+      # (AWING_BASE_MCP_TOOL_CAPABILITIES); this explicit URL wins over
+      # any .env value, like LARK_MCP_SERVER_URL above.
+      AWING_BASE_MCP_SERVER_URL: ${AWING_BASE_MCP_SERVER_URL_IN_CONTAINER:-http://host.docker.internal:8008/mcp}
       # The membership sync tool (lark_sync_tasklist_members, option A)
       # POSTs to the user service from inside the worker — same URL
       # the api service uses; localhost here would be the worker

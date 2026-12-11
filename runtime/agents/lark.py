@@ -646,3 +646,6 @@ def _preview(text, limit: int = REPLY_PREVIEW_CHARS) -> str:
 
 
 register_agent_class("agent_lark_me", LarkAgent)
+# The CRM manager bot (2026-12-11) chats on Lark with the same per-run
+# chat scope and reply log; nothing in LarkAgent is agent-id specific.
+register_agent_class("agent_manager_crm", LarkAgent)

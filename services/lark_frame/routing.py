@@ -81,9 +81,22 @@ class RouteDecision:
     message: NormalizedMessage | None = None
 
 
-def session_id_for(chat_id: str, open_id: str) -> str:
-    """Per-(chat, user) session id (D-LARK-11)."""
-    digest = hashlib.sha1(f"{chat_id}|{open_id}".encode("utf-8")).hexdigest()
+# The frame's default mission (env LARK_MISSION_ID overrides it).
+DEFAULT_LARK_MISSION_ID = "agent_lark_me_mission"
+
+
+def session_id_for(chat_id: str, open_id: str, mission_id: str | None = None) -> str:
+    """Per-(chat, user[, mission]) session id (D-LARK-11)."""
+    # The default mission keeps the original hash so its existing
+    # sessions (history, bindings) stay the same. Any other mission
+    # gets its own session per chat/user: a session is bound to one
+    # mission + agent (session_service.check_session_binding_async),
+    # so reusing the old id under a new mission would be refused.
+    if mission_id in (None, "", DEFAULT_LARK_MISSION_ID):
+        key = f"{chat_id}|{open_id}"
+    else:
+        key = f"{mission_id}|{chat_id}|{open_id}"
+    digest = hashlib.sha1(key.encode("utf-8")).hexdigest()
     return f"lark-{digest[:16]}"
 
 
@@ -260,6 +273,7 @@ def route_message(
     allowlist: set[str],
     rate_limiter: RateLimiter,
     via_card_action: bool = False,
+    mission_id: str | None = None,
 ) -> RouteDecision:
     """Decide what the frame does with one inbound message."""
     if msg.msg_type != "text":
@@ -286,6 +300,6 @@ def route_message(
     return RouteDecision(
         "route",
         "ok",
-        session_id=session_id_for(msg.chat_id, open_id),
+        session_id=session_id_for(msg.chat_id, open_id, mission_id),
         message=msg,
     )
