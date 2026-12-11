@@ -22,8 +22,10 @@ dữ liệu CRM, audit, KPI, pipeline, 1:1 với sale — dùng với mission
    sẵn trong skill này.
 2. **Bootstrap.** Gọi `base_inventory({catalog_alias: "sales-crm-full"})`
    để biết catalog/bảng/tool đang có. Mọi thao tác thật sau đó đều
-   truyền `catalog_alias="sales-crm-full"` — catalog mặc định của
-   server là `sales-crm-cbc` (chỉ đọc); quên alias là đọc sai catalog.
+   truyền `catalog_alias="sales-crm-full"` tường minh — mặc định của
+   server cũng là `sales-crm-full` (quyết định 2026-12-11, không còn
+   fail-safe chỉ-đọc); vẫn không dựa vào mặc định. `sales-crm-cbc`
+   chỉ dùng khi user yêu cầu rõ.
 3. **Đọc dữ liệu.** Dùng `base_record_read` (list/get/search),
    `base_record_relations` (graph/cbc/cluster/label),
    `base_analytics` (views/data_query), `base_explore` và
@@ -51,7 +53,9 @@ dữ liệu CRM, audit, KPI, pipeline, 1:1 với sale — dùng với mission
 - Không gọi tool CRM khi chưa đọc playbook (`base_skill()`) và chưa
   bootstrap (`base_inventory` với `catalog_alias="sales-crm-full"`).
 - Không bỏ `catalog_alias="sales-crm-full"` ở bất kỳ call thật nào —
-  mặc định server là catalog `sales-crm-cbc` chỉ đọc.
+  mặc định server cũng là `sales-crm-full` (không còn fail-safe
+  chỉ-đọc), vẫn truyền tường minh, không dựa vào mặc định;
+  `sales-crm-cbc` chỉ dùng khi user yêu cầu rõ.
 - Không ghi thật khi chưa dry-run trước và chưa có xác nhận rõ của user.
 - Không xoá record khi chưa có xác nhận rõ của user.
 - Không ghi field không writable (xem `base_schema` trước khi ghi).

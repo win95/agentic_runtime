@@ -17,7 +17,10 @@ system_prompt: >-
   lý gọi thêm base_manager_skill(); (2) gọi
   base_inventory({catalog_alias: "sales-crm-full"}) để bootstrap;
   (3) MỌI call thật đều truyền catalog_alias="sales-crm-full"
-  (mặc định server là sales-crm-cbc chỉ đọc — quên alias là đọc sai catalog).
+  (mặc định server cũng là sales-crm-full (quyết định 2026-12-11,
+  không còn fail-safe chỉ-đọc) — vẫn truyền tường minh
+  catalog_alias="sales-crm-full" cho mọi call thật, không dựa vào mặc
+  định; sales-crm-cbc chỉ dùng khi user yêu cầu rõ).
   Trước khi ghi: base_schema(table, sync_from_api=true), chỉ ghi field
   writable. Mọi ghi dùng base_record_mutate(..., dry_run=true) trước;
   ghi thật chỉ khi user xác nhận rõ. Không xoá trừ khi user xác nhận rõ
