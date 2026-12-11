@@ -1,38 +1,4 @@
-"""Phase 5 live retrieval eval — golden set against the REAL stores.
-
-Unlike the Phase 0–4 evals (fake BoW / code-blurred setups, no live
-servers), this script runs the golden set (scripts/
-golden_set_fault_analysis.json, 36 cases) against the real Qdrant
-collection + the real Neo4j graph, with the real LiteLLM query
-embeddings. It reports the same aggregate + sibling-confusion tables
-as the Phase 1 eval (``runtime/retrieval_harness.format_results_table``)
-plus a store-inventory preamble (Qdrant collection + point count,
-Neo4j reachable + a probe result, embedding model names resolved
-from settings).
-
-Preflight, fail fast (exit code 2), in order:
-  (i)   embedding config present (``require_embedding_config``) —
-        the fix names ``EMBEDDING_MODEL`` in ``.env``;
-  (ii)  Qdrant reachable AND the collection exists AND holds >= 1
-        point — the fix names Qdrant and the seed step;
-  (iii) Neo4j reachable — BUT this one does NOT hard-fail: a missing
-        graph is a legitimate live state (guardrail 3), so the run
-        degrades to a vector-only live run with a clear warning and
-        ``graph_missing`` reported throughout.
-
-No grid search: live grid re-runs are the user's call (report §11.5).
-The PASS/FAIL verdict uses the same exit criterion as Phase 1
-(hybrid nDCG@6 > baseline, Recall@6 >= baseline, sibling nDCG@6 >
-baseline) but is INFORMATIONAL live — the corpus is small and real
-embeddings retain code signal, so a live FAIL is printed, not treated
-as a code failure, and the script still exits 0 once the eval
-completes. Exit code 2 means the preflight failed, before any
-retrieval.
-
-Usage:
-    python -m scripts.eval_retrieval_live [--tracking-uri URI] [--output FILE]
-    make eval-retrieval-live
-"""
+"""Phase 5 live retrieval eval — golden set against the REAL stores."""
 
 from __future__ import annotations
 
@@ -40,6 +6,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -52,6 +19,7 @@ from runtime.retrieval_harness import (  # noqa: E402
 from runtime.retrieval_hybrid import build_hybrid_retriever  # noqa: E402
 
 PREFLIGHT_EXIT_CODE = 2
+EMBEDDING_PROBE_TIMEOUT_SECONDS = 5.0
 
 
 class LivePreflightError(RuntimeError):
@@ -59,12 +27,7 @@ class LivePreflightError(RuntimeError):
 
 
 def _count_points(client, collection_name: str) -> int:
-    """Point count for the collection.
-
-    Prefers the client's ``count`` (real QdrantClient); falls back to
-    a full scroll for clients without it (test stand-ins). Raises
-    RuntimeError naming Qdrant when the store cannot be read.
-    """
+    """Point count for the collection."""
     count_fn = getattr(client, "count", None)
     if count_fn is not None:
         try:
@@ -87,14 +50,38 @@ def _count_points(client, collection_name: str) -> int:
     return total
 
 
-def _probe_graph(store) -> tuple[bool, int | None]:
-    """Neo4j health probe. Returns ``(reachable, node_count_or_None)``.
+def _endpoint_label(url: str) -> str:
+    """``scheme://host[:port]`` of a URL — never its path (which may"""
+    parts = urlsplit(url or "")
+    host = parts.hostname or "?"
+    port = f":{parts.port}" if parts.port else ""
+    return f"{parts.scheme or 'http'}://{host}{port}"
 
-    ``is_healthy()`` decides reachability when the store has it;
-    otherwise a one-row ``run_query`` probe does. The node count is
-    best-effort inventory — a failed count never flips reachability.
-    Never raises: an unreachable graph degrades, it does not fail.
-    """
+
+def probe_embedding_endpoint(base_url: str | None = None,
+                             timeout: float = EMBEDDING_PROBE_TIMEOUT_SECONDS) -> None:
+    """Raise ``LivePreflightError`` when the embedding endpoint does not"""
+    import httpx
+
+    base = (base_url if base_url is not None else settings.resolved_embedding_api_base) or ""
+    label = _endpoint_label(base)
+    if not base.strip():
+        raise LivePreflightError(
+            "Embedding endpoint is not configured (EMBEDDING_API_BASE / provider base "
+            "URL is empty). Set EMBEDDING_API_BASE in .env."
+        )
+    try:
+        httpx.get(base.rstrip("/") + "/models", timeout=timeout)
+    except httpx.TransportError as exc:
+        raise LivePreflightError(
+            f"Embedding endpoint unreachable at {label} ({type(exc).__name__}). "
+            "Start the embedding server (e.g. the LiteLLM proxy) or point "
+            "EMBEDDING_API_BASE in .env at a reachable endpoint; no retrieval ran."
+        ) from exc
+
+
+def _probe_graph(store) -> tuple[bool, int | None]:
+    """Neo4j health probe. Returns ``(reachable, node_count_or_None)``."""
     if hasattr(store, "is_healthy"):
         try:
             reachable = bool(store.is_healthy())
@@ -119,16 +106,7 @@ def _probe_graph(store) -> tuple[bool, int | None]:
 
 
 def preflight_live_stores(*, client=None, graph_store=None) -> dict:
-    """Check the live stores in order; fail fast on (i)/(ii), degrade on (iii).
-
-    Returns the store inventory: Qdrant URL/collection/dim/point count,
-    resolved embedding model names, Neo4j reachability + probe result,
-    and ``graph_missing`` (True when the run must go vector-only).
-    Raises ``LivePreflightError`` (exit code 2) when the embedding
-    config or Qdrant is missing — the message names the store and the
-    fix. Accepts injected ``client`` / ``graph_store`` so tests can
-    call it directly with mocked stores.
-    """
+    """Check the live stores in order; fail fast on (i)/(ii), degrade on (iii)."""
     from infra.qdrant_client import get_client, get_collection_dim
     from runtime.llm_factory import require_embedding_config
 
@@ -176,6 +154,10 @@ def preflight_live_stores(*, client=None, graph_store=None) -> dict:
             "or `make ingest` (real technical documents)."
         )
 
+    # (ii-b) Embedding endpoint answers — every query embeds through it,
+    # so a dead endpoint would crash the first retrieval mid-run.
+    probe_embedding_endpoint()
+
     # (iii) Neo4j reachable — degrade to vector-only, never hard-fail.
     store = graph_store
     if store is None:
@@ -197,13 +179,7 @@ def preflight_live_stores(*, client=None, graph_store=None) -> dict:
 
 
 def build_live_baseline_retriever(limit: int = 20, *, embeddings=None, client=None):
-    """Plain-vector live baseline — ``search_documents``, no graph arm.
-
-    A small ``retrieve(question)`` closure over the real Qdrant
-    client and the real query-time embeddings. Accepts injected
-    ``embeddings`` / ``client`` so tests can build it against
-    mocked stores.
-    """
+    """Plain-vector live baseline — ``search_documents``, no graph arm."""
     from infra.qdrant_client import get_client, search_documents
     from runtime.llm_factory import build_embeddings
 
@@ -263,6 +239,12 @@ def main() -> int:
     parser.add_argument("--golden-set", default=None,
                         help="Path to the golden set JSON.")
     args = parser.parse_args()
+    # Artifact-store credentials (AWS_*, MLFLOW_S3_ENDPOINT_URL) are read
+    # by boto3 from the process env, not from settings; the caller's env
+    # wins and nothing is printed.
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
 
     try:
         inventory = preflight_live_stores()
@@ -277,7 +259,12 @@ def main() -> int:
               "re-run for the full hybrid numbers.")
         print()
 
-    golden = load_golden_set(args.golden_set)
+    try:
+        golden = load_golden_set(args.golden_set)
+    except FileNotFoundError as exc:
+        print(f"PREFLIGHT FAILED: golden set not found: {exc.filename} "
+              "(pass --golden-set / GOLDEN_SET=<file>)")
+        return PREFLIGHT_EXIT_CODE
     cases = golden["cases"]
     version = golden.get("version", "unknown")
     params = {

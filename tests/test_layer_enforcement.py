@@ -9,6 +9,7 @@ involved.
 """
 
 from __future__ import annotations
+import asyncio
 
 import pytest
 from langchain_core.tools import tool as langchain_tool
@@ -309,40 +310,50 @@ def test_validate_fails_evidence_outside_asset_scope():
         "source": "fault_history", "summary": "fault on O99",
         "data": {"asset_id": "O99", "id": "fh-1"},
     }]
-    out = validate_results(_valid_state(
+    out = asyncio.run(validate_results(_valid_state(
         evidence=evidence, input={"asset_id": "O21"},
-    ))
+    )))
     assert out["status"] == "FAILED"
     assert any("outside execution scope" in e for e in out["errors"])
 
 
 def test_validate_fails_evidence_outside_guest_scope(monkeypatch):
+    # Phase D (local-only): validate_results reads the guest scope
+    # via the async twin now.
+    async def _bound_guest_001(session_id):
+        return "guest-001"
+
     monkeypatch.setattr(
-        "runtime.scope.get_bound_guest_id", lambda sid: "guest-001"
+        "runtime.scope.aget_bound_guest_id", _bound_guest_001
     )
     evidence = [{
         "source": "get_booking", "summary": "booking BK-1002",
         "data": {"booking_id": "BK-1002", "guest_id": "guest-002"},
     }]
-    out = validate_results(_valid_state(
+    out = asyncio.run(validate_results(_valid_state(
         evidence=evidence, session_id="sess-layer-test",
-    ))
+    )))
     assert out["status"] == "FAILED"
     assert any("outside execution scope" in e for e in out["errors"])
 
 
 def test_validate_passes_in_scope_evidence(monkeypatch):
+    # Phase D (local-only): validate_results reads the guest scope
+    # via the async twin now.
+    async def _bound_guest_001(session_id):
+        return "guest-001"
+
     monkeypatch.setattr(
-        "runtime.scope.get_bound_guest_id", lambda sid: "guest-001"
+        "runtime.scope.aget_bound_guest_id", _bound_guest_001
     )
     evidence = [{
         "source": "get_booking", "summary": "booking BK-1001",
         "data": {"booking_id": "BK-1001", "guest_id": "guest-001"},
     }]
-    out = validate_results(_valid_state(
+    out = asyncio.run(validate_results(_valid_state(
         evidence=evidence, session_id="sess-layer-test",
         input={"asset_id": "O21"},
-    ))
+    )))
     assert out["status"] == "SUCCEEDED"
 
 

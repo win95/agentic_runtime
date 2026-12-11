@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "2282a38d-1c13-4a74-b4f0-164adce956ec",
+  "status": "current",
+  "command": "deliver",
+  "type": "dataflow",
+  "input": "/home/ductn/Desktop/agentic_runtime/.archify/dataflow-rag-agent-path-20261207-221500/candidate.json",
+  "output": "/home/ductn/Desktop/agentic_runtime/.archify/dataflow-rag-agent-path-20261207-221500/rag-agent-path.html",
+  "specification": {
+    "sha256": "c1c79d60a12c1bfe4179d81b97540849d596a9675087ff4854f304d7dffdf52b",
+    "bytes": 2566
+  },
+  "artifact": {
+    "sha256": "c46be4b74c03e4eecbe6e5c07647b38d51b6e9038e13070c1a7bafa5f9a19b84",
+    "bytes": 936683
+  }
+}

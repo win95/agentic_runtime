@@ -1,14 +1,4 @@
-"""AdminAgent — the admin bot (Phase 5.5).
-
-The admin fallback prompt used to live as the shared constant
-``ADMIN_SYSTEM_PROMPT`` in ``runtime/deep_agent.py`` with a harness
-Literal (``system_prompt_fallback: "admin"``) dispatching to it. It
-now lives here, on the agent class that owns it: the no-version
-fallback asks the agent for its prompt instead of switching on a
-string. The seed YAML (``seeds/agents/admin_bot.yaml``) carries the
-same text — the two must stay identical (checked by
-``test_layer2_seed_prompts_match_constants``).
-"""
+"""AdminAgent — the admin bot (Phase 5.5)."""
 
 from __future__ import annotations
 

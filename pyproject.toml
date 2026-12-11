@@ -21,16 +21,24 @@ dependencies = [
     # but it is a direct dependency of ours — declare it explicitly.
     # 7.x is untested here, so stay on 6.x (installed: 6.2.4).
     "croniter>=6.0,<7",
-    # kombu 5.6+ requires redis-py>=6.4, but falkordb below (and our redis pin) cap it at <6.
+    # kombu 5.6+ requires redis-py>=6.4, but our redis pin caps it at <6.
     "kombu>=5.3.4,<5.6",
     "redis>=5.0,<6",
     "sqlalchemy>=2.0,<3",
+    # Async DB drivers (Phase 5a): asyncpg for Postgres in production,
+    # aiosqlite for the SQLite test path. greenlet is required by
+    # SQLAlchemy's asyncio extension (sqlalchemy[asyncio]).
+    "asyncpg>=0.30,<1",
+    "aiosqlite>=0.20,<1",
+    "greenlet>=3.0,<4",
     "psycopg[binary]>=3.2,<4",
     "pydantic>=2.9,<3",
     "pydantic-settings>=2.6,<3",
     "langgraph>=0.2,<2",
     "langchain>=0.3,<2",
     "langchain-openai>=0.3,<2",
+  # Bedrock Converse + Titan embeddings (LLM_PROVIDER=bedrock).
+    "langchain-aws>=0.2,<1",
     "deepagents>=0.2,<1",
     # opensandbox: Python SDK for the self-hosted OpenSandbox server
     # (per-session sandbox backend for the Deep Agent — docs/sandbox.md).
@@ -38,8 +46,8 @@ dependencies = [
     "opensandbox>=1.2,<2",
     "langchain-mcp-adapters>=0.1,<1",
     "langsmith>=0.2,<1",
-    # tavily-python: Tavily web search/extract for the agent-analytis
-    # agent (runtime/tools/tavily_tools.py). Free tier works; the key
+    # tavily-python: Tavily web search/extract for agent_lark_worker
+    # (runtime/tools/tavily_tools.py). Free tier works; the key
     # comes from TAVILY_API_KEY in .env (see .env.example).
     "tavily-python>=0.8,<1",
     # lark-oapi: official Lark/Feishu Python SDK for agent_lark_me
@@ -82,7 +90,7 @@ anthropic = ["langchain-anthropic>=0.3,<2"]
 postgres-checkpoint = ["langgraph-checkpoint-postgres>=2.0,<4"]
 
 [tool.setuptools.packages.find]
-include = ["app*", "runtime*", "infra*", "ingest*", "ontology*", "seeds*"]
+include = ["app*", "runtime*", "infra*", "seeds*"]
 
 [tool.pytest.ini_options]
 # The user service carries its own tests under services/; one `pytest`

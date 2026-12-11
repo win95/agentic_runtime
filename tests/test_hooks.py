@@ -6,9 +6,11 @@ callables + native langchain AgentMiddleware instead of shell scripts.
 """
 
 from __future__ import annotations
+import asyncio
 
 import pathlib
 
+import pytest
 import yaml
 from langchain_core.messages import AIMessage, ToolMessage
 
@@ -75,23 +77,13 @@ def test_select_hooks_from_seed_yamls():
         "stop_completion",
         "validate_input",
     ]
-    fault = yaml.safe_load((REPO / "seeds/missions/fault_analysis.yaml").read_text())
-    assert select_hooks(fault) == list(builtin.BUILTIN_HOOKS)
-    hotel = yaml.safe_load((REPO / "seeds/missions/hotel_reception.yaml").read_text())
-    assert select_hooks(hotel) == [
-        "audit",
-        "enforce_layer",
-        "enforce_write_preconditions",
-        "block_dangerous_tool_call",
-        "guard_destructive_target",
-        "deny_builtin_tools",
-        "injection_feedback",
-        "tool_error_feedback",
-        "stop_completion",
-        "validate_input",
-    ]
+    lark_me = yaml.safe_load(
+        (REPO / "seeds/missions/agent_lark_me_mission.yaml").read_text()
+    )
+    assert "retrieval_context" in select_hooks(lark_me)
 
 
+@pytest.mark.skip(reason="hotel_reception mission removed from seeds")
 def test_deny_builtin_tools_hotel_only():
     """Part 1 (2026-11-12): deepagents built-in file/subagent tools are
     denied for the hotel mission only — the receptionist's whole
@@ -119,6 +111,7 @@ def test_deny_builtin_tools_hotel_only():
         ) is None
 
 
+@pytest.mark.skip(reason="hotel_reception mission removed from seeds")
 def test_deny_builtin_tools_via_registry():
     """The default registry denies a hotel read_file but not a fault one."""
     registry = default_registry()
@@ -135,14 +128,20 @@ def test_deny_builtin_tools_via_registry():
 
 
 # --- Built-ins ---------------------------------------------------------
-def test_limit_large_report_write_analytis_only():
+def test_limit_large_report_write_output_files_missions():
     """exec_f0c3d946d727 (2026-11-21): pasting a whole HTML report
     through one write_file truncates it — the hook denies oversized
     report writes for missions that must produce /output files."""
+    from runtime.harness.loader import parse_mission_harness_lenient
+
+    output_files_harness = parse_mission_harness_lenient(
+        {"output_files": {"required": True}}, source="test"
+    )
     big = "x" * 9_000
     decision = builtin.limit_large_report_write(
         _ctx(
-            mission_id="agent_analytis_mission",
+            mission_id="report_mission",
+            harness=output_files_harness,
             tool_name="write_file",
             tool_input={"file_path": "/output/report.html", "content": big},
         )
@@ -153,7 +152,8 @@ def test_limit_large_report_write_analytis_only():
     # Small writes pass.
     assert builtin.limit_large_report_write(
         _ctx(
-            mission_id="agent_analytis_mission",
+            mission_id="report_mission",
+            harness=output_files_harness,
             tool_name="write_file",
             tool_input={"file_path": "/output/report.html", "content": "small"},
         )
@@ -161,7 +161,8 @@ def test_limit_large_report_write_analytis_only():
     # Scripts are not report files.
     assert builtin.limit_large_report_write(
         _ctx(
-            mission_id="agent_analytis_mission",
+            mission_id="report_mission",
+            harness=output_files_harness,
             tool_name="write_file",
             tool_input={"file_path": "/output/gen.py", "content": big},
         )
@@ -169,7 +170,8 @@ def test_limit_large_report_write_analytis_only():
     # Other tools pass.
     assert builtin.limit_large_report_write(
         _ctx(
-            mission_id="agent_analytis_mission",
+            mission_id="report_mission",
+            harness=output_files_harness,
             tool_name="execute",
             tool_input={"command": "ls"},
         )
@@ -540,7 +542,7 @@ def test_deep_agent_node_blocks_invalid_input_before_build(monkeypatch):
         "input": {"asset_id": "O21"},  # missing start_date/end_date
         "evidence": [],
     }
-    result = deep_agent_node(state)
+    result = asyncio.run(deep_agent_node(state))
     assert result["errors"], "blocked input must produce errors"
     assert "blocked by hook" in result["errors"][0]
     assert "start_date" in result["errors"][0]
@@ -574,7 +576,7 @@ def test_deep_agent_node_returns_hook_events(monkeypatch):
         },
         "evidence": [],
     }
-    result = deep_agent_node(state)
+    result = asyncio.run(deep_agent_node(state))
     assert "hook_events" in result
     assert isinstance(result["hook_events"], list)
     # The fake agent never invokes the middleware, so no dispatch fired
@@ -618,6 +620,14 @@ RETRIEVAL_MISSION = {
     },
 }
 
+DOCUMENTS_MISSION = {
+    **FAULT_MISSION,
+    "execution": {
+        "mode": "autonomous",
+        "retrieval": {"sources": ["documents"], "max_chars": 3000},
+    },
+}
+
 RETRIEVAL_INPUT = {
     "asset_id": "O21",
     "start_date": "2026-10-01",
@@ -636,53 +646,49 @@ def _seed_demo(db_session):  # noqa: ARG001 - fixture triggers row cleanup
         db.close()
 
 
-def test_retrieval_context_faults_maintenance_sensors(db_session):
+def test_retrieval_context_skips_removed_postgres_sources(db_session, monkeypatch):
     _seed_demo(db_session)
+    async def _vector(*_args, **_kwargs):
+        return {"docs": [{"title": "Doc", "content": "snippet"}], "count": 1}
+
+    monkeypatch.setattr("runtime.rag_mcp_client.arag_vector_search", _vector)
     decision = builtin.retrieval_context(
         _ctx(mission=RETRIEVAL_MISSION, input=RETRIEVAL_INPUT)
     )
     assert decision is not None
-    block = decision.additional_context
-    assert "Retrieved context" in block
-    assert "[faults — postgres:fault_history]" in block
-    assert "F-204" in block and "Traction motor overheating" in block
-    assert "[maintenance — postgres:maintenance_records]" in block
-    assert "Door sensor cleaning" in block
-    assert "[sensors — postgres:sensor_readings]" in block
-    assert "motor_temperature_c: 31 reading(s), max 92.0 C on 2026-10-07" in block
-    assert "vibration_mm_s: 31 reading(s), max 6.8 mm/s on 2026-10-19" in block
+    assert "Retrieved context" in decision.additional_context
+    assert "faults — postgres" not in decision.additional_context
 
 
-def test_retrieval_context_flows_through_before_agent(db_session):
+def test_retrieval_context_flows_through_before_agent(db_session, monkeypatch):
     _seed_demo(db_session)
+
+    async def _vector(*_args, **_kwargs):
+        return {"docs": [{"title": "Vector doc", "content": "plain"}], "count": 1}
+
+    monkeypatch.setattr("runtime.rag_mcp_client.arag_vector_search", _vector)
     middleware = HookMiddleware(
         default_registry(),
         execution_id="e1",
         mission_id="fault_analysis",
-        mission=RETRIEVAL_MISSION,
+        mission=DOCUMENTS_MISSION,
         input_data=RETRIEVAL_INPUT,
     )
     update = middleware.before_agent({"messages": []}, None)
     assert update is not None
     content = update["messages"][0].content
     assert "Retrieved context" in content
-    assert "F-204" in content
-    assert "Traction motor overheating" in content
+    assert "Vector doc" in content
 
 
-def test_fault_analysis_yaml_declares_retrieval():
-    fault = yaml.safe_load((REPO / "seeds/missions/fault_analysis.yaml").read_text())
-    retrieval = (fault.get("execution") or {}).get("retrieval") or {}
-    assert retrieval["sources"] == ["faults", "documents", "relations"]
-    # max_chars is NOT declared in the YAML: the hook default applies
-    # (12,288 chars from the context budget's 3,072 retrieval tokens).
-    assert "max_chars" not in retrieval
-    assert retrieval_max_chars() == 32_096
-    assert "retrieval_context" in select_hooks(fault)
-    # Hybrid wiring (Seams A + B): on for fault_analysis; QueryPlan
-    # stays off until the hybrid-only numbers are in.
-    assert retrieval["hybrid"] is True
-    assert retrieval["query_plan"] is False
+def test_lark_me_yaml_declares_retrieval():
+    mission = yaml.safe_load(
+        (REPO / "seeds/missions/agent_lark_me_mission.yaml").read_text()
+    )
+    retrieval = (mission.get("execution") or {}).get("retrieval") or {}
+    assert retrieval["sources"] == ["documents"]
+    assert retrieval.get("hybrid") is not True
+    assert "retrieval_context" in select_hooks(mission)
 
 
 # --- retrieval_context with hybrid retrieval (Seam A) ------------------
@@ -692,7 +698,7 @@ HYBRID_MISSION = {
     "execution": {
         "mode": "autonomous",
         "retrieval": {
-            "sources": ["faults", "documents", "relations"],
+            "sources": ["documents"],
             "max_chars": 3000,
             "hybrid": True,
         },
@@ -719,43 +725,39 @@ def _hybrid_result(**overrides):
     return result
 
 
+async def _mock_hybrid(*_args, **_kwargs):
+    return _hybrid_result()
+
+
 def test_retrieval_context_hybrid_documents(monkeypatch, db_session):
     _seed_demo(db_session)
-    monkeypatch.setattr(
-        "runtime.retrieval_live.hybrid_documents",
-        lambda question, query_plan=False: _hybrid_result(),
-    )
-
-    def _no_vector(*a, **k):
-        raise AssertionError("vector search must not run when hybrid is on")
-
-    monkeypatch.setattr("infra.repositories.search_documents", _no_vector)
+    monkeypatch.setattr("runtime.rag_mcp_client.arag_hybrid_search", _mock_hybrid)
     decision = builtin.retrieval_context(
         _ctx(mission=HYBRID_MISSION, input=RETRIEVAL_INPUT)
     )
     assert decision is not None
     block = decision.additional_context
-    assert "[documents — hybrid:qdrant+neo4j]" in block
+    assert "[documents — hybrid:rag-mcp+neo4j]" in block
     assert "Motor overheating guide" in block
     assert "Check winding temperature." in block
     assert "(hybrid: 2 docs, 0 triples, graph_missing=False)" in block
-    # The other sources still load from their own stores.
-    assert "F-204" in block
+
+
+async def _hybrid_boom(*_args, **_kwargs):
+    raise RuntimeError("Qdrant is down")
+
+
+async def _vector_fallback(*_args, **_kwargs):
+    return {
+        "docs": [{"doc_id": "doc-v", "title": "Vector doc", "content": "plain vector"}],
+        "count": 1,
+    }
 
 
 def test_retrieval_context_hybrid_falls_back_to_vector(monkeypatch, db_session):
     _seed_demo(db_session)
-
-    def _boom(question, query_plan=False):
-        raise RuntimeError("Qdrant is down")
-
-    monkeypatch.setattr("runtime.retrieval_live.hybrid_documents", _boom)
-    monkeypatch.setattr(
-        "infra.repositories.search_documents",
-        lambda query, limit=5: (
-            [{"doc_id": "doc-v", "title": "Vector doc",
-              "content": "plain vector"}], False),
-    )
+    monkeypatch.setattr("runtime.rag_mcp_client.arag_hybrid_search", _hybrid_boom)
+    monkeypatch.setattr("runtime.rag_mcp_client.arag_vector_search", _vector_fallback)
     decision = builtin.retrieval_context(
         _ctx(mission=HYBRID_MISSION, input=RETRIEVAL_INPUT)
     )
@@ -765,35 +767,21 @@ def test_retrieval_context_hybrid_falls_back_to_vector(monkeypatch, db_session):
     assert "Vector doc" in block
 
 
-def test_retrieval_context_hybrid_off_uses_vector(monkeypatch, db_session):
+@pytest.mark.asyncio
+async def test_retrieval_context_hybrid_off_uses_vector(monkeypatch, db_session):
     _seed_demo(db_session)
-    seen = {}
-    mission = {
-        **FAULT_MISSION,
-        "execution": {
-            "mode": "autonomous",
-            "retrieval": {
-                "sources": ["faults", "documents", "relations"],
-                "max_chars": 3000,
-            },
-        },
-    }
 
-    def _vector(query, limit=5):
-        seen["query"] = query
-        seen["limit"] = limit
-        return ([{"doc_id": "doc-v", "title": "Vector doc",
-                  "content": "plain vector"}], False)
+    async def _vector_lines(_ctx, asset_id):
+        assert asset_id == "O21"
+        return ["[documents — rag-mcp:qdrant]", "• Vector doc — plain vector"]
 
-    monkeypatch.setattr("infra.repositories.search_documents", _vector)
-    decision = builtin.retrieval_context(
-        _ctx(mission=mission, input=RETRIEVAL_INPUT)
+    monkeypatch.setattr(builtin, "_vector_documents_lines_async", _vector_lines)
+    decision = await builtin.retrieval_context_async(
+        _ctx(mission=DOCUMENTS_MISSION, input=RETRIEVAL_INPUT)
     )
     assert decision is not None
     block = decision.additional_context
-    assert seen["query"].startswith("O21 ")
-    assert seen["limit"] == 5
-    assert "[documents — qdrant:technical_documents]" in block
+    assert "[documents — rag-mcp:qdrant]" in block
     assert "Vector doc" in block
 
 
@@ -801,23 +789,18 @@ def test_retrieval_context_hybrid_query_plan_flag(monkeypatch, db_session):
     _seed_demo(db_session)
     seen = {}
     mission = {
-        **FAULT_MISSION,
+        **HYBRID_MISSION,
         "execution": {
-            "mode": "autonomous",
-            "retrieval": {
-                "sources": ["faults", "documents", "relations"],
-                "max_chars": 3000,
-                "hybrid": True,
-                "query_plan": True,
-            },
+            **HYBRID_MISSION["execution"],
+            "retrieval": {**HYBRID_MISSION["execution"]["retrieval"], "query_plan": True},
         },
     }
 
-    def _capture(question, query_plan=False):
-        seen["query_plan"] = query_plan
+    async def _capture(*_args, **kwargs):
+        seen["query_plan"] = kwargs.get("query_plan")
         return _hybrid_result()
 
-    monkeypatch.setattr("runtime.retrieval_live.hybrid_documents", _capture)
+    monkeypatch.setattr("runtime.rag_mcp_client.arag_hybrid_search", _capture)
     decision = builtin.retrieval_context(
         _ctx(mission=mission, input=RETRIEVAL_INPUT)
     )

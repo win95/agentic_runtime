@@ -1,0 +1,425 @@
+{
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "app/ \u2014 Platform API (FastAPI)",
+      "wraps": [
+        "api",
+        "routers",
+        "fast-router",
+        "ontology-router",
+        "services",
+        "sync-shim",
+        "repositories",
+        "di",
+        "db-dual"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "runtime/ + app/worker \u2014 Agent harness (sync)",
+      "wraps": [
+        "worker",
+        "mission-graph",
+        "tools"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "services/ \u2014 Sibling services (sync, untouched)",
+      "wraps": [
+        "lark-frame",
+        "user-service"
+      ]
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "items": [
+        "API path is async: AsyncSession + async repos + DI",
+        "runtime/ + worker stay sync on the same schema via the SessionLocal shim and sync wrappers (_sync_compat.py)"
+      ],
+      "title": "Dual sessions (D1)"
+    },
+    {
+      "dot": "emerald",
+      "items": [
+        "Worker + LangGraph (D3), SSE via threadpool (D4), ontology router (D6), user_service (D7) \u2014 all stay sync by decision"
+      ],
+      "title": "Deliberately sync"
+    },
+    {
+      "dot": "amber",
+      "items": [
+        "Components cite the local refactor branch (uncommitted)",
+        "Pinned revision is the branch base mcp-lark @ 07a4c513; sources verify against the local working tree, not committed bytes"
+      ],
+      "title": "Evidence note"
+    }
+  ],
+  "components": [
+    {
+      "id": "lark-user",
+      "label": "Lark user",
+      "sublabel": "DM / group chat",
+      "type": "external"
+    },
+    {
+      "id": "lark-platform",
+      "label": "Lark Open API",
+      "sublabel": "events in \u00b7 replies out",
+      "type": "external"
+    },
+    {
+      "id": "lark-frame",
+      "label": "lark_frame",
+      "sublabel": "webhook / websocket",
+      "type": "backend"
+    },
+    {
+      "id": "user-service",
+      "label": "user_service",
+      "sublabel": "FastAPI :8001 \u00b7 JWT \u00b7 own DB",
+      "type": "backend"
+    },
+    {
+      "id": "api",
+      "label": "FastAPI app (api)",
+      "sublabel": "mounts 18 routers \u00b7 lifespan",
+      "type": "backend"
+    },
+    {
+      "id": "fast-router",
+      "label": "fast_router",
+      "sublabel": "POST /router/route \u00b7 async",
+      "type": "backend"
+    },
+    {
+      "id": "routers",
+      "label": "Routers \u2014 16 async",
+      "sublabel": "16 async routers",
+      "type": "backend"
+    },
+    {
+      "id": "ontology-router",
+      "label": "ontology router",
+      "sublabel": "sync \u00b7 deferred \u00b7 37 endpoints",
+      "type": "backend"
+    },
+    {
+      "id": "services",
+      "label": "Services \u2014 async",
+      "sublabel": "12 async + sync wrappers",
+      "type": "backend"
+    },
+    {
+      "id": "sync-shim",
+      "label": "sync-compat shim",
+      "sublabel": "_sync_compat.py",
+      "type": "backend"
+    },
+    {
+      "id": "repositories",
+      "label": "Repositories",
+      "sublabel": "13 sync + 12 async",
+      "type": "backend"
+    },
+    {
+      "id": "di",
+      "label": "app/dependencies/ (DI)",
+      "sublabel": "get_*_repository \u00b7 get_*_service",
+      "type": "backend"
+    },
+    {
+      "id": "db-dual",
+      "label": "Dual sessions",
+      "sublabel": "asyncpg + psycopg sessions",
+      "type": "database"
+    },
+    {
+      "id": "postgres",
+      "label": "PostgreSQL",
+      "sublabel": "26 tables \u00b7 Alembic 0017",
+      "type": "database"
+    },
+    {
+      "id": "redis",
+      "label": "Redis",
+      "sublabel": "Celery broker \u00b7 dedupe / hold / SSE",
+      "type": "messagebus"
+    },
+    {
+      "id": "worker",
+      "label": "Celery worker",
+      "sublabel": "run_execution \u00b7 sync",
+      "type": "backend"
+    },
+    {
+      "id": "mission-graph",
+      "label": "Mission graph (LangGraph)",
+      "sublabel": "understand \u2192 router \u2192 agent",
+      "type": "backend"
+    },
+    {
+      "id": "tools",
+      "label": "Tools \u2014 in-process + MCP",
+      "sublabel": "lark_* \u00b7 tavily \u00b7 minio \u00b7 RAG",
+      "type": "backend"
+    },
+    {
+      "id": "llm",
+      "label": "LLM",
+      "sublabel": "Cloudflare \u00b7 LiteLLM \u00b7 Bedrock",
+      "type": "cloud"
+    },
+    {
+      "id": "mcp-tools",
+      "label": "Lark MCP server",
+      "sublabel": "tenant token \u00b7 7 tools",
+      "type": "cloud"
+    },
+    {
+      "id": "minio",
+      "label": "MinIO",
+      "sublabel": "reports + documents",
+      "type": "cloud"
+    },
+    {
+      "id": "qdrant",
+      "label": "Qdrant",
+      "sublabel": "RAG \u00b7 1024-dim",
+      "type": "database"
+    },
+    {
+      "id": "neo4j",
+      "label": "Neo4j",
+      "sublabel": "ontology graph",
+      "type": "database"
+    }
+  ],
+  "connections": [
+    {
+      "from": "lark-user",
+      "id": "user-to-platform",
+      "label": "chat message",
+      "to": "lark-platform"
+    },
+    {
+      "from": "lark-platform",
+      "id": "platform-to-frame",
+      "label": "webhook event \u00b7 SHA256 signed",
+      "to": "lark-frame",
+      "variant": "security"
+    },
+    {
+      "from": "lark-frame",
+      "id": "frame-to-platform",
+      "label": "send_or_reply_text \u00b7 reply",
+      "to": "lark-platform"
+    },
+    {
+      "from": "lark-frame",
+      "id": "frame-to-usersvc",
+      "label": "POST /lark/users/sync \u00b7 union_id / open_id",
+      "to": "user-service"
+    },
+    {
+      "from": "lark-frame",
+      "id": "frame-to-fastroouter",
+      "label": "POST /router/route",
+      "to": "fast-router"
+    },
+    {
+      "from": "lark-frame",
+      "id": "frame-to-api",
+      "label": "POST /executions \u00b7 X-API-Key",
+      "to": "api"
+    },
+    {
+      "from": "lark-frame",
+      "id": "frame-to-redis",
+      "label": "dedupe marker \u00b7 rate limit",
+      "to": "redis"
+    },
+    {
+      "from": "api",
+      "id": "api-to-routers",
+      "label": "18 routers",
+      "to": "routers"
+    },
+    {
+      "from": "routers",
+      "id": "routers-to-di",
+      "label": "Depends(get_*_service)",
+      "to": "di"
+    },
+    {
+      "from": "di",
+      "id": "di-to-services",
+      "label": "binds session + repos",
+      "to": "services"
+    },
+    {
+      "from": "di",
+      "id": "di-to-repos",
+      "label": "provides repositories",
+      "to": "repositories"
+    },
+    {
+      "from": "di",
+      "id": "di-to-db",
+      "label": "get_async_db",
+      "to": "db-dual"
+    },
+    {
+      "from": "routers",
+      "id": "routers-to-services",
+      "label": "calls async service fns",
+      "to": "services"
+    },
+    {
+      "from": "services",
+      "id": "services-to-repos",
+      "label": "uses async repos \u00b7 select()",
+      "to": "repositories"
+    },
+    {
+      "from": "fast-router",
+      "id": "fastrouter-to-services",
+      "label": "record turn \u00b7 create",
+      "to": "services"
+    },
+    {
+      "from": "fast-router",
+      "id": "fastrouter-to-redis",
+      "label": "hold turns",
+      "to": "redis"
+    },
+    {
+      "from": "db-dual",
+      "id": "db-to-postgres",
+      "label": "asyncpg (async) \u00b7 psycopg (sync)",
+      "to": "postgres"
+    },
+    {
+      "from": "worker",
+      "id": "worker-to-shim",
+      "label": "calls sync service fns",
+      "to": "sync-shim"
+    },
+    {
+      "from": "sync-shim",
+      "id": "shim-to-services",
+      "label": "run_sync \u00b7 worker thread + own loop",
+      "to": "services"
+    },
+    {
+      "from": "worker",
+      "id": "worker-to-graph",
+      "label": "run_execution \u2192 run_mission",
+      "to": "mission-graph"
+    },
+    {
+      "from": "worker",
+      "id": "worker-to-db",
+      "label": "sync SessionLocal \u00b7 claim + persist",
+      "to": "db-dual"
+    },
+    {
+      "from": "worker",
+      "id": "worker-to-redis",
+      "label": "Celery queues \u00b7 publish events",
+      "to": "redis"
+    },
+    {
+      "from": "worker",
+      "id": "worker-to-minio",
+      "label": "upload_report",
+      "to": "minio"
+    },
+    {
+      "from": "mission-graph",
+      "id": "graph-to-tools",
+      "label": "calls tools",
+      "to": "tools"
+    },
+    {
+      "from": "mission-graph",
+      "id": "graph-to-llm",
+      "label": "build_chat_model",
+      "to": "llm"
+    },
+    {
+      "from": "tools",
+      "id": "tools-to-mcp",
+      "label": "load_mcp_tools \u00b7 MCP",
+      "to": "mcp-tools"
+    },
+    {
+      "from": "tools",
+      "id": "tools-to-minio",
+      "label": "upload / download documents",
+      "to": "minio"
+    },
+    {
+      "from": "tools",
+      "id": "tools-to-qdrant",
+      "label": "RAG embed / search",
+      "to": "qdrant"
+    },
+    {
+      "from": "tools",
+      "id": "tools-to-platform",
+      "label": "Lark API reads \u00b7 tasks / Base / calendar",
+      "to": "lark-platform"
+    },
+    {
+      "from": "mcp-tools",
+      "id": "mcp-to-platform",
+      "label": "Lark API \u00b7 tenant token",
+      "to": "lark-platform"
+    },
+    {
+      "from": "ontology-router",
+      "id": "onto-to-neo4j",
+      "label": "Cypher \u00b7 graph reads",
+      "to": "neo4j"
+    },
+    {
+      "from": "ontology-router",
+      "id": "onto-to-postgres",
+      "label": "L1 ontology tables",
+      "to": "postgres"
+    },
+    {
+      "from": "ontology-router",
+      "id": "onto-to-db",
+      "label": "sync Session",
+      "to": "db-dual"
+    },
+    {
+      "from": "api",
+      "id": "api-to-redis",
+      "label": "SSE subscribe (execution events)",
+      "to": "redis"
+    },
+    {
+      "from": "user-service",
+      "id": "usersvc-to-postgres",
+      "label": "own database (user_service)",
+      "to": "postgres"
+    }
+  ],
+  "diagram_type": "architecture",
+  "layout": {
+    "mode": "auto"
+  },
+  "meta": {
+    "locale": "en",
+    "output": ".archify/architecture-agentic-runtime-backend-20261206-002135/agentic-runtime-backend.html",
+    "quality_profile": "showcase",
+    "title": "agentic_runtime \u2014 Refactored Backend Architecture"
+  },
+  "schema_version": 1
+}

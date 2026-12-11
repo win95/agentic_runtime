@@ -1,25 +1,4 @@
-"""MLflow retrieval harness — Phase 0 (report §6, §8).
-
-Runs a retriever callable over the golden set and aggregates retrieval
-metrics. A retriever is ``question -> ranked chunk/doc ids``; it may
-also return ``(ranked_ids, trace_dict)`` where the trace carries extra
-per-query info (candidate scores, latency, seed ids). The harness
-measures wall-clock latency itself when the retriever does not report
-one.
-
-Unanswerable cases (empty ``gold_chunk_ids``) are EXCLUDED from the
-recall / nDCG / MRR means — there is nothing to recall — and reported
-separately (count + mean candidates returned). That keeps the headline
-numbers comparable across phases while still showing whether a
-retriever floods unanswerable questions with confident-looking docs.
-
-MLflow: ``log_to_mlflow`` follows the scripts/eval_mission.py pattern
-(set_tracking_uri / set_experiment / start_run / log_params /
-log_metrics / log artifact) but NEVER raises — an unreachable server
-or a disabled MLflow only warns and the eval result is still
-returned. Pass ``tracking_uri=None`` to skip MLflow entirely (local
-run, results still printed / returned).
-"""
+"""MLflow retrieval harness — Phase 0 (report §6, §8)."""
 
 from __future__ import annotations
 
@@ -39,8 +18,10 @@ from runtime.retrieval_metrics import (
 logger = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parents[1]
-# The fault retrieval golden set moved with the archived fault agent
-# (2026-11-27); the eval still reads it from here by default.
+# The fault retrieval golden set lived with the archived fault agent
+# (2026-11-27); PR #20 clean-up (2026-12-07) deleted it from the repo,
+# so the default path below no longer exists — callers must pass an
+# explicit path (see load_golden_set).
 DEFAULT_GOLDEN_SET_PATH = (
     ROOT / "archive" / "agents" / "fault_investigator" / "scripts"
     / "golden_set_fault_analysis.json"
@@ -60,6 +41,11 @@ LTR_PAIR_THRESHOLD = 3000
 def load_golden_set(path: str | Path | None = None) -> dict:
     """Load the golden set file. Returns {"version", "mission", "cases"}."""
     golden_path = Path(path) if path is not None else DEFAULT_GOLDEN_SET_PATH
+    if path is None and not golden_path.exists():
+        raise FileNotFoundError(
+            f"default golden set {golden_path} was removed with the archived "
+            "fault agent (PR #20 clean-up); pass an explicit golden-set path"
+        )
     with golden_path.open() as fh:
         data = json.load(fh)
     problems = validate_golden_set(data)
@@ -230,28 +216,7 @@ def evaluate_retriever(
 
 
 def ltr_feature_rows(result: dict) -> list[dict]:
-    """Full §4.1 feature row per (query, candidate) — LTR LOGGING ONLY.
-
-    One row per candidate the retriever considered, built from the
-    trace's ``feature_rows`` (every fused candidate — see
-    ``runtime/retrieval_hybrid.trace_feature_rows``). Rows carry
-    G1–G9 (G3 = the best-path relation list, G9 = the exact-code
-    feature, BM25 absent — no BM25 in Phase 1, so ``bm25_rank`` is
-    ``None`` rather than invented), vec / graph / final scores,
-    ranks before (RRF) and after (fusion) reranking, provenance
-    (arms + variants), the expansion metadata for the query, and
-    the binary relevance label (1 iff the doc is gold).
-
-    Fallback: a trace without ``feature_rows`` (pre-Phase-3
-    retrievers) contributes its top-6 ``candidates`` dict instead,
-    with ``rrf_rank`` / ``rank_before`` unknown (``None``) — the
-    row is still logged, and the gap is visible in the fields.
-
-    NO training happens here: there is no model, no trainer, no
-    learned weights anywhere in this repo. These rows are the
-    training data a future LTR job would consume once the pair
-    count reaches ``LTR_PAIR_THRESHOLD`` (see ``ltr_pair_count``).
-    """
+    """Full §4.1 feature row per (query, candidate) — LTR LOGGING ONLY."""
     rows: list[dict] = []
     for query in result.get("per_query", []):
         trace = query.get("trace") or {}
@@ -338,15 +303,7 @@ def ltr_feature_rows(result: dict) -> list[dict]:
 
 
 def ltr_pair_count(result: dict) -> dict:
-    """Labelled-pair counts from an eval result vs the LTR threshold.
-
-    ``pairs`` counts every (query, candidate) row; ``answerable_pairs``
-    counts only rows from answerable cases (the only rows with a
-    meaningful positive label — unanswerable cases label every
-    candidate 0). Both are reported against ``LTR_PAIR_THRESHOLD``
-    (~3,000, report §4.4d). Neither is close on this golden set,
-    which is the point: LTR training is PENDING DATA.
-    """
+    """Labelled-pair counts from an eval result vs the LTR threshold."""
     rows = ltr_feature_rows(result)
     answerable = [r for r in rows if r["answerable"]]
     return {
@@ -372,13 +329,7 @@ def log_to_mlflow(
     params: dict | None = None,
     ltr_rows: list[dict] | None = None,
 ) -> str | None:
-    """Log eval results to MLflow. Returns the run id, or None on any failure.
-
-    Never raises: MLflow is observability, and a dead server must never
-    fail an eval run. ``ltr_rows`` (Phase 3) logs the per-candidate
-    feature rows as a ``ltr_feature_rows.json`` artifact alongside
-    the per-query traces, following the same pattern.
-    """
+    """Log eval results to MLflow. Returns the run id, or None on any failure."""
     if tracking_uri is None:
         logger.info("MLflow logging skipped (no tracking URI configured).")
         return None

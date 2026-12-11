@@ -1,0 +1,86 @@
+# Mission missions_runtime_mission — mission_runtime active: khám phá Lark Base
+# (bảng Activity), đối chiếu calendar + Lark task; kết quả trong work_state.
+# Agent: agent_lark_me (skill agent-lark). Vận hành API + beat, không bắt buộc chat.
+mission_id: missions_runtime_mission
+version: 1
+name: Missions Runtime Active
+objective: >
+  Mission runtime ở chế độ active: mỗi vòng (active_round) làm một bước trong
+  setup_todos — khám phá Lark Base (app_token trong base_config), ưu tiên bảng
+  Activity làm nguồn lịch làm việc nhân viên, đối chiếu lịch rảnh/bận (calendar)
+  và Lark task. Chỉ đọc Base/calendar/task; không tạo group/sự cố. Ghi tóm tắt
+  vào answer và work_state (last_outcome). Không bịa id — lấy từ tool hoặc
+  base_config. Không thêm todo ngoài setup list trừ khi user duyệt (F11).
+
+input_schema:
+  type: object
+  properties:
+    message:
+      type: string
+    chat_id:
+      type: string
+    mode:
+      type: string
+      enum: [active_round]
+  anyOf:
+    - required: [mode]
+    - required: [message]
+
+execution:
+  mode: autonomous
+  agent_id: agent_lark_me
+  skills:
+    - agent-lark
+    - session-memory
+  sandbox: false
+  base_config:
+    app_token: DCE0bCzXYapvV0sePoOjk3napKf
+    base_url: >-
+      https://qjpwp72tlaxx.jp.larksuite.com/base/DCE0bCzXYapvV0sePoOjk3napKf
+    primary_table_name: Activity
+    timezone: Asia/Saigon
+  setup_todos:
+    - Liệt kê bảng Base (app_token cố định) và xác định table_id bảng Activity
+    - Đọc mẫu record Activity — ghi schema/field quan trọng vào work_state
+    - Đối chiếu lịch rảnh/bận (lark_calendar_freebusy) theo nhân viên từ Activity
+    - Đối chiếu Lark Task (tasklists/tasks) theo assignee tương ứng
+    - Tổng hợp chênh lệch Activity vs calendar vs task vào last_outcome
+
+capabilities:
+  - lark_base
+  - lark_calendar
+  - lark_tasks
+
+harness:
+  flow_subgraph:
+    enabled: true
+    max_steps: 12
+    max_tool_calls_per_flow: 10
+    max_interrupts_per_run: 10
+    max_route_attempts: 2
+  router:
+    enabled: false
+  security:
+    user_runnable: false
+  notifications:
+    lark_failure_notice: false
+  tool_budget:
+    tools:
+      - lark_calendar_freebusy
+      - lark_reply_message
+    max_calls:
+      lark_calendar_freebusy: 10
+      lark_reply_message: 3
+      lark_list_tasklists: 10
+      lark_list_tasklist_tasks: 10
+      lark_get_task: 10
+      lark_list_base_tables: 10
+      lark_search_base_records: 10
+
+output_schema:
+  type: object
+  properties:
+    answer:
+      type: string
+    actions_taken:
+      type: array

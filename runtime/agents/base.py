@@ -1,19 +1,4 @@
-"""BaseAgent — the shared core every agent inherits (plan §3.2, §8.3).
-
-MDA-shaped: each agent class is one ``define_deep_agent`` definition
-(``name`` / ``model`` / ``instructions`` / ``skills`` / ``tools`` /
-``middleware`` / ``subagents``, plus ``interrupt_on`` /
-``response_format`` / ``context_schema`` when configured — see
-docs/agent-definition.md). ``BaseAgent`` is the definition resolver
-plus the single compile point; it holds NO agent-specific logic.
-Per-agent subclasses only declare what differs from the default and
-override the methods listed in §3.3 of the plan — hotel scope, write
-pipeline, guest channel, capability subgraph, and the like stay in
-their own modules until their phase moves them here.
-
-The agent's decisions still live in Skill + Rule (YAML / skill map).
-This class only executes what YAML/skills cannot express.
-"""
+"""BaseAgent — the shared core every agent inherits (plan §3.2, §8.3)."""
 
 from __future__ import annotations
 
@@ -25,16 +10,7 @@ from runtime.grounding_config import GroundingConfig
 
 @dataclass
 class AgentDefinition:
-    """One agent definition, in MDA ``define_deep_agent`` vocabulary.
-
-    ``name`` is the static agent id (``agent_id``). ``instructions`` is
-    the system prompt text. ``context_schema`` is declared here but
-    deliberately NOT passed to ``create_deep_agent`` — the invoke
-    carries no context object today, so there is nothing for the
-    graph to type-check (docs/agent-definition.md). ``subagents`` is
-    likewise declared, not passed: ``build_deep_agent`` derives the
-    subagent from middleware + skills itself.
-    """
+    """One agent definition, in MDA ``define_deep_agent`` vocabulary."""
 
     name: str
     instructions: str | None = None
@@ -51,19 +27,20 @@ class AgentDefinition:
 
 
 class BaseAgent:
-    """Thin wrapper + override points around the existing assembly chain.
-
-    Phase 0: wraps exactly what ``deep_agent_node`` already does —
-    ``definition()`` carries the values the node computed, ``compile()``
-    is the one place that calls ``build_deep_agent``. No logic moves
-    here yet; subclasses override one method at a time in later phases.
-    """
+    """Thin wrapper + override points around the existing assembly chain."""
 
     agent_id: str = ""
     # Grounding sources for this agent's guest replies (Phase 4). The
     # default is empty — no quote/policy grounding — and only a
     # subclass that declares its sources (HotelAgent) gets it.
     grounding_config: GroundingConfig = GroundingConfig()
+    # deepagents built-in tool names this agent never uses and that
+    # are hidden from its model (and rejected at the call boundary).
+    # Default empty = every built-in stays visible, so agents that
+    # rely on them (e.g. fault_analysis's sandbox ``execute``) are
+    # unchanged. Per agent CLASS, not per mission harness: it needs
+    # no reseed, and ``builtin_tools.deny`` (hotel) still hides all.
+    hidden_builtin_tools: frozenset[str] = frozenset()
 
     def __init__(self, agent_id: str, mission: dict, agent_version: Any = None):
         self.agent_id = agent_id
@@ -114,17 +91,7 @@ class BaseAgent:
         )
 
     def compile(self, definition: AgentDefinition, build_fn: Any = None):
-        """Compile the definition into a deep agent — the single place
-        that calls ``build_deep_agent``.
-
-        Only configured kwargs are passed: test doubles for
-        ``build_deep_agent`` have fixed signatures, so an explicit
-        ``interrupt_on=None`` (or ``model_config=None`` on the
-        no-version path) would break them with "unexpected keyword
-        argument". ``build_fn`` defaults to the real builder; the
-        Mission Graph passes its own module-level name, which is the
-        name the test doubles patch.
-        """
+        """Compile the definition into a deep agent — the single place"""
         if build_fn is None:
             from runtime.deep_agent import build_deep_agent
 
@@ -147,6 +114,10 @@ class BaseAgent:
             ("interrupt_on", definition.interrupt_on),
             ("checkpointer", definition.checkpointer),
             ("response_format", definition.response_format),
+            # Worker subagent (agent_lark_worker, B3): a CompiledSubAgent
+            # rides in definition.subagents; forwarded only when a worker
+            # is declared, so missions without one keep the old call shape.
+            ("extra_subagents", definition.subagents),
         ):
             if value is not None:
                 kwargs[key] = value
@@ -165,22 +136,21 @@ class BaseAgent:
     # guest-facing wording) — the core never names them.
 
     def scope_tool(self, tool, session_id: str, mission_id: str = ""):
-        """Wrap one tool with this agent's data-scope policy.
-
-        Default: no policy, the tool is returned unchanged. The
-        registry calls this for every tool when a session is active
-        (see ``runtime.tools.registry.get_langchain_tools``); an agent
-        without a policy therefore changes nothing for other agents.
-        """
+        """Wrap one tool with this agent's data-scope policy."""
         return tool
 
-    def confirm_tool_name(self, pipeline_id: str) -> str:
-        """The confirm tool's name for one pipeline — pipeline-id-based.
+    def reconcile_outcome(self, outcome: dict) -> str | None:
+        """Align the run's answer with what was actually delivered.
 
-        The old hotel name ``confirm_guest_booking`` is gone: the name
-        follows the pipeline id (``confirm_booking_create``), so the
-        generic engine never carries a hotel noun.
+        Agents whose replies go out through their own tools (LarkAgent)
+        override this so the stored answer — and so the session history
+        — is what the user received, not what the model claims. The
+        default changes nothing and returns no note.
         """
+        return None
+
+    def confirm_tool_name(self, pipeline_id: str) -> str:
+        """The confirm tool's name for one pipeline — pipeline-id-based."""
         return f"confirm_{pipeline_id}"
 
     confirm_tool_description = (
@@ -190,13 +160,7 @@ class BaseAgent:
     )
 
     def confirm_tool(self, session_id: str, pipeline_id: str):
-        """The session-scoped confirm tool for one pipeline.
-
-        Builds the per-session tool and registers the registry stub
-        under the same name, so the L2 call-time gate
-        (``enforce_layer``) knows the tool — the stub is the only thing
-        the registry ever holds; the real tool lives in the flow agent.
-        """
+        """The session-scoped confirm tool for one pipeline."""
         from runtime.write_pipeline_runner import (
             ensure_confirm_tool_registered,
             make_confirm_tool,
@@ -229,23 +193,34 @@ class BaseAgent:
             agent=self,
         )
 
+    async def awrite_pipeline(
+        self,
+        pipeline,
+        *,
+        session_id: str,
+        execution_id: str,
+        tools_by_name: dict,
+        session_turns: int,
+    ):
+        """Async twin of :meth:`write_pipeline` (Phase F)."""
+        from runtime.write_pipeline_runner import atry_automated_write
+
+        return await atry_automated_write(
+            pipeline,
+            session_id=session_id,
+            execution_id=execution_id,
+            tools_by_name=tools_by_name,
+            session_turns=session_turns,
+            agent=self,
+        )
+
     # -- Override points (Phase 4 + 5) -----------------------------------
     # Guest channel + prompt fallback. Both used to be hardcoded in
     # the shared modules (flow compiler, harness registry); the agent
     # now declares them and the modules only read the declaration.
 
     def guest_reply_tool(self):
-        """The reply_to_guest tool for this agent's flows, or None.
-
-        Gated by the mission harness flag
-        ``guest_output.register_reply_tools`` — hotel_reception sets
-        it; missions without the flag (analytis, fault, admin) never
-        get the tool, so their flow agents answer in free text. The
-        flag lives in the parsed harness
-        (``execution.harness.guest_output``); a raw
-        ``execution.guest_output`` block is accepted as a fallback
-        for hand-built mission dicts.
-        """
+        """The reply_to_guest tool for this agent's flows, or None."""
         execution = self.mission.get("execution") or {}
         guest_output = (execution.get("harness") or {}).get("guest_output") or {}
         if not guest_output:
@@ -257,14 +232,7 @@ class BaseAgent:
         return _guest_reply_tool()
 
     def fallback_system_prompt(self) -> str:
-        """Prompt when no AgentVersion exists — the seed YAML text.
-
-        The old harness ``system_prompt_fallback`` Literal
-        (default/admin/seed) is gone: each agent class declares its
-        own fallback. The base reads the agent's seed YAML; AdminAgent
-        returns its own text without touching the file. Empty when the
-        file has no prompt — the caller falls back to the default.
-        """
+        """Prompt when no AgentVersion exists — the seed YAML text."""
         if not self.agent_id:
             return ""
         from pathlib import Path

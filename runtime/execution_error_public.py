@@ -12,7 +12,7 @@ def sanitize_execution_error(
     *,
     execution_input: dict | None = None,
 ) -> str | None:
-    """Return a guest-safe error string for API reads."""
+    """Gọi từ: runtime/execution_error_public.py::sanitize_from_execution"""
     if not error or not str(error).strip():
         return None
     text = str(error).strip()

@@ -1,19 +1,10 @@
-"""Admin routes: list users, enable / disable a user, create a user
-with a linked external identity, look a user up by identity.
-
-An admin cannot disable their own account — that would lock the system
-out of its last admin with no way back except direct DB access.
-
-The identity endpoints (POST /admin/users, GET /admin/users/by-identity)
-are service-to-service only (X-Service-Key, see
-services/user_service/dependencies.py): the platform's Lark sync calls
-them. They are NOT for human admins — a human admin creates users
-through /auth/register.
-"""
+"""Admin routes: list users, enable / disable a user, create a user"""
 
 from __future__ import annotations
 
+import logging
 import secrets
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy.exc import IntegrityError
@@ -23,18 +14,15 @@ from services.user_service import schemas
 from services.user_service.auth import hash_password
 from services.user_service.db import get_db
 from services.user_service.dependencies import require_admin, require_service_key
-from services.user_service.models import User, UserIdentity
+from services.user_service.models import TasklistMembership, User, UserIdentity
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["admin"])
 
 
 def _require_active(user: User) -> None:
-    """A disabled account must not be (re)linked or returned by sync.
-
-    The JWT path rejects disabled users with 401 (dependencies.py);
-    these service-key endpoints use 403 — the caller is
-    authenticated, the target account is disabled.
-    """
+    """A disabled account must not be (re)linked or returned by sync."""
     if not user.is_active:
         raise HTTPException(status_code=403, detail="User account is disabled")
 
@@ -76,16 +64,7 @@ def create_user_with_identity(
     response: Response,
     db: Session = Depends(get_db),
 ):
-    """Create a user + link one external identity, idempotently.
-
-    Called by the platform's Lark sync (agent_lark_me, D-LARK-11):
-    a Lark user chatting with the bot gets a platform account on first
-    contact. Idempotent — a second sync for the same identity returns
-    the same user (200), so concurrent syncs cannot create duplicates:
-    the (provider, external_id) pair and the email are both unique,
-    and an IntegrityError on the insert falls back to re-reading the
-    row the other request just wrote.
-    """
+    """Create a user + link one external identity, idempotently."""
     email = payload.email.strip().lower()
     provider = payload.provider.strip()
     external_id = payload.external_id.strip()
@@ -205,16 +184,7 @@ def link_identity_to_user(
     response: Response,
     db: Session = Depends(get_db),
 ):
-    """Link one more external identity to an existing user.
-
-    Called by the platform's Lark sync (agent_lark_me): after a user
-    is resolved by one identity (open_id or union_id), the other
-    identity is attached here so the next sync from the other Lark
-    app resolves to the same user. Idempotent — linking an identity
-    the user already holds returns the user (200). A 409 means the
-    identity belongs to a different user: the caller must NOT merge
-    the two accounts silently.
-    """
+    """Link one more external identity to an existing user."""
     user = db.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=404, detail="User not found")
@@ -264,3 +234,142 @@ def link_identity_to_user(
         return user
     db.refresh(user)
     return user
+
+
+@router.patch(
+    "/admin/users/{user_id}/profile",
+    response_model=schemas.UserRead,
+    dependencies=[Depends(require_service_key)],
+)
+def update_user_profile(
+    user_id: str,
+    payload: schemas.UserProfileUpdate,
+    db: Session = Depends(get_db),
+):
+    """Store the profile the platform's Lark sync read from the"""
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    _require_active(user)
+    if payload.display_name is not None:
+        user.display_name = payload.display_name.strip() or None
+    if payload.contact_email is not None:
+        user.contact_email = payload.contact_email.strip().lower() or None
+    user.profile_synced_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+@router.get(
+    "/admin/users/{user_id}/profile",
+    response_model=schemas.UserProfileRead,
+    dependencies=[Depends(require_service_key)],
+)
+def get_user_profile(user_id: str, db: Session = Depends(get_db)):
+    """A user + its linked identities, for the agent's identity line."""
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    _require_active(user)
+    identities = (
+        db.query(UserIdentity)
+        .filter(UserIdentity.user_id == user.id)
+        .order_by(UserIdentity.created_at)
+        .all()
+    )
+    return schemas.UserProfileRead(
+        id=user.id,
+        email=user.email,
+        role=user.role,
+        is_active=user.is_active,
+        created_at=user.created_at,
+        display_name=user.display_name,
+        contact_email=user.contact_email,
+        identities=[
+            schemas.UserIdentityRead(
+                provider=i.provider, external_id=i.external_id, user_id=i.user_id
+            )
+            for i in identities
+        ],
+    )
+
+
+@router.post(
+    "/admin/lark/tasklist-memberships",
+    response_model=schemas.TasklistMembershipSyncRead,
+    dependencies=[Depends(require_service_key)],
+)
+def sync_tasklist_memberships(
+    payload: schemas.TasklistMembershipSync,
+    db: Session = Depends(get_db),
+):
+    """Replace the synced member set of one Lark tasklist (option A)."""
+    tasklist_guid = payload.tasklist_guid.strip()
+    if not tasklist_guid:
+        raise HTTPException(
+            status_code=422, detail="tasklist_guid must not be empty"
+        )
+    wanted: list[str] = []
+    seen: set[str] = set()
+    for member_id in payload.member_open_ids:
+        member_id = str(member_id).strip()
+        if not member_id or member_id in seen:
+            continue
+        seen.add(member_id)
+        wanted.append(member_id)
+    wanted_set = set(wanted)
+    # Naive UTC, like the model's _utcnow default (models.py).
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    existing_rows = (
+        db.query(TasklistMembership)
+        .filter(TasklistMembership.tasklist_guid == tasklist_guid)
+        .all()
+    )
+    existing_ids = {row.member_open_id for row in existing_rows}
+    if not wanted_set and existing_ids:
+        # Fail-closed, checked here (not in the caller) so the
+        # decision is atomic with the rows it protects: no
+        # read-then-write race between a check and this replace.
+        logger.warning(
+            "Refusing empty replace for tasklist %s: %d member(s) "
+            "stored — a single empty read cannot prove the tasklist "
+            "is empty",
+            tasklist_guid,
+            len(existing_ids),
+        )
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"refusing empty replace for tasklist '{tasklist_guid}': "
+                f"{len(existing_ids)} member(s) stored — a single "
+                "empty read cannot prove the tasklist is empty"
+            ),
+        )
+    to_add = wanted_set - existing_ids
+    to_remove = existing_ids - wanted_set
+    kept = existing_ids & wanted_set
+    if to_remove:
+        db.query(TasklistMembership).filter(
+            TasklistMembership.tasklist_guid == tasklist_guid,
+            TasklistMembership.member_open_id.in_(sorted(to_remove)),
+        ).delete(synchronize_session=False)
+    for member_id in sorted(to_add):
+        db.add(
+            TasklistMembership(
+                tasklist_guid=tasklist_guid,
+                member_open_id=member_id,
+                last_seen_at=now,
+            )
+        )
+    for row in existing_rows:
+        if row.member_open_id in kept:
+            row.last_seen_at = now
+    db.commit()
+    return schemas.TasklistMembershipSyncRead(
+        tasklist_guid=tasklist_guid,
+        added=len(to_add),
+        removed=len(to_remove),
+        kept=len(kept),
+        member_count=len(wanted_set),
+    )

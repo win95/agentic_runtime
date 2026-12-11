@@ -1,25 +1,4 @@
-"""Register (deploy) an agent version (Option C).
-
-Snapshots an agent's full config — system prompt, model, temperature,
-allowed tools, and the tool manifest — as a new immutable
-AgentVersion, and activates it (unless --no-activate). A later change
-to the agent YAML (or to a tool's description) produces a new version;
-rollback is activating an older one:
-
-    python scripts/register_agent_version.py --agent-id admin_bot
-    python scripts/register_agent_version.py --all
-    python scripts/register_agent_version.py --agent-id fault_investigator --no-activate
-
-Options:
-  --prompt-text-file PATH  use this file's text as the prompt instead
-                           of the YAML's system_prompt.
-  --register-prompt        also register the prompt in the MLflow Prompt
-                           Registry first (via scripts/register_prompts.py)
-                           and record its version on the snapshot.
-
-The agent row is re-upserted from its YAML first, so editing the YAML
-and running this script is the whole deploy flow.
-"""
+"""Register (deploy) an agent version (Option C)."""
 
 from __future__ import annotations
 

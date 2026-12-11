@@ -100,10 +100,13 @@ old open_id-only flow.
    `createdb user_service`).
 2. `make migrate-users` (user-service chain) and `make migrate`
    (platform chain, migration 0010 adds `executions.user_id`).
-3. Set the same `JWT_SECRET` in both services' environments (see
-   `.env.example`). Empty secret = JWT auth is not configured: login
+3. Set the same `JWT_SECRET` in both services' environments (file
+   chung `.env`, see `.env.example`). Empty secret = JWT auth is not configured: login
    returns 503 and Bearer tokens are ignored.
-4. `make seed-admin` with `ADMIN_EMAIL` / `ADMIN_PASSWORD` set (once).
+4. `make seed-admin` with `ADMIN_EMAIL` / `ADMIN_PASSWORD` set (once)
+   — hai biến này nằm trong `.env.user-service` (tạo bằng
+   `cp .env.user-service.example .env.user-service`; `make seed-admin`
+   chạy qua `scripts/run-service.sh user-service ...`).
 5. Restart the API worker/container (code change) and start the
    user service (`make run-user-service` or `docker compose up -d
    user-service`).

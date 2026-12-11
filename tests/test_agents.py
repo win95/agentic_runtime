@@ -5,6 +5,7 @@ resolution, capability registration, and the capability node routing
 through the registry instead of the old hardcoded dicts.
 """
 
+import asyncio
 import runtime.deep_agent as deep_agent_module
 import runtime.mission_graph as mission_graph_module
 from runtime.agents.base import AgentDefinition, BaseAgent
@@ -128,6 +129,11 @@ class _FakeSubgraph:
             "result": {"answer": "fake"},
         }
 
+    async def ainvoke(self, state):
+        # Phase B (local test update): capability_node awaits
+        # subgraph.ainvoke; the fake mirrors the sync result.
+        return self.invoke(state)
+
 
 def test_capability_node_uses_registry(monkeypatch):
     monkeypatch.setattr(_FakeSubgraph, "runs", [])
@@ -136,7 +142,7 @@ def test_capability_node_uses_registry(monkeypatch):
         "mission": {"capabilities": ["test_node_cap", "test_node_alias"]},
         "evidence": [],
     }
-    updates = capability_node(state)
+    updates = asyncio.run(capability_node(state))
     # Both names route to the same subgraph — it runs once (dedup).
     assert len(_FakeSubgraph.runs) == 1
     assert updates["result"] == {"answer": "fake"}
@@ -146,7 +152,7 @@ def test_capability_node_uses_registry(monkeypatch):
 
 def test_capability_node_unknown_capability_is_an_error():
     state = {"mission": {"capabilities": ["nope"]}, "evidence": []}
-    updates = capability_node(state)
+    updates = asyncio.run(capability_node(state))
     assert updates["errors"] == ["Capability not implemented: nope"]
 
 

@@ -1,29 +1,28 @@
-"""Human approval for destructive tool calls (Option C, docs/hooks.md).
-
-The ``request_permission`` hook denies ``delete_mission`` /
-``cancel_execution`` until a human approves the pending request here.
-Approving marks the request approved (single-use, 60-minute window)
-and re-dispatches the original execution, so the agent retries the
-call with the approval in place. Denying ends it: no re-dispatch.
-"""
+"""Human approval for destructive tool calls (Option C, docs/hooks.md)."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy.orm import Session
+from types import SimpleNamespace
 
-from app import schemas
-from app.core.db import get_db
+from anyio.to_thread import run_sync
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.db import get_async_db
+from app.core.exceptions import require_found
+from app.core.pagination import pagination_limit
 from app.core.security import require_api_key
-from app.services import execution_service, permission_service
+from app.dependencies import get_execution_service, get_permission_service
+from app.schemas.permission import PermissionDecision, PermissionRequestRead
+from app.services import execution_service
 
 router = APIRouter(
     prefix="/permissions", tags=["permissions"], dependencies=[Depends(require_api_key)]
 )
 
 
-def _to_read(row, redispatched_execution_id: str | None = None) -> schemas.PermissionRequestRead:
-    return schemas.PermissionRequestRead(
+def _to_read(row, redispatched_execution_id: str | None = None) -> PermissionRequestRead:
+    return PermissionRequestRead(
         request_id=row.id,
         execution_id=row.execution_id,
         mission_id=row.mission_id,
@@ -40,47 +39,45 @@ def _to_read(row, redispatched_execution_id: str | None = None) -> schemas.Permi
     )
 
 
-@router.get("", response_model=list[schemas.PermissionRequestRead])
-def list_pending(
-    limit: int = Query(default=50, ge=1, le=100),
-    db: Session = Depends(get_db),
+@router.get("", response_model=list[PermissionRequestRead])
+async def list_pending(
+    limit: int = pagination_limit(),
+    svc: SimpleNamespace = Depends(get_permission_service),
 ):
     """Pending approval requests, oldest first."""
-    return [_to_read(row) for row in permission_service.list_pending(db, limit=limit)]
+    return [_to_read(row) for row in await svc.list_pending(limit=limit)]
 
 
-@router.get("/{request_id}", response_model=schemas.PermissionRequestRead)
-def get_one(request_id: str, db: Session = Depends(get_db)):
-    row = permission_service.get_request(db, request_id)
-    if row is None:
-        raise HTTPException(status_code=404, detail="Permission request not found")
-    return _to_read(row)
-
-
-@router.post("/{request_id}/approve", response_model=schemas.PermissionRequestRead)
-def approve(
+@router.get("/{request_id}", response_model=PermissionRequestRead)
+async def get_one(
     request_id: str,
-    payload: schemas.PermissionDecision | None = None,
-    db: Session = Depends(get_db),
+    svc: SimpleNamespace = Depends(get_permission_service),
 ):
-    """Approve a pending request and re-dispatch the original execution.
+    return _to_read(
+        require_found(
+            await svc.get_request(request_id),
+            "Permission request not found",
+        )
+    )
 
-    The approval is single-use with a 60-minute window; the re-run
-    claims it when the agent retries the destructive call. The
-    re-dispatched execution keeps the original execution's owner, so
-    the user who started it can still read its result. When the
-    original execution cannot be re-dispatched (execution gone,
-    mission deleted, input no longer valid, broker down) this returns
-    an error naming the cause — the approval still stands, so
-    re-dispatch manually within the window instead of approving again.
-    """
-    row = permission_service.get_request(db, request_id)
-    if row is None:
-        raise HTTPException(status_code=404, detail="Permission request not found")
+
+@router.post("/{request_id}/approve", response_model=PermissionRequestRead)
+async def approve(
+    request_id: str,
+    payload: PermissionDecision | None = None,
+    db: AsyncSession = Depends(get_async_db),
+    svc: SimpleNamespace = Depends(get_permission_service),
+    exec_svc: SimpleNamespace = Depends(get_execution_service),
+):
+    """Approve a pending request and re-dispatch the original execution."""
+    row = require_found(
+        await svc.get_request(request_id),
+        "Permission request not found",
+    )
     if row.status != "pending":
         raise HTTPException(status_code=409, detail="Permission request is not pending")
     execution = (
-        execution_service.get_execution(db, row.execution_id)
+        await exec_svc.get_execution(row.execution_id)
         if row.execution_id
         else None
     )
@@ -90,12 +87,22 @@ def approve(
             detail="Original execution not found; cannot re-dispatch",
         )
     try:
-        new_execution, problems = execution_service.create_execution(
-            db,
-            execution.mission_id,
-            dict(execution.input or {}),
-            session_id=execution.session_id,
-            user_id=execution.user_id,
+        # Public sync name (same patch point as POST /executions — see
+        # app/routers/executions.py); run off-loop in a threadpool.
+        # Scalars are read here, on the endpoint thread, so the
+        # ORM row never crosses into the worker thread.
+        mission_id = execution.mission_id
+        input_data = dict(execution.input or {})
+        session_id = execution.session_id
+        owner_id = execution.user_id
+        new_execution, problems = await run_sync(
+            lambda: execution_service.create_execution(
+                db,
+                mission_id,
+                input_data,
+                session_id=session_id,
+                user_id=owner_id,
+            )
         )
     except Exception as exc:  # dispatch failure (broker down, ...)
         raise HTTPException(
@@ -106,11 +113,11 @@ def approve(
             status_code=422,
             detail=f"Re-dispatch failed: {problems}; approve again after fixing",
         )
-    approved = permission_service.approve_request(
-        db, request_id, note=payload.note if payload else None
+    approved = await svc.approve_request(
+        request_id, note=payload.note if payload else None
     )
     if approved is None:
-        execution_service.cancel_execution(db, new_execution.id)
+        await exec_svc.cancel_execution(new_execution.id)
         raise HTTPException(
             status_code=409,
             detail="Permission request is no longer pending; "
@@ -119,18 +126,19 @@ def approve(
     return _to_read(approved, redispatched_execution_id=new_execution.id)
 
 
-@router.post("/{request_id}/deny", response_model=schemas.PermissionRequestRead)
-def deny(
+@router.post("/{request_id}/deny", response_model=PermissionRequestRead)
+async def deny(
     request_id: str,
-    payload: schemas.PermissionDecision | None = None,
-    db: Session = Depends(get_db),
+    payload: PermissionDecision | None = None,
+    svc: SimpleNamespace = Depends(get_permission_service),
 ):
     """Deny a pending request. No re-dispatch happens."""
-    row = permission_service.get_request(db, request_id)
-    if row is None:
-        raise HTTPException(status_code=404, detail="Permission request not found")
-    denied = permission_service.deny_request(
-        db, request_id, note=payload.note if payload else None
+    require_found(
+        await svc.get_request(request_id),
+        "Permission request not found",
+    )
+    denied = await svc.deny_request(
+        request_id, note=payload.note if payload else None
     )
     if denied is None:
         raise HTTPException(status_code=409, detail="Permission request is not pending")

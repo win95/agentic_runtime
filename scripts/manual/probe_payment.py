@@ -8,7 +8,7 @@ the real MCP protocol instead:
 
 1. load the tools the server exposes, and apply the same rule the
    runtime's MCP adapter applies — a tool is usable only when
-   ``MCP_TOOL_CAPABILITIES`` maps it to a capability (default deny).
+   ``HOTEL_MCP_TOOL_CAPABILITIES`` maps it to a capability (default deny).
    A missing payment mapping is reported as a FAIL, not a crash, so
    this is also the check for the .env mapping (the .env.example fix
    in b8424141 only helps fresh copies — your own .env needs the 3
@@ -21,7 +21,7 @@ the real MCP protocol instead:
 
 Preconditions: the mock server is running
 (``python -m scripts.mock_hotel_mcp_server`` — 127.0.0.1:8082/mcp)
-and ``MCP_SERVER_URL`` points at it (``--mcp-url`` overrides the env).
+and ``HOTEL_MCP_SERVER_URL`` points at it (``--mcp-url`` overrides the env).
 ``.env`` is loaded from the repo root at import, so the documented
 invocation works without exporting the capability map by hand.
 
@@ -54,8 +54,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 # Preflight reads the capability map and the server URL straight from
 # os.environ, so the repo-root `.env` must be in it — without this the
-# documented invocation denies every tool (empty MCP_TOOL_CAPABILITIES).
+# documented invocation denies every tool (empty HOTEL_MCP_TOOL_CAPABILITIES).
 from _api import load_dotenv  # noqa: E402
+
 from scripts.mock_hotel_mcp_defaults import mock_hotel_mcp_url  # noqa: E402
 
 load_dotenv()
@@ -162,7 +163,7 @@ def _pay_state(state: dict) -> str:
 
 
 def _capability_map() -> dict[str, str]:
-    raw = (os.environ.get("MCP_TOOL_CAPABILITIES") or "").strip()
+    raw = (os.environ.get("HOTEL_MCP_TOOL_CAPABILITIES") or "").strip()
     if not raw:
         return {}
     try:
@@ -176,8 +177,8 @@ async def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--mcp-url",
-        default=os.environ.get("MCP_SERVER_URL") or mock_hotel_mcp_url(),
-        help="mock MCP server URL (default: $MCP_SERVER_URL or mock_hotel_mcp_url())",
+        default=os.environ.get("HOTEL_MCP_SERVER_URL") or mock_hotel_mcp_url(),
+        help="mock MCP server URL (default: $HOTEL_MCP_SERVER_URL or mock_hotel_mcp_url())",
     )
     args = parser.parse_args()
     probe = Probe()
@@ -214,11 +215,11 @@ async def main() -> int:
     mapping = _capability_map()
     denied = sorted(t for t in CONTRACT_TOOLS if t not in mapping)
     probe.check(
-        "MCP_TOOL_CAPABILITIES maps all 17 tools",
+        "HOTEL_MCP_TOOL_CAPABILITIES maps all 17 tools",
         not denied,
         "all mapped"
         if not denied
-        else f"denied: {', '.join(denied)} — add to MCP_TOOL_CAPABILITIES in .env",
+        else f"denied: {', '.join(denied)} — add to HOTEL_MCP_TOOL_CAPABILITIES in .env",
     )
     usable = {t for t in exposed if t in mapping}
     if PAYMENT_TOOLS - usable:

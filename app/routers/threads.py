@@ -1,32 +1,24 @@
-"""Threads / Runs — the MDA Agent Server shape over sessions/executions.
-
-A thread is a session (``thread_id`` is the ``session_id``) and a run
-is an execution (``run_id`` is the ``execution_id``). These routes are
-thin aliases: they create no tables and run no agent themselves — they
-read and dispatch through the existing session/execution services, so
-``GET /threads/{id}`` and ``GET /sessions/{id}`` always agree, as do
-``GET /runs/{id}`` and ``GET /executions/{id}``.
-
-Ownership mirrors the aliased routes exactly: a JWT user only touches
-their own threads/runs (another user's is 404); service-key calls stay
-unrestricted. Creating a run in a thread needs no ownership check —
-like ``POST /executions``, the run is owned by whoever creates it, and
-a thread with no runs yet does not exist to own.
-"""
+"""Threads / Runs — the MDA Agent Server shape over sessions/executions."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
+from types import SimpleNamespace
 
-from app import schemas
-from app.core.db import get_db
+from anyio.to_thread import run_sync
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.db import get_async_db
+from app.core.exceptions import execution_problems_http, require_found
 from app.core.security import (
     get_current_user,
     require_api_key_or_user,
     require_mission_for_role,
     require_own_execution,
 )
+from app.dependencies import get_execution_service, get_session_service
+from app.schemas.execution import ExecutionResultRead
+from app.schemas.thread import RunRead, ThreadRead, ThreadRunCreate
 from app.services import execution_service, session_service
 from runtime.guest_result import is_guest_api_execution, project_guest_result
 from runtime.security import is_valid_session_id
@@ -44,8 +36,8 @@ runs_router = APIRouter(
 )
 
 
-def _to_run_read(execution) -> schemas.RunRead:
-    return schemas.RunRead(
+def _to_run_read(execution) -> RunRead:
+    return RunRead(
         run_id=execution.id,
         thread_id=execution.session_id,
         mission_id=execution.mission_id,
@@ -58,8 +50,8 @@ def _to_run_read(execution) -> schemas.RunRead:
     )
 
 
-def _to_thread_read(summary: dict) -> schemas.ThreadRead:
-    return schemas.ThreadRead(
+def _to_thread_read(summary: dict) -> ThreadRead:
+    return ThreadRead(
         thread_id=summary["session_id"],
         agent_id=summary["agent_id"],
         mission_id=summary["mission_id"],
@@ -78,114 +70,114 @@ def _check_thread_id(thread_id: str) -> None:
         )
 
 
-def _check_thread_ownership(
-    db: Session, thread_id: str, user: dict | None
+async def _check_thread_ownership(
+    session_svc: SimpleNamespace, thread_id: str, user: dict | None
 ) -> None:
     if user is not None:
-        problem = session_service.check_session_ownership(
-            db, thread_id, user.get("sub")
+        problem = await session_svc.check_session_ownership(
+            thread_id, user.get("sub")
         )
         if problem is not None:
             raise HTTPException(status_code=404, detail="Thread not found")
 
 
-def _get_thread_summary(
-    db: Session, thread_id: str, user: dict | None
+async def _get_thread_summary(
+    session_svc: SimpleNamespace, thread_id: str, user: dict | None
 ) -> dict:
     _check_thread_id(thread_id)
-    _check_thread_ownership(db, thread_id, user)
-    summary = session_service.get_session_summary(db, thread_id)
-    if summary is None:
-        raise HTTPException(status_code=404, detail="Thread not found")
-    return summary
+    await _check_thread_ownership(session_svc, thread_id, user)
+    return require_found(
+        await session_svc.get_session_summary(thread_id), "Thread not found"
+    )
 
 
-@threads_router.post("", response_model=schemas.ThreadRead, status_code=201)
-def create_thread():
-    """Mint a thread id. The thread has no row until its first run —
-    like sessions, threads are created implicitly by their first run,
-    so GET on this id is 404 until then.
-    """
-    return schemas.ThreadRead(thread_id=session_service.new_session_id())
+@threads_router.post("", response_model=ThreadRead, status_code=201)
+async def create_thread():
+    """Mint a thread id. The thread has no row until its first run —"""
+    return ThreadRead(thread_id=session_service.new_session_id())
 
 
-@threads_router.get("/{thread_id}", response_model=schemas.ThreadRead)
-def get_thread(
+@threads_router.get("/{thread_id}", response_model=ThreadRead)
+async def get_thread(
     thread_id: str,
-    db: Session = Depends(get_db),
+    session_svc: SimpleNamespace = Depends(get_session_service),
     user: dict | None = Depends(get_current_user),
 ):
-    return _to_thread_read(_get_thread_summary(db, thread_id, user))
+    return _to_thread_read(
+        await _get_thread_summary(session_svc, thread_id, user)
+    )
 
 
-@threads_router.get("/{thread_id}/runs", response_model=list[schemas.RunRead])
-def list_thread_runs(
+@threads_router.get("/{thread_id}/runs", response_model=list[RunRead])
+async def list_thread_runs(
     thread_id: str,
-    db: Session = Depends(get_db),
+    session_svc: SimpleNamespace = Depends(get_session_service),
     user: dict | None = Depends(get_current_user),
 ):
-    summary = _get_thread_summary(db, thread_id, user)
+    summary = await _get_thread_summary(session_svc, thread_id, user)
     return [_to_run_read(e) for e in summary["executions"]]
 
 
 @threads_router.post(
-    "/{thread_id}/runs", response_model=schemas.RunRead, status_code=202
+    "/{thread_id}/runs", response_model=RunRead, status_code=202
 )
-def create_thread_run(
+async def create_thread_run(
     thread_id: str,
-    payload: schemas.ThreadRunCreate,
-    db: Session = Depends(get_db),
+    payload: ThreadRunCreate,
+    db: AsyncSession = Depends(get_async_db),
     user: dict | None = Depends(get_current_user),
 ):
     """Run a mission in a thread — the MDA-shaped ``POST /executions``."""
     _check_thread_id(thread_id)
     require_mission_for_role(user, payload.mission_id)
     try:
-        execution, problems = execution_service.create_execution(
-            db,
-            payload.mission_id,
-            payload.input,
-            session_id=thread_id,
-            user_id=user.get("sub") if user is not None else None,
+        # Public sync name (test patch point — see
+        # app/routers/executions.py); run off-loop in a threadpool.
+        # The wrapper ignores the passed session (it runs the async
+        # implementation on a fresh AsyncSession).
+        execution, problems = await run_sync(
+            lambda: execution_service.create_execution(
+                db,
+                payload.mission_id,
+                payload.input,
+                session_id=thread_id,
+                user_id=user.get("sub") if user is not None else None,
+            )
         )
     except Exception as exc:  # dispatch failure (broker down, ...)
         raise HTTPException(status_code=502, detail=f"dispatch failed: {exc}") from exc
     if execution is None:
-        if problems == ["__mission_not_found__"]:
-            raise HTTPException(status_code=404, detail="Mission not found")
-        raise HTTPException(
-            status_code=422, detail=f"Invalid execution input: {problems}"
-        )
+        raise execution_problems_http(problems)
     return _to_run_read(execution)
 
 
-@runs_router.get("/{run_id}", response_model=schemas.RunRead)
-def get_run(
+@runs_router.get("/{run_id}", response_model=RunRead)
+async def get_run(
     run_id: str,
-    db: Session = Depends(get_db),
+    exec_svc: SimpleNamespace = Depends(get_execution_service),
     user: dict | None = Depends(get_current_user),
 ):
-    execution = execution_service.get_execution(db, run_id)
-    if execution is None:
-        raise HTTPException(status_code=404, detail="Run not found")
+    execution = require_found(
+        await exec_svc.get_execution(run_id), "Run not found"
+    )
     require_own_execution(execution, user)
     return _to_run_read(execution)
 
 
-@runs_router.get("/{run_id}/result", response_model=schemas.ExecutionResultRead)
-def get_run_result(
+@runs_router.get("/{run_id}/result", response_model=ExecutionResultRead)
+async def get_run_result(
     run_id: str,
-    db: Session = Depends(get_db),
+    exec_svc: SimpleNamespace = Depends(get_execution_service),
     user: dict | None = Depends(get_current_user),
 ):
     # Same read as GET /executions/{id}/result (see app/routers/results.py).
-    execution = execution_service.get_execution(db, run_id)
-    if execution is None:
-        raise HTTPException(status_code=404, detail="Run not found")
+    execution = require_found(
+        await exec_svc.get_execution(run_id), "Run not found"
+    )
     require_own_execution(execution, user)
-    result = execution_service.get_execution_result(db, run_id)
-    if result is None:
-        raise HTTPException(status_code=404, detail="Result not ready yet")
+    result = require_found(
+        await exec_svc.get_execution_result(run_id), "Result not ready yet"
+    )
     output = dict(result.output or {})
     evidence = list(result.evidence or [])
     if is_guest_api_execution(execution.input):
@@ -195,7 +187,7 @@ def get_run_result(
             session_id=execution.session_id,
             execution_input=execution.input,
         )
-    return schemas.ExecutionResultRead(
+    return ExecutionResultRead(
         execution_id=result.execution_id,
         output=output,
         evidence=evidence,

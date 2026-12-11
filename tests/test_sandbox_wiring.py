@@ -73,8 +73,17 @@ def _install_fake_resolver(monkeypatch, calls, backend):
         calls.append(session_id)
         return backend
 
+    async def fake_resolve_async(db, *, session_id, agent_id, mission_id, **kwargs):
+        # Phase D (local-only): deep_agent_node resolves sandboxes via
+        # the async twin now.
+        return fake_resolve(db, session_id=session_id, agent_id=agent_id,
+                            mission_id=mission_id, **kwargs)
+
     monkeypatch.setattr(
         sandbox_service, "resolve_session_sandbox", fake_resolve
+    )
+    monkeypatch.setattr(
+        sandbox_service, "resolve_session_sandbox_async", fake_resolve_async
     )
 
 
@@ -127,14 +136,13 @@ def test_sandbox_unavailable_falls_back_to_memory(monkeypatch):
     assert any("Sandbox unavailable" in n for n in final.get("notes") or [])
 
 
-# The analytics agent uses the same per-session sandbox backend for its
-# report-file work (runtime/mission_graph.py reads the mission flag
-# generically — no mission is hardcoded in the sandbox path).
-ANALYTIS_MISSION = {
-    "mission_id": "agent_analytis_mission",
-    "name": "Agent Analytis Mission",
+# Generic mission with sandbox opt-in (runtime/mission_graph.py reads the
+# flag generically — no mission is hardcoded in the sandbox path).
+SANDBOX_EXPORT_MISSION = {
+    "mission_id": "sandbox_export_mission",
+    "name": "Sandbox Export Mission",
     "version": 1,
-    "objective": "Analyze data and research the web, then export an HTML report.",
+    "objective": "Run with sandbox and export files from /output.",
     "input_schema": {"type": "object", "required": ["message"]},
     "output_schema": {
         "type": "object",
@@ -146,7 +154,7 @@ ANALYTIS_MISSION = {
     },
     "execution": {
         "mode": "autonomous",
-        "agent_id": "agent_analytis",
+        "agent_id": "general",
         "sandbox": True,
         # These tests pin the free-form path: they verify the sandbox /
         # export wiring (mission flag + session_id -> backend kwarg),
@@ -156,8 +164,8 @@ ANALYTIS_MISSION = {
         # live --self-test; the fake agent here cannot drive a router.
         "harness": {"flow_subgraph": {"enabled": False}},
     },
-    "capabilities": ["agent_analytis"],
-    "agent_id": "agent_analytis",
+    "capabilities": [],
+    "agent_id": "general",
 }
 
 
@@ -196,13 +204,13 @@ def _fake_sandbox_backend(files):
     return backend
 
 
-def test_analytis_mission_uses_session_sandbox(monkeypatch):
+def test_sandbox_mission_uses_session_sandbox(monkeypatch):
     captured = {}
     calls = []
     _install_fake_agent(monkeypatch, captured)
     _install_fake_resolver(monkeypatch, calls, SimpleNamespace(id="sbx-9"))
     final = run_mission(
-        dict(ANALYTIS_MISSION),
+        dict(SANDBOX_EXPORT_MISSION),
         {"message": "phân tích dữ liệu bán hàng"},
         "exec_sbx_9",
         session_id="sess-9",
@@ -214,7 +222,7 @@ def test_analytis_mission_uses_session_sandbox(monkeypatch):
     assert any("Sandbox backend: sbx-9" in n for n in final.get("notes") or [])
 
 
-def test_analytis_mission_exports_report_files(monkeypatch):
+def test_sandbox_mission_exports_report_files(monkeypatch):
     captured = {}
     calls = []
     _install_fake_agent(monkeypatch, captured)
@@ -226,7 +234,7 @@ def test_analytis_mission_exports_report_files(monkeypatch):
         ),
     )
     final = run_mission(
-        dict(ANALYTIS_MISSION),
+        dict(SANDBOX_EXPORT_MISSION),
         {"message": "phân tích dữ liệu bán hàng"},
         "exec_sbx_10",
         session_id="sess-10",
@@ -240,13 +248,13 @@ def test_analytis_mission_exports_report_files(monkeypatch):
     ]
 
 
-def test_analytis_mission_sandbox_fallback_exports_nothing(monkeypatch):
+def test_sandbox_mission_fallback_exports_nothing(monkeypatch):
     captured = {}
     calls = []
     _install_fake_agent(monkeypatch, captured)
     _install_fake_resolver(monkeypatch, calls, None)
     final = run_mission(
-        dict(ANALYTIS_MISSION),
+        dict(SANDBOX_EXPORT_MISSION),
         {"message": "phân tích dữ liệu bán hàng"},
         "exec_sbx_11",
         session_id="sess-11",

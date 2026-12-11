@@ -1,9 +1,4 @@
-"""LangSmith setup — tracing is observability only (Layer 6).
-
-Tracing is a no-op unless BOTH `LANGSMITH_TRACING=true` and
-`LANGSMITH_API_KEY` are set. LangSmith never stores execution state;
-PostgreSQL remains the source of truth.
-"""
+"""LangSmith setup — tracing is observability only (Layer 6)."""
 
 from __future__ import annotations
 

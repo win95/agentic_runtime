@@ -1,9 +1,4 @@
-"""Markdown execution report — pure function, no infra.
-
-The worker saves the report to MinIO (bucket `reports`) after a run; if
-MinIO is unreachable the report text is stored inline in the
-ExecutionResult instead. Either way the same Markdown is produced here.
-"""
+"""Markdown execution report — pure function, no infra."""
 
 from __future__ import annotations
 
@@ -14,14 +9,7 @@ MAX_EVIDENCE_ITEMS = 50
 def build_markdown_report(
     execution_id: str, mission: dict, input_data: dict, final_state: dict
 ) -> str:
-    """Render one execution as Markdown from its final Mission Graph state.
-
-    Layer 5: only grounded root causes appear under "Root causes".
-    Ungrounded causes and validation flags (injection signals, tools
-    outside the allowed list) render under "Flagged (not in official
-    findings)" so a reviewer sees them without them passing as findings.
-    Evidence rendering is capped at MAX_EVIDENCE_ITEMS items.
-    """
+    """Render one execution as Markdown from its final Mission Graph state."""
     result = final_state.get("result") or {}
     evidence = final_state.get("evidence") or []
     errors = final_state.get("errors") or []

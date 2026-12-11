@@ -1,9 +1,4 @@
-"""Auth routes: register, login, me.
-
-Login failures always return the same 401, whether the email is
-unknown, the password is wrong, or the account is disabled — the API
-never tells a caller which one it was.
-"""
+"""Auth routes: register, login, me."""
 
 from __future__ import annotations
 

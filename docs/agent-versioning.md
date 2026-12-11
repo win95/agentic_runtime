@@ -57,9 +57,16 @@ có version. Sau đó node làm như sau, theo thứ tự:
 3. Model chạy = `version.model` + `version.temperature` (build qua
    `build_chat_model` với config override; base URL/key vẫn từ env).
    `version.model` lấy từ đâu: YAML agent ghi `model: ${LLM_MODEL}`,
-   lúc seed loader expand từ `.env` (không đặt thì lấy
+   lúc seed loader expand từ file env tương ứng (không đặt thì lấy
    `settings.llm_model`, mặc định `gpt-4o-mini`) rồi pin vào snapshot.
-   Đổi model = đổi `LLM_MODEL` trong `.env` rồi seed lại → version
+   Hai agent có biến model riêng với cùng cơ chế fallback về
+   `LLM_MODEL` khi unset: `agent_lark_worker` (`${WORKER_LLM_MODEL}`)
+   và `admin_bot` (`${ADMIN_LLM_MODEL}`) — hai biến này nằm trong
+   `.env.seed`, không phải `.env` chung — đổi model riêng chỉ tạo
+   version mới cho agent đó, không động tới `agent_lark_me`.
+   Đổi model = đổi biến tương ứng trong file env của nó (`.env` chung
+   cho `LLM_MODEL`, `.env.seed` cho `WORKER_LLM_MODEL` /
+   `ADMIN_LLM_MODEL`) rồi seed lại → version
    mới; version cũ vẫn giữ model cũ nên rollback được.
 4. `version.allowed_tools` đưa vào context nên `registry.check()`
    thực thi nó — trước đây allowed_tools trong YAML chỉ là metadata,

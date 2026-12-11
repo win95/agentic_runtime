@@ -177,6 +177,13 @@ def server(monkeypatch):
     monkeypatch.setattr("services.lark_frame.platform.sync_user", fake_sync_user)
     monkeypatch.setattr("services.lark_frame.platform.enqueue", lambda *a, **k: None)
     monkeypatch.setattr("services.lark_frame.platform.send_lark_text", lambda *a, **k: None)
+    # No live Lark call: the in-thread reply "fails" here, so the frame
+    # falls back to the chat send the tests below observe.
+    monkeypatch.setattr("services.lark_frame.platform.reply_lark_text", lambda *a, **k: False)
+    monkeypatch.setattr(
+        "services.lark_frame.platform.fetch_lark_contact",
+        lambda *a, **k: {"error": "stubbed", "code": None, "permission": False},
+    )
     state = FrameState(
         FrameConfig(
             app_id="cli_smoke",

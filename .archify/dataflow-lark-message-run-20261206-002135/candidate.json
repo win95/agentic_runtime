@@ -1,0 +1,329 @@
+{
+  "cards": [
+    {
+      "dot": "cyan",
+      "items": [
+        "fast_answer / clarify turns never reach the worker \u2014 the router records them as SUCCEEDED Executions (fast-<message_id>) and the frame replies at once",
+        "The next turn sees them in session history (P1)"
+      ],
+      "title": "Fast path"
+    },
+    {
+      "dot": "emerald",
+      "items": [
+        "Any router failure enqueues directly \u2014 the message is never dropped",
+        "Card actions bypass the router and enqueue directly"
+      ],
+      "title": "Fail-open"
+    },
+    {
+      "dot": "amber",
+      "items": [
+        "hold merges rapid follow-up turns for hold_seconds",
+        "flush_router_pending enqueues one merged execution"
+      ],
+      "title": "Hold"
+    },
+    {
+      "dot": "violet",
+      "title": "Report & live updates",
+      "items": [
+        "Worker uploads the run report (Markdown) to MinIO via upload_report",
+        "Worker publishes execution events to the SSE stream for live updates"
+      ]
+    }
+  ],
+  "diagram_type": "dataflow",
+  "flows": [
+    {
+      "from": "lark-user",
+      "id": "user-message",
+      "label": "chat message",
+      "to": "lark-platform"
+    },
+    {
+      "from": "lark-platform",
+      "id": "platform-event",
+      "label": "webhook event",
+      "to": "frame"
+    },
+    {
+      "from": "frame",
+      "id": "frame-route",
+      "label": "POST /router/route",
+      "to": "router"
+    },
+    {
+      "from": "router",
+      "id": "route-fast",
+      "label": "fast_answer / clarify",
+      "to": "fastreply",
+      "labelDy": 25
+    },
+    {
+      "from": "fastreply",
+      "id": "fastreply-send",
+      "label": "reply text",
+      "to": "lark-platform"
+    },
+    {
+      "from": "fastreply",
+      "id": "fastreply-record",
+      "label": "fast-answer turn",
+      "to": "postgres"
+    },
+    {
+      "from": "router",
+      "id": "route-hold",
+      "label": "pending turn",
+      "to": "hold"
+    },
+    {
+      "from": "hold",
+      "id": "hold-flush",
+      "label": "merged input",
+      "to": "enqueue"
+    },
+    {
+      "from": "router",
+      "id": "route-execute",
+      "label": "execute",
+      "to": "enqueue"
+    },
+    {
+      "from": "frame",
+      "id": "frame-failopen",
+      "label": "fail-open enqueue",
+      "to": "enqueue",
+      "variant": "dashed"
+    },
+    {
+      "from": "enqueue",
+      "id": "enqueue-row",
+      "label": "new Execution",
+      "to": "postgres",
+      "route": "vertical-channel",
+      "channelX": 420,
+      "fromSide": "left",
+      "toSide": "left"
+    },
+    {
+      "from": "enqueue",
+      "id": "enqueue-dispatch",
+      "label": "dispatch task",
+      "to": "celery",
+      "labelDy": 25
+    },
+    {
+      "from": "celery",
+      "id": "celery-run",
+      "label": "run_execution task",
+      "to": "worker"
+    },
+    {
+      "from": "postgres",
+      "id": "history-read",
+      "label": "session history",
+      "to": "worker"
+    },
+    {
+      "from": "worker",
+      "id": "worker-mission",
+      "label": "run with history",
+      "to": "mission"
+    },
+    {
+      "from": "mission",
+      "id": "mission-agent",
+      "label": "deep_agent",
+      "to": "agent"
+    },
+    {
+      "from": "agent",
+      "id": "agent-tools",
+      "label": "tool calls",
+      "to": "tools"
+    },
+    {
+      "from": "agent",
+      "id": "agent-llm",
+      "label": "chat completions",
+      "to": "llm"
+    },
+    {
+      "from": "tools",
+      "id": "tools-platform",
+      "label": "Lark reads + reply",
+      "to": "lark-platform"
+    },
+    {
+      "from": "tools",
+      "id": "tools-result",
+      "label": "tool results",
+      "to": "agent",
+      "route": "vertical-channel",
+      "channelX": 665,
+      "fromSide": "left",
+      "toSide": "left",
+      "labelDx": 26,
+      "labelDy": 24
+    },
+    {
+      "from": "agent",
+      "id": "agent-final",
+      "label": "final state",
+      "to": "worker"
+    },
+    {
+      "from": "worker",
+      "id": "worker-result",
+      "label": "result + status",
+      "to": "postgres",
+      "route": "vertical-channel",
+      "channelX": 640,
+      "fromSide": "right",
+      "toSide": "right"
+    },
+    {
+      "from": "lark-platform",
+      "id": "platform-deliver",
+      "label": "delivers reply",
+      "to": "lark-user"
+    }
+  ],
+  "meta": {
+    "locale": "en",
+    "output": ".archify/dataflow-lark-message-run-20261206-002135/lark-message-run.html",
+    "quality_profile": "showcase",
+    "title": "Lark Message Run \u2014 Dataflow"
+  },
+  "nodes": [
+    {
+      "id": "lark-user",
+      "label": "Lark user",
+      "row": 0,
+      "stage": 0,
+      "sublabel": "DM / group chat",
+      "type": "external"
+    },
+    {
+      "id": "lark-platform",
+      "label": "Lark Open API",
+      "row": 2,
+      "stage": 0,
+      "sublabel": "events in \u00b7 replies out",
+      "type": "external"
+    },
+    {
+      "id": "frame",
+      "label": "lark_frame webhook",
+      "row": 0,
+      "stage": 1,
+      "sublabel": "signature \u00b7 allowlist",
+      "type": "backend"
+    },
+    {
+      "id": "router",
+      "label": "Fast router",
+      "row": 1,
+      "stage": 1,
+      "sublabel": "POST /router/route",
+      "type": "backend"
+    },
+    {
+      "id": "fastreply",
+      "label": "Fast-answer path",
+      "row": 2,
+      "stage": 1,
+      "sublabel": "record turn + send reply",
+      "type": "backend"
+    },
+    {
+      "id": "hold",
+      "label": "Hold \u00b7 Redis",
+      "row": 3,
+      "stage": 1,
+      "sublabel": "flush after hold_seconds",
+      "type": "messagebus"
+    },
+    {
+      "id": "enqueue",
+      "label": "POST /executions",
+      "row": 0,
+      "stage": 2,
+      "sublabel": "create + dispatch",
+      "type": "backend"
+    },
+    {
+      "id": "celery",
+      "label": "Celery broker",
+      "row": 1,
+      "stage": 2,
+      "sublabel": "queues: celery \u00b7 lark",
+      "type": "messagebus"
+    },
+    {
+      "id": "worker",
+      "label": "Worker \u2014 run_execution",
+      "row": 2,
+      "stage": 2,
+      "sublabel": "claim \u00b7 history \u00b7 run \u00b7 persist",
+      "type": "backend"
+    },
+    {
+      "id": "postgres",
+      "label": "PostgreSQL",
+      "row": 3,
+      "stage": 2,
+      "sublabel": "executions \u00b7 history \u00b7 results",
+      "type": "database"
+    },
+    {
+      "id": "mission",
+      "label": "Mission graph",
+      "row": 0,
+      "stage": 3,
+      "sublabel": "understand \u2192 router",
+      "type": "backend"
+    },
+    {
+      "id": "agent",
+      "label": "Deep agent",
+      "row": 1,
+      "stage": 3,
+      "sublabel": "tool calls + LLM",
+      "type": "backend"
+    },
+    {
+      "id": "tools",
+      "label": "Tools",
+      "row": 2,
+      "stage": 3,
+      "sublabel": "in-process lark_* + MCP reads",
+      "type": "backend"
+    },
+    {
+      "id": "llm",
+      "label": "LLM",
+      "row": 3,
+      "stage": 3,
+      "sublabel": "Cloudflare \u00b7 LiteLLM \u00b7 Bedrock",
+      "type": "cloud"
+    }
+  ],
+  "schema_version": 1,
+  "stages": [
+    {
+      "label": "Lark"
+    },
+    {
+      "label": "Frame & route"
+    },
+    {
+      "label": "Enqueue & claim"
+    },
+    {
+      "label": "Agent run"
+    }
+  ]
+}

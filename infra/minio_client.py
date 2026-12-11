@@ -7,6 +7,7 @@ from datetime import timedelta
 
 from app.config import settings
 
+
 def get_client():
     """Build the MinIO client, or None when credentials are not configured."""
     if not settings.minio_access_key or not settings.minio_secret_key:
@@ -31,17 +32,12 @@ def ensure_bucket(bucket: str | None = None) -> None:
 
 
 def ensure_reports_bucket() -> None:
-    """Create the `reports` bucket (used for execution reports) if missing."""
+    """Gọi từ: infra/minio_client.py::upload_report"""
     ensure_bucket(settings.minio_reports_bucket)
 
 
 def upload_report(key: str, markdown: str) -> str:
-    """Upload an execution report to the reports bucket.
-
-    Returns the object key. Raises RuntimeError when MinIO is not
-    configured or unreachable — the caller stores the report inline
-    instead.
-    """
+    """Gọi từ: app/worker/tasks.py::run_execution"""
     client = get_client()
     if client is None:
         raise RuntimeError("MinIO not configured (MINIO_ACCESS_KEY/SECRET_KEY empty)")
@@ -58,12 +54,12 @@ def upload_report(key: str, markdown: str) -> str:
 
 
 def report_location(key: str) -> str:
-    """MinIO-style location string for a stored report object."""
+    """Gọi từ: app/worker/tasks.py::run_execution"""
     return f"minio://{settings.minio_reports_bucket}/{key}"
 
 
 def ensure_documents_bucket() -> None:
-    """Create the `documents` bucket (managed documents) if missing."""
+    """Gọi từ: infra/minio_client.py::upload_document_bytes"""
     ensure_bucket(settings.minio_documents_bucket)
 
 
@@ -86,7 +82,7 @@ def upload_document_bytes(
 
 
 def download_document_bytes(key: str) -> bytes:
-    """Download bytes from the documents bucket."""
+    """Gọi từ: services/rag_mcp_server/rag/app/services/document_service.py::download_async"""
     client = get_client()
     if client is None:
         raise RuntimeError("MinIO not configured (MINIO_ACCESS_KEY/SECRET_KEY empty)")
@@ -122,7 +118,7 @@ def download_bytes(key: str) -> bytes:
 
 
 def get_presign_client():
-    """MinIO client whose endpoint matches presigned URL host (may differ inside Docker)."""
+    """Gọi từ: infra/minio_client.py::presigned_get_url"""
     if not settings.minio_access_key or not settings.minio_secret_key:
         return None
     from minio import Minio

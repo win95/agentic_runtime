@@ -1,16 +1,11 @@
-"""User model — owned by the user service, no other service imports this.
-
-Roles are a plain string column (``user`` | ``admin``) on purpose: the
-base needs exactly two roles, and adding a roles table before any
-feature needs it would be speculative.
-"""
+"""User model — owned by the user service, no other service imports this."""
 
 from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from services.user_service.db import Base
@@ -34,6 +29,11 @@ class User(Base):
     role: Mapped[str] = mapped_column(String(32), nullable=False, default="user")
     # False = login refused (admin-disabled); the row is kept for audit.
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # Profile from the Lark contact API (migration 0004). contact_email
+    # is informational — the login identity stays ``email``.
+    display_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    contact_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    profile_synced_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, default=_utcnow, onupdate=_utcnow
@@ -41,16 +41,7 @@ class User(Base):
 
 
 class UserIdentity(Base):
-    """One external login linked to a user (agent_lark_me, D-LARK-11).
-
-    ``provider`` is ``"lark"`` for now; ``external_id`` is the Lark
-    ``open_id`` — or ``"union:<union_id>"`` for the tenant-stable
-    union identity (same human, any Lark app of the tenant). One
-    (provider, external_id) pair maps to exactly one user — the pair
-    is unique, so a sync for the same Lark user always returns the
-    same user id. A user may hold several identities (a Lark link +
-    a password login, ...).
-    """
+    """One external login linked to a user (agent_lark_me, D-LARK-11)."""
 
     __tablename__ = "user_identities"
 
@@ -67,4 +58,22 @@ class UserIdentity(Base):
 
     __table_args__ = (
         UniqueConstraint("provider", "external_id", name="uq_user_identities_provider_external"),
+    )
+
+
+class TasklistMembership(Base):
+    """One member of one Lark tasklist, synced by agent_lark_me (option A)."""
+
+    __tablename__ = "tasklist_memberships"
+
+    tasklist_guid: Mapped[str] = mapped_column(String(255), primary_key=True)
+    member_open_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=_utcnow
+    )
+
+    __table_args__ = (
+        Index(
+            "ix_tasklist_memberships_member_open_id", "member_open_id"
+        ),
     )

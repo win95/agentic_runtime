@@ -1,13 +1,9 @@
-"""Celery application — Execution Dispatcher (Layer 2).
-
-The dispatcher only moves execution ids through Redis. The worker that
-receives a task loads the execution snapshot from PostgreSQL and runs the
-LangGraph Mission Graph (Layer 3).
-"""
+"""Celery application — Execution Dispatcher (Layer 2)."""
 
 from __future__ import annotations
 
 from celery import Celery
+from celery.signals import worker_init
 
 from app.config import settings
 from infra.langsmith_setup import setup_langsmith
@@ -41,17 +37,6 @@ celery_app.conf.update(
             "task": "app.worker.tasks.run_due_schedules",
             "schedule": 60.0,
         },
-        # Batch ingest (Option B): pull new files from the inbox and
-        # load them into the four stores. Idempotent + watermarked, so
-        # a beat restart or overlap only re-skips processed files.
-        "run-ingest-batch": {
-            "task": "app.worker.tasks.run_ingest_batch",
-            "schedule": float(settings.ingest_interval_seconds),
-        },
-        "ontology-projection-drain": {
-            "task": "ontology.projection_drain",
-            "schedule": float(settings.projection_drain_interval_seconds),
-        },
         # Sandbox reap (docs/sandbox.md): destroy sandboxes idle
         # longer than the TTL, so dead sessions stop leaking
         # containers. Reap failures stay active for the next run.
@@ -63,5 +48,28 @@ celery_app.conf.update(
             "task": "app.worker.tasks.reap_stale_executions",
             "schedule": 300.0,
         },
+        # Active mission runtimes (phase 5, F9+F10/F12): one logical
+        # tick per active runtime — a round when it has open todos,
+        # a setup refresh when its list is empty and the rest is over,
+        # nothing otherwise. The sweep is the loop; no `while True`
+        # lives in any task.
+        "tick-active-mission-runtimes": {
+            "task": "app.worker.tasks.tick_active_runtimes",
+            "schedule": float(settings.mission_runtime_active_tick_minutes) * 60.0,
+        },
     },
 )
+
+
+@worker_init.connect
+def _config_drift_check(**_kwargs) -> None:
+    """Startup config-drift check, once per worker (main process, before"""
+    from runtime.tools.mcp_config_check import (
+        ConfigDriftError,
+        run_startup_config_check,
+    )
+
+    try:
+        run_startup_config_check("worker")
+    except ConfigDriftError as exc:
+        raise SystemExit(1) from exc

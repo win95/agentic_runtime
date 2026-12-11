@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -101,3 +100,84 @@ def invoke_idempotent_write(
 
 def reset_idempotency_cache_for_tests() -> None:
     _CACHE.clear()
+
+
+async def _load_from_db_async(key: str) -> dict | None:
+    """Gọi từ: runtime/write_idempotency.py::acached_write_result"""
+    try:
+        from app.core.db import AsyncSessionLocal
+        from app.models import WriteIdempotencyResult
+
+        db = AsyncSessionLocal()
+        try:
+            row = await db.get(WriteIdempotencyResult, key)
+            if row is None:
+                return None
+            data = row.result
+            return dict(data) if isinstance(data, dict) else None
+        finally:
+            await db.close()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("idempotency DB read failed for %s: %s", key, exc)
+        return None
+
+
+async def _store_db_async(key: str, result: dict) -> None:
+    """Gọi từ: runtime/write_idempotency.py::astore_write_result"""
+    try:
+        from app.core.db import AsyncSessionLocal
+        from app.models import WriteIdempotencyResult
+
+        db = AsyncSessionLocal()
+        try:
+            row = await db.get(WriteIdempotencyResult, key)
+            if row is None:
+                db.add(WriteIdempotencyResult(idempotency_key=key, result=dict(result)))
+            else:
+                row.result = dict(result)
+            await db.commit()
+        finally:
+            await db.close()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("idempotency DB write failed for %s: %s", key, exc)
+
+
+async def acached_write_result(key: str) -> dict | None:
+    """Gọi từ: runtime/write_idempotency.py::ainvoke_idempotent_write"""
+    row = _CACHE.get(key)
+    if isinstance(row, dict) and row.get("result") is not None:
+        return dict(row["result"])
+    loaded = await _load_from_db_async(key)
+    if loaded is not None and not loaded.get("error"):
+        _CACHE[key] = {"result": loaded}
+        return loaded
+    return None
+
+
+async def astore_write_result(key: str, result: dict) -> None:
+    """Gọi từ: runtime/write_idempotency.py::ainvoke_idempotent_write"""
+    _CACHE[key] = {"result": dict(result)}
+    if not result.get("error"):
+        await _store_db_async(key, result)
+
+
+async def ainvoke_idempotent_write(
+    tool,
+    args: dict,
+    *,
+    idempotency_key: str,
+) -> dict:
+    """Gọi từ: runtime/write_pipeline_runner.py::atry_automated_write"""
+    import asyncio
+
+    cached = await acached_write_result(idempotency_key)
+    if cached is not None and not cached.get("error"):
+        return {**cached, "idempotent_replay": True}
+    ainvoke = getattr(tool, "ainvoke", None)
+    if ainvoke is not None:
+        result = await ainvoke(args)
+    else:
+        result = await asyncio.to_thread(tool.invoke, args)
+    if isinstance(result, dict) and not result.get("error"):
+        await astore_write_result(idempotency_key, result)
+    return result if isinstance(result, dict) else {"result": result}

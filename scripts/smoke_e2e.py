@@ -1,20 +1,4 @@
-"""Smoke test end-to-end (stdlib + httpx only).
-
-Checks the 4 required LiteLLM env vars, POSTs a fault_analysis execution
-for asset O21 (Oct 2026) to the API, polls until a terminal status, then
-prints status, root causes, evidence count and report location.
-
-The env vars are read from a ``.env`` file at the repo root when present
-(stdlib parser below — no python-dotenv dependency), so `make demo`
-works without exporting them by hand. Vars already in the environment
-always win over the file.
-
-Usage:
-    python scripts/smoke_e2e.py [--api-base http://localhost:8000]
-    make demo
-
-Exits non-zero on missing env, API error, failed execution or timeout.
-"""
+"""Smoke test end-to-end (stdlib + httpx only)."""
 
 from __future__ import annotations
 
@@ -32,14 +16,7 @@ POLL_INTERVAL_SECONDS = 5
 
 
 def load_dotenv(path: Path | None = None) -> Path | None:
-    """Load KEY=VALUE lines from a .env file into os.environ (stdlib only).
-
-    Searches upward from this script (``scripts/.env`` first, then the
-    repo root). Existing environment variables are never overwritten;
-    blank lines, comments and lines without ``=`` are skipped; a leading
-    ``export `` and matching surrounding quotes are stripped. Returns
-    the file loaded, or None when no .env was found.
-    """
+    """Load KEY=VALUE lines from a .env file into os.environ (stdlib only)."""
     start = Path(path) if path is not None else Path(__file__).resolve().parent
     candidates = [start, *start.parents]
     for directory in candidates:

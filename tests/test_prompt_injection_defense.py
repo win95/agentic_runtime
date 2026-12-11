@@ -5,6 +5,7 @@ roadmap (Steps 2–3) and is deliberately NOT covered here: it needs the
 user's auth-method and per-user cost-cap decisions first.
 """
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -25,7 +26,14 @@ from runtime.tools.registry import registry
 from seeds import load_missions
 
 MISSION = {
-    "input_schema": {"required": ["asset_id", "start_date", "end_date"]},
+    "input_schema": {
+        "required": ["asset_id", "start_date", "end_date"],
+        "properties": {
+            "asset_id": {"pattern": "^[A-Za-z0-9_-]{1,64}$"},
+            "start_date": {"format": "date"},
+            "end_date": {"format": "date"},
+        },
+    },
 }
 VALID_INPUT = {"asset_id": "O21", "start_date": "2026-10-01", "end_date": "2026-10-31"}
 
@@ -150,17 +158,17 @@ def test_layer4_mcp_default_deny_and_mapping(monkeypatch):
         """Probe tool from an MCP server."""
         return {"asset_id": asset_id}
 
-    async def _fake_load():
-        return [mcp_probe]
+    async def _fake_load(server):
+        return [mcp_probe] if server == "hotel" else []
 
     monkeypatch.setattr(mcp_adapter, "aload_mcp_tools", _fake_load)
-    monkeypatch.setattr(mcp_adapter.settings, "mcp_server_url", "http://mcp.test")
-    monkeypatch.setattr(mcp_adapter.settings, "mcp_tool_capabilities", "")
+    monkeypatch.setattr(mcp_adapter.settings, "hotel_mcp_server_url", "http://mcp.test")
+    monkeypatch.setattr(mcp_adapter.settings, "hotel_mcp_tool_capabilities", "")
     try:
         assert mcp_adapter.load_mcp_tools() == []
         assert registry.get("mcp_probe") is None
         monkeypatch.setattr(
-            mcp_adapter.settings, "mcp_tool_capabilities", '{"mcp_probe": "fault_history"}'
+            mcp_adapter.settings, "hotel_mcp_tool_capabilities", '{"mcp_probe": "fault_history"}'
         )
         assert [t.name for t in mcp_adapter.load_mcp_tools()] == ["mcp_probe"]
         assert registry.get("mcp_probe").read_only is False
@@ -243,11 +251,11 @@ def test_layer5_grounded_root_cause_stays():
         "summary": "F-101: door sensor fault",
         "data": {"id": "fh-1"},
     }]
-    out = validate_results(_state(
+    out = asyncio.run(validate_results(_state(
         evidence=evidence,
         result={"root_causes": ["F-101: door sensor fault"],
                 "evidence": evidence, "recommendations": []},
-    ))
+    )))
     assert out["status"] == "SUCCEEDED"
     assert out["result"]["root_causes"] == ["F-101: door sensor fault"]
     assert "validation_flags" not in out["result"]
@@ -259,12 +267,12 @@ def test_layer5_ungrounded_root_cause_flagged_not_failed():
         "summary": "F-101: door sensor fault",
         "data": {"id": "fh-1"},
     }]
-    out = validate_results(_state(
+    out = asyncio.run(validate_results(_state(
         evidence=evidence,
         result={"root_causes": ["F-101: door sensor fault",
                                 "the power supply is definitely broken"],
                 "evidence": evidence, "recommendations": []},
-    ))
+    )))
     assert out["status"] == "SUCCEEDED"  # flags never fail a run
     assert out["result"]["root_causes"] == ["F-101: door sensor fault"]
     assert out["result"]["ungrounded_root_causes"] == [

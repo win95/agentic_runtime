@@ -1,13 +1,4 @@
-"""Subgraph compilers: the skill map compiled into a LangGraph graph.
-
-The flow compiler (``flow.py``, Direction C, current) compiles one
-agent per flow. Shared pieces — the tool-call budget + repeat guard,
-tool selection, list-order walking, last-text reading — live in
-``common.py``.
-
-Import the compiler from here; import the shared pieces from
-``runtime.subgraph.common``.
-"""
+"""Subgraph compilers: the skill map compiled into a LangGraph graph."""
 
 from runtime.subgraph.common import (
     DEFAULT_TOOL_CALL_BUDGET,
@@ -20,6 +11,7 @@ from runtime.subgraph.common import (
 )
 from runtime.subgraph.flow import (
     MAX_FLOW_STEPS,
+    MAX_ROUTE_ATTEMPTS,
     MAX_TOOL_CALLS_PER_FLOW,
     Flow,
     build_flow_subgraph,
@@ -32,6 +24,7 @@ from runtime.subgraph.flow import (
 __all__ = [
     "DEFAULT_TOOL_CALL_BUDGET",
     "MAX_FLOW_STEPS",
+    "MAX_ROUTE_ATTEMPTS",
     "MAX_TOOL_CALLS_PER_FLOW",
     "Flow",
     "GuestReplyCompleteError",

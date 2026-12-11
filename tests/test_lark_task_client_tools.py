@@ -1,16 +1,14 @@
-"""Lark Task API client + tasklist-task tool (unit, stubbed SDK)."""
+"""Lark Task API client (unit, stubbed SDK).
+
+The agent-facing task READ tools are served by the official Lark MCP
+server since P1; their adapter shim and scope guards are covered in
+tests/test_lark_mcp_reads.py.
+"""
 
 from __future__ import annotations
 
-import json
-
-import pytest
-
 from runtime.integrations import lark_client
 from runtime.integrations.lark_client import TASK_EMPTY_VISIBILITY_NOTE
-import runtime.tools.lark_task_tools as lark_task_tools
-from runtime.agents.registry import resolve_agent
-from runtime.tools.registry import registry
 
 
 class _FakeTask:
@@ -111,33 +109,3 @@ def test_list_tasklists_empty_includes_visibility_note(monkeypatch):
     out = lark_client.list_tasklists(limit=10)
     assert out["count"] == 0
     assert out.get("visibility_note") == TASK_EMPTY_VISIBILITY_NOTE
-
-
-def test_lark_list_tasklist_tasks_registered():
-    entry = registry.get("lark_list_tasklist_tasks")
-    assert entry is not None
-    assert entry.capability == "lark_tasks"
-
-
-def test_tasklist_guid_scope_requires_prior_list_tasklists(monkeypatch):
-    monkeypatch.setattr(
-        lark_client,
-        "list_tasklist_tasks",
-        lambda **kw: {"tasks": [], "count": 0, "tasklist_guid": kw["tasklist_guid"]},
-    )
-    monkeypatch.setattr(
-        lark_client,
-        "list_tasklists",
-        lambda **kw: {"tasklists": [{"guid": "tl_ok"}], "count": 1, "truncated": False},
-    )
-    agent = resolve_agent("agent_lark_me", {})
-    agent.execution_input = {"chat_id": "oc_1", "message_id": "om_1"}
-    scoped_lists = agent.scope_tool(registry.get("lark_list_tasklists").tool, "")
-    scoped_tasks = agent.scope_tool(
-        registry.get("lark_list_tasklist_tasks").tool, ""
-    )
-    scoped_lists.invoke({"limit": 10})
-    out = scoped_tasks.invoke({"tasklist_guid": "tl_ok"})
-    assert "error" not in out
-    blocked = scoped_tasks.invoke({"tasklist_guid": "tl_other"})
-    assert "refused" in blocked.get("error", "")

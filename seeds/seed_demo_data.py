@@ -1,21 +1,4 @@
-"""One-command seed: missions + agents + schedules + Postgres demo rows
-+ Qdrant docs + Neo4j relations (via L1 + drain).
-
-Usage:
-    python -m seeds.seed_demo_data [--dry-run]
-    make seed
-    # or via compose (seed service, profile `setup`):
-    docker compose --profile setup run --rm seed
-
-Postgres + missions are required and fail the command on error. Qdrant and
-Neo4j are best-effort: a failure prints a clear WARNING (usually a
-missing LiteLLM key/proxy or a service that is not up yet) and the
-command still exits 0 — re-run it after fixing the cause; everything is
-idempotent, so nothing is duplicated.
-
---dry-run validates the seed data's own invariants and prints the
-counts without touching any store.
-"""
+"""One-command PLATFORM seed: missions + agents + schedules + Postgres"""
 
 from __future__ import annotations
 
@@ -29,26 +12,87 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
 
 
+def _validate_platform_rows() -> dict:
+    """Validate the platform seed rows (no store touched, no RAG import)."""
+    from seeds.demo_data import FAULTS, MAINTENANCE, SENSOR_READINGS
+
+    expected_per_asset = {
+        "O21": (8, 6, 62),
+        "O22": (2, 1, 6),
+        "O23": (0, 0, 4),
+        "O24": (0, 2, 4),
+    }
+    for name, rows in (
+        ("faults", FAULTS),
+        ("maintenance", MAINTENANCE),
+        ("sensor_readings", SENSOR_READINGS),
+    ):
+        ids = [row["id"] for row in rows]
+        if len(ids) != len(set(ids)):
+            raise ValueError(f"duplicate ids in {name}")
+    for asset, (faults, maintenance, sensors) in expected_per_asset.items():
+        if sum(1 for r in FAULTS if r["asset_id"] == asset) != faults:
+            raise ValueError(f"asset {asset} fault count changed")
+        if sum(1 for r in MAINTENANCE if r["asset_id"] == asset) != maintenance:
+            raise ValueError(f"asset {asset} maintenance count changed")
+        if sum(1 for r in SENSOR_READINGS if r["asset_id"] == asset) != sensors:
+            raise ValueError(f"asset {asset} sensor count changed")
+    for row in FAULTS + MAINTENANCE:
+        if row["asset_id"] not in expected_per_asset:
+            raise ValueError(f"wrong asset in {row['id']}")
+    for row in FAULTS:
+        if not (row["occurred_at"].month == 10 and row["occurred_at"].year == 2026):
+            raise ValueError(f"fault {row['id']} outside October 2026")
+        if row["resolved_at"] is not None and row["resolved_at"] < row["occurred_at"]:
+            raise ValueError(f"fault {row['id']} resolves before it occurs")
+        if row["severity"] not in ("low", "medium", "high"):
+            raise ValueError(
+                f"fault {row['id']} has unknown severity {row['severity']!r}"
+            )
+    for row in MAINTENANCE:
+        if not (row["date"].month == 10 and row["date"].year == 2026):
+            raise ValueError(f"maintenance {row['id']} outside October 2026")
+    for row in SENSOR_READINGS:
+        if row["asset_id"] not in expected_per_asset:
+            raise ValueError(f"wrong asset in {row['id']}")
+        if row["metric"] not in ("motor_temperature_c", "vibration_mm_s"):
+            raise ValueError(f"unknown sensor metric in {row['id']}")
+        if not (row["at"].month == 10 and row["at"].year == 2026):
+            raise ValueError(f"sensor reading {row['id']} outside October 2026")
+    for spike_id, value in (
+        ("sr-o21-temp-07", 92.0),
+        ("sr-o21-vib-19", 6.8),
+        ("sr-o22-temp-11", 88.5),
+    ):
+        by_id = {r["id"]: r for r in SENSOR_READINGS}
+        if by_id[spike_id]["value"] != value:
+            raise ValueError(f"sensor spike {spike_id} changed")
+    return {
+        "faults": len(FAULTS),
+        "maintenance": len(MAINTENANCE),
+        "sensor_readings": len(SENSOR_READINGS),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Seed demo data (assets O21/O22/O23/O24 + archived O20, Oct 2026)."
+        description="Seed platform demo data (missions + Postgres rows, Oct 2026)."
     )
     parser.add_argument(
         "--dry-run", action="store_true",
-        help="validate the seed data and print counts without touching any store",
+        help="validate the platform seed rows and print counts without touching any store",
     )
     args = parser.parse_args(argv)
 
-    from seeds.demo_data import validate
-
-    counts = validate()
+    counts = _validate_platform_rows()
     if args.dry_run:
         print(
-            f"Dry run OK: {counts['faults']} faults + {counts['maintenance']} "
-            f"maintenance rows + {counts['sensor_readings']} sensor readings + "
-            f"{counts['documents']} documents + "
-            f"{counts['relations']} relations for assets O21/O22/O23/O24 "
-            "(+ archived O20) (October 2026). No store was touched."
+            f"Dry run OK: {counts['faults']} faults + "
+            f"{counts['maintenance']} maintenance rows + "
+            f"{counts['sensor_readings']} sensor readings for assets "
+            "O21/O22/O23/O24 (October 2026). No store was touched. "
+            "(RAG demo data is NOT validated here — run "
+            "`python -m seeds.seed_rag_demo --dry-run` for that.)"
         )
         return 0
 
@@ -56,10 +100,8 @@ def main(argv: list[str] | None = None) -> int:
 
     from seeds.demo_data import (
         seed_executions_demo,
-        seed_falkor_demo,
         seed_policies_demo,
         seed_postgres_demo,
-        seed_qdrant_demo,
         seed_tools_demo,
     )
     from seeds.load_missions import main as seed_missions
@@ -84,32 +126,7 @@ def main(argv: list[str] | None = None) -> int:
         f"{executions['executions']} historical executions"
     )
 
-    try:
-        qdrant = seed_qdrant_demo()
-        print(
-            f"Qdrant: collection {qdrant['collection']} (dim={qdrant['dim']}), "
-            f"upserted={qdrant['upserted']}, skipped={qdrant['skipped']}"
-        )
-    except Exception as exc:  # noqa: BLE001 — best-effort, reported clearly
-        print(
-            f"WARNING: Qdrant seed skipped: {exc}\n"
-            "  Fix the LiteLLM key/proxy or start Qdrant, then re-run this seed."
-        )
-
-    try:
-        falkor = seed_falkor_demo()
-        print(
-            f"Ontology/Neo4j: seeded {falkor.get('relations', 0)} relations "
-            f"for assets O21/O22/O23/O24 (+ archived O20) "
-            f"(projection={falkor.get('projection', {})})"
-        )
-    except Exception as exc:  # noqa: BLE001 — best-effort, reported clearly
-        print(
-            f"WARNING: Ontology seed skipped: {exc}\n"
-            "  Start Neo4j and run migrations, then re-run this seed."
-        )
-
-    print("Seed complete.")
+    print("Platform seed complete. (RAG demo data: run `seed-rag` next.)")
     return 0
 
 

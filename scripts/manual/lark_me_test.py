@@ -22,7 +22,7 @@ Dieu kien tien quyet (tren may tran, truoc khi chay):
   MISSION=agent_lark_me_mission`` da chay; worker + platform API da
   restart de nhan mission moi.
 - Platform API chay o :8000 (container ``api`` cua compose chinh hoac
-  uvicorn tren host), user-service o :8001, frame o :8002 (health
+  uvicorn tren host), user-service o :8001, frame o :8003 (health
   server; WS mode) — xem ``docker-compose.dev.yml``.
 - Repo-root ``.env`` co ``LARK_APP_ID`` / ``LARK_APP_SECRET`` (cua
   agent), ``API_KEY`` (platform), ``LARK_ALLOWLIST`` (open_id cua tran).
@@ -33,7 +33,7 @@ Dieu kien tien quyet (tren may tran, truoc khi chay):
   ``LARK_TEST_GROUP_CHAT_ID``.
 
 Cac buoc kiem tra:
-1. ``--check``: frame ``GET /healthz`` + ``/readyz`` (:8002),
+1. ``--check``: frame ``GET /healthz`` + ``/readyz`` (:8003),
    platform ``GET /health`` (:8000), user-service ``GET /health``
    (:8001), va mission ``agent_lark_me_mission`` da duoc seed
    (``GET /missions/<id>``). In ro buoc nao fail + goi y ngan.
@@ -816,7 +816,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--self-test", action="store_true", help="chay 1+2 (+3 neu co group)")
     parser.add_argument("--api-url", default=os.environ.get("API_BASE_URL", "http://localhost:8000"),
                         help="platform API base URL (mac dinh %(default)s)")
-    parser.add_argument("--frame-url", default="http://localhost:8002",
+    parser.add_argument("--frame-url", default="http://localhost:8003",
                         help="frame health base URL (mac dinh %(default)s)")
     parser.add_argument("--user-service-url", default="http://localhost:8001",
                         help="user-service base URL (mac dinh %(default)s)")

@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "workflow",
+  "quality": "showcase",
+  "specification": {
+    "path": "/home/ductn/Desktop/agentic_runtime/.archify/workflow-rag-cutover-20261207-221500/candidate.json",
+    "sha256": "949a8a95e79d1e6bbd8c1933b85b2628dcc124207b34e12d84f3d60108b1ca66",
+    "bytes": 1848
+  },
+  "artifact": {
+    "path": "/home/ductn/Desktop/agentic_runtime/.archify/workflow-rag-cutover-20261207-221500/rag-cutover-workflow.html",
+    "sha256": "bc3cd491021b028ec880bf1fc5760911c486d20116639865e8b72b38967973b1",
+    "bytes": 931447
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/home/ductn/Desktop/agentic_runtime/.archify/workflow-rag-cutover-20261207-221500/rag-cutover-workflow.finalize.json",
+    "summaryReceipt": "/home/ductn/Desktop/agentic_runtime/.archify/workflow-rag-cutover-20261207-221500/rag-cutover-workflow.finalize-summary.json",
+    "browserCheckReceipt": "/home/ductn/Desktop/agentic_runtime/.archify/workflow-rag-cutover-20261207-221500/rag-cutover-workflow.browser-check.json"
+  },
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.5",
+    "availableVersion": "3.3.5",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-07T15:15:15.432Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  },
+  "visualReview": "not-requested",
+  "durationMs": 4042,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  }
+}

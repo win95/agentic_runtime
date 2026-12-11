@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "diagram_type": "dataflow",
+  "meta": {
+    "locale": "vi",
+    "title": "Luồng agent_lark_me — retrieval qua rag MCP",
+    "quality_profile": "showcase",
+    "output": ".archify/dataflow-rag-agent-path-20261207-221500/rag-agent-path.html"
+  },
+  "cards": [
+    {
+      "dot": "amber",
+      "title": "Sau tách",
+      "items": [
+        "Platform worker không có QDRANT_URL",
+        "search_worker_documents chỉ từ MCP rag",
+        "Hook không gọi retrieval_live local"
+      ]
+    }
+  ],
+  "stages": [
+    { "label": "Enqueue" },
+    { "label": "Pre-retrieval" },
+    { "label": "Agent" },
+    { "label": "RAG service" }
+  ],
+  "nodes": [
+    { "id": "frame", "label": "lark_frame", "sublabel": "POST /executions", "stage": 0, "row": 0, "type": "backend" },
+    { "id": "worker", "label": "worker-lark", "sublabel": "run_execution", "stage": 0, "row": 1, "type": "backend" },
+    { "id": "hook", "label": "retrieval_context", "stage": 1, "row": 0, "type": "backend" },
+    { "id": "adapter", "label": "mcp_adapter", "sublabel": "RAG_MCP_SERVER_URL", "stage": 1, "row": 1, "type": "backend" },
+    { "id": "deep", "label": "Deep agent", "stage": 2, "row": 0, "type": "backend" },
+    { "id": "sub", "label": "lark-worker subagent", "stage": 2, "row": 1, "type": "backend" },
+    { "id": "rag-mcp", "label": "rag MCP", "sublabel": ":3005", "stage": 3, "row": 0, "type": "backend" },
+    { "id": "hybrid", "label": "hybrid retrieval", "stage": 3, "row": 1, "type": "backend" },
+    { "id": "qdrant", "label": "Qdrant", "stage": 3, "row": 2, "type": "database" },
+    { "id": "neo4j", "label": "Neo4j", "stage": 3, "row": 3, "type": "database" }
+  ],
+  "flows": [
+    { "id": "f1", "from": "frame", "to": "worker", "label": "dispatch" },
+    { "id": "f2", "from": "worker", "to": "hook", "label": "execution.retrieval" },
+    { "id": "f3", "from": "hook", "to": "adapter", "label": "rag_hybrid_search" },
+    { "id": "f4", "from": "adapter", "to": "rag-mcp", "label": "MCP call" },
+    { "id": "f5", "from": "rag-mcp", "to": "hybrid", "label": "retrieve" },
+    { "id": "f6", "from": "hybrid", "to": "qdrant", "label": "vector" },
+    { "id": "f7", "from": "hybrid", "to": "neo4j", "label": "graph" },
+    { "id": "f8", "from": "hook", "to": "deep", "label": "context <data>" },
+    { "id": "f9", "from": "deep", "to": "sub", "label": "task" },
+    { "id": "f10", "from": "sub", "to": "adapter", "label": "search_worker_documents" },
+    { "id": "f11", "from": "adapter", "to": "rag-mcp", "label": "worker collection" }
+  ]
+}

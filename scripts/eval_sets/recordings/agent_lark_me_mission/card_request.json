@@ -1,0 +1,139 @@
+{
+ "calls": [
+  {
+   "tools": [
+    "select_flow"
+   ],
+   "message": {
+    "type": "ai",
+    "data": {
+     "content": "",
+     "additional_kwargs": {
+      "refusal": null
+     },
+     "response_metadata": {},
+     "type": "ai",
+     "name": null,
+     "id": null,
+     "tool_calls": [
+      {
+       "name": "select_flow",
+       "args": {
+        "flow_id": "card"
+       },
+       "id": "call_0f2405607dcd4ebb8c717e24",
+       "type": "tool_call"
+      }
+     ],
+     "invalid_tool_calls": [],
+     "usage_metadata": {
+      "input_tokens": 838,
+      "output_tokens": 339,
+      "total_tokens": 1177,
+      "input_token_details": {
+       "cache_read": 0
+      },
+      "output_token_details": {}
+     }
+    }
+   }
+  },
+  {
+   "tools": [
+    "delete",
+    "edit_file",
+    "glob",
+    "grep",
+    "lark_send_card",
+    "ls",
+    "read_file",
+    "task",
+    "write_file"
+   ],
+   "message": {
+    "type": "ai",
+    "data": {
+     "content": "",
+     "additional_kwargs": {
+      "refusal": null
+     },
+     "response_metadata": {},
+     "type": "ai",
+     "name": null,
+     "id": null,
+     "tool_calls": [
+      {
+       "name": "lark_send_card",
+       "args": {
+        "body": "Nhắc họp review sprint lúc 15:00 hôm nay.",
+        "buttons": [
+         {
+          "text": "Link họp",
+          "url": "https://example.com/sprint-review"
+         }
+        ],
+        "receive_id": "ou_eval_user_0001",
+        "receive_id_type": "open_id",
+        "title": "Nhắc họp review sprint"
+       },
+       "id": "call_383c4323aaeb48b6ae1d4889",
+       "type": "tool_call"
+      }
+     ],
+     "invalid_tool_calls": [],
+     "usage_metadata": {
+      "input_tokens": 4232,
+      "output_tokens": 835,
+      "total_tokens": 5067,
+      "input_token_details": {
+       "cache_read": 0
+      },
+      "output_token_details": {}
+     }
+    }
+   }
+  },
+  {
+   "tools": [
+    "delete",
+    "edit_file",
+    "glob",
+    "grep",
+    "lark_send_card",
+    "ls",
+    "read_file",
+    "task",
+    "write_file"
+   ],
+   "message": {
+    "type": "ai",
+    "data": {
+     "content": "Tôi đã gửi một card nhắc họp review sprint cho bạn với nội dung \"Nhắc họp review sprint lúc 15:00 hôm nay\" kèm theo nút bấm dẫn đến link https://example.com/sprint-review.\n\n**Bằng chứng:**\n- `message_id`: `om_eval_card_0001`\n- `chat_id`: `oc_eval_p2p_0001`",
+     "additional_kwargs": {
+      "refusal": null
+     },
+     "response_metadata": {},
+     "type": "ai",
+     "name": null,
+     "id": null,
+     "tool_calls": [],
+     "invalid_tool_calls": [],
+     "usage_metadata": {
+      "input_tokens": 4396,
+      "output_tokens": 99,
+      "total_tokens": 4495,
+      "input_token_details": {
+       "cache_read": 0
+      },
+      "output_token_details": {}
+     }
+    }
+   }
+  }
+ ],
+ "mission": "agent_lark_me_mission",
+ "case": "card_request",
+ "model": "@cf/google/gemma-4-26b-a4b-it",
+ "recorded_at": "2026-11-29T21:43:25+07:00",
+ "status": "SUCCEEDED"
+}

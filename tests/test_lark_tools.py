@@ -9,21 +9,23 @@ import runtime.tools.lark_tools as lark_tools
 from runtime.integrations import lark_client
 from runtime.tools.registry import registry
 
+# In-process tools. The two reads (lark_get_group / lark_get_history)
+# moved to the official Lark MCP server in P1 — see
+# tests/test_lark_mcp_reads.py.
 ALL_LARK_TOOLS = {
     "lark_create_group",
     "lark_send_message",
-    "lark_get_group",
+    "lark_send_card",
     "lark_upload_image",
     "lark_add_members",
     "lark_reply_message",
-    "lark_get_history",
     "lark_update_group",
 }
 
-READ_ONLY = {"lark_get_group", "lark_get_history"}
+READ_ONLY: set[str] = set()
 
 
-def test_all_eight_lark_tools_registered():
+def test_all_in_process_lark_tools_registered():
     entries = {
         e.name: e
         for e in registry._tools.values()
@@ -68,66 +70,6 @@ def test_send_message_rejects_overlong_text():
         {"receive_id": "oc_1", "text": "x" * 4001}
     )
     assert "error" in out and "too long" in out["error"]
-
-
-def test_get_history_token_guard_truncates_oldest_first(monkeypatch):
-    # 100 messages x 500 chars (~135 tokens each) >> 4000 budget:
-    # only the newest ~29 fit.
-    messages = [
-        {
-            "message_id": f"om_{i}",
-            "sender_id": "ou_1",
-            "create_time": 1000 + i,
-            "message_type": "text",
-            "content": "x" * 500,
-        }
-        for i in range(100)
-    ]
-    monkeypatch.setattr(
-        lark_client,
-        "list_messages",
-        lambda **kw: {"messages": messages, "count": 100, "truncated": False},
-    )
-    out = lark_tools.lark_get_history.invoke({"chat_id": "oc_1"})
-    assert out["truncated"] is True
-    assert "note" in out and "4000" in out["note"]
-    # Newest messages kept, oldest dropped.
-    assert out["messages"][0]["message_id"] != "om_0"
-    assert out["messages"][-1]["message_id"] == "om_99"
-    total = sum(len(m["content"]) // 4 + 10 for m in out["messages"])
-    assert total <= 4000
-
-
-def test_get_history_short_history_not_truncated(monkeypatch):
-    messages = [
-        {
-            "message_id": "om_1",
-            "sender_id": "ou_1",
-            "create_time": 1000,
-            "message_type": "text",
-            "content": "hello",
-        }
-    ]
-    monkeypatch.setattr(
-        lark_client,
-        "list_messages",
-        lambda **kw: {"messages": messages, "count": 1, "truncated": False},
-    )
-    out = lark_tools.lark_get_history.invoke({"chat_id": "oc_1"})
-    assert out["truncated"] is False and out["count"] == 1
-    assert "note" not in out
-
-
-def test_get_history_caps_limit_at_client(monkeypatch):
-    seen: dict = {}
-
-    def fake_list_messages(**kw):
-        seen.update(kw)
-        return {"messages": [], "count": 0, "truncated": False}
-
-    monkeypatch.setattr(lark_client, "list_messages", fake_list_messages)
-    lark_tools.lark_get_history.invoke({"chat_id": "oc_1", "limit": 500})
-    assert seen["limit"] == 500  # the tool passes it on; the client caps at 100
 
 
 def test_client_list_messages_caps_at_100(monkeypatch):

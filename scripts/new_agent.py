@@ -1,9 +1,4 @@
-"""Scaffold a new agent + mission + skill skeleton from templates.
-
-Usage:
-    python -m scripts.new_agent my_agent
-    make new-agent NAME=my_agent
-"""
+"""Scaffold a new agent + mission + skill skeleton from templates."""
 
 from __future__ import annotations
 

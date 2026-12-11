@@ -22,7 +22,7 @@ thật gọi tool qua HTTP). Chưa có: MCP server thật, Slack adapter
 
 Tên tool trong `allowed_tools` là hợp đồng mà các MCP server phải
 tuân theo. Khi server connect, map từng tool sang capability
-`hotel_reception` trong `MCP_TOOL_CAPABILITIES` (JSON
+`hotel_reception` trong `HOTEL_MCP_TOOL_CAPABILITIES` (JSON
 `{"tool_name": "hotel_reception", ...}`); tool không có mapping bị
 từ chối mặc định (xem `runtime/tools/mcp_adapter.py`).
 
@@ -46,10 +46,10 @@ từ chối mặc định (xem `runtime/tools/mcp_adapter.py`).
 > tìm kiếm thì không thể trả lời câu hỏi chính sách. Test
 > `test_policy_search_returns_metadata_only` khóa invariant này.
 
-Lưu ý: adapter MCP hiện tại chỉ load **một** server duy nhất
-(`MCP_SERVER_URL`). Nếu PMS, task và tài liệu là 3 server riêng, cần
-mở rộng adapter multi-server, hoặc gom chúng sau một gateway MCP duy
-nhất. Mọi MCP tool đều đăng ký `read_only=False` (tác dụng phụ không
+Lưu ý: adapter MCP load từng server đã cấu hình theo tên
+(`HOTEL_MCP_SERVER_URL`, `LARK_MCP_SERVER_URL`). Nếu PMS, task và
+tài liệu là 3 server riêng, thêm một tên server nữa vào adapter,
+hoặc gom chúng sau một gateway MCP duy nhất. Mọi MCP tool đều đăng ký `read_only=False` (tác dụng phụ không
 nằm trong codebase này) — việc ghi vẫn bị ràng buộc bởi quy tắc xác
 nhận dưới đây.
 
@@ -124,9 +124,11 @@ dòng `NEXT:` nằm trong cùng message trả lời khách, một quyết địn
 routing cho mỗi node, và một lần parse lỗi đi bộ xuyên flow — chứ không
 phải lỗi parse để vá. Bằng chứng gốc của run v4b (log +
 `reports/hotel-mlflow-report-v4b.md` / `reports/hotel-mlflow-traces-v4b.csv`
-mà file verify trích dẫn) hiện không còn trong repo — chỉ còn
-`reports/phase3-subgraph-verify-2e9ab1a.md` và
-`reports/phase3-subgraph-fix-proposals.md` làm bằng chứng lịch sử.
+mà file verify trích dẫn) hiện không còn trong repo. Hai báo cáo
+lịch sử `reports/phase3-subgraph-verify-2e9ab1a.md` và
+`reports/phase3-subgraph-fix-proposals.md` đã được tóm tắt vào
+`docs/features/skill-subgraph.md` và xóa ngày 2026-11-29; bản gốc xem
+bằng `git show 48093a4:reports/<tên file>`.
 
 Map 20 node suy ra 8 flow:
 
@@ -271,11 +273,11 @@ nữa). `--db` đổi file DB; test dùng file tạm riêng.
 
     python -m scripts.mock_hotel_mcp_server   # http://127.0.0.1:8082/mcp
 
-`.env` (xem `.env.example`):
+File chung `.env` (xem `.env.example`):
 
-    MCP_SERVER_URL=http://127.0.0.1:8082/mcp
-    MCP_TRANSPORT=streamable_http
-    MCP_TOOL_CAPABILITIES={"check_room_availability": "hotel_reception", ...}
+    HOTEL_MCP_SERVER_URL=http://127.0.0.1:8082/mcp
+    HOTEL_MCP_TRANSPORT=streamable_http
+    HOTEL_MCP_TOOL_CAPABILITIES={"check_room_availability": "hotel_reception", ...}
 
 Dữ liệu seed: 3 loại phòng (Standard 1.200.000, Deluxe 2.000.000,
 Suite 3.500.000 VND/đêm); Suite hết phòng 24–26/12/2026 (2 booking
@@ -292,8 +294,8 @@ restart worker khi mock server khởi động lại. Test
 → registry (capability + allowed_tools) → Deep Agent thật gọi tool
 qua HTTP → kết quả tool vào outcome và plan trace.
 
-**Đổi sang server thật:** chỉ thay `MCP_SERVER_URL` (+ auth khi có)
-và `MCP_TOOL_CAPABILITIES` nếu tên tool khác; agent, mission, skill
+**Đổi sang server thật:** chỉ thay `HOTEL_MCP_SERVER_URL` (+ auth khi có)
+và `HOTEL_MCP_TOOL_CAPABILITIES` nếu tên tool khác; agent, mission, skill
 và prompt không đổi. Lưu ý adapter hiện **chưa hỗ trợ auth header**
 — khi biết scheme auth của server thật (thường Bearer token) thì thêm
 một biến env + header vào adapter; agent vẫn không đổi.

@@ -1,14 +1,4 @@
-"""OpenSandbox client factory — the only place that touches the SDK.
-
-The ``opensandbox`` package is imported lazily inside these functions
-so the runtime still imports (and runs with the in-memory backend)
-when the SDK is not installed. A missing SDK raises a clear error at
-the point a sandbox is actually created, never at import time.
-
-``OpenSandboxClient`` is the injectable seam the service layer uses:
-tests pass a fake client with the same three methods instead of
-talking to a server.
-"""
+"""OpenSandbox client factory — the only place that touches the SDK."""
 
 from __future__ import annotations
 
@@ -18,14 +8,7 @@ logger = logging.getLogger(__name__)
 
 
 def build_connection_config(settings):
-    """Connection config for the OpenSandbox server from settings.
-
-    ``domain`` is ``host:port`` of the server (default localhost:8080);
-    ``api_key`` is the server's API key (secret — .env only). When the
-    server runs in Docker and this client on the host, the sandbox
-    container IPs are unreachable — set ``sandbox_use_server_proxy``
-    so traffic goes through the server proxy instead.
-    """
+    """Connection config for the OpenSandbox server from settings."""
     from opensandbox.config.connection_sync import ConnectionConfigSync
 
     return ConnectionConfigSync(

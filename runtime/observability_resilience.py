@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import logging
-import re
-from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +39,7 @@ def config_without_callbacks(config: dict | None) -> dict:
 
 
 def invoke_with_observability_fallback(invoke, payload, config: dict | None = None):
-    """Invoke a Runnable; retry once without callbacks on observability errors."""
+    """Gọi từ: runtime/deep_agent.py::run_deep_agent"""
     try:
         if config:
             return invoke(payload, config=config)
@@ -55,6 +53,23 @@ def invoke_with_observability_fallback(invoke, payload, config: dict | None = No
         )
         safe = config_without_callbacks(config)
         return invoke(payload, config=safe)
+
+
+async def ainvoke_with_observability_fallback(ainvoke, payload, config: dict | None = None):
+    """Async twin of :func:`invoke_with_observability_fallback`."""
+    try:
+        if config:
+            return await ainvoke(payload, config=config)
+        return await ainvoke(payload)
+    except Exception as exc:  # noqa: BLE001 — narrow retry below
+        if not is_observability_transport_error(exc):
+            raise
+        logger.warning(
+            "Observability transport failed; retrying ainvoke without callbacks: %s",
+            exc,
+        )
+        safe = config_without_callbacks(config)
+        return await ainvoke(payload, config=safe)
 
 
 def filter_observability_errors(errors: list[str] | None) -> list[str]:

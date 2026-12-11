@@ -15,12 +15,11 @@ from app import models
 from app.services import execution_service, mission_service, session_service
 from runtime.mission_graph import run_mission
 
-FAULT_INPUT = {
-    "asset_id": "O21",
-    "start_date": "2026-10-01",
-    "end_date": "2026-10-31",
-}
+# The fault_analysis / fault_investigator seeds were removed (PR #20);
+# the seeded missions are system_admin (admin_bot) and
+# agent_lark_me_mission (agent_lark_me), so these tests run on them.
 ADMIN_INPUT = {"request": "List the missions"}
+LARK_INPUT = {"message": "xin chao", "chat_id": "oc_test_chat"}
 
 
 def _seed():
@@ -30,7 +29,8 @@ def _seed():
 def _mock_dispatch(monkeypatch):
     calls: list[str] = []
     monkeypatch.setattr(
-        execution_service, "dispatch_execution", lambda execution_id: calls.append(execution_id)
+        execution_service, "dispatch_execution",
+        lambda execution_id, mission_id=None, agent_id=None: calls.append(execution_id),
     )
     return calls
 
@@ -46,7 +46,7 @@ def _post_execution(client, mission_id, input_data, session_id=None):
 def test_create_auto_generates_session_id(client, monkeypatch):
     _seed()
     _mock_dispatch(monkeypatch)
-    response = _post_execution(client, "fault_analysis", FAULT_INPUT)
+    response = _post_execution(client, "system_admin", ADMIN_INPUT)
     assert response.status_code == 202
     body = response.json()
     assert body["session_id"].startswith("sess_")
@@ -57,7 +57,7 @@ def test_create_client_supplied_session_id_accepted(client, monkeypatch):
     _seed()
     _mock_dispatch(monkeypatch)
     response = _post_execution(
-        client, "fault_analysis", FAULT_INPUT, session_id="sess-client-1"
+        client, "system_admin", ADMIN_INPUT, session_id="sess-client-1"
     )
     assert response.status_code == 202
     assert response.json()["session_id"] == "sess-client-1"
@@ -67,7 +67,7 @@ def test_create_invalid_session_id_422(client, monkeypatch):
     _seed()
     _mock_dispatch(monkeypatch)
     # Schema-level: space + bang fail the ^[A-Za-z0-9_-]{1,64}$ pattern.
-    response = _post_execution(client, "fault_analysis", FAULT_INPUT, session_id="bad id!")
+    response = _post_execution(client, "system_admin", ADMIN_INPUT, session_id="bad id!")
     assert response.status_code == 422
     # Service-level (bypasses the schema): same rule — covered by
     # test_create_invalid_session_id_service_level below.
@@ -75,10 +75,10 @@ def test_create_invalid_session_id_422(client, monkeypatch):
 
 def test_create_invalid_session_id_service_level(db_session):
     _seed()
-    mission = mission_service.get_mission(db_session, "fault_analysis")
+    mission = mission_service.get_mission(db_session, "system_admin")
     assert mission is not None
     execution, problems = execution_service.create_execution(
-        db_session, "fault_analysis", dict(FAULT_INPUT), session_id="bad id!"
+        db_session, "system_admin", dict(ADMIN_INPUT), session_id="bad id!"
     )
     assert execution is None
     assert problems == ["field 'session_id' must match ^[A-Za-z0-9_-]{1,64}$"]
@@ -89,18 +89,18 @@ def test_same_session_different_agent_or_mission_422(client, monkeypatch):
     _seed()
     _mock_dispatch(monkeypatch)
     first = _post_execution(
-        client, "fault_analysis", FAULT_INPUT, session_id="sess-bind-1"
+        client, "system_admin", ADMIN_INPUT, session_id="sess-bind-1"
     )
     assert first.status_code == 202
     # Same session, different mission (and agent): rejected.
     response = _post_execution(
-        client, "system_admin", ADMIN_INPUT, session_id="sess-bind-1"
+        client, "agent_lark_me_mission", LARK_INPUT, session_id="sess-bind-1"
     )
     assert response.status_code == 422
-    assert "session 'sess-bind-1' belongs to mission 'fault_analysis'" in response.text
+    assert "session 'sess-bind-1' belongs to mission 'system_admin'" in response.text
     # Same session, same mission: accepted.
     second = _post_execution(
-        client, "fault_analysis", FAULT_INPUT, session_id="sess-bind-1"
+        client, "system_admin", ADMIN_INPUT, session_id="sess-bind-1"
     )
     assert second.status_code == 202
 
@@ -112,7 +112,7 @@ def test_get_session_summary_and_executions(client, monkeypatch):
     for _ in range(2):
         assert (
             _post_execution(
-                client, "fault_analysis", FAULT_INPUT, session_id="sess-group-1"
+                client, "system_admin", ADMIN_INPUT, session_id="sess-group-1"
             ).status_code
             == 202
         )
@@ -120,8 +120,8 @@ def test_get_session_summary_and_executions(client, monkeypatch):
     assert response.status_code == 200
     body = response.json()
     assert body["session_id"] == "sess-group-1"
-    assert body["agent_id"] == "fault_investigator"
-    assert body["mission_id"] == "fault_analysis"
+    assert body["agent_id"] == "admin_bot"
+    assert body["mission_id"] == "system_admin"
     assert body["execution_count"] == 2
     assert len(body["executions"]) == 2
     # Oldest first (conversation order).
@@ -138,9 +138,9 @@ def test_get_session_unknown_404_and_malformed_422(client):
 def test_list_executions_session_filter(client, monkeypatch):
     _seed()
     _mock_dispatch(monkeypatch)
-    _post_execution(client, "fault_analysis", FAULT_INPUT, session_id="sess-f-1")
-    _post_execution(client, "fault_analysis", FAULT_INPUT, session_id="sess-f-2")
-    _post_execution(client, "fault_analysis", FAULT_INPUT, session_id="sess-f-1")
+    _post_execution(client, "system_admin", ADMIN_INPUT, session_id="sess-f-1")
+    _post_execution(client, "system_admin", ADMIN_INPUT, session_id="sess-f-2")
+    _post_execution(client, "system_admin", ADMIN_INPUT, session_id="sess-f-1")
     response = client.get("/executions?session_id=sess-f-1")
     assert response.status_code == 200
     ids = [e["session_id"] for e in response.json()]
@@ -150,15 +150,15 @@ def test_list_executions_session_filter(client, monkeypatch):
 
 # --- Service: history loading ---
 def _terminal_execution(db_session, execution_id, session_id, answer=None,
-                        status="SUCCEEDED", created_at=None, mission_id="fault_analysis",
-                        agent_id="fault_investigator", error=None, output=None):
+                        status="SUCCEEDED", created_at=None, mission_id="system_admin",
+                        agent_id="admin_bot", error=None, output=None):
     execution = models.Execution(
         id=execution_id,
         mission_id=mission_id,
         mission_version=1,
         agent_id=agent_id,
         session_id=session_id,
-        input=dict(FAULT_INPUT),
+        input=dict(ADMIN_INPUT),
         status=status,
         error=error,
         created_at=created_at or datetime.now(timezone.utc).replace(tzinfo=None),
@@ -189,9 +189,9 @@ def test_load_session_history_only_terminal_and_excludes_current(db_session):
                         status="FAILED", error="boom", created_at=base + timedelta(seconds=1))
     # QUEUED run: no result yet, must not become a turn.
     db_session.add(models.Execution(
-        id="exec-h3", mission_id="fault_analysis", mission_version=1,
-        agent_id="fault_investigator", session_id="sess-h",
-        input=dict(FAULT_INPUT), status="QUEUED",
+        id="exec-h3", mission_id="system_admin", mission_version=1,
+        agent_id="admin_bot", session_id="sess-h",
+        input=dict(ADMIN_INPUT), status="QUEUED",
         created_at=base + timedelta(seconds=2),
     ))
     db_session.commit()
@@ -249,9 +249,16 @@ def _run_with_recording_fake(db_session, monkeypatch, mission_dict, history, ses
         "runtime.long_term_memory.past_context_block",
         lambda _sid, _q, history_block="", shown_execution_ids=None: history_block,
     )
+
+    # deep_agent_node calls the async twin (Phase D); stub it the same
+    # way so only the session-history block reaches the prompt.
+    async def _no_ltm(_sid, _q, *, history_block="", shown_execution_ids=None, **_kw):
+        return history_block
+
+    monkeypatch.setattr("runtime.long_term_memory.apast_context_block", _no_ltm)
     final = run_mission(
         mission_dict,
-        dict(input_data) if input_data is not None else dict(FAULT_INPUT),
+        dict(input_data) if input_data is not None else dict(ADMIN_INPUT),
         "exec-second-1",
         session_history=history,
         session_id=session_id,
@@ -268,7 +275,7 @@ def test_history_injection_prior_answer_reaches_system_prompt(db_session, monkey
         db_session, "sess-inject", "exec-second-1"
     )
     assert len(history["turns"]) == 1
-    mission = mission_service.get_mission(db_session, "fault_analysis")
+    mission = mission_service.get_mission(db_session, "system_admin")
     mission_dict = mission_service.mission_to_dict(mission)
     # Autonomous mode guarantees deep_agent_node runs.
     mission_dict["execution"]["mode"] = "autonomous"
@@ -286,7 +293,7 @@ def test_history_injection_prior_answer_reaches_system_prompt(db_session, monkey
 
 def test_fresh_session_no_history_block(db_session, monkeypatch):
     _seed()
-    mission = mission_service.get_mission(db_session, "fault_analysis")
+    mission = mission_service.get_mission(db_session, "system_admin")
     mission_dict = mission_service.mission_to_dict(mission)
     mission_dict["execution"]["mode"] = "autonomous"
     final, seen = _run_with_recording_fake(
@@ -310,7 +317,7 @@ def test_history_injection_pinned_version_prompt(db_session, monkeypatch):
     history = session_service.load_session_history(
         db_session, "sess-inject-v", "exec-second-2"
     )
-    mission = mission_service.get_mission(db_session, "fault_analysis")
+    mission = mission_service.get_mission(db_session, "system_admin")
     mission_dict = mission_service.mission_to_dict(mission)
     mission_dict["execution"]["mode"] = "autonomous"
     # Seed an active agent version so deep_agent_node takes the
@@ -319,7 +326,7 @@ def test_history_injection_pinned_version_prompt(db_session, monkeypatch):
 
     agent_version_service.create_version(
         db_session,
-        "fault_investigator",
+        "admin_bot",
         source="test",
         prompt_text="PINNED-PROMPT-MARKER",
     )
@@ -337,10 +344,9 @@ def test_history_injection_pinned_version_prompt(db_session, monkeypatch):
 
 def test_seed_agent_session_history_and_prompt():
     base = load_missions.BASE / "agents"
-    fault = load_missions.load_agent_file(base / "fault_investigator.yaml")
-    assert fault["session_history"] == {"max_turns": 3, "max_tokens": 2048}
-    assert "Session history:" in fault["system_prompt"]
-    assert "Do not re-derive or repeat prior work without need" in fault["system_prompt"]
+    for lark_agent in ("agent_lark_me", "agent_lark_worker"):
+        lark = load_missions.load_agent_file(base / f"{lark_agent}.yaml")
+        assert lark["session_history"] == {"max_turns": 10, "max_tokens": 4096}
     admin = load_missions.load_agent_file(base / "admin_bot.yaml")
     assert admin["session_history"] == {"max_turns": 10, "max_tokens": 4096}
     assert "Session history:" in admin["system_prompt"]
@@ -374,14 +380,25 @@ def _five_prior_turns(db_session, session_id, mission_id, agent_id, base, id_pre
 def test_history_injection_uses_agent_limits(db_session, monkeypatch):
     _seed()
     base = datetime(2026, 11, 11, 5, 0, 0)
-    # fault_investigator: 3 turns / 2,048 tokens — 5 priors, newest 3 shown.
-    _five_prior_turns(db_session, "sess-lim-f", "fault_analysis", "fault_investigator", base,
+    # An agent pinned to 3 turns / 2,048 tokens — 5 priors, newest 3
+    # shown. The row is created directly (the old fault_investigator
+    # seed is gone, PR #20) and the system_admin mission is pointed at it.
+    db_session.add(
+        models.Agent(
+            id="agent-limits-inject",
+            name="Limits Inject Test",
+            session_history={"max_turns": 3, "max_tokens": 2048},
+        )
+    )
+    db_session.commit()
+    _five_prior_turns(db_session, "sess-lim-f", "system_admin", "agent-limits-inject", base,
                       id_prefix="exec-prior-f")
     history = session_service.load_session_history(db_session, "sess-lim-f", "exec-second-1")
     assert len(history["turns"]) == 5  # load-time cap is the global one
-    mission = mission_service.get_mission(db_session, "fault_analysis")
+    mission = mission_service.get_mission(db_session, "system_admin")
     mission_dict = mission_service.mission_to_dict(mission)
     mission_dict["execution"]["mode"] = "autonomous"
+    mission_dict["agent_id"] = "agent-limits-inject"
     final, seen = _run_with_recording_fake(
         db_session, monkeypatch, mission_dict, history, "sess-lim-f"
     )
@@ -391,7 +408,7 @@ def test_history_injection_uses_agent_limits(db_session, monkeypatch):
         assert f"exec-prior-f-{i}" in system_prompt
     for i in (0, 1):
         assert f"exec-prior-f-{i}" not in system_prompt
-    assert "limited to 3 turn(s) / 2,048 tokens for agent fault_investigator" in system_prompt
+    assert "limited to 3 turn(s) / 2,048 tokens for agent agent-limits-inject" in system_prompt
     assert any("Session history: 3 prior turn(s) (2 earlier omitted)" in n for n in final["notes"])
     # admin_bot: 10 turns / 4,096 tokens — all 5 priors shown.
     _five_prior_turns(db_session, "sess-lim-a", "system_admin", "admin_bot", base,
@@ -411,33 +428,79 @@ def test_history_injection_uses_agent_limits(db_session, monkeypatch):
     assert any("Session history: 5 prior turn(s)" in n for n in final["notes"])
 
 
+def test_load_session_history_uses_agent_limits(db_session):
+    """C13 (2026-12-08): the load-time cap honours the agent's own
+    limits when the caller passes agent_id — an agent pinned to
+    3 turns / 2,048 tokens keeps only the newest 3 of 5 priors,
+    instead of the global 10-turn cap keeping all 5. The agent row
+    is created directly: the seed files for the old agents no longer
+    exist in the tree (PR #20), so the test must not depend on them."""
+    from app.models.mission import Agent
+
+    db_session.add(
+        Agent(
+            id="agent-limits-test",
+            name="Limits Test",
+            session_history={"max_turns": 3, "max_tokens": 2048},
+        )
+    )
+    db_session.commit()
+    base = datetime(2026, 11, 11, 5, 0, 0)
+    _five_prior_turns(db_session, "sess-lim-load", "system_admin",
+                      "agent-limits-test", base, id_prefix="exec-prior-load")
+    history = session_service.load_session_history(
+        db_session, "sess-lim-load", "exec-second-1",
+        agent_id="agent-limits-test",
+    )
+    assert len(history["turns"]) == 3
+    assert history["omitted"] == 2
+    assert history["total_prior"] == 5
+    assert [t["execution_id"] for t in history["turns"]] == [
+        "exec-prior-load-2", "exec-prior-load-3", "exec-prior-load-4",
+    ]
+    # Without agent_id the old behaviour stands: the global cap keeps
+    # all 5 (callers that do not know the agent are unaffected).
+    history_global = session_service.load_session_history(
+        db_session, "sess-lim-load", "exec-second-1"
+    )
+    assert len(history_global["turns"]) == 5
+    assert history_global["omitted"] == 0
+    # Explicit limits override the agent's own as well.
+    history_explicit = session_service.load_session_history(
+        db_session, "sess-lim-load", "exec-second-1",
+        limits={"max_turns": 2, "max_tokens": 4096},
+    )
+    assert len(history_explicit["turns"]) == 2
+    assert history_explicit["omitted"] == 3
+
+
 def test_version_snapshot_carries_session_limits(db_session):
     _seed()
     from app.services import agent_version_service
 
-    fault_version, created = agent_version_service.create_version(
-        db_session, "fault_investigator", source="test"
+    lark_version, created = agent_version_service.create_version(
+        db_session, "agent_lark_me", source="test"
     )
     assert created is False  # seed already snapshotted the same config
-    assert fault_version.session_history == {"max_turns": 3, "max_tokens": 2048}
+    assert lark_version.session_history == {"max_turns": 10, "max_tokens": 4096}
     admin_version, _ = agent_version_service.create_version(
         db_session, "admin_bot", source="test"
     )
     assert admin_version.session_history == {"max_turns": 10, "max_tokens": 4096}
     # Changing the limits on the live row creates a new version on
     # re-seed (limits are part of the snapshot equality check).
-    agent = db_session.get(models.Agent, "fault_investigator")
+    agent = db_session.get(models.Agent, "agent_lark_me")
     agent.session_history = {"max_turns": 5, "max_tokens": 3000}
     db_session.commit()
     new_version, created = agent_version_service.ensure_version_for_agent(
-        db_session, "fault_investigator", source="test"
+        db_session, "agent_lark_me", source="test"
     )
     assert created is True
-    assert new_version.version == fault_version.version + 1
+    assert new_version.version == lark_version.version + 1
     assert new_version.session_history == {"max_turns": 5, "max_tokens": 3000}
     # Re-seeding the unchanged config creates nothing.
     same_version, created = agent_version_service.ensure_version_for_agent(
-        db_session, "fault_investigator", source="test"
+        db_session, "agent_lark_me", source="test"
     )
     assert created is False
     assert same_version.version == new_version.version

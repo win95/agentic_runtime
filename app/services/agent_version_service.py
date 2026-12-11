@@ -1,26 +1,4 @@
-"""Agent versioning (Option C) — one immutable snapshot per agent config.
-
-An agent's behaviour is decided by four things: the system prompt, the
-model/temperature, the allowed tool list, and the tools themselves
-(name, description, schema, permission). An :class:`AgentVersion`
-pins all four in one row, so a run is reproducible from
-(prompt version + code + toolset) instead of from the prompt alone.
-
-Rules:
-- Rows are never edited in place. Any change creates a new version.
-- Only one version per agent is active; the runtime uses the active
-  one, and rollback is activating an older version.
-- Creating a version whose snapshot is identical to the active one is
-  a no-op (returns the active version, ``created=False``).
-- The tool manifest covers the built-in tools (fault + admin). MCP
-  tools are environment-dependent (they need a configured MCP server)
-  and are NOT in the manifest; the runtime still filters them by the
-  version's allowed_tools.
-- ``git_sha`` and ``prompt_registry_version`` are best-effort metadata
-  (NULL outside a git checkout / without a reachable MLflow server).
-  The pinned ``prompt_text`` is what the runtime uses, so a version
-  stays reproducible even when MLflow is down.
-"""
+"""Agent versioning (Option C) — one immutable snapshot per agent config."""
 
 from __future__ import annotations
 
@@ -30,9 +8,15 @@ import logging
 import subprocess
 from pathlib import Path
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from app import models
+from app.models.mission import Agent, AgentVersion
+from app.repositories.async_agent_repository import (
+    AsyncAgentRepository,
+    AsyncAgentVersionRepository,
+)
+from app.services._sync_compat import run_sync_service
 
 logger = logging.getLogger(__name__)
 
@@ -62,13 +46,7 @@ def _tool_input_schema(entry) -> dict:
 
 
 def compute_tool_manifest() -> tuple[list[dict], str]:
-    """The built-in toolset as a sorted manifest + its SHA-256.
-
-    One entry per tool: name, description, capability, permission,
-    input schema, implementation, timeout, retry count, read_only.
-    The hash is over canonical JSON (sorted keys, stable separators),
-    so the same toolset always hashes the same.
-    """
+    """The built-in toolset as a sorted manifest + its SHA-256."""
     _ensure_tools_registered()
     from runtime.tools.registry import registry
 
@@ -129,7 +107,7 @@ def _mlflow_prompt_version(prompt_name: str) -> int | None:
         return None
 
 
-def snapshot_agent_config(agent: models.Agent, *,
+def snapshot_agent_config(agent: Agent, *,
                           prompt_text: str | None = None,
                           record_mlflow_version: bool = False) -> dict:
     """Capture everything that decides this agent's behaviour, as a dict."""
@@ -152,7 +130,7 @@ def snapshot_agent_config(agent: models.Agent, *,
     }
 
 
-def _snapshots_equal(a: dict, b: models.AgentVersion) -> bool:
+def _snapshots_equal(a: dict, b: AgentVersion) -> bool:
     return (
         a["prompt_text"] == b.prompt_text
         and a["provider"] == b.provider
@@ -164,60 +142,60 @@ def _snapshots_equal(a: dict, b: models.AgentVersion) -> bool:
     )
 
 
-def get_active_version(db: Session, agent_id: str) -> models.AgentVersion | None:
-    return (
-        db.query(models.AgentVersion)
-        .filter_by(agent_id=agent_id, is_active=True)
-        .first()
-    )
+async def get_active_version_async(
+    db: AsyncSession, agent_id: str
+) -> AgentVersion | None:
+    return await AsyncAgentVersionRepository(db).get_active(agent_id)
 
 
-def get_version(db: Session, agent_id: str, version: int) -> models.AgentVersion | None:
-    return (
-        db.query(models.AgentVersion)
-        .filter_by(agent_id=agent_id, version=version)
-        .first()
-    )
+def get_active_version(db: Session, agent_id: str) -> AgentVersion | None:
+    """Sync-compat wrapper (D1b) — see the module docstring."""
+    return run_sync_service(get_active_version_async, db, agent_id)
 
 
-def list_versions(db: Session, agent_id: str) -> list[models.AgentVersion]:
-    return (
-        db.query(models.AgentVersion)
-        .filter_by(agent_id=agent_id)
-        .order_by(models.AgentVersion.version.desc())
-        .all()
-    )
+async def get_version_async(
+    db: AsyncSession, agent_id: str, version: int
+) -> AgentVersion | None:
+    return await AsyncAgentVersionRepository(db).get_version(agent_id, version)
 
 
-def create_version(db: Session, agent_id: str, *, source: str = "seed",
-                   activate: bool = True, prompt_text: str | None = None,
-                   record_mlflow_version: bool = False
-                   ) -> tuple[models.AgentVersion, bool]:
-    """Snapshot the agent's current config as a new version.
+def get_version(db: Session, agent_id: str, version: int) -> AgentVersion | None:
+    """Sync-compat wrapper (D1b) — see the module docstring."""
+    return run_sync_service(get_version_async, db, agent_id, version)
 
-    Returns ``(version, created)`` — ``created`` is False when the
-    snapshot is identical to the active version (idempotent no-op).
-    """
-    agent = db.get(models.Agent, agent_id)
+
+async def list_versions_async(
+    db: AsyncSession, agent_id: str
+) -> list[AgentVersion]:
+    return await AsyncAgentVersionRepository(db).list_versions(agent_id)
+
+
+def list_versions(db: Session, agent_id: str) -> list[AgentVersion]:
+    """Sync-compat wrapper (D1b) — see the module docstring."""
+    return run_sync_service(list_versions_async, db, agent_id)
+
+
+async def create_version_async(
+    db: AsyncSession, agent_id: str, *, source: str = "seed",
+    activate: bool = True, prompt_text: str | None = None,
+    record_mlflow_version: bool = False,
+) -> tuple[AgentVersion, bool]:
+    """Snapshot the agent's current config as a new version."""
+    agent = await AsyncAgentRepository(db).get(agent_id)
     if agent is None:
         raise AgentNotFoundError(f"Agent {agent_id!r} not found")
     snapshot = snapshot_agent_config(
         agent, prompt_text=prompt_text,
         record_mlflow_version=record_mlflow_version,
     )
-    active = get_active_version(db, agent_id)
+    active = await get_active_version_async(db, agent_id)
     if active is not None and _snapshots_equal(snapshot, active):
         return active, False
-    max_version = (
-        db.query(models.AgentVersion.version)
-        .filter_by(agent_id=agent_id)
-        .order_by(models.AgentVersion.version.desc())
-        .first()
-    )
-    number = (max_version[0] + 1) if max_version else 1
+    max_version = await AsyncAgentVersionRepository(db).max_version_number(agent_id)
+    number = (max_version + 1) if max_version is not None else 1
     if activate and active is not None:
         active.is_active = False
-    row = models.AgentVersion(
+    row = AgentVersion(
         id=f"{agent_id}@v{number}",
         agent_id=agent_id,
         version=number,
@@ -225,32 +203,61 @@ def create_version(db: Session, agent_id: str, *, source: str = "seed",
         is_active=activate,
         **snapshot,
     )
-    db.add(row)
-    db.commit()
+    AsyncAgentVersionRepository(db).add(row)
+    await db.commit()
     logger.info("Agent %s: created version v%d (source=%s, active=%s)",
                 agent_id, number, source, activate)
     return row, True
 
 
+def create_version(db: Session, agent_id: str, *, source: str = "seed",
+                   activate: bool = True, prompt_text: str | None = None,
+                   record_mlflow_version: bool = False
+                   ) -> tuple[AgentVersion, bool]:
+    """Sync-compat wrapper (D1b) — see the module docstring."""
+    return run_sync_service(
+        create_version_async, db,
+        agent_id,
+        source=source,
+        activate=activate,
+        prompt_text=prompt_text,
+        record_mlflow_version=record_mlflow_version,
+    )
+
+
+async def ensure_version_for_agent_async(
+    db: AsyncSession, agent_id: str, *, source: str = "seed"
+) -> tuple[AgentVersion, bool]:
+    """Create a version only when the agent's config changed since the"""
+    return await create_version_async(db, agent_id, source=source, activate=True)
+
+
 def ensure_version_for_agent(db: Session, agent_id: str, *,
-                             source: str = "seed") -> tuple[models.AgentVersion, bool]:
-    """Create a version only when the agent's config changed since the
-    active one (or when no version exists yet). Used by the seed loader
-    so re-seeding an unchanged agent creates nothing."""
-    return create_version(db, agent_id, source=source, activate=True)
+                             source: str = "seed") -> tuple[AgentVersion, bool]:
+    """Sync-compat wrapper (D1b) — see the module docstring."""
+    return run_sync_service(
+        ensure_version_for_agent_async, db, agent_id, source=source
+    )
 
 
-def activate_version(db: Session, agent_id: str, version: int) -> models.AgentVersion:
+async def activate_version_async(
+    db: AsyncSession, agent_id: str, version: int
+) -> AgentVersion:
     """Make an existing version the active one (deploy / rollback)."""
-    row = get_version(db, agent_id, version)
+    row = await get_version_async(db, agent_id, version)
     if row is None:
         raise AgentVersionNotFoundError(
             f"Agent {agent_id!r} has no version v{version}"
         )
-    active = get_active_version(db, agent_id)
+    active = await get_active_version_async(db, agent_id)
     if active is not None and active.id != row.id:
         active.is_active = False
     row.is_active = True
-    db.commit()
+    await db.commit()
     logger.info("Agent %s: activated version v%d", agent_id, version)
     return row
+
+
+def activate_version(db: Session, agent_id: str, version: int) -> AgentVersion:
+    """Sync-compat wrapper (D1b) — see the module docstring."""
+    return run_sync_service(activate_version_async, db, agent_id, version)

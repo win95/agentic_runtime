@@ -5,6 +5,7 @@ compiled graph through the ``route_invoker`` seam.
 """
 
 from __future__ import annotations
+import asyncio
 
 import json
 
@@ -164,44 +165,6 @@ def test_flow_subgraph_structured_route_success():
     assert not any("Router declared no flow" in e for e in out.get("errors") or [])
 
 
-def test_analytis_router_runs_research_then_report():
-    """The real analytis map: router picks research, then report, then END.
-
-    A visited flow is never re-entered, so after research the only
-    eligible flow is report — the router cannot loop back, and the
-    report flow (no tavily tools) cannot start new research.
-    """
-    from runtime.skills import load_skills
-
-    skill_map = {s.name: s for s in load_skills()}["agent-analytis"].map
-    assert skill_map is not None
-    calls = iter(
-        [_tool_call("clarify-scope"), _tool_call("report-generate"), _tool_call("END")]
-    )
-
-    def route_invoker(messages, tool_spec, config):  # noqa: ARG001
-        return next(calls)
-
-    def flow_executor(flow, state, messages):  # noqa: ARG001
-        return messages + [AIMessage(content=f"ran {flow.id}")]
-
-    compiled = build_flow_subgraph(
-        skill_map,
-        tools=[],
-        system_prompt="base",
-        flow_executor=flow_executor,
-        route_invoker=route_invoker,
-    )
-    out = run_flow_subgraph(
-        compiled,
-        {"mission_id": "agent_analytis_mission", "objective": "research"},
-        {"message": "nghiên cứu giá cà phê robusta"},
-        skill_maps=[skill_map],
-    )
-    assert out.get("visited_nodes") == ["clarify-scope", "report-generate"]
-    assert not any("Router declared" in e for e in out.get("errors") or [])
-
-
 def test_run_flow_subgraph_surfaces_empty_turn_without_flows():
     class EndOnly:
         def invoke(self, initial, config=None):  # noqa: ARG002
@@ -257,20 +220,20 @@ def test_validate_results_skips_no_evidence_when_router_failed():
         "mission": {"output_schema": {"properties": {"answer": {}}}},
     }
     assert _errors_explain_empty_evidence(state["errors"])
-    out = validate_results(state)
+    out = asyncio.run(validate_results(state))
     assert "No evidence collected" not in out["errors"]
     assert "Router declared no flow" in out["errors"][0]
 
 
 def test_validate_results_still_flags_no_evidence_without_router_errors():
-    out = validate_results(
+    out = asyncio.run(validate_results(
         {
             "errors": [],
             "evidence": [],
             "result": {},
             "mission": {"output_schema": {"properties": {"answer": {}}}},
         }
-    )
+    ))
     assert "No evidence collected" in out["errors"]
 
 
@@ -298,7 +261,9 @@ def test_build_route_instruction_keeps_full_catalog_when_history_is_long():
     flows = derive_flows(skill_map)
     when = {b.goto: b.when for b in skill_map.node_by_id("route").branches}
     long_when = when.get("task-query") or ""
+    cal_when = when.get("calendar-query") or ""
     assert len(long_when) > 60, "fixture: task-query when text should be descriptive"
+    assert len(cal_when) > 40, "fixture: calendar-query when text should be descriptive"
 
     history_block = "\n".join(
         f"Turn {i}: user asked about something; assistant replied at length."
@@ -315,5 +280,68 @@ def test_build_route_instruction_keeps_full_catalog_when_history_is_long():
         <= ROUTE_INSTRUCTION_TOKENS
     )
     assert "task-query:" in text
+    assert "calendar-query:" in text
     assert long_when[:40] in text, "catalog must keep full task-query when text"
+    assert cal_when[:30] in text, "catalog must keep calendar-query when text"
     assert "...task-query: input có mode == remi" not in text
+
+def test_build_route_instruction_includes_open_todos_only():
+    """Mission runtime: the open todos are routing context (an active
+    round has no user message to route on). Completed todos are not
+    work and never render; no open todos -> no block."""
+    flows = derive_flows(FLOW_MAP)
+    when = {b.goto: b.when for b in FLOW_MAP.node_by_id("route").branches}
+    todos = [
+        {"content": "Collect the task details for room 201", "status": "pending"},
+        {"content": "Already done step", "status": "completed"},
+    ]
+    text = build_route_instruction({"input_data": {}, "visited": [], "todos": todos}, flows, when)
+    assert "Collect the task details for room 201" in text
+    assert "Already done step" not in text
+    plain = build_route_instruction({"input_data": {}, "visited": []}, flows, when)
+    assert "open_todos" not in plain
+    assert (
+        route_instruction_token_count(
+            {"input_data": {}, "visited": [], "todos": todos * 200}, flows, when
+        )
+        <= ROUTE_INSTRUCTION_TOKENS
+    )
+
+
+def test_active_round_routes_to_flow_from_open_todo():
+    """Live finding 2026-12-09: an active round (input mode
+    active_round, no user message) ended with "Turn ended without
+    executing any flow" because the route model never saw the open
+    todos. A route model that can only decide from what the prompt
+    shows now reaches the todo's flow."""
+    seen: list[str] = []
+
+    def route_invoker(messages, tool_spec, config):  # noqa: ARG001
+        prompt = str(messages[-1].content)
+        seen.append(prompt)
+        if "find" in [str(m.content) for m in messages if isinstance(m, AIMessage)]:
+            return _tool_call("END")
+        return _tool_call("find" if "task details" in prompt else "WAIT")
+
+    def flow_executor(flow, state, messages):  # noqa: ARG001
+        return messages + [AIMessage(content=f"ran {flow.id}")]
+
+    compiled = build_flow_subgraph(
+        FLOW_MAP,
+        tools=[],
+        system_prompt="base",
+        flow_executor=flow_executor,
+        route_invoker=route_invoker,
+    )
+    out = run_flow_subgraph(
+        compiled,
+        {"mission_id": "test", "objective": "test"},
+        {"mode": "active_round", "message": "automatic round"},
+        skill_maps=[FLOW_MAP],
+        todos=[{"content": "Collect the task details for room 201", "status": "pending"}],
+    )
+    assert "Collect the task details for room 201" in seen[0]
+    assert "find" in (out.get("visited_nodes") or [])
+    assert not any(
+        "Turn ended without executing any flow" in e for e in out.get("errors") or []
+    )

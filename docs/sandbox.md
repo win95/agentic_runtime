@@ -13,11 +13,11 @@ container.
 All three must hold, otherwise the run uses the in-memory backend
 exactly as before:
 
-1. `SANDBOX_ENABLED=true` in `.env` (master switch, default false),
+1. `SANDBOX_ENABLED=true` in `.env` (file chung; master switch, default false),
    plus `SANDBOX_API_KEY` set (the server refuses to start without
    one, so an empty key means "no server to talk to").
-2. The mission opts in: `execution.sandbox: true` in its YAML
-   (today `fault_analysis` and `agent_analytis_mission` do).
+2. The mission opts in: `execution.sandbox: true` in its YAML (or a
+   declared subagent with `sandbox: true`, e.g. `agent_lark_worker`).
 3. The execution has a `session_id`.
 
 `admin_bot` / `system_admin` never opts in, and session-less runs
@@ -79,9 +79,8 @@ of every run, inline in the execution result:
   plus a note. A run that fell back to the in-memory backend
   exports nothing (`files: []` + the "Sandbox unavailable" note) —
   the StateBackend's files are not reachable from the node.
-- Today only `agent_analytis_mission` declares `files`. Any mission
-  can opt in by declaring it in its output schema + telling its
-  agent to write into `output/`.
+- Any mission can opt in by declaring `files` in its output schema +
+  telling its agent to write into `output/`.
 
 ## Lifecycle
 
@@ -107,28 +106,43 @@ of every run, inline in the execution result:
 
 ## Setup (after pulling)
 
-1. Start the OpenSandbox server (Docker first):
-   `uvx opensandbox-server init-config ~/.sandbox.toml --example docker`,
-   then `uvx opensandbox-server` (listens on localhost:8080, API key
-   required). Kubernetes later: Helm charts from a checkout of a
+1. Start the OpenSandbox server (Docker first). Create the config once:
+   `uvx opensandbox-server init-config ~/.sandbox.toml --example docker`
+   (set `api_key`; `[docker] network_mode = "bridge"`). Then run the
+   server as the `opensandbox-server` compose service:
+   `docker compose up -d --build opensandbox-server` (publishes
+   :8080, API key required; image pinned to `opensandbox-server==1.2.1`
+   in `services/opensandbox/requirements.txt`). It mounts `~/.sandbox.toml`
+   read-only (override the path with `OPENSANDBOX_CONFIG_FILE`) and the
+   host Docker socket, and `services/opensandbox/entrypoint.py` applies
+   the container-only overrides (`docker.host_ip`,
+   `proxy.resolve_internal=false`, `store.path`) to a temp copy — the
+   file itself is never edited. Running it on the host instead
+   (`uvx opensandbox-server`) still works; stop the container first
+   (same port). Kubernetes later: Helm charts from a checkout of a
    `release-X.Y.Z` tag, ingress gateway required, server is
    single-replica (no general HA).
 2. `pip install -r requirements.txt` (adds `opensandbox==1.2.0`).
 3. `alembic upgrade head` (migration `0007`: `session_sandboxes`).
 4. `make seed` (picks up `sandbox: true` in `fault_analysis.yaml`).
-5. In `.env`: `SANDBOX_ENABLED=true`,
+5. In file chung `.env`: `SANDBOX_ENABLED=true`,
    `SANDBOX_API_KEY=<the server key>` (secret — `.env` only, never
    in chat or the repo), `SANDBOX_DOMAIN=localhost:8080` (or the
    server's address). If the server runs in Docker and the worker on
    the host, set `SANDBOX_USE_SERVER_PROXY=true`.
-6. **Dockerized worker:** the worker container must reach the sandbox
+6. **Dockerized worker:** compose already overrides, for api / worker /
+   worker-lark / beat, `SANDBOX_DOMAIN=opensandbox-server:8080` and
+   `SANDBOX_USE_SERVER_PROXY=true` (the server sits in another network
+   than the sandboxes, so the SDK must go through its proxy); `.env`
+   keeps the host-run values. For a worker on the host the section below
+   still applies. The worker container must reach the sandbox
    server at `SANDBOX_DOMAIN`. On Docker Desktop that is often
    `host.docker.internal:8080` (not `localhost:8080` inside the
    container). Bind the opensandbox-server to `0.0.0.0` so it accepts
    container traffic (see the server's listen address in
    `~/.sandbox.toml`). Use `SANDBOX_USE_SERVER_PROXY=true` when the
    SDK should talk through the server proxy. A compose override for
-   `SANDBOX_DOMAIN` / `MCP_SERVER_URL` works the same way as other
+   `SANDBOX_DOMAIN` / `HOTEL_MCP_SERVER_URL` works the same way as other
    host-reachable services.
 7. Restart the worker (and beat, for the reap task).
 

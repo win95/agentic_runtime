@@ -1,35 +1,20 @@
-"""Admin tools (Layer 5) — administer the agentic-runtime platform itself.
-
-Read tools inspect the platform (executions, missions, agents, dependency
-health). Write tools manage it (save/delete missions, dispatch
-and cancel executions). Every tool here is registered with
-``capability="system_admin"`` and ``permission="admin"``: the registry
-permission check (``runtime/tools/registry.py``) only hands them to a
-mission whose capabilities include ``system_admin`` — the ``fault_analysis``
-mission never sees them.
-
-Implementations delegate to ``app.services`` (never raw SQL, never HTTP
-calls to this same API). Write tools never raise: failures come back as
-structured ``{"error": ...}`` / ``{"refused": ...}`` results. Destructive
-tools (``delete_mission``, ``cancel_execution``) act only on the exact id
-given in the input.
-"""
+"""Admin tools (Layer 5) — administer the agentic-runtime platform itself."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime
 
 from langchain_core.tools import tool
 
-from app.core.db import SessionLocal
+from app.core.db import AsyncSessionLocal
 from app.services import execution_service, mission_service
 from runtime.tools.registry import registry
 
 logger = logging.getLogger(__name__)
 
 
-# --- Serializers (rows -> JSON-safe dicts) ---
 def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value is not None else None
 
@@ -72,25 +57,30 @@ def _agent_to_dict(agent) -> dict:
     }
 
 
-# --- Read tools ---
+# Phase D (R4a): all eight tools are ``async def`` now — their DB work
+# runs on the async service impls (``*_async``) over one
+# ``AsyncSessionLocal`` session per call, opened on the run's event
+# loop. Under ``ainvoke`` langchain awaits the coroutine directly; a
+# sync ``.invoke()`` of an async-only tool raises NotImplementedError,
+# so sync callers (tests) must use ``ainvoke``. The serializers above
+# are pure and unchanged.
 @tool
-def get_executions(execution_id: str | None = None, status: str | None = None,
+async def get_executions(execution_id: str | None = None, status: str | None = None,
                    mission_id: str | None = None, limit: int = 20,
                    include_result: bool = False) -> dict:
-    """Get executions, newest first — or one execution when execution_id is
-    given. Optional list filters: status, mission_id, limit (max 50).
-    A single execution always carries its result and evidence; a list
-    carries them only when include_result is true, so listings stay small."""
+    """Get executions, newest first — or one execution when execution_id is"""
+    from sqlalchemy import select
+
     from app import models
 
-    db = SessionLocal()
+    db = AsyncSessionLocal()
     try:
         if execution_id:
-            execution = execution_service.get_execution(db, execution_id)
+            execution = await execution_service.get_execution_async(db, execution_id)
             if execution is None:
                 return {"error": "Execution not found", "execution_id": execution_id}
             out = _execution_to_dict(execution)
-            result = execution_service.get_execution_result(db, execution_id)
+            result = await execution_service.get_execution_result_async(db, execution_id)
             if result is not None:
                 out["result"] = result.output or {}
                 out["evidence_count"] = len(result.evidence or [])
@@ -101,16 +91,18 @@ def get_executions(execution_id: str | None = None, status: str | None = None,
                 out["evidence"] = []
             return out
         limit = max(1, min(int(limit), 50))
-        query = db.query(models.Execution).order_by(models.Execution.created_at.desc())
+        stmt = select(models.Execution).order_by(models.Execution.created_at.desc())
         if status:
-            query = query.filter(models.Execution.status == status)
+            stmt = stmt.where(models.Execution.status == status)
         if mission_id:
-            query = query.filter(models.Execution.mission_id == mission_id)
-        rows = query.limit(limit).all()
+            stmt = stmt.where(models.Execution.mission_id == mission_id)
+        rows = (await db.execute(stmt.limit(limit))).scalars().all()
         items = [_execution_to_dict(r) for r in rows]
         if include_result:
             for item in items:
-                result = execution_service.get_execution_result(db, item["execution_id"])
+                result = await execution_service.get_execution_result_async(
+                    db, item["execution_id"]
+                )
                 if result is not None:
                     item["result"] = result.output or {}
                     item["evidence_count"] = len(result.evidence or [])
@@ -121,56 +113,54 @@ def get_executions(execution_id: str | None = None, status: str | None = None,
                     item["evidence"] = []
         return {"executions": items, "count": len(items)}
     finally:
-        db.close()
+        await db.close()
 
 
 @tool
-def get_missions(mission_id: str | None = None) -> dict:
-    """List all missions (id, name, version, objective, agent, capabilities)
-    — or get one mission's full config when mission_id is given."""
-    db = SessionLocal()
+async def get_missions(mission_id: str | None = None) -> dict:
+    """List all missions (id, name, version, objective, agent, capabilities)"""
+    db = AsyncSessionLocal()
     try:
         if mission_id:
-            mission = mission_service.get_mission(db, mission_id)
+            mission = await mission_service.get_mission_async(db, mission_id)
             if mission is None:
                 return {"error": "Mission not found", "mission_id": mission_id}
             return _mission_to_dict(mission)
-        rows = mission_service.list_missions(db)
+        rows = await mission_service.list_missions_async(db)
         return {"missions": [_mission_to_dict(r) for r in rows], "count": len(rows)}
     finally:
-        db.close()
+        await db.close()
 
 
 @tool
-def list_agents(agent_id: str | None = None) -> dict:
-    """List all agents (id, name, provider, model, allowed tools) — or one
-    agent when agent_id is given."""
-    from app import models
+async def list_agents(agent_id: str | None = None) -> dict:
+    """List all agents (id, name, provider, model, allowed tools) — or one"""
+    from app.repositories.async_agent_repository import AsyncAgentRepository
 
-    db = SessionLocal()
+    db = AsyncSessionLocal()
     try:
         if agent_id:
-            agent = db.query(models.Agent).filter(models.Agent.id == agent_id).first()
+            agent = await AsyncAgentRepository(db).get(agent_id)
             if agent is None:
                 return {"error": "Agent not found", "agent_id": agent_id}
             return _agent_to_dict(agent)
-        rows = db.query(models.Agent).order_by(models.Agent.id).all()
+        rows = await AsyncAgentRepository(db).list()
         return {"agents": [_agent_to_dict(r) for r in rows], "count": len(rows)}
     finally:
-        db.close()
+        await db.close()
 
 
-def _check_database() -> dict:
+async def _check_database() -> dict:
     from sqlalchemy import text
 
-    db = SessionLocal()
+    db = AsyncSessionLocal()
     try:
-        db.execute(text("SELECT 1"))
+        await db.execute(text("SELECT 1"))
         return {"status": "ok", "detail": "SELECT 1 succeeded"}
     except Exception as exc:  # noqa: BLE001 — health is best-effort
         return {"status": "fail", "detail": str(exc)[:200]}
     finally:
-        db.close()
+        await db.close()
 
 
 def _check_redis() -> dict:
@@ -210,43 +200,44 @@ def _check_http(name: str, url: str) -> dict:
 
 
 @tool
-def system_health() -> dict:
-    """Check the health of each platform dependency (DB, Redis, Qdrant,
-    MLflow, MinIO). Best-effort per dependency: each is reported ok/fail/
-    skipped with its error; this tool never raises."""
+async def system_health() -> dict:
+    """Check the health of each platform dependency (DB, Redis, Qdrant,"""
     from app.config import settings
 
-    checks = {"database": _check_database(), "redis": _check_redis()}
-    checks["qdrant"] = _check_http("Qdrant", f"{settings.qdrant_url.rstrip('/')}/healthz")
+    checks = {
+        "database": await _check_database(),
+        "redis": await asyncio.to_thread(_check_redis),
+    }
+    checks["qdrant"] = await asyncio.to_thread(
+        _check_http, "Qdrant", f"{settings.qdrant_url.rstrip('/')}/healthz"
+    )
     mlflow_uri = settings.mlflow_tracking_uri or ""
     if mlflow_uri.startswith("http"):
-        checks["mlflow"] = _check_http("MLflow", mlflow_uri.rstrip("/"))
+        checks["mlflow"] = await asyncio.to_thread(
+            _check_http, "MLflow", mlflow_uri.rstrip("/")
+        )
     else:
         checks["mlflow"] = {
             "status": "skipped",
             "detail": f"tracking URI {mlflow_uri or 'unset'} (not an HTTP server)",
         }
     scheme = "https" if settings.minio_secure else "http"
-    checks["minio"] = _check_http(
-        "MinIO", f"{scheme}://{settings.minio_endpoint}/minio/health/live"
+    checks["minio"] = await asyncio.to_thread(
+        _check_http,
+        "MinIO",
+        f"{scheme}://{settings.minio_endpoint}/minio/health/live",
     )
     overall = "ok" if all(c["status"] in ("ok", "skipped") for c in checks.values()) else "degraded"
     return {"overall": overall, "checks": checks}
 
 
-# --- Write tools ---
 @tool
-def save_mission(mission_id: str, name: str | None = None, objective: str | None = None,
+async def save_mission(mission_id: str, name: str | None = None, objective: str | None = None,
                  input_schema: dict | None = None, output_schema: dict | None = None,
                  execution_mode: str | None = None, agent_id: str | None = None,
                  capabilities: list | None = None,
                  on_exists: str = "error") -> dict:
-    """Save a mission (create or overwrite). on_exists selects the behaviour
-    when the id already exists: "error" (default) refuses with a structured
-    error, like the old create_mission; "overwrite" updates the existing
-    mission in place, like the old update_mission. When the id does not
-    exist yet, a new mission is created: "error" mode requires a name,
-    "overwrite" mode defaults the name to the mission id."""
+    """Save a mission (create or overwrite). on_exists selects the behaviour"""
     from sqlalchemy.exc import IntegrityError
 
     if on_exists not in ("error", "overwrite"):
@@ -254,9 +245,9 @@ def save_mission(mission_id: str, name: str | None = None, objective: str | None
             "error": f"on_exists must be 'error' or 'overwrite', got {on_exists!r}",
             "mission_id": mission_id,
         }
-    db = SessionLocal()
+    db = AsyncSessionLocal()
     try:
-        existing = mission_service.get_mission(db, mission_id)
+        existing = await mission_service.get_mission_async(db, mission_id)
         if existing is None:
             if on_exists == "error" and not name:
                 return {
@@ -275,15 +266,15 @@ def save_mission(mission_id: str, name: str | None = None, objective: str | None
                 "agent_id": agent_id,
             }
             try:
-                mission = mission_service.create_mission(db, data)
+                mission = await mission_service.create_mission_async(db, data)
             except mission_service.MissionAlreadyExistsError:
-                db.rollback()
+                await db.rollback()
                 return {
                     "error": f"Mission {mission_id} already exists",
                     "mission_id": mission_id,
                 }
             except IntegrityError:
-                db.rollback()
+                await db.rollback()
                 return {
                     "error": f"Mission {mission_id} already exists",
                     "mission_id": mission_id,
@@ -315,20 +306,19 @@ def save_mission(mission_id: str, name: str | None = None, objective: str | None
             "capabilities": _pick(capabilities, current["capabilities"]),
             "agent_id": _pick(agent_id, current["agent_id"]),
         }
-        mission = mission_service.upsert_mission(db, data)
+        mission = await mission_service.upsert_mission_async(db, data)
         return {"updated": True, **_mission_to_dict(mission)}
     finally:
-        db.close()
+        await db.close()
 
 
 @tool
-def delete_mission(mission_id: str) -> dict:
-    """Delete a mission. Refused (structured result, no cascade) when the
-    mission still has executions or schedules — delete those first."""
-    db = SessionLocal()
+async def delete_mission(mission_id: str) -> dict:
+    """Delete a mission. Refused (structured result, no cascade) when the"""
+    db = AsyncSessionLocal()
     try:
         try:
-            deleted = mission_service.delete_mission(db, mission_id)
+            deleted = await mission_service.delete_mission_async(db, mission_id)
         except mission_service.MissionHasExecutionsError as exc:
             return {
                 "deleted": False,
@@ -349,17 +339,16 @@ def delete_mission(mission_id: str) -> dict:
             return {"deleted": False, "error": "Mission not found", "mission_id": mission_id}
         return {"deleted": True, "mission_id": mission_id}
     finally:
-        db.close()
+        await db.close()
 
 
 @tool
-def dispatch_execution(mission_id: str, input_data: dict | None = None) -> dict:
-    """Create and dispatch a run of a mission. Returns the execution id
-    (status QUEUED); the worker runs it asynchronously."""
-    db = SessionLocal()
+async def dispatch_execution(mission_id: str, input_data: dict | None = None) -> dict:
+    """Create and dispatch a run of a mission. Returns the execution id"""
+    db = AsyncSessionLocal()
     try:
         try:
-            execution, problems = execution_service.create_execution(
+            execution, problems = await execution_service.create_execution_async(
                 db, mission_id, input_data or {}
             )
         except Exception as exc:  # noqa: BLE001 — dispatch failure is a result
@@ -369,7 +358,7 @@ def dispatch_execution(mission_id: str, input_data: dict | None = None) -> dict:
                 return {"error": "Mission not found", "mission_id": mission_id}
             # Layer 1 returns full problem strings; the tool's contract
             # keeps missing_fields as the plain field names.
-            mission = mission_service.resolve_mission(db, mission_id)
+            mission = await mission_service.get_mission_async(db, mission_id)
             required = ((mission.input_schema or {}).get("required", [])
                         if mission is not None else [])
             missing_fields = [f for f in required if f not in (input_data or {})]
@@ -384,17 +373,15 @@ def dispatch_execution(mission_id: str, input_data: dict | None = None) -> dict:
             "status": execution.status,
         }
     finally:
-        db.close()
+        await db.close()
 
 
 @tool
-def cancel_execution(execution_id: str) -> dict:
-    """Cancel a QUEUED or RUNNING execution. The worker checks the flag
-    before starting and after finishing, so a cancelled run never
-    overwrites its result. Already-finished executions keep their status."""
-    db = SessionLocal()
+async def cancel_execution(execution_id: str) -> dict:
+    """Cancel a QUEUED or RUNNING execution. The worker checks the flag"""
+    db = AsyncSessionLocal()
     try:
-        execution = execution_service.cancel_execution(db, execution_id)
+        execution = await execution_service.cancel_execution_async(db, execution_id)
         if execution is None:
             return {"error": "Execution not found", "execution_id": execution_id}
         return {
@@ -403,7 +390,7 @@ def cancel_execution(execution_id: str) -> dict:
             "cancelled": execution.status == "CANCELLED",
         }
     finally:
-        db.close()
+        await db.close()
 
 
 # Register all eight admin tools with their business capability + permission.
@@ -413,8 +400,9 @@ def cancel_execution(execution_id: str) -> dict:
 # Layer 4: the four read tools are read_only=True; the four write tools
 # (save/delete mission, dispatch/cancel execution) are
 # read_only=False — they are only visible to missions whose capability
-# matches, and a human-in-the-loop confirmation step is still required
-# before a write tool may run unsupervised (not built yet).
+# matches, and a human-in-the-loop confirmation step is required
+# before a write tool may run unsupervised (the ``request_permission``
+# hook in runtime/hooks/builtin.py enforces it on PreToolUse).
 registry.register(get_executions, capability="system_admin",
                   permission="admin", timeout_seconds=30, read_only=True)
 registry.register(get_missions, capability="system_admin",

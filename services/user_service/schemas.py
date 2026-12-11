@@ -1,8 +1,4 @@
-"""Pydantic schemas for the user service API.
-
-Email validation is a plain regex on purpose: ``EmailStr`` would pull
-in the ``email-validator`` package, which the platform does not use.
-"""
+"""Pydantic schemas for the user service API."""
 
 from __future__ import annotations
 
@@ -36,6 +32,21 @@ class UserRead(BaseModel):
     role: str
     is_active: bool
     created_at: datetime | None = None
+    display_name: str | None = None
+    contact_email: str | None = None
+
+
+class UserProfileUpdate(BaseModel):
+    """Set a user's profile (Lark contact lookup on sync)."""
+
+    display_name: str | None = Field(default=None, max_length=255)
+    contact_email: str | None = Field(default=None, max_length=255)
+
+
+class UserProfileRead(UserRead):
+    """A user with its linked identities (who is this user_id?)."""
+
+    identities: list["UserIdentityRead"] = Field(default_factory=list)
 
 
 class UserUpdate(BaseModel):
@@ -49,12 +60,7 @@ class UserIdentityRead(BaseModel):
 
 
 class AdminUserCreate(BaseModel):
-    """Create a user + link one external identity, in one call.
-
-    Service-to-service only (POST /admin/users, X-Service-Key) — the
-    platform's Lark sync uses it. The password is a random unusable
-    hash: a synced user never logs in with a password.
-    """
+    """Create a user + link one external identity, in one call."""
 
     email: str = Field(max_length=255, pattern=_EMAIL_PATTERN)
     provider: str = Field(max_length=32)
@@ -63,13 +69,33 @@ class AdminUserCreate(BaseModel):
 
 
 class AdminIdentityCreate(BaseModel):
-    """Link one more external identity to an existing user.
-
-    Service-to-service only (POST /admin/users/{user_id}/identities,
-    X-Service-Key) — the platform's Lark sync uses it to attach a
-    second identity (e.g. the ``union:<union_id>`` identity) to the
-    user a first identity already resolved to.
-    """
+    """Link one more external identity to an existing user."""
 
     provider: str = Field(max_length=32)
     external_id: str = Field(max_length=255)
+
+
+class TasklistMembershipSync(BaseModel):
+    """Replace the synced member set of one Lark tasklist."""
+
+    tasklist_guid: str = Field(max_length=255)
+    # At most 1,000 members per call — a tasklist with more members
+    # than that is not realistic; the cap bounds a bad payload.
+    member_open_ids: list[str] = Field(default_factory=list, max_length=1000)
+
+
+class TasklistMembershipSyncRead(BaseModel):
+    """Result of one replace-set sync for one tasklist."""
+
+    tasklist_guid: str
+    # Members newly inserted.
+    added: int
+    # Members removed — stored before, absent from the new list.
+    removed: int
+    # Members stored before and still listed (last_seen_at refreshed).
+    kept: int
+    # Members in the new list (added + kept).
+    member_count: int
+
+
+UserProfileRead.model_rebuild()

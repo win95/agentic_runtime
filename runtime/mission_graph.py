@@ -1,20 +1,8 @@
-"""Mission Graph — the top-level LangGraph for one workflow family (Layer 3).
-
-Flow: START → understand → router → capability graph and/or deep agent →
-validate → END.
-
-Routing is driven by `mission.execution.mode`:
-- `deterministic`: only the Capability Graph runs.
-- `autonomous`: only the Deep Agent runs.
-- `hybrid` (default): Capability Graph first; the Deep Agent runs only if
-  the collected evidence is too thin (fewer than MIN_EVIDENCE items).
-
-LangGraph is also allowed to call plain Python nodes and Capability Graphs
-directly — a Deep Agent is not required for fixed workflows.
-"""
+"""Mission Graph — the top-level LangGraph for one workflow family (Layer 3)."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import copy
 import json
@@ -63,6 +51,9 @@ MIN_EVIDENCE_FOR_HYBRID = 3
 
 # Human-in-the-loop (docs/interrupt.md): a run that keeps hitting
 # gated tools pauses again instead of failing — but not forever.
+# Default only: the live cap is
+# ``harness.flow_subgraph.max_interrupts_per_run`` (schema default
+# mirrors this constant); this name stays for direct importers.
 MAX_INTERRUPTS_PER_RUN = 10
 
 _SUBSTANTIVE_EVIDENCE_KINDS = frozenset({"fault", "maintenance", "document", "relation"})
@@ -89,16 +80,7 @@ def _effective_tool_budget_max_calls(
     history_budget_tokens: int,
     reserved_history_tokens: int,
 ) -> dict[str, int]:
-    """Mission tool_budget.max_calls, with a context-derived send cap.
-
-    Only remind runs (input mode == "remind_tasks") get the derived
-    cap: the run's own-turns budget (history budget minus the reserved
-    history block) divided by TOKENS_PER_SEND, floored at 1 send — a
-    batch reminder may use the context it has, no more. All other
-    runs keep the mission's fixed caps (the anti-spam guard for
-    chat). On any unexpected input the harness default is returned
-    and the run never crashes on the cap computation.
-    """
+    """Mission tool_budget.max_calls, YAML cap as the hard ceiling."""
     merged = dict(harness.tool_budget.max_calls or {})
     try:
         if not isinstance(input_data, dict):
@@ -107,15 +89,33 @@ def _effective_tool_budget_max_calls(
             return merged
         if "lark_send_message" not in set(harness.tool_budget.tools or []):
             return merged
+        # The context-derived cap only ever LOWERS the YAML cap: it
+        # bounds sends by what the history budget affords (one send
+        # costs ~TOKENS_PER_SEND of the run's own-turns budget), while
+        # the YAML cap stays the anti-spam ceiling in every mode.
         available = int(history_budget_tokens) - int(reserved_history_tokens)
-        merged["lark_send_message"] = max(1, available // TOKENS_PER_SEND)
+        derived = max(1, available // TOKENS_PER_SEND)
+        yaml_cap = merged.get("lark_send_message")
+        if yaml_cap is None:
+            merged["lark_send_message"] = derived
+        else:
+            merged["lark_send_message"] = min(int(yaml_cap), derived)
     except Exception:  # noqa: BLE001 — fall back to the harness default
         logger.warning("Falling back to harness max_calls for the remind send cap")
     return merged
 
 
-# --- Nodes ---
-def understand_mission(state: MissionState) -> dict:
+def _tools_prompt_text(tools: list) -> str:
+    """Text a model would be shown for these tools (name, description, args)."""
+    return "".join(
+        getattr(t, "name", "")
+        + (getattr(t, "description", "") or "")
+        + json.dumps(getattr(t, "args", {}) or {}, default=str)
+        for t in tools
+    )
+
+
+async def understand_mission(state: MissionState) -> dict:
     """Validate the execution input and sketch the plan from the mission."""
     mission = state.get("mission") or {}
     input_data = state.get("input") or {}
@@ -139,12 +139,8 @@ def understand_mission(state: MissionState) -> dict:
     }
 
 
-def capability_node(state: MissionState) -> dict:
-    """Run the mission's Capability Graphs (deterministic subgraphs).
-
-    Each named capability maps to a reusable LangGraph subgraph. Unknown
-    capability names are recorded as errors instead of failing the run.
-    """
+async def capability_node(state: MissionState) -> dict:
+    """Run the mission's Capability Graphs (deterministic subgraphs)."""
     mission = state.get("mission") or {}
     capabilities = mission.get("capabilities") or []
     # Capability names do double duty — they route the capability node
@@ -174,7 +170,7 @@ def capability_node(state: MissionState) -> dict:
             assert builder is not None  # canonical name implies a builder
             subgraph = builder()
             before = len(state.get("evidence") or [])
-            out = subgraph.invoke(dict(state))
+            out = await subgraph.ainvoke(dict(state))
             after_evidence = out.get("evidence") or []
             new_evidence.extend(after_evidence[before:])
             if out.get("result"):
@@ -188,19 +184,7 @@ def capability_node(state: MissionState) -> dict:
 
 
 def _resolve_agent_version(agent_id: str) -> tuple[object | None, bool, bool]:
-    """Resolve the active AgentVersion + drift flag for one agent.
-
-    Returns ``(agent_version, drift, resolution_failed)``.
-    ``resolution_failed`` is True only when the store call itself
-    raised — "no active version" is not a failure (``(None, False,
-    False)``). Best-effort and never raising: any failure returns
-    ``(None, False, True)`` and the caller records an explicit note
-    that the run proceeds without the pinned allowed_tools gate
-    (see :func:`_ungated_version_note`) instead of silently falling
-    back to pre-versioning behaviour. Shared by ``run_mission``
-    (every execution, so capability-only runs record their version
-    too) and ``deep_agent_node``.
-    """
+    """Resolve the active AgentVersion + drift flag for one agent."""
     if not agent_id:
         return None, False, False
     agent_version = None
@@ -235,13 +219,46 @@ def _resolve_agent_version(agent_id: str) -> tuple[object | None, bool, bool]:
     return agent_version, drift, False
 
 
-def _ungated_version_note(agent_id: str, resolution_failed: bool) -> str:
-    """Note recorded when a mission runs without the pinned gate.
+async def _resolve_agent_version_async(
+    agent_id: str,
+) -> tuple[object | None, bool, bool]:
+    """Async twin of :func:`_resolve_agent_version` (Phase D, R4a)."""
+    if not agent_id:
+        return None, False, False
+    agent_version = None
+    try:
+        from app.core.db import AsyncSessionLocal
+        from app.services import agent_version_service
 
-    The run still proceeds (pre-versioning fallback: env model +
-    registry prompt, capability check only) — but the execution
-    record must say so, instead of looking like a normal gated run.
-    """
+        _db = AsyncSessionLocal()
+        try:
+            agent_version = await agent_version_service.get_active_version_async(_db, agent_id)
+        finally:
+            await _db.close()
+    except Exception as exc:  # noqa: BLE001 — versioning never breaks a run
+        logger.debug("Could not resolve active agent version for %s: %s", agent_id, exc)
+        return None, False, True
+    if agent_version is None:
+        return None, False, False
+    drift = False
+    try:
+        from app.services import agent_version_service
+
+        _, live_digest = agent_version_service.compute_tool_manifest()
+        drift = live_digest != agent_version.manifest_sha256
+        if drift:
+            logger.warning(
+                "Agent %s v%d: live tool manifest drifted from the pinned one",
+                agent_id,
+                agent_version.version,
+            )
+    except Exception as exc:  # noqa: BLE001 — drift is advisory
+        logger.debug("Could not compute live tool manifest: %s", exc)
+    return agent_version, drift, False
+
+
+def _ungated_version_note(agent_id: str, resolution_failed: bool) -> str:
+    """Note recorded when a mission runs without the pinned gate."""
     if resolution_failed:
         return (
             f"Agent version could not be resolved for agent '{agent_id}' "
@@ -253,13 +270,341 @@ def _ungated_version_note(agent_id: str, resolution_failed: bool) -> str:
     )
 
 
-def _load_agent_session_limits(agent_id: str) -> dict | None:
-    """Best-effort live-row session_history limits for one agent.
+class _LazyWorkerSubagent:
+    """Lazy worker compile (phase 2, §C3)."""
 
-    Only used when the resolved AgentVersion carries no limits (older
-    versions predate the field). Never raises: any failure means the
-    caller falls back to the global caps.
-    """
+    def __init__(self, mission, state, context, hook_middleware, registry, runtime_info=None):
+        self._args = (mission, state, context, hook_middleware, registry)
+        self._runtime_info = runtime_info
+        self._resolved = False
+        self.worker = None
+        self.backend = None
+        self.export_started_at = None
+        self.note = None
+
+    @property
+    def built(self) -> bool:
+        """True once a build was attempted (success or failure)."""
+        return self._resolved
+
+    @property
+    def failed(self) -> bool:
+        """True when a declared worker could not be built."""
+        return self._resolved and self.worker is None and self.note is not None
+
+    async def resolve(self):
+        """Build once (or return the cached 4-tuple). Never raises."""
+        if self._resolved:
+            return self.worker, self.backend, self.export_started_at, self.note
+        self._resolved = True
+        try:
+            # runtime_info rides only when the execute node supplied
+            # it — the bare 5-arg call keeps fakes/monkeypatches that
+            # replace _build_worker_subagent working.
+            if self._runtime_info is None:
+                (
+                    self.worker,
+                    self.backend,
+                    self.export_started_at,
+                    self.note,
+                ) = await _build_worker_subagent(*self._args)
+            else:
+                (
+                    self.worker,
+                    self.backend,
+                    self.export_started_at,
+                    self.note,
+                ) = await _build_worker_subagent(
+                    *self._args, runtime_info=self._runtime_info
+                )
+        except Exception as exc:  # noqa: BLE001 — worker never breaks a run
+            logger.warning("Worker agent could not be built: %s", exc)
+            self.worker = None
+            self.backend = None
+            self.export_started_at = None
+            self.note = f"Worker could not be built ({exc}) — running without the worker."
+        return self.worker, self.backend, self.export_started_at, self.note
+
+
+async def _build_worker_subagent(
+    mission, state, context, hook_middleware, registry, runtime_info=None
+):
+    """Compile the declared worker subagent (agent_lark_worker, B3)."""
+    from runtime.deep_agent import (
+        WORKER_RESPONSE_FORMAT,
+        WORKER_SUBAGENT_DESCRIPTION,
+        WORKER_SUBAGENT_NAME,
+        build_deep_agent,
+    )
+    from runtime.hooks.middleware import HookMiddleware
+
+    subs = (mission.get("execution") or {}).get("subagents") or []
+    decl = next(
+        (s for s in subs if isinstance(s, dict) and s.get("agent_id")),
+        None,
+    )
+    if decl is None:
+        return None, None, None, None
+    worker_agent_id = str(decl["agent_id"])
+    worker_name = str(decl.get("name") or WORKER_SUBAGENT_NAME)
+    session_id = state.get("session_id") or ""
+    execution_id = state.get("execution_id") or ""
+
+    # 1. The worker's pinned version (prompt / model / temperature /
+    # allowed_tools). Without an active version there is no worker —
+    # the operator seeds it with `make seed-agent AGENT=<id>`.
+    worker_version, _, _ = await _resolve_agent_version_async(worker_agent_id)
+    if worker_version is None:
+        return (
+            None,
+            None,
+            None,
+            f"Worker '{worker_agent_id}' has no active AgentVersion — "
+            "run make seed-agent AGENT=agent_lark_worker.",
+        )
+
+    # 2. The worker's session sandbox backend (same session as the
+    # caller; one sandbox per session — resolve_session_sandbox
+    # re-attaches by id). Best-effort: a missing server or a disabled
+    # switch falls back to the in-memory backend and the worker runs
+    # without `execute` (its minio_upload_file then reports clearly).
+    worker_backend = None
+    worker_export_started_at: float | None = None
+    if decl.get("sandbox") is True and session_id:
+        try:
+            from app.core.db import AsyncSessionLocal
+            from app.services import sandbox_service
+
+            _sdb = AsyncSessionLocal()
+            try:
+                worker_backend = await sandbox_service.resolve_session_sandbox_async(
+                    _sdb,
+                    session_id=session_id,
+                    agent_id=worker_agent_id,
+                    mission_id=state.get("mission_id") or "",
+                    execution_config=mission.get("execution") or {},
+                )
+            finally:
+                await _sdb.close()
+        except Exception as exc:  # noqa: BLE001 — sandbox never breaks a run
+            logger.warning("Worker sandbox backend unavailable: %s", exc)
+            worker_backend = None
+        if worker_backend is not None:
+            worker_export_started_at = time.time()
+            # Phase F: the clock-skew probe runs a sandbox command
+            # (sync SDK I/O) — await the async twin, or run the sync
+            # begin off-loop for a backend without one.
+            begin_async = getattr(worker_backend, "begin_run_export_async", None)
+            if callable(begin_async):
+                await begin_async(worker_export_started_at)
+            else:
+                begin = getattr(worker_backend, "begin_run_export", None)
+                if callable(begin):
+                    await asyncio.to_thread(begin, worker_export_started_at)
+
+    # 3. The worker's tools: the registry filtered by a worker
+    # context — the caller's capabilities plus the worker-only ones
+    # (web_research for tavily, minio for minio_upload_file,
+    # worker_rag for search_worker_documents via RAG MCP), and the worker
+    # version's allowed_tools (which gates its write tools). Lark
+    # write tools are excluded: they are not in the worker's
+    # allowed_tools, so the registry check drops them.
+    worker_context = dict(context)
+    worker_context["capabilities"] = list(
+        dict.fromkeys(
+            [
+                *(context.get("capabilities") or []),
+                "web_research",
+                "minio",
+                "worker_rag",
+            ]
+        )
+    )
+    worker_context["allowed_tools"] = list(worker_version.allowed_tools or [])
+    try:
+        worker_tools = registry.get_langchain_tools(worker_context)
+    except Exception as exc:  # noqa: BLE001 — worker never breaks a run
+        logger.warning("Worker tools could not be built: %s", exc)
+        return (
+            None,
+            worker_backend,
+            worker_export_started_at,
+            f"Worker '{worker_agent_id}' tools could not be built ({exc}) — "
+            "running without the worker.",
+        )
+
+    # 4. Bind minio_upload_file to the worker backend (per-run, so the
+    # tool can download the file it uploads). Without a backend the
+    # tool stays unbound and reports clearly when called.
+    if worker_backend is not None:
+        try:
+            from runtime.tools.minio_tools import bind_minio_upload_backend
+
+            bound_tools = []
+            for tool in worker_tools:
+                if getattr(tool, "name", None) == "minio_upload_file":
+                    tool = bind_minio_upload_backend(
+                        tool,
+                        worker_backend,
+                        agent_id=worker_agent_id,
+                        session_id=session_id or None,
+                        execution_id=execution_id,
+                    )
+                bound_tools.append(tool)
+            worker_tools = bound_tools
+        except Exception as exc:  # noqa: BLE001 — worker never breaks a run
+            logger.warning("Could not bind minio_upload_file: %s", exc)
+
+    # 5. The worker's hook middleware (subagent mode, sharing the
+    # caller's counters) + model config + compiled runnable. The
+    # worker has no SkillsMiddleware and no GP subagent of its own:
+    # its behaviour is fully specified by its version prompt, and its
+    # backend is separate from the caller's, so the caller's skill
+    # files would not be visible to it anyway.
+    # Phase 6 (final, W2): the worker does NOT share the caller's
+    # counters — it gets its own budget pool (WorkerBudget: per-mission
+    # YAML override else the global config defaults; max 100 tool calls
+    # per run by default, token cap 300000/run by default — see
+    # runtime/mission_runtime.WorkerBudget). This is the single
+    # mechanism that distinguishes a worker call from a main/GP call:
+    # only this build site passes worker_budget, so only this
+    # middleware instance enforces the worker cap. The GP subagent
+    # keeps sharing the caller's pool (runtime/deep_agent.py).
+    from runtime.mission_runtime import WorkerBudget
+
+    worker_budget = WorkerBudget.from_mission(mission)
+    # Group 7: a todo that hit the budget cap last cycle while still
+    # making progress earns a higher worker budget this cycle (bounded
+    # by the ceiling). Runs before the group-1 degraded halving, so a
+    # tripped cost cap still wins over the productivity raise.
+    try:
+        from runtime.mission_runtime import adaptive_worker_max_tokens, round_target_todo_id
+
+        _target = round_target_todo_id(hook_middleware.input_data or {})
+        if _target is not None and isinstance(runtime_info, dict):
+            _base_tokens = worker_budget.max_tokens
+            _raised = adaptive_worker_max_tokens(
+                runtime_info.get("work_state"),
+                _target,
+                int(runtime_info.get("cycles_completed") or 0),
+                _base_tokens,
+            )
+            if _raised != _base_tokens:
+                import dataclasses as _dc
+
+                worker_budget = _dc.replace(worker_budget, max_tokens=_raised)
+                logger.info(
+                    "Worker budget raised %d -> %d tokens for todo %s (productive cap-hit)",
+                    _base_tokens,
+                    _raised,
+                    _target,
+                )
+    except Exception:  # noqa: BLE001 — adaptive raise never breaks a build
+        pass
+    # Group 1: an interactive run keeps a halved worker budget when
+    # the mission/account daily cost cap is already tripped
+    # (scheduled/active runs are blocked at dispatch instead).
+    try:
+        import dataclasses
+
+        from runtime.hooks.middleware import SCHEDULED_ACTIVE_MODES
+        from runtime.llm_cost import cost_degraded, degraded_worker_budget_ratio
+
+        mode = (hook_middleware.input_data or {}).get("mode")
+        if mode not in SCHEDULED_ACTIVE_MODES and cost_degraded(
+            state.get("mission_id") or ""
+        ):
+            ratio = degraded_worker_budget_ratio()
+            if worker_budget.max_tokens > 0:
+                worker_budget = dataclasses.replace(
+                    worker_budget,
+                    max_tokens=max(1, int(worker_budget.max_tokens * ratio)),
+                )
+                logger.warning(
+                    "Worker budget halved for degraded interactive run "
+                    "(mission=%s, ratio=%s)",
+                    state.get("mission_id") or "",
+                    ratio,
+                )
+    except Exception:  # noqa: BLE001 — degraded check never breaks a build
+        pass
+    worker_hook = HookMiddleware.for_subagent(
+        hook_middleware,
+        extra_capabilities=("web_research", "minio", "worker_rag"),
+        allowed_tools=list(worker_version.allowed_tools or []),
+        worker_budget=worker_budget,
+    )
+    # The run's notes report the worker's spend (model tokens, model
+    # calls, tool calls, stop reason) from this meter.
+    try:
+        hook_middleware.worker_meter = worker_hook
+    except Exception:  # noqa: BLE001 — a middleware double without attrs
+        pass
+    # Auto-upload (tran 2026-12-10): when a `task` call to the worker
+    # returns, the caller uploads output files the worker left behind
+    # (runtime/worker_upload.py) with the same bound upload tool.
+    if worker_backend is not None:
+        try:
+            from runtime.worker_upload import WorkerAutoUploader
+
+            _upload_tool = next(
+                (t for t in worker_tools if getattr(t, "name", None) == "minio_upload_file"),
+                None,
+            )
+            if _upload_tool is not None:
+                hook_middleware.worker_shared["auto_uploader"] = WorkerAutoUploader(
+                    _upload_tool,
+                    worker_backend,
+                    run_started_at=worker_export_started_at,
+                    meter=worker_hook,
+                )
+        except Exception as exc:  # noqa: BLE001 — auto-upload never breaks a run
+            logger.warning("Could not set up worker auto-upload: %s", exc)
+    worker_model_cfg = settings.model_copy(
+        update={
+            "llm_model": worker_version.model,
+            "llm_temperature": worker_version.temperature,
+            # Per-agent provider — same mechanism as version_cfg above
+            # (2026-12-08, direct Anthropic for agent_lark_worker).
+            # getattr: version doubles may not carry provider yet.
+            "agent_llm_provider": getattr(worker_version, "provider", "") or "",
+        }
+    )
+    try:
+        runnable = build_deep_agent(
+            tools=worker_tools,
+            system_prompt=worker_version.prompt_text,
+            skills=None,
+            model_config=worker_model_cfg,
+            middleware=[worker_hook],
+            backend=worker_backend,
+            response_format=WORKER_RESPONSE_FORMAT,
+            # Group 4: the worker's own output cap (not the agent's).
+            role="worker",
+        )
+    except Exception as exc:  # noqa: BLE001 — worker never breaks a run
+        logger.warning("Worker agent could not be built: %s", exc)
+        return (
+            None,
+            worker_backend,
+            worker_export_started_at,
+            f"Worker '{worker_agent_id}' could not be built ({exc}) — running without the worker.",
+        )
+    worker = {
+        "name": worker_name,
+        "description": WORKER_SUBAGENT_DESCRIPTION,
+        "runnable": runnable,
+    }
+    note = f"Worker '{worker_name}' ready" + (
+        f" (sandbox backend: {worker_backend.id})"
+        if worker_backend is not None
+        else " (in-memory file backend)"
+    )
+    return worker, worker_backend, worker_export_started_at, note
+
+
+def _load_agent_session_limits(agent_id: str) -> dict | None:
+    """Best-effort live-row session_history limits for one agent."""
     if not agent_id:
         return None
     try:
@@ -279,13 +624,110 @@ def _load_agent_session_limits(agent_id: str) -> dict | None:
         return None
 
 
-def deep_agent_node(state: MissionState) -> dict:
-    """Run the autonomous Deep Agent (Layer 4) with permission-filtered tools.
+async def _load_agent_session_limits_async(agent_id: str) -> dict | None:
+    """Async twin of :func:`_load_agent_session_limits` (Phase D,"""
+    if not agent_id:
+        return None
+    try:
+        from app.core.db import AsyncSessionLocal
+        from app.repositories.async_agent_repository import AsyncAgentRepository
 
-    If no LLM is configured (or the deep-agents package/model fails), the
-    error is recorded in state and validation decides the outcome — the
-    graph never crashes on a missing model.
-    """
+        _db = AsyncSessionLocal()
+        try:
+            agent = await AsyncAgentRepository(_db).get(agent_id)
+            if agent is None or not agent.session_history:
+                return None
+            return dict(agent.session_history)
+        finally:
+            await _db.close()
+    except Exception as exc:  # noqa: BLE001 — limits never break a run
+        logger.debug("Could not load agent %s session limits: %s", agent_id, exc)
+        return None
+
+
+async def _apply_todo_approval(
+    state: MissionState, mission: dict, input_data: dict, approval: dict
+) -> dict:
+    """Apply F11 todo approval decisions from a Lark card (phase 3)."""
+    from runtime.mission_runtime import resolve_run_mission_runtime
+
+    decision = str(approval.get("decision") or "")
+    if decision not in ("approve", "reject"):
+        return {"errors": [f"Invalid todo approval decision {decision!r}"]}
+    if resolve_run_mission_runtime(mission, state, input_data) is None:
+        return {"errors": ["Todo approval without a determined mission runtime — refusing"]}
+    from app.services import mission_runtime_service as service
+
+    raw_ids = approval.get("approval_ids") or []
+    if not raw_ids:
+        # Phase 6 (F6 hardening): a card tap that names no approval
+        # id carries no decision — the frame refuses these before
+        # enqueue, but a direct dispatch must refuse too, not answer
+        # "done" for nothing.
+        return {"errors": ["Todo approval without any approval id — refusing"]}
+    lines: list[str] = []
+    try:
+        for raw_id in raw_ids:
+            try:
+                approval_id = int(raw_id)
+            except (TypeError, ValueError):
+                lines.append(f"- việc #{raw_id}: id không hợp lệ")
+                continue
+            row, outcome = await service.apply_approval_async(
+                approval_id, decision, expected_chat_id=approval.get("chat_id")
+            )
+            if row is None:
+                lines.append(f"- việc #{approval_id}: không tìm thấy (có thể đã xử lý rồi)")
+            elif outcome == "approved":
+                lines.append(f"- đã thêm vào todo list: {row.get('content')}")
+            elif outcome == "rejected":
+                lines.append(f"- đã bỏ: {row.get('content')}")
+            elif outcome == "capped":
+                lines.append(
+                    "- chưa thêm được (todo list đã đủ cap): "
+                    f"{row.get('content')} — vẫn chờ phê duyệt"
+                )
+            elif outcome == "runtime_inactive":
+                lines.append(
+                    "- việc này thuộc phiên làm việc đã kết thúc "
+                    f"({row.get('content')}) — không đổi, cần tạo lại trong phiên mới"
+                )
+            elif outcome == "wrong_chat":
+                lines.append(
+                    f"- việc #{approval_id}: không thuộc chat này — không đổi"
+                )
+            else:  # not_pending
+                lines.append(f"- việc #{approval_id}: đã xử lý trước đó, không đổi")
+    except Exception as exc:  # noqa: BLE001 — a failed decision is a failed run
+        return {"errors": [f"Todo approval failed: {exc}"]}
+    verb = "đồng ý thêm việc" if decision == "approve" else "từ chối thêm việc"
+    answer = f"Bạn đã {verb}:\n" + "\n".join(lines) if lines else f"Bạn đã {verb}."
+    result: dict = {"answer": answer}
+    required_keys = list((mission.get("output_schema") or {}).get("properties", {}).keys())
+    if "summary" in required_keys:
+        result["summary"] = answer
+    if "actions_taken" in required_keys:
+        result["actions_taken"] = []
+    if "files" in required_keys:
+        result["files"] = []
+    evidence = [
+        {
+            "source": "todo_approval",
+            "kind": "summary",
+            "summary": answer,
+            "stub": False,
+        }
+    ]
+    return {
+        "evidence": evidence,
+        "result": result,
+        "notes": ["Todo approval applied from Lark card"],
+        "errors": [],
+    }
+
+
+async def deep_agent_node(state: MissionState) -> dict:
+    """Run the autonomous Deep Agent (Layer 4) with permission-filtered tools."""
     mission = state.get("mission") or {}
     input_data = state.get("input") or {}
     # "input" + "execution_config" feed Layer 4 execution scoping in the
@@ -315,7 +757,7 @@ def deep_agent_node(state: MissionState) -> dict:
         from runtime.deep_agent import (
             build_deep_agent,
             builtin_tools_exclusion,
-            run_deep_agent,
+            run_deep_agent_async,
         )
         from runtime.hooks import (
             HookContext,
@@ -325,7 +767,11 @@ def deep_agent_node(state: MissionState) -> dict:
             select_hooks,
         )
         from runtime.middleware import TokenAuditCallbackHandler
-        from runtime.tools.mcp_adapter import load_mcp_tools, mission_uses_mcp_tools
+        from runtime.tools.mcp_adapter import (
+            effective_mcp_capabilities,
+            load_mcp_tools_async,
+            mission_uses_mcp_tools,
+        )
         from runtime.tools.registry import registry
 
         # Hooks: one registry per run (built-ins, narrowed to the
@@ -346,11 +792,22 @@ def deep_agent_node(state: MissionState) -> dict:
         )
         blocked = [
             d
-            for d in hook_registry.dispatch(HookEvent.USER_PROMPT_SUBMIT, hook_base)
+            for d in await hook_registry.adispatch(HookEvent.USER_PROMPT_SUBMIT, hook_base)
             if d.action == "block"
         ]
         if blocked:
             return {"errors": [f"Input blocked by hook: {blocked[0].message}"]}
+
+        # Phase 3 (F11): a todo approval decision from a Lark card.
+        # The card tap enqueued this execution with
+        # input["todo_approval"] = {approval_ids, decision, chat_id}.
+        # Applying it needs no agent run — decide here, before any
+        # tool runs, so the turn is just the decision record. The
+        # layer-1 gate applies: without a determined runtime (card
+        # action / carried record / mode) the decision is refused.
+        approval = input_data.get("todo_approval") if isinstance(input_data, dict) else None
+        if isinstance(approval, dict) and approval.get("approval_ids"):
+            return await _apply_todo_approval(state, mission, input_data, approval)
 
         # Option C: the active AgentVersion for this mission's agent.
         # run_mission already resolved it for every execution (see
@@ -372,14 +829,16 @@ def deep_agent_node(state: MissionState) -> dict:
         version_note: str | None = None
         if agent_id and state_version is not None:
             try:
-                from app.core.db import SessionLocal
+                from app.core.db import AsyncSessionLocal
                 from app.services import agent_version_service
 
-                _db = SessionLocal()
+                _db = AsyncSessionLocal()
                 try:
-                    agent_version = agent_version_service.get_version(_db, agent_id, state_version)
+                    agent_version = await agent_version_service.get_version_async(
+                        _db, agent_id, state_version
+                    )
                 finally:
-                    _db.close()
+                    await _db.close()
             except Exception as exc:  # noqa: BLE001 — versioning never breaks a run
                 logger.debug(
                     "Could not load agent version %s v%s: %s",
@@ -389,7 +848,11 @@ def deep_agent_node(state: MissionState) -> dict:
                 )
                 agent_version = None
         if agent_version is None:
-            agent_version, agent_version_drift, _version_failed = _resolve_agent_version(agent_id)
+            (
+                agent_version,
+                agent_version_drift,
+                _version_failed,
+            ) = await _resolve_agent_version_async(agent_id)
             if agent_id and agent_version is None:
                 # The run proceeds without the pinned gate — say so in
                 # the record. run_mission notes the same up front, but
@@ -424,8 +887,42 @@ def deep_agent_node(state: MissionState) -> dict:
         # when the mission declares a capability an MCP tool maps to.
         # Missions that never use MCP skip the round-trip entirely, so
         # a dead MCP server logs nothing on their runs.
-        if mission_uses_mcp_tools(mission.get("capabilities")):
-            load_mcp_tools()
+        # RAG MCP gate (option b — expand the gate): the mission's own
+        # capabilities never name worker_rag/documents, so the plain
+        # gate would skip the rag server even though this run needs
+        # it (worker subagent and/or documents retrieval — see
+        # effective_mcp_capabilities). The union is load-only: the
+        # mission dict and the agent contexts keep their own
+        # capabilities, so the registry still hides the rag tools
+        # from every agent that was not granted them. The worker is
+        # compiled later in this same node, after this load, so it
+        # sees the MCP-registered search_worker_documents.
+        mcp_capabilities = effective_mcp_capabilities(mission)
+        needs_rag_mcp = "worker_rag" in mcp_capabilities
+        if mission_uses_mcp_tools(mcp_capabilities):
+            await load_mcp_tools_async(mcp_capabilities)
+        if needs_rag_mcp:
+            # Loud when the rag server did not deliver: URL empty,
+            # worker_rag missing from the map, or the load failed.
+            # The run continues, but the worker has NO document search:
+            # the built-in direct-Qdrant search_worker_documents was
+            # removed with PR #21, the rag server is its only source.
+            rag_entry = registry.get("search_worker_documents")
+            if rag_entry is None or rag_entry.origin != "mcp:rag":
+                fallback = (
+                    f"search_worker_documents is registered from "
+                    f"{rag_entry.origin}, not the rag server"
+                    if rag_entry is not None
+                    else "the worker has no search_worker_documents tool at all"
+                )
+                logger.warning(
+                    "RAG MCP tools not loaded for mission %s (worker "
+                    "subagent / retrieval needs search_worker_documents "
+                    "from the rag server): check RAG_MCP_SERVER_URL and "
+                    "RAG_MCP_TOOL_CAPABILITIES (worker_rag) — %s",
+                    state.get("mission_id") or mission.get("mission_id") or "?",
+                    fallback,
+                )
         tools = registry.get_langchain_tools(context)
         # Middleware: one handler instance per run, carrying this run's
         # execution context — it logs token usage + tool calls to the DB
@@ -469,7 +966,7 @@ def deep_agent_node(state: MissionState) -> dict:
         # run through this node anymore — the flow branch always won
         # the condition, and the gate returned None for every mission
         # — so they were dead code, not a fallback.
-        from runtime.harness.registry import effective_harness
+        from runtime.harness.registry import effective_harness_async
         from runtime.subgraph.flow import use_flow_subgraph
 
         execution_cfg = mission.get("execution") or {}
@@ -481,7 +978,7 @@ def deep_agent_node(state: MissionState) -> dict:
         # (same precedent: context["agent"] above) — the context was
         # already validated, and validate_agent_context only checks
         # the types of the keys it knows, so an extra key is safe.
-        _run_harness = effective_harness(state.get("mission_id"), execution_cfg)
+        _run_harness = await effective_harness_async(state.get("mission_id"), execution_cfg)
         context["harness"] = _run_harness
         use_flow = use_flow_subgraph(
             state.get("mission_id"),
@@ -489,6 +986,62 @@ def deep_agent_node(state: MissionState) -> dict:
             execution_cfg,
             harness=_run_harness,
         )
+        # Phase 3 (mission-runtime todos) + phase 4 (F5/F8/work state):
+        # resolve — or, for paths that bypassed the router (scheduled,
+        # card, direct dispatch), create — the runtime row for this
+        # session. Phase 4 resolves through the F5 rule, so a session
+        # idle longer than MISSION_RUNTIME_SESSION_MAX_AGE_DAYS gets a
+        # NEW generation here (old row expired, todos kept as audit)
+        # instead of the stale row; a fresh session continues the same
+        # row and loads its open todos + work state. Best-effort: a DB
+        # failure leaves the run without a persisted plan, exactly
+        # like a router turn whose write_plan had no DB. The row id
+        # is what the end-of-run persist below writes to.
+        runtime_id = state.get("mission_runtime_id")
+        runtime_todos: list = list(state.get("todos") or [])
+        runtime_thread_id: str | None = None
+        runtime_work_state: dict = {}
+        # Group 7: the adaptive worker budget reads last cycle's
+        # budget-stops + progress from this runtime's work_state.
+        runtime_info: dict | None = None
+        if state.get("session_id") and state.get("mission_id"):
+            try:
+                from app.services import mission_runtime_service as _mr_service
+                from runtime.mission_runtime import (
+                    normalize_work_state,
+                    resolve_run_mission_runtime,
+                    setup_todos_from_mission,
+                )
+
+                _run_runtime = resolve_run_mission_runtime(mission, state, input_data)
+                _resolved, _outcome = await _mr_service.resolve_runtime_for_turn_async(
+                    mission_id=state.get("mission_id") or "",
+                    session_id=state.get("session_id") or "",
+                    source=_run_runtime.source if _run_runtime else "classify",
+                    setup_todos=setup_todos_from_mission(mission),
+                )
+                runtime_id = _resolved["id"]
+                runtime_thread_id = _resolved["thread_id"]
+                runtime_work_state = normalize_work_state(_resolved.get("work_state"))
+                runtime_info = {
+                    "work_state": runtime_work_state,
+                    "cycles_completed": int(_resolved.get("cycles_completed") or 0),
+                }
+                if _outcome == "new_generation":
+                    logger.info(
+                        "Mission runtime: new generation %s for %s/%s (F5 — "
+                        "previous generation expired)",
+                        _resolved.get("generation"),
+                        state.get("session_id"),
+                        state.get("mission_id"),
+                    )
+                _row, _open = await _mr_service.get_runtime_with_open_todos_async(
+                    state.get("mission_id") or "",
+                    state.get("session_id") or "",
+                )
+                runtime_todos = list(_open)
+            except Exception as exc:  # noqa: BLE001 — todo load never breaks a run
+                logger.warning("Mission runtime todo load failed: %s", exc)
         # Human-in-the-loop interrupts (docs/interrupt.md): the mission
         # may gate tools in execution.interrupt_on. Flow mode cannot
         # pause/resume yet — fail fast with a clear error instead of
@@ -529,11 +1082,7 @@ def deep_agent_node(state: MissionState) -> dict:
                     "disable the flow"
                 ]
             }
-        plan_block = (
-            "\n\n".join(render_plan(s.map) for s in mapped_skills)
-            if mapped_skills
-            else ""
-        )
+        plan_block = "\n\n".join(render_plan(s.map) for s in mapped_skills) if mapped_skills else ""
         # Option B session history (docs/sessions.md): prior turns of
         # this execution's session, rendered into the system prompt in
         # ALL branches below (pinned version prompt, admin prompt,
@@ -562,10 +1111,33 @@ def deep_agent_node(state: MissionState) -> dict:
         )
         _limits = resolve_session_limits(
             version_limits=_version_limits,
-            agent_limits=(_load_agent_session_limits(agent_id) if not _version_limits else None),
+            agent_limits=(
+                await _load_agent_session_limits_async(agent_id) if not _version_limits else None
+            ),
         )
         _shown_turns, _render_omitted = cap_turns(_history.get("turns") or [], limits=_limits)
         _shown_omitted = (_history.get("omitted") or 0) + _render_omitted
+        # Group 7 measurement: history actually loaded vs the pin, so
+        # the adaptive rule (and the next tuning round) reads real
+        # numbers instead of the estimate the budget was planned on.
+        try:
+            from runtime.context_budget import estimate_tokens as _estimate_tokens
+
+            _history_tokens = _estimate_tokens(
+                "\n".join(
+                    f"{t.get('summary') or ''}" for t in _shown_turns
+                )
+            )
+        except Exception:  # noqa: BLE001 — measurement never breaks a run
+            _history_tokens = -1
+        logger.info(
+            "History loaded: %d turns shown, %d omitted (pin %d turns / %d tokens; ~%d est.)",
+            len(_shown_turns),
+            _shown_omitted,
+            _limits.max_turns,
+            _limits.max_tokens,
+            _history_tokens,
+        )
         history_block = render_session_history(
             _shown_turns,
             omitted=_shown_omitted,
@@ -589,28 +1161,89 @@ def deep_agent_node(state: MissionState) -> dict:
             # its own drops in session_service.load_session_history).
             _shown_ids = {t.get("execution_id") for t in _shown_turns}
             _dropped_turns = [
-                t
-                for t in (_history.get("turns") or [])
-                if t.get("execution_id") not in _shown_ids
+                t for t in (_history.get("turns") or []) if t.get("execution_id") not in _shown_ids
             ]
             if _dropped_turns:
-                from runtime.long_term_memory import encode_texts
+                from runtime.long_term_memory import aencode_texts
                 from runtime.session_history import render_turn
 
-                encode_texts(
+                await aencode_texts(
                     _session_id,
                     state.get("execution_id") or "",
                     [render_turn(t, i + 1) for i, t in enumerate(_dropped_turns)],
                     source="session_cap",
                 )
-            from runtime.long_term_memory import past_context_block
+        from runtime.long_term_memory import apast_context_block
+        from runtime.mission_runtime import is_active_round_input
 
-            history_block = past_context_block(
+        # Long-term memory is keyword-retrieved against this run's
+        # input. An active round's input is the runtime's fixed round
+        # text, so retrieval only brought back older copies of the same
+        # round (MLflow 2026-12-10: ~1.3k tokens per copy, ~6k per round).
+        if _session_id and not is_active_round_input(input_data):
+            # Group 7 measurement: LTM read-backs per round (chars the
+            # LTM join adds — 0 when it returns nothing).
+            _pre_ltm_len = len(history_block)
+            history_block = await apast_context_block(
                 _session_id,
                 json.dumps(input_data or {}, ensure_ascii=False),
                 history_block=history_block,
                 shown_execution_ids={t.get("execution_id") for t in _shown_turns},
             )
+            _ltm_chars = len(history_block) - _pre_ltm_len
+            if _ltm_chars:
+                logger.info(
+                    "LTM read-back: %d chars (~%d est. tokens) joined for execution %s",
+                    _ltm_chars,
+                    _ltm_chars // 4,
+                    state.get("execution_id") or "",
+                )
+        # Phase 4 (work state, B3 cách (ii)): the previous execution's
+        # leftovers ride as one block beside the history block, so the
+        # agent continues the unfinished work instead of starting
+        # over. Appended AFTER the LTM join so its tokens count in the
+        # reserved-history estimate below. Pending-approval/rejected
+        # todos never appear here — work state carries artifacts +
+        # outcome only; the active todo list is loaded separately and
+        # already excludes them (F11).
+        from runtime.mission_runtime import (
+            render_base_config_block,
+            render_work_state_block,
+            work_state_last_updated,
+        )
+
+        _work_state_block = render_work_state_block(
+            runtime_work_state,
+            shown_last_result=(_shown_turns[-1].get("summary") if _shown_turns else None),
+            shown_last_execution_id=(
+                _shown_turns[-1].get("execution_id") if _shown_turns else None
+            ),
+            # Group 6: the work_state's age is its writer's turn
+            # timestamp (None when that turn was trimmed away — then
+            # no stale marker rather than a guessed one).
+            last_updated=work_state_last_updated(runtime_work_state, _shown_turns),
+        )
+        if _work_state_block:
+            history_block = (
+                f"{history_block}\n\n{_work_state_block}" if history_block else _work_state_block
+            )
+        _base_config_block = render_base_config_block(mission)
+        if _base_config_block:
+            history_block = (
+                f"{history_block}\n\n{_base_config_block}"
+                if history_block
+                else _base_config_block
+            )
+        # Re-dispatch context (tran 2026-12-10, D/E): the earlier worker
+        # turn's reply + files + code-computed coverage, from session
+        # history (runtime/worker_context.py) — only into the `task`
+        # description (set on the middleware below), never the history
+        # block (its facts already sit in Result:). Active rounds keep
+        # their own runtime context and get only the current-date line.
+        from runtime.worker_context import task_context_block
+
+        _context_turns = [] if is_active_round_input(input_data) else list(_history.get("turns") or [])
+        _task_context = task_context_block(_context_turns, input_data)
         # Hooks (in-agent half): one middleware instance per run, over
         # the same registry the node already dispatched UserPromptSubmit
         # on. It denies dangerous tool calls, injects feedback on tool
@@ -624,9 +1257,19 @@ def deep_agent_node(state: MissionState) -> dict:
         # RETRIEVAL for missions without pre-retrieval — see
         # effective_history_tokens) minus those (a fresh session
         # with no history keeps the full slice for its own turns).
+        # Phase 2 (mission_runtime, layer 2): the run's determined
+        # runtime — carried in execution_input by the router, or
+        # derived here by rules for runs that bypassed the router
+        # (scheduled mode / card action). It rides into the
+        # middleware, which denies `task` while it is undetermined
+        # (see runtime/mission_runtime.resolve_run_mission_runtime).
+        from runtime.mission_runtime import resolve_run_mission_runtime
+
+        _run_runtime = resolve_run_mission_runtime(mission, state, input_data)
         from runtime.context_budget import (
+            default_max_result_tokens,
             effective_history_tokens,
-            estimate_tokens,
+            estimate_text_tokens,
         )
         from runtime.harness.registry import harness_requires_output_files
 
@@ -634,7 +1277,9 @@ def deep_agent_node(state: MissionState) -> dict:
         # history block) — bound once so the middleware args and the
         # remind send-cap derivation below read the same numbers.
         _history_budget_tokens = effective_history_tokens(mission, harness=_run_harness)
-        _reserved_history_tokens = estimate_tokens(history_block)
+        # Real tokens: the history block is measured by the trimmer in
+        # real tokens, so reserving in estimate units over-allocates.
+        _reserved_history_tokens = estimate_text_tokens(history_block)
 
         hook_middleware = HookMiddleware(
             hook_registry,
@@ -656,7 +1301,13 @@ def deep_agent_node(state: MissionState) -> dict:
             ),
             sequential_tool_names=frozenset(_run_harness.tool_calls.sequential),
             tool_budget_tools=frozenset(_run_harness.tool_budget.tools),
-            tool_budget_max_result_tokens=_run_harness.tool_budget.max_result_tokens,
+            # None = derive from the window ratio (TOOL_RESULT_SHARE);
+            # an explicit YAML value overrides, 0 disables the budget.
+            tool_budget_max_result_tokens=(
+                _run_harness.tool_budget.max_result_tokens
+                if _run_harness.tool_budget.max_result_tokens is not None
+                else default_max_result_tokens()
+            ),
             tool_budget_max_calls=_effective_tool_budget_max_calls(
                 _run_harness,
                 input_data,
@@ -668,6 +1319,9 @@ def deep_agent_node(state: MissionState) -> dict:
             # created — guard_destructive_target accepts those as
             # targets). Resolved above, before this middleware.
             agent=context.get("agent"),
+            # Phase 2: the run's determined mission runtime (or None
+            # when undetermined — the middleware then denies `task`).
+            mission_runtime=_run_runtime.to_dict() if _run_runtime else None,
             # The run's resolved harness (see the parse-once resolve
             # above): hooks read the model off it instead of
             # re-resolving (deny_builtin_tools,
@@ -681,9 +1335,13 @@ def deep_agent_node(state: MissionState) -> dict:
         # Other missions keep the default list (fault_analysis needs
         # `execute` in its sandbox). See
         # runtime/deep_agent.py::builtin_tools_exclusion.
+        hook_middleware.task_context_block = _task_context
         middleware = [hook_middleware]
         exclusion = builtin_tools_exclusion(
-            state.get("mission_id"), execution_cfg, harness=_run_harness
+            state.get("mission_id"),
+            execution_cfg,
+            harness=_run_harness,
+            agent=agent_obj,
         )
         if exclusion is not None:
             middleware.append(exclusion)
@@ -719,12 +1377,12 @@ def deep_agent_node(state: MissionState) -> dict:
         sandbox_note = None
         if (mission.get("execution") or {}).get("sandbox") is True and state.get("session_id"):
             try:
-                from app.core.db import SessionLocal
+                from app.core.db import AsyncSessionLocal
                 from app.services import sandbox_service
 
-                _sdb = SessionLocal()
+                _sdb = AsyncSessionLocal()
                 try:
-                    sandbox_backend = sandbox_service.resolve_session_sandbox(
+                    sandbox_backend = await sandbox_service.resolve_session_sandbox_async(
                         _sdb,
                         session_id=state["session_id"],
                         agent_id=agent_id,
@@ -732,7 +1390,7 @@ def deep_agent_node(state: MissionState) -> dict:
                         execution_config=execution_cfg,
                     )
                 finally:
-                    _sdb.close()
+                    await _sdb.close()
             except Exception as exc:  # noqa: BLE001 — sandbox never breaks a run
                 logger.warning("Sandbox backend unavailable: %s", exc)
                 sandbox_backend = None
@@ -743,14 +1401,40 @@ def deep_agent_node(state: MissionState) -> dict:
         export_run_started_at: float | None = None
         if sandbox_backend is not None:
             export_run_started_at = time.time()
-            begin = getattr(sandbox_backend, "begin_run_export", None)
-            if callable(begin):
-                begin(export_run_started_at)
+            # Phase F: see the worker-backend begin above.
+            begin_async = getattr(sandbox_backend, "begin_run_export_async", None)
+            if callable(begin_async):
+                await begin_async(export_run_started_at)
+            else:
+                begin = getattr(sandbox_backend, "begin_run_export", None)
+                if callable(begin):
+                    await asyncio.to_thread(begin, export_run_started_at)
         hook_middleware.sandbox_backend = sandbox_backend
         hook_middleware.export_run_started_at = export_run_started_at
         if use_flow:
             flow_hook_middleware.sandbox_backend = hook_middleware.sandbox_backend
             flow_hook_middleware.export_run_started_at = export_run_started_at
+        # Worker subagent (agent_lark_worker, B3): compiled LAZILY
+        # (phase 2, §C3) — the holder below builds at most once per
+        # run, only when something actually needs the worker. The flow
+        # branch hands the holder to the subgraph, which resolves it
+        # only for a routed flow that lists `task`; the free-form
+        # branch resolves it eagerly before building its agent (no
+        # flow declaration to key on). Best-effort, never raising —
+        # a failed build resolves to (None, ..., note) and the run
+        # proceeds without the worker (the flow branch then fails
+        # fast with a clear answer instead of letting the model
+        # retry `task` — see runtime/subgraph/flow.py).
+        # The compiled runnable used to be shared by every flow agent
+        # below (via extra_subagents) and by the free-form branch
+        # (via definition.subagents); both now go through the holder.
+        lazy_worker = _LazyWorkerSubagent(
+            mission, state, context, hook_middleware, registry, runtime_info=runtime_info
+        )
+        worker_subagent = None
+        worker_backend = None
+        worker_export_started_at = None
+        worker_note = None
         # The fixed prefix measured against the system-prompt budget —
         # set in each branch below, BEFORE the history block is
         # appended (history is charged to the history bucket, not here).
@@ -770,6 +1454,22 @@ def deep_agent_node(state: MissionState) -> dict:
                 update={
                     "llm_model": agent_version.model,
                     "llm_temperature": agent_version.temperature,
+                    # Per-agent provider (2026-12-08, direct Anthropic):
+                    # the version's seeded provider (e.g. "anthropic"
+                    # for agent_lark_me) selects the factory path; the
+                    # legacy "openai" label maps back to the global
+                    # provider in effective_llm_provider. getattr: test
+                    # doubles / older version shapes may not carry a
+                    # provider attribute yet — missing means global.
+                    # NEVER set llm_provider itself here —
+                    # resolved_llm_api_base / resolved_llm_api_key
+                    # derive from it, so flipping it would re-point
+                    # every other agent's base/key.
+                    # The flow-router (runtime/subgraph/flow.py) shares
+                    # this model_config, so it follows the agent's
+                    # provider too — accepted deliberately: the flow
+                    # route classifier runs the agent's own model.
+                    "agent_llm_provider": getattr(agent_version, "provider", "") or "",
                 }
             )
             base_prompt_text = agent_version.prompt_text
@@ -779,22 +1479,20 @@ def deep_agent_node(state: MissionState) -> dict:
             # No-version fallback: the agent class's own fallback
             # prompt (BaseAgent reads the seed YAML, AdminAgent returns
             # its text) — never MLflow (docs/agent-versioning.md).
-            base_prompt_text = resolve_no_version_system_prompt(
-                mission.get("agent_id")
-            )
+            base_prompt_text = resolve_no_version_system_prompt(mission.get("agent_id"))
         # The authenticated user, when known (guest API / JWT runs):
         # the agent must know who it is talking to, so it never treats
         # another user's data as this user's. One line in the system
         # prompt reaches every path (free-form, node and flow agents all
         # build from base_prompt_text). Never guest-supplied — it comes
         # from the execution row via run_mission.
+        # The line is readable when the user service has a profile for
+        # the user (Lark sync: name, contact email, role, Lark open_id
+        # — runtime/user_identity.py); otherwise it is the bare id.
         if state.get("user_id"):
-            base_prompt_text = (
-                base_prompt_text
-                + "\n\nCurrent user: "
-                + state["user_id"]
-                + " (the authenticated user talking to you)."
-            )
+            from runtime.user_identity import identity_line
+
+            base_prompt_text = base_prompt_text + "\n\n" + identity_line(state["user_id"])
         # Tracing (docs/sessions.md): the execution/session identity rides
         # in the LangSmith config of the agent invoke (free-form) or the
         # subgraph invoke (pilot) — built once, used by either path.
@@ -823,12 +1521,7 @@ def deep_agent_node(state: MissionState) -> dict:
         # shared and each branch only sets its prompt + runs the check.
         from runtime.context_budget import check_prefix_budgets
 
-        tools_text = "".join(
-            getattr(t, "name", "")
-            + (getattr(t, "description", "") or "")
-            + json.dumps(getattr(t, "args", {}) or {}, default=str)
-            for t in tools
-        )
+        tools_text = _tools_prompt_text(tools)
         skills_text = "".join(s.raw for s in (selected_skills or []))
         if use_flow:
             # Direction C: compile the first mapped skill's map into
@@ -841,9 +1534,31 @@ def deep_agent_node(state: MissionState) -> dict:
             # so this is a conservative upper bound for the per-flow
             # prompts. History/LTM/retrieval are charged to their own
             # buckets, not this check.
-            from runtime.subgraph.flow import build_flow_subgraph, run_flow_subgraph
+            from runtime.subgraph.flow import build_flow_subgraph, run_flow_subgraph_async
 
             prompt_for_budget = base_prompt_text
+            # A flow agent is handed only its flow's declared tools and
+            # the skills' name + description (progressive disclosure —
+            # the SKILL.md body is not in the prompt), and the router
+            # is handed no tools but its select_flow spec. Charging the
+            # whole registry and every SKILL.md body flagged an
+            # overrun no LLM call ever carried; measure what the
+            # largest flow actually receives.
+            from runtime.builtin_tools import BUILTIN_TOOL_NAMES
+            from runtime.subgraph.common import tools_for_node
+            from runtime.subgraph.flow import derive_flows
+
+            # Built-ins a node lists (task) come from middleware, not
+            # the tool list — not looked up here.
+            flow_tools_texts = [
+                _tools_prompt_text(
+                    tools_for_node(tools, [t for t in flow.tools if t not in BUILTIN_TOOL_NAMES])
+                )
+                for flow in derive_flows(mapped_skills[0].map)
+            ]
+            if flow_tools_texts:
+                tools_text = max(flow_tools_texts, key=len)
+            skills_text = "".join(f"{s.name}{s.description}" for s in (selected_skills or []))
             prefix_overruns = check_prefix_budgets(prompt_for_budget, tools_text, skills_text)
             for overrun in prefix_overruns:
                 logger.warning("Context budget overrun: %s", overrun)
@@ -860,6 +1575,19 @@ def deep_agent_node(state: MissionState) -> dict:
                 callbacks=[handler],
                 trace_metadata=trace_metadata,
                 trace_tags=trace_tags,
+                # Flow limits from the run's parsed harness (Plan B
+                # step 2 — _run_harness above): absolute caps, so a
+                # per-mission override in the mission YAML wins over
+                # the shared defaults; defaults equal the old
+                # hard-coded values, so omitting them changes nothing.
+                max_steps=_run_harness.flow_subgraph.max_steps,
+                max_tool_calls_per_flow=(_run_harness.flow_subgraph.max_tool_calls_per_flow),
+                max_route_attempts=(_run_harness.flow_subgraph.max_route_attempts),
+                # Worker subagent (B3, lazy — phase 2 §C3): the holder
+                # rides into the subgraph, which resolves (builds) it
+                # only when a routed flow lists `task`. Other flows
+                # never pay the compile cost.
+                worker_subagent_provider=lazy_worker,
                 # Prerequisites recorded in prior turns of this session
                 # still count: load_session_history reports them as
                 # prior_actions, and the flow cap seeds its satisfied
@@ -869,7 +1597,7 @@ def deep_agent_node(state: MissionState) -> dict:
                     (state.get("session_history") or {}).get("prior_actions") or ()
                 ),
             )
-            outcome = run_flow_subgraph(
+            outcome = await run_flow_subgraph_async(
                 subgraph,
                 mission,
                 input_data,
@@ -881,6 +1609,9 @@ def deep_agent_node(state: MissionState) -> dict:
                 session_id=state.get("session_id"),
                 execution_id=state.get("execution_id"),
                 callbacks=[handler],
+                # Phase 3: the runtime's open todos — a flow that lists
+                # `task` shows them to the worker (todo block).
+                todos=runtime_todos,
             )
         else:
             # Phase 0 (BaseAgent): the agent object owns its definition
@@ -894,9 +1625,26 @@ def deep_agent_node(state: MissionState) -> dict:
             prompt_for_budget = system_prompt_text
             if history_block:
                 system_prompt_text = system_prompt_text + "\n\n" + history_block
+            # Phase 3: the runtime's open todos, so the free-form agent
+            # works from the same plan the flow branch shows.
+            from runtime.mission_runtime import render_todo_block
+
+            _todo_block = render_todo_block(runtime_todos)
+            if _todo_block:
+                system_prompt_text = system_prompt_text + "\n\n" + _todo_block
             # agent_obj was resolved above (shared with the flow branch
             # and carried in the context for the registry's scope
             # policy); the definition is built from it here.
+            # Free-form has no flow declaration to key laziness on, so
+            # the worker builds eagerly here — same behaviour as
+            # before phase 2, through the same holder (a second
+            # resolve elsewhere in the run is a cache hit).
+            (
+                worker_subagent,
+                worker_backend,
+                worker_export_started_at,
+                worker_note,
+            ) = await lazy_worker.resolve()
             definition = agent_obj.definition(
                 tools=tools,
                 instructions=system_prompt_text,
@@ -904,6 +1652,9 @@ def deep_agent_node(state: MissionState) -> dict:
                 model_config=version_cfg if agent_version is not None else None,
                 middleware=middleware,
                 backend=sandbox_backend,
+                # Worker subagent (B3): forwarded to build_deep_agent
+                # as extra_subagents by compile() (only when set).
+                subagents=[worker_subagent] if worker_subagent else None,
             )
             # Fixed prefix (see the shared computation above):
             # prompt_for_budget was set by whichever branch ran.
@@ -915,6 +1666,7 @@ def deep_agent_node(state: MissionState) -> dict:
                 run_kwargs["skill_maps"] = [s.map for s in mapped_skills]
             run_kwargs["trace_metadata"] = trace_metadata
             run_kwargs["trace_tags"] = trace_tags
+
             # Doubles predating skill_maps / trace kwargs (older tests, eval
             # mocks) don't accept them — retry without each unknown kwarg;
             # the run proceeds, just without a plan trace / trace metadata.
@@ -922,10 +1674,10 @@ def deep_agent_node(state: MissionState) -> dict:
             # strips at least one kwarg, so the loop always terminates.
             # Resume kwargs are never stripped: dropping a resume decision
             # would re-run the agent instead of resuming it.
-            def _invoke_agent(_agent, _kwargs):
+            async def _invoke_agent(_agent, _kwargs):
                 while True:
                     try:
-                        return run_deep_agent(_agent, mission, input_data, **_kwargs)
+                        return await run_deep_agent_async(_agent, mission, input_data, **_kwargs)
                     except TypeError as exc:
                         msg = str(exc)
                         if "unexpected keyword argument 'skill_maps'" in msg:
@@ -946,7 +1698,7 @@ def deep_agent_node(state: MissionState) -> dict:
                 definition.response_format = response_format
             if interrupt_cfg is None:
                 agent = agent_obj.compile(definition, build_fn=build_deep_agent)
-                outcome = _invoke_agent(agent, run_kwargs)
+                outcome = await _invoke_agent(agent, run_kwargs)
             else:
                 # Human-in-the-loop (docs/interrupt.md): the agent is
                 # built with a checkpointer and a stable thread id; a
@@ -957,7 +1709,9 @@ def deep_agent_node(state: MissionState) -> dict:
                 # each build+invoke pair — the checkpoints live in the
                 # saver, so closing it across the pause is safe. A run
                 # that keeps hitting gated calls pauses again, up to
-                # MAX_INTERRUPTS_PER_RUN times. The new kwargs are only
+                # harness.flow_subgraph.max_interrupts_per_run times
+                # (default 10 — the old MAX_INTERRUPTS_PER_RUN). The new
+                # kwargs are only
                 # added when interrupt_on is configured, so older
                 # build_deep_agent doubles (fixed signatures) keep
                 # working on the common path.
@@ -967,13 +1721,13 @@ def deep_agent_node(state: MissionState) -> dict:
                 from runtime.interrupt import (
                     ALLOWED_DECISIONS,
                     agent_thread_id,
-                    interrupt_checkpointer,
+                    interrupt_checkpointer_async,
                     interrupt_payload,
                 )
 
-                thread_id = agent_thread_id(state.get("execution_id") or "")
+                thread_id = agent_thread_id(state.get("execution_id") or "", runtime_thread_id)
                 run_kwargs["checkpointer_thread_id"] = thread_id
-                with interrupt_checkpointer() as agent_cp:
+                async with interrupt_checkpointer_async() as agent_cp:
                     if agent_cp is None:
                         return {
                             "errors": [
@@ -985,19 +1739,24 @@ def deep_agent_node(state: MissionState) -> dict:
                         }
                     definition.checkpointer = agent_cp
                     agent = agent_obj.compile(definition, build_fn=build_deep_agent)
-                    outcome = _invoke_agent(agent, run_kwargs)
+                    outcome = await _invoke_agent(agent, run_kwargs)
                 pauses = 0
+                max_interrupts = _run_harness.flow_subgraph.max_interrupts_per_run
                 while outcome.get("interrupted"):
                     pauses += 1
-                    if pauses > MAX_INTERRUPTS_PER_RUN:
+                    if pauses > max_interrupts:
                         return {
                             "errors": [
                                 "Too many human-in-the-loop pauses "
-                                f"({MAX_INTERRUPTS_PER_RUN}); refusing to "
+                                f"({max_interrupts}); refusing to "
                                 "pause again"
                             ]
                         }
                     payload = interrupt_payload(outcome.get("interrupt_requests") or [])
+                    # Sync interrupt() in an async node: langgraph 1.2.20
+                    # has no ainterrupt — interrupt() raises GraphInterrupt
+                    # (or returns the resume value) via contextvars, with
+                    # no await involved, so it works as-is here.
                     decision = graph_interrupt(payload)
                     if decision not in ALLOWED_DECISIONS:
                         return {
@@ -1006,7 +1765,7 @@ def deep_agent_node(state: MissionState) -> dict:
                                 f"expected one of {list(ALLOWED_DECISIONS)}"
                             ]
                         }
-                    with interrupt_checkpointer() as agent_cp:
+                    async with interrupt_checkpointer_async() as agent_cp:
                         if agent_cp is None:
                             return {
                                 "errors": [
@@ -1021,8 +1780,29 @@ def deep_agent_node(state: MissionState) -> dict:
                         resume_kwargs = dict(run_kwargs)
                         resume_kwargs["resume_decision"] = decision
                         resume_kwargs["resume_request_count"] = len(payload["requests"])
-                        outcome = _invoke_agent(agent, resume_kwargs)
+                        outcome = await _invoke_agent(agent, resume_kwargs)
+        # Phase 2 lazy worker (§C3): the flow branch may have resolved
+        # the holder inside the subgraph (only when a `task` flow ran);
+        # the free-form branch resolved it above. Read the cached
+        # outcome here so the notes + file export below see the same
+        # values either way. A run whose flows never needed the worker
+        # has backend None / note None — no worker line in the notes,
+        # which is the point of lazy compile.
+        worker_backend = lazy_worker.backend
+        worker_export_started_at = lazy_worker.export_started_at
+        worker_note = lazy_worker.note
         notes = [f"Deep agent: {outcome.get('summary', '')}"] if outcome.get("summary") else []
+        # Lark delivery (tran 2026-12-10, A): the answer the session
+        # history keeps is what the reply tools actually delivered, not
+        # what the model's final text claims ("Deep agent:" above keeps
+        # the claim for audit). Agents without a delivery log no-op.
+        _delivery_note = None
+        try:
+            _delivery_note = agent_obj.reconcile_outcome(outcome)
+        except Exception as exc:  # noqa: BLE001 — reconciliation never breaks a run
+            logger.warning("Delivery reconciliation failed: %s", exc)
+        if _delivery_note:
+            notes.append(_delivery_note)
         if version_note and version_note not in (state.get("notes") or []):
             notes.append(version_note)
         # Sandbox backend (docs/sandbox.md): one line saying which
@@ -1030,6 +1810,32 @@ def deep_agent_node(state: MissionState) -> dict:
         # the in-memory backend because no sandbox was available.
         if sandbox_note:
             notes.append(sandbox_note)
+        # Worker subagent (B3): one line saying whether the worker
+        # was available and which backend it ran on (or why not).
+        if worker_note:
+            notes.append(worker_note)
+        _worker_meter = getattr(hook_middleware, "worker_meter", None)
+        if _worker_meter is not None and getattr(_worker_meter, "worker_budget", None) is not None:
+            _wb = _worker_meter.worker_budget
+            _spend = (
+                f"Worker budget: {_worker_meter.worker_tokens_used} counted tokens "
+                f"(uncached input + output; cap {getattr(_wb, 'max_tokens', 0)}; "
+                f"raw {_worker_meter.worker_raw_tokens}, cached "
+                f"{_worker_meter.worker_cached_tokens}) over "
+                f"{_worker_meter.worker_model_calls} model call(s)"
+            )
+            if _worker_meter.worker_estimated_calls:
+                _spend += (
+                    f" ({_worker_meter.worker_estimated_calls} estimated — "
+                    "no usage metadata)"
+                )
+            _spend += (
+                f", {_worker_meter.shared_counters.snapshot_tool_calls()} tool call(s) "
+                f"(ceiling {getattr(_wb, 'max_tool_calls', 0)})"
+            )
+            if _worker_meter.worker_stop_reason:
+                _spend += f"; stopped: {_worker_meter.worker_stop_reason}"
+            notes.append(_spend)
         # Option B session history: one line saying how many prior
         # turns the agent was shown (the turns themselves are in the
         # system prompt, not in the result). Counts are the turns
@@ -1075,6 +1881,41 @@ def deep_agent_node(state: MissionState) -> dict:
                 f"message(s) (~{hook_middleware.trimmed_tokens} tokens) "
                 "to fit the history budget"
             )
+        # Phase 3 (mission-runtime todos): persist the agent's final
+        # todo list to the runtime's DB table. The F11 gate lives in
+        # the service: non-setup proposals become pending_approval +
+        # a Lark card, never active rows. Best-effort — a DB failure
+        # leaves the in-memory list in the result but changes no rows.
+        # The open list after the sync is the surviving plan: it goes
+        # into result["todos"] below and into the returned state, so
+        # the next execution loads it from the DB.
+        persisted_todos: list = list(runtime_todos)
+        _sync_summary: dict = {}
+        if runtime_id:
+            try:
+                from app.services import mission_runtime_service as _mr_service
+
+                _sync_summary = await _mr_service.sync_todos_from_agent_async(
+                    runtime_id,
+                    outcome.get("todos"),
+                    execution_id=state.get("execution_id"),
+                    chat_id=input_data.get("chat_id") if isinstance(input_data, dict) else None,
+                )
+                _row_after, _open_after = await _mr_service.get_runtime_with_open_todos_async(
+                    state.get("mission_id") or "",
+                    state.get("session_id") or "",
+                )
+                if _row_after is not None:
+                    persisted_todos = list(_open_after)
+                _pending = _sync_summary.get("pending_approval") or []
+                if _pending:
+                    notes.append(
+                        "Todo chờ phê duyệt: "
+                        f"{len(_pending)} việc "
+                        f"(đã gửi {_sync_summary.get('cards_sent', 0)} card)"
+                    )
+            except Exception as exc:  # noqa: BLE001 — todo persist never breaks a run
+                logger.warning("Mission runtime todo persist failed: %s", exc)
         # Fill the mission's declared output-schema keys from the agent
         # outcome so an autonomous run can validate (Option A, tran
         # 2026-11-11). The result MERGES with the capability subgraph's
@@ -1095,6 +1936,42 @@ def deep_agent_node(state: MissionState) -> dict:
             result["summary"] = summary
         if "actions_taken" in required_keys:
             result["actions_taken"] = outcome.get("actions_taken") or []
+        # No-progress signal for the chain: whether this round changed
+        # the plan (a status change, a new todo, or a new proposal).
+        result["todos_changed"] = bool(
+            (_sync_summary.get("updated") or [])
+            or (_sync_summary.get("added") or [])
+            or (_sync_summary.get("pending_approval") or [])
+        )
+        # Worker files + spend (tran 2026-12-10): what the worker
+        # uploaded (MinIO key/link) and what it cost, so a later turn's
+        # history and the operator see them without opening the trace.
+        if _worker_meter is not None and getattr(_worker_meter, "worker_budget", None) is not None:
+            if _worker_meter.worker_uploaded_files:
+                result["worker_files"] = list(_worker_meter.worker_uploaded_files)
+            result["worker_usage"] = {
+                "tokens": _worker_meter.worker_tokens_used,
+                "raw_tokens": _worker_meter.worker_raw_tokens,
+                "cached_tokens": _worker_meter.worker_cached_tokens,
+                "cache_creation_tokens": _worker_meter.worker_cache_creation_tokens,
+                "auto_upload_errors": list(_worker_meter.worker_auto_upload_errors),
+                "model_calls": _worker_meter.worker_model_calls,
+                "estimated_calls": _worker_meter.worker_estimated_calls,
+                "tool_calls": _worker_meter.shared_counters.snapshot_tool_calls(),
+                "stop_reason": _worker_meter.worker_stop_reason,
+                # Group 1: this worker's metered USD cost.
+                "cost_usd": round(_worker_meter.cost_usd_cents / 100, 4),
+            }
+        # Group 1: the whole run's metered USD cost (main agent +
+        # worker), from the process-local ledger.
+        try:
+            from runtime.llm_cost import LEDGER
+
+            _exec_cost = LEDGER.total_cents(state.get("execution_id") or "")
+            if _exec_cost > 0:
+                result["cost_usd"] = round(_exec_cost / 100, 4)
+        except Exception:  # noqa: BLE001 — cost reporting never breaks a run
+            pass
         if "evidence" in required_keys:
             result["evidence"] = list(state.get("evidence") or []) or (
                 outcome.get("evidence") or []
@@ -1111,12 +1988,34 @@ def deep_agent_node(state: MissionState) -> dict:
             # Only missions declaring `files` pay for this; a missing
             # sandbox (fallback backend) exports nothing — the
             # "Sandbox unavailable" note above already says why.
-            from runtime.sandbox.export import export_output_files
+            # Phase F: async export (async sandbox twin; the
+            # sync twin stays for sync callers / tests).
+            from runtime.sandbox.export import export_output_files_async
 
-            exported, export_notes = export_output_files(
+            exported, export_notes = await export_output_files_async(
                 sandbox_backend,
                 run_started_at=export_run_started_at,
             )
+            # Worker subagent (B3): the worker's own sandbox may hold
+            # files the calling agent never wrote (its output/ is a
+            # different backend). Export those too and merge, so the
+            # worker's files land in result["files"] like the
+            # caller's — deduped by sandbox path.
+            if worker_backend is not None:
+                worker_exported, worker_export_notes = await export_output_files_async(
+                    worker_backend,
+                    run_started_at=worker_export_started_at,
+                )
+                seen_paths = {e.get("path") for e in exported if isinstance(e, dict)}
+                exported = [
+                    *exported,
+                    *(
+                        e
+                        for e in worker_exported
+                        if not (isinstance(e, dict) and e.get("path") in seen_paths)
+                    ),
+                ]
+                export_notes = [*export_notes, *worker_export_notes]
             result["files"] = exported
             notes.extend(export_notes)
             warnings = build_export_result_warnings(exported, export_notes)
@@ -1132,6 +2031,10 @@ def deep_agent_node(state: MissionState) -> dict:
                 if key in structured:
                     result[key] = structured[key]
         tool_failures = outcome.get("errors") or []
+        # Phase 3: the surviving plan rides in the result too (extra
+        # keys are ignored by validate_results), so the execution
+        # output itself carries the todos the next run continues from.
+        result["todos"] = persisted_todos
         graph_errors = _execution_diagnostic_errors(tool_failures)
         if tool_failures:
             # Business-level tool refusals (a delete refused, a cancel
@@ -1149,9 +2052,7 @@ def deep_agent_node(state: MissionState) -> dict:
         from runtime.guest_result import apply_guest_result_to_state
         from runtime.subgraph.flow import append_unique_errors as _dedupe_errors
 
-        merged_evidence = list(state.get("evidence") or []) + list(
-            outcome.get("evidence") or []
-        )
+        merged_evidence = list(state.get("evidence") or []) + list(outcome.get("evidence") or [])
         result, merged_evidence = apply_guest_result_to_state(
             result,
             merged_evidence,
@@ -1160,6 +2061,25 @@ def deep_agent_node(state: MissionState) -> dict:
         )
         diag_errors: list[str] = []
         _dedupe_errors(diag_errors, list(graph_errors))
+        # Phase 4 (work state, B3 cách (ii)): persist this run's
+        # leftovers — the durable output artifacts (MinIO files from
+        # result["files"], inline-only content is skipped) + the
+        # outcome summary — into the runtime row, so the next
+        # execution loads them as the work-state block above. Runs
+        # after the file export, because that is what produces the
+        # durable artifact pointers. Best-effort like the todo sync.
+        if runtime_id:
+            try:
+                from app.services import mission_runtime_service as _mr_service
+
+                await _mr_service.save_work_state_async(
+                    runtime_id,
+                    artifacts=list(result.get("files") or []),
+                    last_outcome=outcome.get("summary") or "",
+                    last_execution_id=state.get("execution_id") or "",
+                )
+            except Exception as exc:  # noqa: BLE001 — work-state persist never breaks a run
+                logger.warning("Mission runtime work-state persist failed: %s", exc)
         return {
             "evidence": merged_evidence if merged_evidence else (outcome.get("evidence") or []),
             "result": result,
@@ -1168,6 +2088,10 @@ def deep_agent_node(state: MissionState) -> dict:
             "agent_version": agent_version.version if agent_version is not None else None,
             "agent_version_drift": agent_version_drift,
             "hook_events": hook_events,
+            # Phase 3: the runtime row + surviving plan, for the next
+            # execution in this session.
+            "mission_runtime_id": runtime_id,
+            "todos": persisted_todos,
         }
     except GraphInterrupt:
         # Human-in-the-loop pause (docs/interrupt.md): the graph must
@@ -1191,14 +2115,7 @@ def deep_agent_node(state: MissionState) -> dict:
 
 
 def _root_causes_from_evidence(evidence: list | None) -> list[str]:
-    """One root-cause line per substantive evidence item.
-
-    The line is the item's own summary, which already cites its
-    source (fault code/title, document title, relation). Only real
-    findings count — "error"/"empty"/"summary" items are not causes.
-    With no substantive evidence the honest fallback is the same one
-    the capability path uses. Nothing is invented here.
-    """
+    """One root-cause line per substantive evidence item."""
     causes = [
         str((item or {}).get("summary") or "").strip()
         for item in (evidence or [])
@@ -1227,13 +2144,7 @@ _ACTIONABLE_WORDS = (
 
 
 def _recommendations_from_summary(summary: str) -> list[str]:
-    """Actionable sentences from the agent's own summary (max 3).
-
-    A sentence only qualifies when it reads as an action (see
-    ``_ACTIONABLE_WORDS``) — the returned text is quoted verbatim
-    from the summary. With no actionable sentence, a single honest
-    generic item is returned instead of an invented specific action.
-    """
+    """Actionable sentences from the agent's own summary (max 3)."""
     actions: list[str] = []
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", summary or ""):
         text = sentence.strip()
@@ -1252,11 +2163,7 @@ def _grounding_tokens(text: str) -> set[str]:
 
 
 def _is_grounded(cause: str, evidence: list) -> bool:
-    """True when a root cause is supported by at least one evidence item:
-    it shares a distinctive token with an evidence summary, or an
-    evidence item's id appears in it. The honest "unknown — insufficient
-    evidence" fallback is not a claim, so it counts as grounded. A cause
-    with no checkable tokens (e.g. a bare code) is not punished."""
+    """True when a root cause is supported by at least one evidence item:"""
     lowered = cause.strip().lower()
     if lowered.startswith("unknown"):
         return True
@@ -1277,14 +2184,7 @@ def _allowed_tool_names(
     sandbox_enabled: bool = False,
     harness: MissionHarness | None = None,
 ) -> set[str] | None:
-    """Tool names this mission's capabilities allow (None = cannot tell,
-    e.g. the tool modules failed to import — the trace check is then
-    skipped instead of flagging everything).
-
-    ``harness`` is the run's already-resolved model when the caller
-    has it; without one the helper loads it (cached per mission) —
-    the validate node has no resolved model to pass, so it relies on
-    that cached load (0 extra parses in-run)."""
+    """Tool names this mission's capabilities allow (None = cannot tell,"""
     try:
         import runtime.tools  # noqa: F401 — registers built-in tools
         from runtime.deep_agent import allowed_builtin_tool_names
@@ -1305,12 +2205,7 @@ def _allowed_tool_names(
 
 
 def _execution_diagnostic_errors(errors: list[str] | None) -> list[str]:
-    """Graph / router failures that belong in validation errors.
-
-    Tool-outcome lines (``Tool '…' reported failure``) stay in
-    ``result.tool_failures`` only — they are agent-handled refusals,
-    not missing-evidence failures.
-    """
+    """Graph / router failures that belong in validation errors."""
     if not errors:
         return []
     out: list[str] = []
@@ -1341,9 +2236,7 @@ def _errors_explain_empty_evidence(errors: list[str]) -> bool:
     return any(any(m in line for m in markers) for line in diag)
 
 
-def build_export_result_warnings(
-    exported: list, export_notes: list[str]
-) -> list[str] | None:
+def build_export_result_warnings(exported: list, export_notes: list[str]) -> list[str] | None:
     """``result.export_warnings`` payload from export notes + file count."""
     warns = [n for n in export_notes if n.startswith("Export:")]
     if warns:
@@ -1353,27 +2246,8 @@ def build_export_result_warnings(
     return None
 
 
-def validate_results(state: MissionState) -> dict:
-    """Check evidence, output schema and success criteria.
-
-    Layer 5 (prompt-injection defense) adds three checks that FLAG but
-    never fail a run — flags live in result["validation_flags"] and mark
-    the execution for review:
-    - grounding: each root_causes item must be supported by some
-      collected evidence; ungrounded causes move to
-      result["ungrounded_root_causes"] and never reach the official
-      report.
-    - tool trace: actions_taken must be a subset of the tools this
-      mission's capabilities allow.
-    - detection: evidence/root-cause text matching instruction-like
-      patterns (Layer 6) is flagged with the matched signal.
-
-    Layer 3 (tran 2026-11-13) FAILS the run instead of flagging: when
-    collected evidence names data outside the execution's scope — an
-    asset_id other than the input's, or a guest other than the
-    session's bound guest — the run is FAILED. Reads stay open, but
-    out-of-scope data must not reach the result.
-    """
+async def validate_results(state: MissionState) -> dict:
+    """Check evidence, output schema and success criteria."""
     errors = list(state.get("errors") or [])
     from runtime.subgraph.flow import append_unique_errors
 
@@ -1447,9 +2321,9 @@ def validate_results(state: MissionState) -> dict:
     session_id = state.get("session_id") or ""
     if session_id:
         try:
-            from runtime.scope import SCOPE_UNKNOWN, get_bound_guest_id
+            from runtime.scope import SCOPE_UNKNOWN, aget_bound_guest_id
 
-            scope_guest = get_bound_guest_id(session_id)
+            scope_guest = await aget_bound_guest_id(session_id)
             if scope_guest is SCOPE_UNKNOWN:
                 # Store failure: no guest check (same as unbound) — a
                 # store outage must not fail validation outright.
@@ -1475,7 +2349,6 @@ def validate_results(state: MissionState) -> dict:
     return {"result": result, "status": "SUCCEEDED"}
 
 
-# --- Routing ---
 def route_after_understand(state: MissionState) -> str:
     mode = state.get("mode", "hybrid")
     if mode == "autonomous":
@@ -1492,8 +2365,7 @@ def route_after_capability(state: MissionState) -> str:
 
 
 def build_mission_graph(checkpointer=None):
-    """Compile the Mission Graph. Pass a checkpointer for persistent state
-    (see get_checkpointer); without one the graph is stateless per run."""
+    """Compile the Mission Graph. Pass a checkpointer for persistent state"""
     graph = StateGraph(MissionState)
     graph.add_node("understand", understand_mission)
     graph.add_node("capability", capability_node)
@@ -1520,19 +2392,7 @@ mission_graph = build_mission_graph()
 
 
 def _to_libpq_dsn(url: str) -> str:
-    """Convert a SQLAlchemy postgres URL to a libpq DSN.
-
-    ``PostgresSaver.from_conn_string`` expects a libpq connection
-    string (``postgresql://...``), but ``settings.database_url`` is a
-    SQLAlchemy URL (``postgresql+psycopg://...``) — passing it through
-    verbatim fails at parse time with ``missing "=" after
-    "postgresql+psycopg://..."`` and the graph silently runs
-    stateless. Strip the driver (``postgresql+psycopg`` ->
-    ``postgresql``) via ``sqlalchemy.make_url``; already-plain
-    ``postgresql://`` URLs and non-postgres URLs pass through
-    untouched. Best-effort: any parse/import problem returns the
-    original URL and the caller's warning path reports the failure.
-    """
+    """Convert a SQLAlchemy postgres URL to a libpq DSN."""
     try:
         from sqlalchemy.engine import make_url
 
@@ -1546,22 +2406,18 @@ def _to_libpq_dsn(url: str) -> str:
 
 _CHECKPOINTER_SETUP_LOCK = threading.Lock()
 _checkpointer_setup_done = False
+# Async twin of the lock above, for the async setup path: an
+# asyncio.Lock must never be held across a sync call and a
+# threading.Lock must never be awaited on — each path guards the
+# shared `_checkpointer_setup_done` flag with its own lock. Setup is
+# idempotent (migrations), so a sync+async setup racing in one
+# process would only repeat the migration, never corrupt it.
+_CHECKPOINTER_SETUP_ALOCK = asyncio.Lock()
 
 
 @contextlib.contextmanager
 def get_checkpointer():
-    """Postgres checkpointer (optional, off by default), as a context manager.
-
-    Needs CHECKPOINT_ENABLED=true and the `postgres-checkpoint` extra.
-    Yields None when unavailable — the graph then runs without persistent
-    checkpoints.
-
-    In langgraph-checkpoint-postgres >= 3, `PostgresSaver.from_conn_string`
-    is itself a context manager: the saver is only usable while that
-    context is open, so callers must hold this context for the whole graph
-    run (see run_mission). Entering it opens the connection and `setup()`
-    creates the checkpoint tables.
-    """
+    """Postgres checkpointer (optional, off by default), as a context manager."""
     global _checkpointer_setup_done
     if not settings.checkpoint_enabled:
         yield None
@@ -1598,27 +2454,74 @@ def get_checkpointer():
         yield None
 
 
-@contextlib.contextmanager
-def _mission_checkpointer(for_interrupt: bool):
-    """Checkpointer for one run_mission call.
-
-    Plain runs keep the existing behaviour (Postgres when enabled,
-    else stateless). A run whose mission declares ``interrupt_on``
-    goes through ``interrupt_checkpointer`` instead, which falls back
-    to the process-local memory saver in dev/test — the mission-graph
-    ``interrupt()`` needs a checkpointer even when Postgres is off.
-    """
-    if for_interrupt:
-        from runtime.interrupt import interrupt_checkpointer
-
-        with interrupt_checkpointer() as checkpointer:
+@contextlib.asynccontextmanager
+async def get_checkpointer_async():
+    """Async twin of :func:`get_checkpointer` (Phase G, R5(a))."""
+    global _checkpointer_setup_done
+    if not settings.checkpoint_enabled:
+        yield None
+        return
+    try:
+        from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+    except ImportError:
+        try:
+            from langgraph_checkpoint_postgres.aio import AsyncPostgresSaver
+        except ImportError:
+            logger.warning("Postgres checkpointer package not installed; running without it.")
+            yield None
+            return
+    try:
+        async with AsyncPostgresSaver.from_conn_string(
+            _to_libpq_dsn(settings.database_url)
+        ) as checkpointer:
+            # setup() runs CREATE INDEX CONCURRENTLY — same once-per-
+            # process guard as the sync twin (see its comment).
+            if not _checkpointer_setup_done:
+                try:
+                    async with _CHECKPOINTER_SETUP_ALOCK:
+                        if not _checkpointer_setup_done:
+                            await checkpointer.setup()
+                            _checkpointer_setup_done = True
+                except Exception as exc:  # noqa: BLE001 — checkpoint is best-effort
+                    logger.warning("Could not set up Postgres checkpointer: %s", exc)
+                    yield None
+                    return
             yield checkpointer
-    else:
+    except Exception as exc:  # noqa: BLE001 — checkpoint is best-effort
+        logger.warning("Could not set up Postgres checkpointer: %s", exc)
+        yield None
+
+
+@contextlib.asynccontextmanager
+async def _mission_checkpointer_async(for_interrupt: bool):
+    """Checkpointer for one :func:`run_mission_async` call (Phase G, R5(a))."""
+    if for_interrupt:
+        async with get_checkpointer_async() as checkpointer:
+            if checkpointer is not None:
+                yield checkpointer
+                return
+        from runtime.interrupt import interrupt_checkpointer_async
+
+        async with interrupt_checkpointer_async() as checkpointer:
+            yield checkpointer
+        return
+    if not settings.checkpoint_enabled:
         with get_checkpointer() as checkpointer:
             yield checkpointer
+        return
+    async with get_checkpointer_async() as checkpointer:
+        yield checkpointer
 
 
-def run_mission(
+async def _graph_ainvoke(graph, graph_input, *, config: dict):
+    """Invoke a mission graph, async when it has ``ainvoke``."""
+    ainvoke = getattr(graph, "ainvoke", None)
+    if ainvoke is not None:
+        return await ainvoke(graph_input, config=config)
+    return await asyncio.to_thread(graph.invoke, graph_input, config)
+
+
+async def run_mission_async(
     mission: dict,
     input_data: dict,
     execution_id: str,
@@ -1626,28 +2529,9 @@ def run_mission(
     session_id: str | None = None,
     user_id: str | None = None,
     resume_decision: str | None = None,
+    mission_runtime_thread_id: str | None = None,
 ) -> dict:
-    """Run one execution through the Mission Graph and return final state.
-
-    Reuses the module-level compiled `mission_graph` unless a Postgres
-    checkpointer is enabled (then a graph is built with it).
-
-    ``session_history`` is the Option B history dict from
-    ``session_service.load_session_history`` ({"turns", "omitted",
-    "total_prior"}) — None means no history, and the run behaves
-    exactly as before (fresh session, or callers that pass nothing).
-
-    ``user_id`` is the authenticated user (JWT "sub", or None for
-    service-key / schedule / admin dispatch). It rides in the state so
-    deep_agent_node can tell the agent who is talking to it.
-
-    ``resume_decision`` resumes a run paused on ``interrupt_on``
-    (docs/interrupt.md): "approve" or "reject". The mission graph is
-    resumed with ``Command(resume=decision)`` on the same thread, so
-    the node continues after its ``interrupt()`` call and resumes the
-    deep agent with the decision. Requires a checkpoint to resume
-    from; anything else raises instead of starting a fresh run.
-    """
+    """Run one execution through the Mission Graph and return final state."""
 
     # Human-in-the-loop (docs/interrupt.md): a mission that gates
     # tools needs a checkpointer for the pause/resume to work at all.
@@ -1663,9 +2547,7 @@ def run_mission(
 
     interrupt_cfg = parse_interrupt_on((mission.get("execution") or {}).get("interrupt_on"))
     if resume_decision is not None and resume_decision not in ALLOWED_DECISIONS:
-        raise ValueError(
-            f"resume_decision must be one of {list(ALLOWED_DECISIONS)}"
-        )
+        raise ValueError(f"resume_decision must be one of {list(ALLOWED_DECISIONS)}")
     # Tracing for direct callers (worker, eval, langgraph dev): the API
     # lifespan already calls this for its own process. No-op without a key.
     from infra.langsmith_setup import setup_langsmith
@@ -1681,7 +2563,9 @@ def run_mission(
     # without the pinned allowed_tools gate, instead of silently
     # falling back to pre-versioning behaviour.
     agent_id = mission.get("agent_id") or ""
-    agent_version, agent_version_drift, _version_failed = _resolve_agent_version(agent_id)
+    agent_version, agent_version_drift, _version_failed = await _resolve_agent_version_async(
+        agent_id
+    )
     version_note = (
         _ungated_version_note(agent_id, _version_failed)
         if agent_id and agent_version is None
@@ -1725,7 +2609,7 @@ def run_mission(
     with mlflow_execution_run(
         execution_id, mission.get("mission_id", ""), agent_id or None, session_id
     ):
-        with _mission_checkpointer(interrupt_cfg is not None) as checkpointer:
+        async with _mission_checkpointer_async(interrupt_cfg is not None) as checkpointer:
             if interrupt_cfg is not None and checkpointer is None:
                 raise RuntimeError(
                     "execution.interrupt_on requires a checkpointer: set "
@@ -1743,30 +2627,75 @@ def run_mission(
                 "recursion_limit": app_settings.graph_recursion_limit,
             }
             resume = False
+            prior_turn_on_thread = False
             if checkpointer:
-                config["configurable"] = {"thread_id": execution_id}
+                # Phase 4 (F8): the thread is the RUNTIME's thread
+                # (per-session), not the execution's — resolved once
+                # here so the snapshot read, the resume and the fresh
+                # invoke all use the same thread.
+                from runtime.mission_runtime import resolve_run_thread_id
+
+                _run_thread_id = resolve_run_thread_id(
+                    mission,
+                    {"session_id": session_id, "mission_id": mission.get("mission_id", "")},
+                    input_data,
+                    explicit_thread_id=mission_runtime_thread_id,
+                    execution_id=execution_id,
+                )
+                config["configurable"] = {"thread_id": _run_thread_id}
                 try:
-                    snapshot = checkpointer.get_tuple(config)
-                    resume = snapshot is not None and snapshot.checkpoint is not None
+                    # Async read (Phase G): the async saver and the
+                    # memory savers all have aget_tuple. The sync
+                    # get_tuple fallback stays behind this guard for a
+                    # sync-only saver supplied by a test double — it
+                    # runs a short sync read on the loop, never in
+                    # production (the async saver is used there).
+                    aget_tuple = getattr(checkpointer, "aget_tuple", None)
+                    if aget_tuple is not None:
+                        snapshot = await aget_tuple(config)
+                    else:
+                        snapshot = checkpointer.get_tuple(config)
+                    # Phase 4 (F8): the thread is shared by every
+                    # execution of the runtime, so "a checkpoint exists"
+                    # no longer means "this run was interrupted". Only
+                    # a checkpoint written by THIS execution (redelivery
+                    # or an interrupt resume) is resumed; a checkpoint
+                    # left by an earlier turn means a new turn, which
+                    # must run from START with its own input — resuming
+                    # it would replay the previous turn's final state.
+                    snap_meta = (getattr(snapshot, "metadata", None) or {}) if snapshot else {}
+                    resume = (
+                        snapshot is not None
+                        and snapshot.checkpoint is not None
+                        and snap_meta.get("execution_id") == execution_id
+                    )
+                    prior_turn_on_thread = (
+                        snapshot is not None
+                        and snapshot.checkpoint is not None
+                        and not resume
+                    )
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("Could not read checkpoint for %s: %s", execution_id, exc)
             if resume_decision is not None:
                 if checkpointer is None:
-                    raise RuntimeError(
-                        f"Cannot resume execution {execution_id}: no checkpointer"
-                    )
+                    raise RuntimeError(f"Cannot resume execution {execution_id}: no checkpointer")
                 if not resume:
                     raise RuntimeError(
                         f"Cannot resume execution {execution_id}: no checkpoint found"
                     )
                 from langgraph.types import Command
 
-                final_state = graph.invoke(
-                    Command(resume=resume_decision), config=config
+                final_state = await _graph_ainvoke(
+                    graph, Command(resume=resume_decision), config=config
                 )
             else:
-                graph_input = None if resume else initial_state
-                final_state = graph.invoke(graph_input, config=config)
+                if resume:
+                    graph_input = None
+                elif prior_turn_on_thread:
+                    graph_input = fresh_turn_input(initial_state)
+                else:
+                    graph_input = initial_state
+                final_state = await _graph_ainvoke(graph, graph_input, config=config)
             # A pause on interrupt_on surfaces as __interrupt__ in the
             # returned state (updates made before interrupt() are NOT
             # preserved — verified empirically). Translate it into the
@@ -1780,3 +2709,47 @@ def run_mission(
                     "interrupt": interrupt_payload(requests),
                 }
     return dict(final_state)
+
+
+def fresh_turn_input(initial_state: dict) -> dict:
+    """Graph input for a NEW turn on a thread that already has a checkpoint."""
+    import typing
+
+    from langgraph.types import Overwrite
+
+    hints = typing.get_type_hints(MissionState, include_extras=True)
+    out: dict = {}
+    for key, hint in hints.items():
+        has_reducer = typing.get_origin(hint) is typing.Annotated and any(
+            callable(m) for m in getattr(hint, "__metadata__", ())
+        )
+        value = initial_state.get(key)
+        out[key] = Overwrite(list(value or [])) if has_reducer else value
+    for key, value in initial_state.items():
+        out.setdefault(key, value)
+    return out
+
+
+def run_mission(
+    mission: dict,
+    input_data: dict,
+    execution_id: str,
+    session_history: dict | None = None,
+    session_id: str | None = None,
+    user_id: str | None = None,
+    resume_decision: str | None = None,
+    mission_runtime_thread_id: str | None = None,
+) -> dict:
+    """Sync wrapper over :func:`run_mission_async` (same signature,"""
+    return asyncio.run(
+        run_mission_async(
+            mission,
+            input_data,
+            execution_id,
+            session_history=session_history,
+            session_id=session_id,
+            user_id=user_id,
+            resume_decision=resume_decision,
+            mission_runtime_thread_id=mission_runtime_thread_id,
+        )
+    )

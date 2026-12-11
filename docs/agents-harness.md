@@ -114,6 +114,15 @@ Docker images copy `seeds/` and `skills/` at build time — rebuild the image
 | `builtin_tools.deny` | Hide/deny deepagents built-ins (hotel) |
 | `builtin_tools.deny_message_template` | Hook message (`{tool_name}` placeholder only) when deny is true |
 | `flow_subgraph.enabled` | Use the structured flow router when skills are mapped |
+| `flow_subgraph.max_steps` | Max node executions per run (route calls + flow executions), default `12` — see "Flow subgraph limits" below |
+| `flow_subgraph.max_tool_calls_per_flow` | Max tool calls per flow execution, default `10` — see "Flow subgraph limits" below |
+| `flow_subgraph.max_interrupts_per_run` | Max human-in-the-loop pauses (`interrupt_on`) per run, default `10` — see "Flow subgraph limits" below |
+| `flow_subgraph.max_route_attempts` | Max route attempts per route node (first try + reprompts), default `2` — see "Flow subgraph limits" below |
+| `router.model` | Fast pre-worker router model (null → `ROUTER_LLM_MODEL` → agent model). Classifies every chat turn; no keyword/regex routing |
+| `router.canned_replies` | `{key: text}` fast answers the router model picks by `reply_key`; `{skill_list}` expands from the catalog |
+| `router.fallback_decision` | `execute` (default) or `hold` when the router model gives no usable decision |
+| `router.history_turns` / `router.history_tokens` | Router-only session history: the last N turns (default 3), one compact line each (user message → status: answer), capped at this many tokens (default ~307 — 30% of `prompt_tokens`; both derive from the window ratio). The deep agent keeps its own history budget |
+| `loops[].preserve_input_keys` | Loop `input` keys whose stored Schedule value wins on re-seed (like `enabled`); the YAML value seeds a fresh row only |
 | `guest_output.register_reply_tools` | Register `reply_to_guest` / booking confirmation tools (seed-time only) |
 | `guest_output.capability` | Registry capability for those synthetic tools |
 | `notifications.notify_admin_actions` | SUCCEEDED runs of this mission notify Slack when output has a non-empty `actions_taken` (admin actions; failures notify for every mission) |
@@ -126,8 +135,137 @@ Docker images copy `seeds/` and `skills/` at build time — rebuild the image
 | `sandbox.command_timeout_max_seconds` | Ceiling for model-requested timeouts (default `600`); must be ≥ `command_timeout_seconds` |
 | `tool_calls.sequential` | Tool names that must not run in parallel within one model turn; later parallel calls get a deferral `ToolMessage` (enforced in middleware, not via model bind) |
 | `tool_budget.tools` | Tool names subject to the shared execution result budget |
-| `tool_budget.max_result_tokens` | Max estimated tokens of tool results charged per execution (main + subagents) |
-| `tool_budget.max_calls` | Per-tool call caps for the execution (e.g. `tavily_search: 4`) |
+| `tool_budget.max_result_tokens` | Max estimated tokens of tool results charged per execution (main + subagents). Omitted = derive from the window ratio (~36.6% of the window, 93,750 at 256,000); `0` disables the budget; a value overrides the ratio |
+| `tool_budget.max_calls` | Per-tool call caps for the execution (e.g. `tavily_search: 4`). MCP tool names are accepted as keys too — see "MCP call caps" below |
+
+## Flow subgraph limits (harness expansion, 2026-12-08)
+
+`harness.flow_subgraph` used to carry only `enabled`. The four limits
+below are per-mission overrides; each default equals the constant the
+code previously hardcoded, so omitting them changes nothing.
+
+| Field | Default | Meaning |
+|-------|---------|---------|
+| `max_steps` | `12` | Node executions per run (route calls + flow executions). A multi-request turn is route → flow → route → flow, so 12 leaves headroom over the old node compiler's cap of 5. Reaching it at a `route` node ends the run with a "Plan step cap … reached" error |
+| `max_tool_calls_per_flow` | `10` | Tool calls inside one flow execution (enforced by the `ToolCallCap` middleware). The flat 5 of the old node compiler was too small: one policy-lookup run spent 5 calls on search/read retries alone, and a booking flow legitimately needs check + quote + create |
+| `max_interrupts_per_run` | `10` | Human-in-the-loop pauses (`execution.interrupt_on`) per run. Past this the run refuses to pause again ("Too many human-in-the-loop pauses") instead of looping on approvals forever |
+| `max_route_attempts` | `2` | Route attempts per route node: the first route model call plus one reprompt when the first choice is missing/invalid. A second failure ends routing (`END`) and the run falls back to the clarification reply |
+
+Example override in a mission YAML:
+
+```yaml
+harness:
+  flow_subgraph:
+    enabled: true
+    max_steps: 8
+    max_tool_calls_per_flow: 6
+```
+
+> Status (2026-12-08): these four fields are live in
+> `runtime/harness/schema.py:70-77` (`FlowSubgraphHarness`, with
+> validators at `:81-88`), shared defaults in
+> `runtime/harness/defaults.yaml:13-16`, pinned explicitly in
+> `seeds/missions/agent_lark_me_mission.yaml:140-143`, and plumbed at
+> run time in `runtime/mission_graph.py:1268-1270` (into
+> `build_flow_subgraph`) and `:1409` (interrupt cap). The module
+> constants remain as the schema defaults' mirror / fallback:
+> `MAX_FLOW_STEPS = 12` and `MAX_TOOL_CALLS_PER_FLOW = 10` and
+> `MAX_ROUTE_ATTEMPTS = 2` (`runtime/subgraph/flow.py:142,150,157`),
+> `MAX_INTERRUPTS_PER_RUN = 10` (`runtime/mission_graph.py:70`).
+> Changing a schema default changes live behaviour — keep the two in sync.
+
+## MCP call caps (`tool_budget.max_calls`)
+
+`tool_budget.max_calls` accepts **MCP tool names as keys**, not only
+builtin tools. Before this, MCP reads were uncapped in `max_calls`:
+they were charged into the shared token pool (`mcp_budget`, see below)
+but the pre-call `reserve_budget_call` was a no-op for them, exactly
+like builtin reads. A cap entry makes the same pre-call gate apply:
+`wrap_tool_call` (`runtime/hooks/middleware.py:503-537`) resolves the
+tool's origin (`is_mcp_tool`), and a call past the cap is blocked
+before it runs with a `BUDGET_EXHAUSTED` `ToolMessage` (no raise, no
+retry into the cap).
+
+```yaml
+harness:
+  tool_budget:
+    max_calls:
+      lark_send_message: 5        # builtin write tool
+      lark_list_tasklists: 10     # MCP read tool (server lark)
+      lark_list_tasklist_tasks: 10 # MCP read tool (server lark)
+```
+
+Notes:
+
+- `tool_budget.tools` (the list) stays **builtin-only** — seed
+  validation still rejects an MCP name there. Only `max_calls` keys
+  accept MCP names; the gate keys on the tool's registry origin
+  (`mcp:<server>`), not on the YAML list.
+- Token charging is unchanged: every MCP result still counts toward
+  `tool_budget.max_result_tokens` (`mcp_budget`) and is truncated or
+  blocked pre-call when the shared pool is exhausted.
+- **Cap value decided for agent_lark_me (2026-12-08, tran: "đặt 10
+  hết"):** every MCP tool name in the capability maps is capped at 10
+  per run in `seeds/missions/agent_lark_me_mission.yaml`
+  (`tool_budget.max_calls`) — the 7 Lark reads, `search_worker_documents`
+  (worker_rag), and the 2 `documents` RAG tools (capped although
+  unreachable today). Until a mission sets one, MCP tools remain
+  uncapped in `max_calls` (current behaviour for other missions).
+- **Seed validation is STRICT:** `seeds/load_missions.py` fails the
+  seed when a `max_calls` key names no tool — a misspelled key would
+  otherwise silently cap nothing. A key is valid when it is a builtin
+  registry tool or an MCP tool (in a configured
+  `<NAME>_MCP_TOOL_CAPABILITIES` map, or in the known-MCP fallback
+  list in `runtime/tools/mcp_adapter.py`).
+
+## Tool timeout / retry (`ToolEntry`)
+
+`ToolEntry.timeout_seconds` (default 60) and `retry_count` (default
+1) are enforced in `HookMiddleware.wrap_tool_call` /
+`awrap_tool_call` (`runtime/hooks/middleware.py`, via
+`runtime/tool_call_enforcement.py`) — the single path every agent
+tool call takes, so main agent, worker subagent and flow agents are
+all covered, sync and async alike:
+
+- Timeout is per attempt: sync runs the handler in a one-worker
+  thread pool (`Future.result(timeout=...)`; `signal` was rejected
+  — main-thread-only, and the agent runs on worker threads), async
+  uses `asyncio.wait_for` (cancels the attempt). A timeout's outcome
+  is unknown — the attempt may still complete in the background —
+  so the agent sees a "timed out" error, not a success.
+- Retry is transient-only (`TimeoutError` / `ConnectionError` and
+  the equivalent httpx/requests/aiohttp timeout/connect classes)
+  and READ-only: `retry_count` is retries after the first attempt.
+  Write tools (`read_only=False`) and unknown tools are never
+  retried — a timeout / reset after the server processed the request
+  is indistinguishable from "never sent", so retrying could
+  double-send (e.g. `lark_send_message`). A completed call returning
+  an error `ToolMessage`, and any non-transient exception, are never
+  retried; the last error is returned, never swallowed.
+
+## Global limits (Settings / `.env.example`)
+
+Limits that apply to **every** mission live in `Settings`
+(`app/config.py`), not in mission YAML, so the operator can change
+them with env vars. The following were previously hard to discover
+(they existed in `Settings` but had no line in `.env.example`):
+
+| Env var | Default | Meaning |
+|---------|---------|---------|
+| `GRAPH_RECURSION_LIMIT` | `80` | LangGraph recursion cap per flow (`recursion_limit` in `mission_graph.py`); 80 is above the historical 50 default to tolerate multi-tool flows |
+| `LLM_REQUEST_TIMEOUT_SECONDS` | `120` | Timeout (seconds) per LLM request |
+| `LLM_REQUEST_MAX_RETRIES` | `2` | Retries per LLM request |
+| `HARNESS_INDEX_TTL_SECONDS` | `30` | How long the cached harness index is trusted (safety bound on the `(updated_at,)` / `(mtime_ns, version)` cache key) |
+| `HARNESS_INDEX_DB_TIMEOUT_SECONDS` | `2.0` | How long a harness-index DB refresh may take before the index is treated as degraded (`GET /health` → `harness_index_degraded`) |
+| `EXECUTION_STALE_RUNNING_SECONDS` | `7200` | `RUNNING` executions older than this are marked stale (reaper / reclaim) |
+| `CELERY_VISIBILITY_TIMEOUT_SECONDS` | `0` | Celery visibility timeout; `0` = `EXECUTION_TIMEOUT_SECONDS + 600`. Must exceed worst-case task runtime so unacked work is not redelivered early |
+
+Related global limits already in `.env.example`: `CHECKPOINT_ENABLED`
+(`false`), `EXECUTION_TIMEOUT_SECONDS` (`3600`). Caveats: the Bedrock
+provider path does not pass `LLM_REQUEST_TIMEOUT_SECONDS` /
+`LLM_REQUEST_MAX_RETRIES` through (boto3 defaults apply there); the
+router overrides both per call (`llm_request_max_retries: 0`, timeout
+from its own deadline).
 
 Agent fallback prompt (no AgentVersion): the agent class declares it
 — `BaseAgent.fallback_system_prompt` reads the agent's seed YAML
@@ -139,7 +277,7 @@ There is no `system_prompt_fallback` Literal anymore.
 1. `make new-agent NAME=my_agent` — agent + mission + `skills/.../SKILL.md`
 2. Edit the new YAML: `allowed_tools`, objective, harness overrides if needed
 3. `make seed-agent AGENT=my_agent MISSION=my_agent_mission`
-4. Optional: map MCP tools in `.env` `MCP_TOOL_CAPABILITIES`
+4. Optional: map MCP tools per server in file chung `.env` (`<NAME>_MCP_TOOL_CAPABILITIES`)
 5. `python scripts/manual/agent_config_check.py --static-only --mission …`
    (harness + seed/DB drift, no live LLM)
 
@@ -157,5 +295,5 @@ edits across Python, YAML, env, and docs).
 |---------|----------|
 | Capability subgraph (`fault_analysis` only) | `runtime/mission_graph.py` |
 | Admin Slack notifications | `runtime/notifications/slack.py` |
-| Tool → capability registration (fault/admin/MCP) | `runtime/tools/*`, `MCP_TOOL_CAPABILITIES` |
+| Tool → capability registration (fault/admin/MCP) | `runtime/tools/*`, `<NAME>_MCP_TOOL_CAPABILITIES` |
 | Manual / eval script mission constants | `scripts/manual/*.py`, etc. |

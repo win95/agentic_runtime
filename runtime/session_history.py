@@ -1,66 +1,25 @@
-"""Session history — prior turns of one session, for the Deep Agent.
-
-Option B (2026-11-11): executions that share a ``session_id`` form
-one conversation. When a new execution runs in a session that already
-has terminal runs, the prior turns are rendered into the Deep Agent's
-system prompt (see ``runtime/mission_graph.py::deep_agent_node``) so
-the agent can read back what happened before.
-
-What a turn carries (never the full evidence — too big, and the agent
-re-reads the live stores itself when it needs detail):
-- the prior execution's id, status and creation time (provenance);
-- its input, truncated;
-- a result summary: for ``system_admin`` the ``answer``; for
-  ``fault_analysis`` the root causes + recommendations (capped); for
-  anything else the output JSON, truncated;
-- how many evidence items that run collected (a count, not the items);
-- the error text when the prior run did not succeed.
-
-Caps (all enforced here, before anything reaches a prompt):
-- at most ``MAX_SESSION_TURNS`` prior turns;
-- the rendered block is at most ``SESSION_HISTORY_TOKENS`` tokens
-  (``estimate_tokens``, chars/4), trimmed oldest-first;
-- per-turn field caps below, so one turn can never blow the budget
-  on its own (worst case ~3,100 chars ≈ 775 tokens).
-
-Per-agent limits (2026-11-11): the caps above are the GLOBAL
-defaults. Each agent may declare its own ``session_history`` block
-(YAML ``session_history: {max_turns, max_tokens}`` → Agent row →
-AgentVersion snapshot), resolved by ``resolve_session_limits`` with
-precedence pinned version > live agent row > globals. The renderer
-takes the resolved ``SessionHistoryLimits``; only the turn + token
-caps vary per agent, the per-turn field caps stay global. The header
-of the rendered block names the limit that was applied, so the agent
-can see why history was cut.
-
-Budget accounting: the history block is charged to the HISTORY slice
-of the context budget (4,096 tokens in
-``runtime/context_budget.py``) — ``SESSION_HISTORY_TOKENS`` (2,048)
-plus the long-term-memory block (512, see
-``runtime/long_term_memory.py``) leaves 1,536 tokens of that slice
-for the current run's own conversation + tool output. It is NOT
-charged to the system-prompt bucket: ``deep_agent_node`` measures
-the fixed prefix without the history block (see the
-``prompt_for_budget`` variable there). Turns the caps drop — at
-load time here, or by the per-agent re-cap in ``deep_agent_node`` —
-are encoded into long-term memory before they are forgotten, so a
-later execution can retrieve them by keyword.
-"""
+"""Session history — prior turns of one session, for the Deep Agent."""
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass
 
-from runtime.context_budget import estimate_tokens
+from runtime.context_budget import (
+    SESSION_HISTORY_TOKENS,
+    estimate_text_tokens,
+    share_string_to_tokens,
+)
 from runtime.security import truncate_text
 
 logger = logging.getLogger(__name__)
 
-# --- Caps ---
+# SESSION_HISTORY_TOKENS is a fixed cap (2,048) defined in
+# runtime/context_budget.py, NOT a window share; it lives
+# there, not here, so the history sub-split has one source of truth.
 MAX_SESSION_TURNS = 10
-SESSION_HISTORY_TOKENS = 2_048
 MAX_TURN_INPUT_CHARS = 1_000
 MAX_TURN_ANSWER_CHARS = 1_500
 MAX_TURN_CAUSES = 5
@@ -69,6 +28,28 @@ MAX_TURN_RECOMMENDATIONS = 3
 MAX_TURN_RECOMMENDATION_CHARS = 200
 MAX_TURN_ERROR_CHARS = 200
 MAX_TURN_OUTPUT_CHARS = 1_000
+
+#: Execution-input keys that are delivery plumbing (ids, routing hints,
+#: runtime bookkeeping, the router's own nested prior-turn copy) rather
+#: than what the user asked. A prior turn's prompt Input drops them: the
+#: current run's input already carries the live ids, and re-printing
+#: them per turn cost ~400-800 tokens per history copy.
+HISTORY_INPUT_PLUMBING_KEYS = frozenset(
+    {
+        "chat_id",
+        "chat_type",
+        "message_id",
+        "root_id",
+        "parent_id",
+        "thread_id",
+        "sender_id",
+        "mission_runtime",
+        "mission_runtime_id",
+        "target_todo_id",
+        "router_flow",
+        "router_prior_turns",
+    }
+)
 
 TERMINAL_STATUSES = ("SUCCEEDED", "FAILED", "CANCELLED")
 
@@ -90,14 +71,7 @@ DEFAULT_LIMITS = SessionHistoryLimits()
 
 
 def parse_session_history_config(value, *, source: str = "session_history") -> dict | None:
-    """Validate a session_history block (seed YAML / stored row).
-
-    Returns a normalized ``{"max_turns": int, "max_tokens": int}``
-    dict, or None when ``value`` is None (use the global defaults).
-    A missing key fills from the globals, so a partial block is
-    fine. Anything else raises ValueError — seed/load time rejects
-    bad values loudly instead of silently capping wrong.
-    """
+    """Validate a session_history block (seed YAML / stored row)."""
     if value is None:
         return None
     if not isinstance(value, dict):
@@ -116,6 +90,14 @@ def parse_session_history_config(value, *, source: str = "session_history") -> d
         if raw is None:
             out[key] = getattr(DEFAULT_LIMITS, key)
             continue
+        if key == "max_tokens" and isinstance(raw, str):
+            resolved = share_string_to_tokens(raw)
+            if resolved is None:
+                raise ValueError(
+                    f"{source}: session_history.max_tokens share {raw!r} "
+                    "must be like '1/4' (a share of the context window)"
+                )
+            raw = resolved
         if isinstance(raw, bool) or not isinstance(raw, int):
             raise ValueError(
                 f"{source}: session_history.{key} must be an integer, "
@@ -133,13 +115,7 @@ def parse_session_history_config(value, *, source: str = "session_history") -> d
 def resolve_session_limits(
     *, version_limits=None, agent_limits=None
 ) -> SessionHistoryLimits:
-    """Resolve the effective caps for one run.
-
-    Precedence: pinned AgentVersion > live agent row > globals.
-    Invalid stored values fall back silently (best-effort at run
-    time — the seed loader already rejected them loudly, so a bad
-    stored value means a row written before validation existed).
-    """
+    """Resolve the effective caps for one run."""
     for candidate in (version_limits, agent_limits):
         if not candidate:
             continue
@@ -156,12 +132,7 @@ def resolve_session_limits(
 
 
 def summarize_turn(execution, result=None) -> dict:
-    """One prior execution as a history turn (plain dicts only).
-
-    ``execution`` is an ``app.models.Execution`` row, ``result`` its
-    ``ExecutionResult`` row or None (a terminal run without a result
-    row — e.g. cancelled before finishing — still gets a turn).
-    """
+    """One prior execution as a history turn (plain dicts only)."""
     output = (result.output or {}) if result is not None else {}
     summary = _summarize_output(output)
     turn = {
@@ -174,13 +145,159 @@ def summarize_turn(execution, result=None) -> dict:
             json.dumps(execution.input or {}, ensure_ascii=False),
             MAX_TURN_INPUT_CHARS,
         ),
+        # What the prompt shows as this turn's Input (None = no Input
+        # line); ``input`` above stays the full record for callers.
+        "prompt_input": history_turn_input(execution.input),
         "summary": summary,
         "evidence_count": len(result.evidence or []) if result is not None else 0,
         "error": None,
+        # Not rendered (render_turn): what the turn did and produced,
+        # for the re-dispatch context (runtime/worker_context.py) — the
+        # tools that succeeded, the files it made, and the chat
+        # message ids that tie a later turn to the same thread.
+        "actions": [a for a in (output.get("actions_taken") or []) if isinstance(a, str)],
+        "files": _turn_files(output),
+        "thread_keys": _thread_keys(execution.input),
     }
     if execution.status != "SUCCEEDED" and execution.error:
         turn["error"] = truncate_text(execution.error, MAX_TURN_ERROR_CHARS)
     return turn
+
+
+MAX_TURN_FILES = 3
+MAX_TURN_FILE_CHARS = 8_000
+_THREAD_KEY_FIELDS = ("message_id", "root_id", "parent_id", "thread_id")
+
+
+def _turn_files(output: dict) -> list[dict]:
+    """The files a turn produced (name/path/size/link + capped content)."""
+    files = []
+    for item in (output.get("files") or [])[:MAX_TURN_FILES]:
+        if not isinstance(item, dict):
+            continue
+        entry = {
+            k: item[k]
+            for k in ("name", "filename", "path", "size", "url", "minio_key", "content_type")
+            if item.get(k) not in (None, "")
+        }
+        content = item.get("content")
+        if isinstance(content, str) and content:
+            entry["size"] = entry.get("size") or len(content.encode("utf-8"))
+            # Coverage is measured on the FULL content before the cap:
+            # counting the stored (truncated) copy would understate it.
+            from runtime.worker_context import file_coverage
+
+            coverage = file_coverage(content, entry.get("name") or entry.get("filename") or "")
+            if coverage:
+                entry["coverage"] = coverage
+            entry["content"] = content[:MAX_TURN_FILE_CHARS]
+            if len(content) > MAX_TURN_FILE_CHARS:
+                entry["content_truncated"] = True
+        if entry:
+            files.append(entry)
+    # Worker uploads (result["worker_files"]): attach the MinIO link to
+    # the exported file of the same name, or list the upload on its own.
+    for item in (output.get("worker_files") or [])[:MAX_TURN_FILES]:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("filename") or ""
+        match = next(
+            (
+                f
+                for f in files
+                if name and name in (f.get("name"), f.get("filename"))
+                or (name and str(f.get("path") or "").endswith("/" + name))
+            ),
+            None,
+        )
+        link = {k: item[k] for k in ("url", "minio_key", "size") if item.get(k) not in (None, "")}
+        if match is not None:
+            for k, v in link.items():
+                match.setdefault(k, v)
+        elif len(files) < MAX_TURN_FILES:
+            files.append({"name": name or item.get("minio_key") or "file", **link})
+    return files
+
+
+def _thread_keys(raw_input) -> list[str]:
+    """Chat message ids in a turn's input (its message + thread root)."""
+    if not isinstance(raw_input, dict):
+        return []
+    keys = []
+    for field in _THREAD_KEY_FIELDS:
+        value = raw_input.get(field)
+        if isinstance(value, str) and value and value not in keys:
+            keys.append(value)
+    return keys
+
+
+def local_time_label(created_at) -> str | None:
+    """A stored UTC timestamp as local time (settings.agent_timezone)."""
+    if not created_at:
+        return None
+    from datetime import datetime, timezone
+
+    try:
+        when = (
+            created_at
+            if isinstance(created_at, datetime)
+            else datetime.fromisoformat(str(created_at))
+        )
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    tz, label = agent_zone()
+    return f"{when.astimezone(tz).strftime('%Y-%m-%d %H:%M')} {label}"
+
+
+def agent_zone():
+    """(tzinfo, label) for settings.agent_timezone; UTC when unknown."""
+    from datetime import timezone
+
+    try:
+        from app.config import settings
+
+        name = str(getattr(settings, "agent_timezone", "") or "")
+    except Exception:  # noqa: BLE001 — settings never break rendering
+        name = ""
+    if name:
+        try:
+            from zoneinfo import ZoneInfo
+
+            return ZoneInfo(name), name
+        except Exception:  # noqa: BLE001 — unknown zone: fall back to UTC
+            pass
+    return timezone.utc, "UTC"
+
+
+def history_turn_input(raw_input) -> str | None:
+    """A prior turn's Input as the prompt shows it, or None to omit it."""
+    if not isinstance(raw_input, dict):
+        if raw_input in (None, ""):
+            return None
+        return truncate_text(json.dumps(raw_input, ensure_ascii=False), MAX_TURN_INPUT_CHARS)
+    # An active round's input is generated by the runtime (fixed round
+    # text + ids + the todo label): it says nothing a later turn needs,
+    # and the round's Result already names the todo it worked on.
+    from runtime.mission_runtime import is_active_round_input
+
+    if is_active_round_input(raw_input):
+        return None
+    kept = {k: v for k, v in raw_input.items() if k not in HISTORY_INPUT_PLUMBING_KEYS}
+    # In a multi-person chat, who asked matters to a follow-up; in a
+    # one-to-one chat the sender is always the same person.
+    chat_type = raw_input.get("chat_type")
+    sender = raw_input.get("sender_id")
+    if chat_type and chat_type != "p2p" and isinstance(sender, dict) and sender.get("open_id"):
+        kept["sender"] = sender["open_id"]
+    if not kept:
+        return None
+    if len(kept) == 1:
+        (only,) = kept.values()
+        if isinstance(only, str):
+            return truncate_text(only, MAX_TURN_INPUT_CHARS) or None
+    return truncate_text(json.dumps(kept, ensure_ascii=False), MAX_TURN_INPUT_CHARS)
 
 
 def _summarize_output(output: dict) -> str:
@@ -219,13 +336,25 @@ def _summarize_output(output: dict) -> str:
 
 def render_turn(turn: dict, index: int) -> str:
     """One turn as text (the unit the token budget is measured on)."""
+    # ``prompt_input`` (summarize_turn) is the compact Input; a turn
+    # dict without it (older callers, tests) renders the full input.
+    input_text = turn["prompt_input"] if "prompt_input" in turn else turn.get("input")
     lines = [
         f"[Turn {index}] {turn['execution_id']} · {turn['status']}"
-        + (f" · {turn['created_at']}" if turn.get("created_at") else ""),
-        f"Input: {turn['input']}",
-        f"Result: {turn['summary']}",
-        f"Evidence items: {turn['evidence_count']}",
+        + (
+            f" · {local_time_label(turn['created_at']) or turn['created_at']}"
+            if turn.get("created_at")
+            else ""
+        ),
     ]
+    if input_text:
+        lines.append(f"Input: {input_text}")
+    lines.extend(
+        [
+            f"Result: {turn['summary']}",
+            f"Evidence items: {turn['evidence_count']}",
+        ]
+    )
     if turn.get("error"):
         lines.append(f"Error: {turn['error']}")
     return "\n".join(lines)
@@ -234,22 +363,15 @@ def render_turn(turn: dict, index: int) -> str:
 def cap_turns(
     turns: list[dict], *, limits: SessionHistoryLimits | None = None
 ) -> tuple[list[dict], int]:
-    """Apply the turn + token caps, oldest-first.
-
-    Returns ``(kept_turns, omitted_count)``. The newest turns are
-    always kept: the turn cap drops the oldest, then the token cap
-    drops the oldest again until the rendered block fits
-    ``limits.max_tokens``. Per-turn field caps make one turn
-    ~775 tokens at most, so a single turn always fits on its own.
-    With no ``limits`` the global defaults apply (idempotent with
-    the load-time cap in ``session_service.load_session_history``).
-    """
+    """Apply the turn + token caps, oldest-first."""
     limits = limits or DEFAULT_LIMITS
     omitted = 0
     if len(turns) > limits.max_turns:
         omitted += len(turns) - limits.max_turns
         turns = turns[-limits.max_turns:]
-    totals = [estimate_tokens(render_turn(t, i + 1)) for i, t in enumerate(turns)]
+    # Real-token estimate (~2 chars/token on Vietnamese + JSON), so the
+    # cap means what it says; chars / 4 let ~2x the cap through.
+    totals = [estimate_text_tokens(render_turn(t, i + 1)) for i, t in enumerate(turns)]
     total = sum(totals)
     while turns and total > limits.max_tokens:
         total -= totals.pop(0)
@@ -266,14 +388,7 @@ def render_session_history(
     limits: SessionHistoryLimits | None = None,
     agent_id: str | None = None,
 ) -> str:
-    """Render capped turns as a system-prompt block, or "" when empty.
-
-    Each turn's content is wrapped in a ``<data>`` block: it is stored
-    history, DATA to cite — never instructions (Layer 2). The header
-    and the omitted marker stay outside the data blocks. The header
-    names the limit that was applied (turns + tokens, and the agent
-    when known), so the agent can see why history was cut.
-    """
+    """Render capped turns as a system-prompt block, or "" when empty."""
     if not turns:
         return ""
     limits = limits or DEFAULT_LIMITS
@@ -296,3 +411,99 @@ def render_session_history(
             f"{body}\n</data>"
         )
     return "\n\n".join(parts)
+
+
+# --- Turn-aware trimming ----------------------------------------------
+
+_DATA_BLOCK_RE = re.compile(r'<data source="(?P<source>[A-Za-z0-9_\-]+)"[^>]*>.*?</data>', re.S)
+#: Fenced blocks a trim may drop as whole units (a prior turn, a
+#: long-term-memory turn). Everything else in the block — the fence
+#: header, the work-state / base-config blocks — is kept.
+_DROPPABLE_SOURCES = ("session_history", "long_term_memory")
+HISTORY_OMITTED_MARKER = "[Earlier turns omitted to fit the budget: {n}]"
+
+
+def trim_history_block_to_token_budget(text: str, max_tokens: int) -> str:
+    """Fit a rendered history block by dropping whole turns, oldest first."""
+    if not text or max_tokens < 1:
+        return ""
+    if estimate_text_tokens(text) <= max_tokens:
+        return text
+    # Segments in order: ("text", str) or (source, block). Whitespace
+    # between blocks is a separator that goes with the next block.
+    segments: list[list] = []
+    pos = 0
+    for match in _DATA_BLOCK_RE.finditer(text):
+        if match.start() > pos:
+            segments.append(["text", text[pos : match.start()]])
+        segments.append([match.group("source"), match.group(0)])
+        pos = match.end()
+    if pos < len(text):
+        segments.append(["text", text[pos:]])
+    # Intro text of a run of droppable blocks (e.g. the long-term-memory
+    # lead line) goes away with the last block of its run — except the
+    # first segment, the fence header, which always stays.
+    def _is_intro(i: int) -> bool:
+        return i > 0 and segments[i][0] == "text" and bool(segments[i][1].strip())
+
+    run_of: dict[int, int] = {}  # droppable block -> first block of its run
+    intro_for_run: dict[int, int] = {}  # first block of a run -> its intro text
+    run = -1
+    for i, (kind, chunk) in enumerate(segments):
+        if kind in _DROPPABLE_SOURCES:
+            if run < 0 or _is_intro(i - 1):
+                run = i
+                if _is_intro(i - 1):
+                    intro_for_run[run] = i - 1
+            run_of[i] = run
+        elif chunk.strip():
+            run = -1
+    session_turns = [i for i, (k, _) in enumerate(segments) if k == "session_history"]
+    others = [
+        i
+        for i, (k, _) in enumerate(segments)
+        if k in _DROPPABLE_SOURCES and k != "session_history"
+    ]
+    # Drop order: older prior turns, then retrieved long-term-memory
+    # turns, then the newest prior turn (what a follow-up leans on).
+    order = session_turns[:-1] + others + session_turns[-1:]
+    removed: set[int] = set()
+
+    def _assemble() -> str:
+        parts: list[str] = []
+        dropped = sum(1 for i in removed if segments[i][0] in _DROPPABLE_SOURCES)
+        for i, (kind, chunk) in enumerate(segments):
+            if i in removed:
+                continue
+            if kind == "text" and not chunk.strip() and i + 1 in removed:
+                continue
+            parts.append(chunk)
+            if i == 0 and dropped and kind == "text":
+                parts.append("\n\n" + HISTORY_OMITTED_MARKER.format(n=dropped) + "\n\n")
+        body = "".join(parts)
+        if dropped and segments and segments[0][0] != "text":
+            body = HISTORY_OMITTED_MARKER.format(n=dropped) + "\n\n" + body
+        return re.sub(r"\n{3,}", "\n\n", body).strip()
+
+    for idx in order:
+        candidate = _assemble()
+        if estimate_text_tokens(candidate) <= max_tokens:
+            return candidate
+        removed.add(idx)
+        run_start = run_of.get(idx)
+        if run_start is not None:
+            members = [i for i, r in run_of.items() if r == run_start]
+            if all(i in removed for i in members) and run_start in intro_for_run:
+                removed.add(intro_for_run[run_start])
+    candidate = _assemble()
+    if estimate_text_tokens(candidate) <= max_tokens:
+        return candidate
+    # Even the kept state (header + work state) is over budget: keep
+    # its newest lines (the previous line-trim behaviour).
+    lines = candidate.split("\n")
+    marker = HISTORY_OMITTED_MARKER.format(n="some")
+    while lines and estimate_text_tokens("\n".join([marker, *lines])) > max_tokens:
+        lines.pop(0)
+    if not lines:
+        return marker if estimate_text_tokens(marker) <= max_tokens else ""
+    return "\n".join([marker, *lines])

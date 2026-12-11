@@ -1,8 +1,4 @@
-"""FastAPI application factory — Platform API entrypoint (Layer 1).
-
-The API manages configuration and execution lifecycle. It never runs an
-agent inline; execution runs in the Celery worker (Layer 2).
-"""
+"""FastAPI application factory — Platform API entrypoint (Layer 1)."""
 
 from __future__ import annotations
 
@@ -11,19 +7,19 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app import __version__, schemas
+from app import __version__
 from app.config import settings
 from app.core.db import init_db
 from app.routers import (
     agent_versions,
     agents,
-    documents,
     executions,
+    fast_router,
     guest,
     lark,
+    mission_runtimes,
     missions,
     models,
-    ontology,
     permissions,
     policies,
     results,
@@ -32,6 +28,7 @@ from app.routers import (
     threads,
     tools,
 )
+from app.schemas.misc import HealthResponse
 from infra.langsmith_setup import setup_langsmith
 from infra.mlflow_setup import setup_mlflow_tracing
 
@@ -53,17 +50,29 @@ async def lifespan(app: FastAPI):
         logger.info("MLflow tracing enabled (experiment=%s)", settings.mlflow_experiment)
     else:
         logger.info("MLflow tracing disabled.")
+    # Config drift (MCP capability maps vs seeded skills/missions): one
+    # warning at startup; raises only with CONFIG_DRIFT_STRICT=true.
+    from runtime.tools.mcp_config_check import run_startup_config_check
+
+    run_startup_config_check("api")
+    # Mission catalog drift (phase 1, mission_runtime): one warning at
+    # startup when a DB mission cannot be used by resolve_mission
+    # (no objective / no agent). Advisory only, never raises.
+    from runtime.router.mission_catalog import run_startup_mission_catalog_check
+
+    run_startup_mission_catalog_check("api")
     yield
 
 
 def create_app() -> FastAPI:
     app = FastAPI(title="Agentic Runtime", version=__version__, lifespan=lifespan)
-    @app.get("/health", response_model=schemas.HealthResponse, tags=["health"])
-    def health() -> schemas.HealthResponse:
+
+    @app.get("/health", response_model=HealthResponse, tags=["health"])
+    def health() -> HealthResponse:
         from runtime.harness.registry import harness_index_degraded
 
         degraded = harness_index_degraded()
-        return schemas.HealthResponse(
+        return HealthResponse(
             status="ok" if not degraded else "degraded",
             app=settings.app_name,
             version=__version__,
@@ -72,6 +81,7 @@ def create_app() -> FastAPI:
         )
 
     app.include_router(missions.router)
+    app.include_router(mission_runtimes.router)
     app.include_router(agents.router)
     app.include_router(agent_versions.router)
     app.include_router(tools.router)
@@ -83,11 +93,10 @@ def create_app() -> FastAPI:
     app.include_router(threads.runs_router)
     app.include_router(results.router)
     app.include_router(schedules.router)
-    app.include_router(ontology.router)
     app.include_router(permissions.router)
-    app.include_router(documents.router)
     app.include_router(guest.router)
     app.include_router(lark.router)
+    app.include_router(fast_router.router)
     return app
 
 

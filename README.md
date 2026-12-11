@@ -5,9 +5,13 @@ dispatch execution, **LangGraph** điều phối Mission, **Deep Agents** thực
 tự hành, **Capability Graphs / Tools** cung cấp năng lực nghiệp vụ,
 **LangSmith** quan sát toàn bộ quá trình.
 
-> Đây là **MVP chạy được thật** (v0.1.0): LLM và embedding chạy qua proxy
-> LiteLLM chuẩn OpenAI (cấu hình bằng env), dữ liệu demo O21 nằm trong
-> Postgres/Qdrant/Neo4j thật, report lưu vào MinIO. Xem mục
+> Đây là **MVP chạy được thật** (v0.1.0): LLM chạy theo provider của
+> từng agent — `agent_lark_me` và `agent_lark_worker` chạy Claude trực
+> tiếp qua Anthropic API, các agent còn lại chạy qua provider global
+> (mặc định proxy LiteLLM chuẩn OpenAI, cấu hình bằng env); embedding
+> chạy qua provider global. Report lưu vào MinIO.
+> RAG (documents, Qdrant, Neo4j ontology) chạy trong **`services/rag_mcp_server`**
+> (:8002 REST + MCP); platform gọi qua `RAG_MCP_SERVER_URL`. Xem mục
 > [Stub & giới hạn](#10-stub--giới-hạn) để biết phần nào vẫn là stub.
 
 ## 1. Tổng quan kiến trúc (6 lớp)
@@ -86,20 +90,58 @@ skill map thành subgraph thay vì chạy một agent tự do — xem
 
 ## 3. Chạy MVP (Docker Compose — khuyên dùng)
 
-### Bước 1: cấu hình LiteLLM
+### Bước 1: cấu hình LLM (theo provider từng agent)
 
 ```bash
 cp .env.example .env   # điền key thật vào .env, KHÔNG commit file này
 ```
 
-Điền **4 giá trị bắt buộc** trong `.env` (tên model phải khớp tên đã đăng ký
-trên proxy LiteLLM của bạn):
+Env tách theo service: `.env` là file chung (biến dùng chung cho 2+
+service); biến chỉ một service đọc nằm trong file riêng của service đó
+(`.env.<service>`, tạo từ `.env.<service>.example`). Compose load cả
+hai (`env_file: [.env, .env.<service>]`, file riêng thắng khi trùng);
+chạy ngoài Docker thì dùng `scripts/run-service.sh <service> <lệnh...>`
+(cùng thứ tự ưu tiên; env shell thật thắng cả hai; thiếu file riêng
+thì hành vi y hệt trước đây — chỉ load `.env`).
+
+| File | Service dùng | Biến riêng |
+| ---- | ------------ | ---------- |
+| `.env` | mọi service | Biến chung (LLM, DB, Redis, MCP, Lark, infra...) |
+| `.env.api` | `api` | `APP_NAME` |
+| `.env.user-service` | `user-service` | `USER_SERVICE_DATABASE_URL`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` |
+| `.env.worker` | `worker` | `INGEST_INBOX_DIR`, `INGEST_USE_MINIO` |
+| `.env.worker-lark` | `worker-lark` | — (chỉ comment, không có biến riêng) |
+| `.env.mcp-tools` | `mcp-tools` | — (chỉ comment) |
+| `.env.beat` | `beat` | — (chỉ comment) |
+| `.env.seed` | `seed` (`make seed`) | `WORKER_LLM_MODEL`, `WORKER_LLM_TEMPERATURE`, `ADMIN_LLM_MODEL` |
+| `.env.lark-frame` | `lark-frame` (dev-only, compose dev) | `LARK_VERIFICATION_TOKEN`, `LARK_ENCRYPT_KEY`, `FRAME_HEALTH_PORT`, `PLATFORM_API_KEY` |
+
+> **LARK_APP_SECRET:** giá trị đặt trong `.env` (nguồn duy nhất của
+> Docker secret), nhưng compose blank nó khỏi env của mọi service —
+> các service đọc secret qua `/run/secrets/lark_app_secret`
+> (`LARK_APP_SECRET_FILE`). Không bao giờ viết secret plain vào bất
+> kỳ file `.env.<service>` nào hay truyền qua `environment:`.
+> Biến bị nội suy `${...}` trong compose (vd `API_KEY`) và biến infra
+> (postgres/minio/...) ở lại `.env` chung, không tách.
+
+LLM chạy theo provider của từng agent (xem `docs/anthropic-direct.md`):
+
+- **Agent Lark** (`agent_lark_me`, `agent_lark_worker`): chạy Claude
+  **trực tiếp qua Anthropic Messages API** — chỉ cần
+  `ANTHROPIC_API_KEY` (key Anthropic console) + `LLM_MODEL=claude-haiku-5-5`
+  (`WORKER_LLM_MODEL=claude-haiku-5-5` cho worker). Không cần proxy
+  LiteLLM cho 2 agent này.
+- **Các agent còn lại + embedding**: chạy qua provider global
+  (`LLM_PROVIDER`, mặc định `litellm` trong `.env.example`) — điền
+  **4 giá trị bắt buộc** trong `.env` (tên model phải khớp tên đã đăng ký
+  trên proxy LiteLLM của bạn, hoặc tên Workers AI nếu
+  `LLM_PROVIDER=cloudflare`):
 
 | Biến | Ví dụ | Ghi chú |
 | ---- | ----- | ------- |
 | `LLM_API_BASE` | `http://localhost:4000` | URL proxy LiteLLM của bạn |
 | `LLM_API_KEY` | *(để trống trong .env.example)* | Key của proxy |
-| `LLM_MODEL` | `gpt-4o-mini` | Tên model chat trên proxy |
+| `LLM_MODEL` | `claude-haiku-5-5` | Model chat của agent Lark (Anthropic trực tiếp, không qua proxy); các agent còn lại dùng tên model đã đăng ký trên proxy |
 | `EMBEDDING_MODEL` | `text-embedding-3-small` | Tên model embedding trên proxy |
 
 `EMBEDDING_API_BASE` / `EMBEDDING_API_KEY` nếu để trống sẽ dùng chung proxy
@@ -114,7 +156,8 @@ docker compose up -d --build
 - API: http://localhost:8000 — docs tại `/docs`
 - MinIO console: http://localhost:9001
 - Qdrant: http://localhost:6333
-- MLflow (tùy chọn): `docker compose --profile observability up -d`
+- MLflow (nằm trong compose dev, không có trong compose chính): `docker compose -f docker-compose.dev.yml up -d mlflow` — http://localhost:5000
+- OpenSandbox server (sandbox cho Deep Agent): service `opensandbox-server` trong compose chính, :8080 (cần `~/.sandbox.toml`, xem `docs/sandbox.md`)
 
 Compose có healthcheck cho postgres, redis, qdrant, neo4j, minio;
 `api` và `worker` chỉ chạy khi các service hạ tầng đã healthy.
@@ -147,16 +190,6 @@ Document node nối bằng `DOCUMENTED_BY` và asset O20 ở trạng thái
 sử (1 SUCCEEDED + 1 FAILED cho `fault_analysis`, 1 SUCCEEDED cho
 `system_admin`). Execution được seed KHÔNG gửi Slack notification —
 notifier chỉ chạy trong `run_execution` thật (xem §22).
-
-Edge-case seed (không nằm trong `make seed`, chỉ khi cần thử đường
-poison/dead của projection drain):
-
-```bash
-make seed-edge
-# trồng đúng 1 projection row bị poison (subject_ref không parse
-# được); chạy drain 5 lần thì row đó chuyển dead. Chạy lại không
-# trồng thêm.
-```
 
 Seed là idempotent — chạy lại không nhân đôi dữ liệu. Qdrant cần
 LiteLLM proxy để embedding tài liệu (thiếu key/proxy thì phần Qdrant
@@ -245,11 +278,17 @@ project cài bằng `pip install -e .`. Muốn cài nhanh bằng range trong
 
 ```bash
 cp .env.example .env
+# Nếu chạy service có file riêng (vd seed, user-service):
+#   cp .env.<service>.example .env.<service>   # xem bảng file theo service ở §3 Bước 1
 ```
 
-Điền các giá trị vào `.env` (chỉ tên biến, không có giá trị mẫu ở đây).
-Để chạy LLM thật cần đủ 4 biến LiteLLM: `LLM_API_BASE`, `LLM_API_KEY`,
-`LLM_MODEL`, `EMBEDDING_MODEL`. Key tuyệt đối không đưa lên Git hay gửi
+Điền các giá trị vào `.env` (và `.env.<service>` nếu có; chỉ tên biến,
+không có giá trị mẫu ở đây).
+Để chạy LLM thật: agent Lark cần `ANTHROPIC_API_KEY` +
+`LLM_MODEL=claude-haiku-5-5` (Anthropic trực tiếp, không cần proxy);
+các agent còn lại + embedding chạy qua provider global (`LLM_PROVIDER`,
+mặc định `litellm`) — cần `LLM_API_BASE`, `LLM_API_KEY` và
+`EMBEDDING_MODEL`. Key tuyệt đối không đưa lên Git hay gửi
 qua chat. Muốn chạy thử offline không cần key thì dùng chế độ mock
 (`make eval`).
 
@@ -313,7 +352,7 @@ python scripts/register_prompts.py   # đăng prompt fault_investigator lên MLf
 
 | Triệu chứng | Nguyên nhân thường gặp | Cách xử lý |
 | ----------- | ---------------------- | ---------- |
-| `make demo` báo thiếu biến env | Chưa điền `.env` | Điền đủ 4 biến `LLM_API_BASE`, `LLM_API_KEY`, `LLM_MODEL`, `EMBEDDING_MODEL` |
+| `make demo` báo thiếu biến env | Chưa điền `.env` | Điền đủ biến LLM theo provider từng agent (xem §3 Bước 1): `ANTHROPIC_API_KEY` + `LLM_MODEL=claude-haiku-5-5` cho agent Lark, `LLM_API_BASE` / `LLM_API_KEY` / `EMBEDDING_MODEL` cho provider global |
 | Execution FAILED, lỗi kết nối proxy | LiteLLM proxy chưa chạy / sai URL/key | Kiểm tra `LLM_API_BASE` có tới được proxy không, key đúng không |
 | Qdrant báo dimension mismatch | Đổi `EMBEDDING_MODEL` sang model có dim khác sau khi collection đã tạo | Đổi lại đúng model cũ, hoặc xóa collection `technical_documents` rồi index lại tài liệu thật |
 | Qdrant trống / retrieval trả lỗi | Chưa có tài liệu thật trong Qdrant | Index tài liệu kỹ thuật thật vào collection `technical_documents` |
@@ -379,13 +418,13 @@ trả về. Xem tại **http://localhost:5000** → experiment `agentic-runtime`
 (`MLFLOW_TRACING_ENABLED=false`), app vẫn chạy bình thường, chỉ không có
 trace.
 
-**Nâng cấp server lên 3.x:** service `mlflow` trong compose build từ
+**Nâng cấp server lên 3.x:** service `mlflow` trong `docker-compose.dev.yml` build từ
 `docker/mlflow/Dockerfile` (`ghcr.io/mlflow/mlflow:v3.18.0` +
 `mlflow[genai]`). Nếu đang chạy server 2.x, backup rồi chạy một lần trước
 khi start server mới:
 
 ```bash
-docker compose run --rm mlflow mlflow db upgrade postgresql://postgres:postgres@postgres:5432/agentic_runtime
+docker compose -f docker-compose.dev.yml run --rm mlflow mlflow db upgrade postgresql://postgres:postgres@postgres:5432/agentic_runtime
 ```
 
 ### Prompt Registry
@@ -434,8 +473,8 @@ này, kết quả eval cổ điển không bị ảnh hưởng.
 Xem kết quả:
 
 ```bash
-# Cách 1: MLflow qua compose (cần profile observability)
-docker compose --profile observability up -d
+# Cách 1: MLflow qua compose dev
+docker compose -f docker-compose.dev.yml up -d mlflow
 # mở http://localhost:5000 → experiment agentic-runtime-eval
 
 # Cách 2: chạy mlflow ui local (sqlite backend, vì file store đã lỗi thời)
@@ -447,24 +486,29 @@ thật. Harness chỉ log giá trị đo thật từ lần chạy (không bịa 
 
 ## 7. Biến môi trường
 
-Xem đầy đủ trong `.env.example`. Các biến quan trọng:
+Xem đầy đủ trong `.env.example` (file chung) và các
+`.env.<service>.example` (file riêng từng service — xem bảng ở §3
+Bước 1). Bảng dưới liệt kê biến ở file chung `.env`, trừ hai dòng
+cuối ghi rõ thuộc `.env.seed`:
 
 | Biến | Mặc định | Ghi chú |
 | ---- | -------- | ------- |
 | `DATABASE_URL` | postgres local | PostgreSQL cho mission/execution |
 | `CELERY_BROKER_URL` / `CELERY_RESULT_BACKEND` | redis local | Queue + result backend |
 | `API_KEY` | *(trống)* | Trống = tắt auth (chỉ dev). Production **bắt buộc** đặt. |
-| `LLM_API_BASE` / `LLM_API_KEY` / `LLM_MODEL` / `LLM_TEMPERATURE` | `http://localhost:4000` / *(trống)* / `gpt-4o-mini` / `0.2` | LiteLLM proxy chuẩn OpenAI (bắt buộc cho run thật). |
+| `LLM_API_BASE` / `LLM_API_KEY` / `LLM_MODEL` / `LLM_TEMPERATURE` | `http://localhost:4000` / *(trống)* / `claude-haiku-5-5` / `0.2` | Provider global (mặc định LiteLLM proxy chuẩn OpenAI) cho các agent còn lại + embedding. `LLM_MODEL` trong `.env.example` hiện là `claude-haiku-5-5` — model Anthropic trực tiếp của agent Lark, không đi qua proxy (xem `docs/anthropic-direct.md`). |
 | `EMBEDDING_API_BASE` / `EMBEDDING_API_KEY` / `EMBEDDING_MODEL` | *(trống = dùng chung LLM)* / `text-embedding-3-small` | Model embedding trên proxy. |
 | `EMBEDDING_MODEL_INDEX` / `EMBEDDING_MODEL_QUERY` | *(trống = dùng chung `EMBEDDING_MODEL`)* | Model embedding riêng cho lúc index / lúc truy vấn; hai model phải cho vector tương thích (cùng chiều), đổi model index thì phải index lại Qdrant. |
-| `ANTHROPIC_API_KEY` | *(trống)* | Alternative provider: `pip install -e ".[anthropic]"`. Chỉ là alternative, mặc định dùng LiteLLM. |
+| `ANTHROPIC_API_KEY` | *(trống)* | Provider Anthropic trực tiếp cho `agent_lark_me` + `agent_lark_worker`: key Anthropic console, dùng cho Anthropic Messages API trực tiếp, KHÔNG qua proxy. Cần `pip install -e ".[anthropic]"`. Xem `docs/anthropic-direct.md`. |
+| `WORKER_LLM_MODEL` / `WORKER_LLM_TEMPERATURE` | `claude-haiku-5-5` / *(trống)* | Model + temperature riêng cho `agent_lark_worker`, chỉ seed đọc — nằm trong `.env.seed`, không phải `.env` chung. |
+| `ADMIN_LLM_MODEL` | `@cf/google/gemma-4-26b-a4b-it` | Model riêng cho `admin_bot`, chỉ seed đọc — nằm trong `.env.seed`. |
 | `LANGSMITH_TRACING` / `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT` / `LANGSMITH_ENDPOINT` | `true` / *(trống)* / `agentic-runtime` / `https://api.smith.langchain.com` | Bật trace khi có key. |
 | `QDRANT_URL` / `QDRANT_COLLECTION` | localhost:6333 / `technical_documents` | RAG retrieval |
 | `NEO4J_URI` / `NEO4J_USERNAME` / `NEO4J_PASSWORD` / `NEO4J_DATABASE` / `GRAPH_DATABASE_BACKEND` | `bolt://localhost:7687` / `neo4j` / `changeme` / `neo4j` / `neo4j` | Knowledge Graph |
 | `MINIO_ENDPOINT` / `MINIO_BUCKET` / `MINIO_REPORTS_BUCKET` | localhost:9000 / `agentic-runtime` / `reports` | Artifacts, reports |
-| `MLFLOW_TRACKING_URI` | `http://localhost:5000` | MLflow server 3.x (compose service `mlflow`, profile `observability`) |
+| `MLFLOW_TRACKING_URI` | `http://localhost:5000` | MLflow server 3.x (compose service `mlflow` trong `docker-compose.dev.yml`) |
 | `MLFLOW_EXPERIMENT` / `MLFLOW_TRACING_ENABLED` | `agentic-runtime` / `true` | Experiment cho trace + eval; `false` = tắt tracing MLflow |
-| `MCP_SERVER_URL` / `MCP_TRANSPORT` | *(trống)* | URL MCP server generic, không hardcode. Trống = không load MCP tools. |
+| `LARK_MCP_SERVER_URL` / `HOTEL_MCP_SERVER_URL` (+ `..._TRANSPORT`) | *(trống)* | URL MCP server theo tên, không hardcode. Trống = server đó không load MCP tools. |
 | `CHECKPOINT_ENABLED` | `false` | Bật checkpoint Postgres cho LangGraph (cần `pip install -e ".[postgres-checkpoint]"`). |
 | `EXECUTION_TIMEOUT_SECONDS` | `3600` | Timeout task Celery |
 
@@ -491,7 +535,7 @@ Xem đầy đủ trong `.env.example`. Các biến quan trọng:
 app/                  FastAPI platform (main, config, models, schemas, routers,
                       services, core/db + security, worker/celery_app + tasks)
 runtime/              LangGraph runtime: state, mission_graph, deep_agent,
-                      llm_factory (LiteLLM), report (Markdown), prompts
+                      llm_factory (LiteLLM / Cloudflare / Bedrock / Anthropic trực tiếp, chọn theo provider từng agent), report (Markdown), prompts
                       (MLflow Prompt Registry),
                       subgraph/ (biên dịch map thành đồ thị: flow.py là
                       flow compiler duy nhất — node compiler legacy và
@@ -540,7 +584,7 @@ langgraph.json        Expose mission_graph cho `langgraph dev`
   `postgres-checkpoint`.
 - **MLflow 3.x**: observability chính — tracing (autolog LangGraph),
   Prompt Registry (`fault_investigator`), eval (`agentic-runtime-eval`).
-  Service trong compose ở profile `observability`, build từ
+  Service nằm trong `docker-compose.dev.yml` (không có trong compose chính), build từ
   `docker/mlflow/Dockerfile` (image 3.18.0 + `mlflow[genai]`).
 - **Chưa verify live**: không có Docker daemon và không có LiteLLM endpoint/key
   ở môi trường build này, nên `docker compose up` và một execution LLM thật
@@ -717,7 +761,7 @@ còn lại, và giới hạn thiệt hại.
   nguồn (`postgres:fault_history`, `qdrant:technical_documents`, ...).
 - **Lớp 4 — Least privilege** (`runtime/tools/registry.py`,
   `runtime/tools/mcp_adapter.py`): tool MCP phải map capability trong
-  `MCP_TOOL_CAPABILITIES` (JSON) mới được đăng ký — không map là bị từ
+  `<NAME>_MCP_TOOL_CAPABILITIES` (JSON) của server đó mới được đăng ký — không map là bị từ
   chối mặc định; mọi tool (built-in + MCP) đều qua `registry.check()`.
   Registry gắn nhãn `read_only` (6 tool fault + 6 tool admin đọc là
   `True`; 5 tool admin ghi là `False`, chỉ hiện với mission khai
@@ -793,9 +837,14 @@ Deploy: sửa YAML agent rồi chạy
 `python scripts/register_agent_version.py --agent-id <id>` (hoặc
 `--all`); `make seed` cũng tạo version (v1 lần đầu, không đổi thì
 không tạo thêm, đổi YAML rồi seed lại thì thành v2). Model trong YAML
-agent là `${LLM_MODEL}` — lúc seed lấy từ `.env` (mặc định
-`gpt-4o-mini` nếu không đặt); đổi model thì sửa `.env` rồi seed lại,
-version mới được tạo. Rollback qua API:
+agent là `${LLM_MODEL}` — lúc seed lấy từ file env tương ứng (mặc định
+`gpt-4o-mini` nếu không đặt; `.env.example` hiện đặt `claude-haiku-5-5`
+cho `agent_lark_me` / `agent_lark_worker`, chạy Anthropic trực tiếp —
+xem `docs/anthropic-direct.md`); đổi model thì sửa file env đó rồi seed
+lại, version mới được tạo. Hai ngoại lệ có biến model riêng, fallback về
+`LLM_MODEL` khi unset: `agent_lark_worker` (`${WORKER_LLM_MODEL}`) và
+`admin_bot` (`${ADMIN_LLM_MODEL}`) — hai biến này nằm trong `.env.seed`
+(xem `.env.seed.example`), không phải `.env` chung. Rollback qua API:
 `POST /agents/{id}/versions/{v}/activate`, xem danh sách ở
 `GET /agents/{id}/versions`.
 
@@ -1009,8 +1058,8 @@ credential hay quyền truy cập DB).
   execution result hoặc report store phía host.
 - Image sandbox phải có python3 (file helpers của deepagents chạy
   python trong sandbox); mặc định `python:3.12-slim`.
-- Sau khi pull: chạy server OpenSandbox trước (`uvx
-  opensandbox-server ...`, localhost:8080), rồi `pip install -r
+- Sau khi pull: chạy server OpenSandbox trước (`docker compose up -d
+  opensandbox-server`, localhost:8080; thay cho `uvx opensandbox-server`), rồi `pip install -r
   requirements.txt`, `alembic upgrade head`, `make seed`, set
   `.env`, restart worker + beat.
 - Chi tiết: `docs/sandbox.md`.
@@ -1032,12 +1081,12 @@ map 20 node (đặt phòng → xác nhận trong chat → tạo booking; giao vi
 - **Tool là hợp đồng MCP:** 17 tên tool trong `allowed_tools` (PMS,
   task, tài liệu, thanh toán) là những gì MCP server phải expose; khi connect, map
   từng tool sang capability `hotel_reception` trong
-  `MCP_TOOL_CAPABILITIES`. Adapter hiện chỉ load một server
-  (`MCP_SERVER_URL`).
+  `HOTEL_MCP_TOOL_CAPABILITIES`. Adapter load từng server đã cấu hình
+  (`HOTEL_MCP_SERVER_URL`, `LARK_MCP_SERVER_URL`).
 - **Chưa có:** MCP server thật, chạy live với LLM
   thật, eval cases. Mock server: `scripts/mock_hotel_mcp_server.py`
   (chạy `python -m scripts.mock_hotel_mcp_server`, rồi set
-  `MCP_SERVER_URL` + `MCP_TOOL_CAPABILITIES` trong `.env` — xem
+  `HOTEL_MCP_SERVER_URL` + `HOTEL_MCP_TOOL_CAPABILITIES` trong `.env` — xem
   `docs/hotel-reception.md`).
   Chi tiết: `docs/hotel-reception.md`.
 
@@ -1108,9 +1157,6 @@ chỉ mới verify preflight fail-fast trong VM.
 
 - Chi tiết: `docs/hybrid-retrieval.md` (thiết kế as-built Phases
   0–5, toàn bộ locked decisions, checklist live-verification) và
-  các doc theo phase `docs/hybrid-retrieval-phase0.md`,
-  `docs/hybrid-retrieval-phase1.md`,
-  `docs/hybrid-retrieval-phase2.md`,
-  `docs/hybrid-retrieval-phase3.md`,
-  `docs/hybrid-retrieval-phase4.md`,
-  `docs/hybrid-retrieval-phase5.md`.
+  bản tóm tắt `docs/features/hybrid-retrieval.md`. Các doc theo
+  phase (phase0–5) đã gộp vào đó và xóa khỏi repo ngày 2026-11-29;
+  bản gốc xem bằng `git show 48093a4:docs/hybrid-retrieval-phase<N>.md`.

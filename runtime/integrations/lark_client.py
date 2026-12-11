@@ -1,21 +1,4 @@
-"""Lark client for the worker side (agent_lark_me).
-
-Wraps the official ``lark-oapi`` SDK (``lark.Client``). The App ID /
-Secret come from the platform ``.env`` (``LARK_APP_ID`` /
-``LARK_APP_SECRET`` — the *agent's* credentials, never Muse's vault);
-the SDK fetches + caches + refreshes the tenant access token itself.
-
-Two rules the whole file follows (same as the Tavily tools):
-- Lark returns HTTP 200 even on API errors — every call checks the
-  body ``code`` and turns a non-zero code into a structured error dict,
-  never an exception.
-- No secret, token or message content is logged at INFO (or below);
-  failures log only the Lark error code + message.
-
-This module is the worker-side client only. The webhook frame
-(``services/lark_frame/``) uses stdlib HTTP + urllib and does not
-import this module.
-"""
+"""Lark client for the worker side (agent_lark_me)."""
 
 from __future__ import annotations
 
@@ -23,7 +6,9 @@ import json
 import logging
 import os
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+
+from runtime.env_secrets import getenv_secret
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +22,7 @@ _client = None
 def _build_client():
     """Build the SDK client, or raise a clear error when unusable."""
     app_id = os.environ.get("LARK_APP_ID", "").strip()
-    app_secret = os.environ.get("LARK_APP_SECRET", "").strip()
+    app_secret = getenv_secret("LARK_APP_SECRET")
     if not app_id or not app_secret:
         raise RuntimeError(
             "LARK_APP_ID / LARK_APP_SECRET are not set — add the agent's "
@@ -68,12 +53,7 @@ def get_client():
 
 
 def _check(resp, *, what: str) -> dict | None:
-    """None when the Lark call succeeded, else a structured error dict.
-
-    Lark answers HTTP 200 even when the call failed, so the body
-    ``code`` is the only signal. ``resp`` is the SDK response object
-    (``.code``, ``.msg``, ``.data``).
-    """
+    """None when the Lark call succeeded, else a structured error dict."""
     code = getattr(resp, "code", None)
     if code == 0:
         return None
@@ -98,12 +78,7 @@ def send_message(
     text: str = "",
     uuid_str: str | None = None,
 ) -> dict:
-    """POST /open-apis/im/v1/messages — send a message to a chat/user.
-
-    Returns ``{"message_id", "chat_id", "root_id"}`` on success, or
-    ``{"error": ...}``. ``text`` is the plain text for ``msg_type="text"``
-    or the full card JSON string for ``msg_type="interactive"``.
-    """
+    """POST /open-apis/im/v1/messages — send a message to a chat/user."""
     if not receive_id or not receive_id.strip():
         return {"error": "receive_id must not be empty"}
     if receive_id_type not in ("chat_id", "user_id", "open_id"):
@@ -147,6 +122,34 @@ def send_message(
     }
 
 
+def update_card(*, message_id: str, card_json: str) -> dict:
+    """PATCH /open-apis/im/v1/messages/:message_id — update a card in place."""
+    if not message_id or not message_id.strip():
+        return {"error": "message_id must not be empty"}
+    if not card_json:
+        return {"error": "card_json must not be empty"}
+    try:
+        client = get_client()
+        from lark_oapi.api.im.v1 import model
+    except RuntimeError as exc:
+        return {"error": str(exc)}
+    req = (
+        model.PatchMessageRequest.builder()
+        .message_id(message_id.strip())
+        .request_body(model.PatchMessageRequestBody.builder().content(card_json).build())
+        .build()
+    )
+    try:
+        resp = client.im.v1.message.patch(req)
+    except Exception as exc:  # noqa: BLE001 — provider failure is data
+        logger.warning("Lark update_card raised: %s", exc)
+        return {"error": f"lark update_card raised: {exc}"[:500]}
+    err = _check(resp, what="update_card")
+    if err is not None:
+        return err
+    return {"message_id": message_id.strip()}
+
+
 def reply_message(
     *,
     message_id: str,
@@ -155,11 +158,7 @@ def reply_message(
     reply_in_thread: bool = True,
     uuid_str: str | None = None,
 ) -> dict:
-    """POST /open-apis/im/v1/messages/:message_id/reply.
-
-    Returns ``{"message_id", "root_id"}`` on success, or
-    ``{"error": ...}``.
-    """
+    """POST /open-apis/im/v1/messages/:message_id/reply."""
     if not message_id or not message_id.strip():
         return {"error": "message_id must not be empty"}
     if not text:
@@ -206,10 +205,7 @@ def create_group(
     description: str = "",
     user_id_list: list[str] | None = None,
 ) -> dict:
-    """POST /open-apis/im/v1/chats — create a group chat.
-
-    Returns ``{"chat_id", "name"}`` on success, or ``{"error": ...}``.
-    """
+    """POST /open-apis/im/v1/chats — create a group chat."""
     if not name or not name.strip():
         return {"error": "name must not be empty"}
     try:
@@ -238,11 +234,7 @@ def create_group(
 
 
 def get_group(*, chat_id: str) -> dict:
-    """GET /open-apis/im/v1/chats/:chat_id — read a group's info.
-
-    Returns ``{"chat_id", "name", "description", "owner_id"}`` on
-    success, or ``{"error": ...}``.
-    """
+    """GET /open-apis/im/v1/chats/:chat_id — read a group's info."""
     if not chat_id or not chat_id.strip():
         return {"error": "chat_id must not be empty"}
     try:
@@ -269,11 +261,7 @@ def get_group(*, chat_id: str) -> dict:
 
 
 def update_group(*, chat_id: str, name: str | None = None, description: str | None = None) -> dict:
-    """PUT /open-apis/im/v1/chats/:chat_id — rename / edit a group.
-
-    Returns ``{"chat_id", "ok": True}`` on success, or ``{"error": ...}``.
-    The update API returns no data body, so success is code 0 alone.
-    """
+    """PUT /open-apis/im/v1/chats/:chat_id — rename / edit a group."""
     if not chat_id or not chat_id.strip():
         return {"error": "chat_id must not be empty"}
     if name is None and description is None:
@@ -311,12 +299,7 @@ def add_members(
     member_ids: list[str],
     member_id_type: str = "open_id",
 ) -> dict:
-    """POST /open-apis/im/v1/chats/:chat_id/members — add members.
-
-    Returns ``{"chat_id", "invalid_id_list": [...]}`` on success, or
-    ``{"error": ...}``. A partially-invalid list still succeeds — the
-    invalid ids are reported, not hidden.
-    """
+    """POST /open-apis/im/v1/chats/:chat_id/members — add members."""
     if not chat_id or not chat_id.strip():
         return {"error": "chat_id must not be empty"}
     ids = [m.strip() for m in (member_ids or []) if isinstance(m, str) and m.strip()]
@@ -353,10 +336,7 @@ def add_members(
 
 
 def upload_image(*, image_bytes: bytes, image_type: str = "message") -> dict:
-    """POST /open-apis/im/v1/images — upload an image for a card.
-
-    Returns ``{"image_key": ...}`` on success, or ``{"error": ...}``.
-    """
+    """POST /open-apis/im/v1/images — upload an image for a card."""
     if not image_bytes:
         return {"error": "image_bytes must not be empty"}
     if image_type not in ("message", "avatar"):
@@ -394,20 +374,7 @@ def list_messages(
     end_time: int | None = None,
     sort_type: str = "ByCreateTimeDesc",
 ) -> dict:
-    """GET /open-apis/im/v1/messages — paginated history of a chat.
-
-    Follows ``page_token`` until ``limit`` messages are collected or
-    there are no more pages. ``limit`` is capped at 100 (D-LARK-20).
-    Fetches newest-first (``ByCreateTimeDesc`` — the default) so a
-    capped history is the NEWEST messages, then reverses the result
-    so callers still see oldest-first order. Returns
-    ``{"messages": [...], "count": n, "truncated": bool}`` where
-    ``truncated`` is the API's own ``has_more`` at the point paging
-    stopped (not "we collected exactly the cap"), and each message is
-    ``{message_id, sender_id, create_time, message_type, content}``
-    (text content only; other types are named, never invented), or
-    ``{"error": ...}``.
-    """
+    """GET /open-apis/im/v1/messages — paginated history of a chat."""
     if not chat_id or not chat_id.strip():
         return {"error": "chat_id must not be empty"}
     capped = max(1, min(int(limit), 100))
@@ -542,12 +509,7 @@ def _serialize_due(due) -> tuple[str | None, int | None, bool | None]:
 
 
 def _serialize_task(task) -> dict:
-    """One Task -> the small JSON dict the reminder flow needs.
-
-    Description / attachments / custom fields are deliberately left
-    out — a reminder needs summary + due + url + members, and a long
-    description would eat the run's context budget.
-    """
+    """One Task -> the small JSON dict the reminder flow needs."""
     due_iso, due_ms, due_all_day = _serialize_due(getattr(task, "due", None))
     return {
         "guid": getattr(task, "guid", None),
@@ -604,14 +566,7 @@ def list_tasklists(
     page_token: str | None = None,
     limit: int = _MAX_TASKS,
 ) -> dict:
-    """GET /open-apis/task/v2/tasklists — tasklists the app can read.
-
-    Follows ``page_token`` until ``limit`` tasklists are collected
-    (capped at 100, same spirit as ``list_messages``) or the pages
-    end. Returns ``{"tasklists": [...], "count": n,
-    "truncated": bool}``, or ``{"error": ...}`` (e.g. Lark 99991679
-    when the app lacks the ``task:tasklist:read`` scope).
-    """
+    """GET /open-apis/task/v2/tasklists — tasklists the app can read."""
     capped = max(1, min(int(limit), _MAX_TASKS))
     try:
         client, model = _task_model()
@@ -661,15 +616,7 @@ def list_tasklist_tasks(
     page_token: str | None = None,
     limit: int = _MAX_TASKS,
 ) -> dict:
-    """GET /open-apis/task/v2/tasklists/:guid/tasks — tasks in one tasklist.
-
-    Follows ``page_token`` until ``limit`` tasks are collected (capped at
-    100) or the pages end. Each task includes summary, guid, due,
-    completed (derived from status / completed_at), and assignees (same
-    member objects as ``list_tasks``). Returns ``{"tasks": [...],
-    "count": n, "truncated": bool, "tasklist_guid": str,
-    "completed": bool|None}``, or ``{"error": ...}``.
-    """
+    """GET /open-apis/task/v2/tasklists/:guid/tasks — tasks in one tasklist."""
     guid = (tasklist_guid or "").strip()
     if not guid:
         return {"error": "tasklist_guid is required"}
@@ -731,17 +678,7 @@ def list_tasks(
     page_token: str | None = None,
     limit: int = _MAX_TASKS,
 ) -> dict:
-    """GET /open-apis/task/v2/tasks — tasks, paginated to a cap.
-
-    ``completed=False`` (the default) returns only unfinished tasks —
-    the reminder flow's "in-process" set is ``status == "todo"`` among
-    these, with the due filter applied by the skill flow. Follows
-    ``page_token`` until ``limit`` tasks are collected (capped at 100,
-    same spirit as ``list_messages``) or the pages end. Returns
-    ``{"tasks": [...], "count": n, "truncated": bool,
-    "completed": bool}``, or ``{"error": ...}`` (e.g. Lark 99991679
-    when the app lacks the ``task:task:read`` scope).
-    """
+    """GET /open-apis/task/v2/tasks — tasks, paginated to a cap."""
     capped = max(1, min(int(limit), _MAX_TASKS))
     try:
         client, model = _task_model()
@@ -790,10 +727,7 @@ def list_tasks(
 
 
 def get_task(*, task_guid: str) -> dict:
-    """GET /open-apis/task/v2/tasks/:task_guid — one task by guid.
-
-    Returns ``{"task": {...}}`` on success, or ``{"error": ...}``.
-    """
+    """GET /open-apis/task/v2/tasks/:task_guid — one task by guid."""
     if not task_guid or not task_guid.strip():
         return {"error": "task_guid must not be empty"}
     try:
@@ -818,3 +752,101 @@ def get_task(*, task_guid: str) -> dict:
     if task is None:
         return {"error": f"lark get_task returned no task for guid {task_guid.strip()}"}
     return {"task": _serialize_task(task)}
+
+
+_MAX_FREEBUSY_RANGE = timedelta(days=90)
+_MISSING_FREEBUSY_SCOPE = 99991672
+
+
+def _calendar_model():
+    """The calendar/v4 SDK model module, or a RuntimeError to surface."""
+    try:
+        client = get_client()
+        from lark_oapi.api.calendar.v4 import model
+    except RuntimeError as exc:
+        raise exc
+    return client, model
+
+
+def _parse_rfc3339(value: str) -> datetime | None:
+    if not value or not isinstance(value, str):
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        # A naive RFC3339 carries no offset; treat it as UTC, like
+        # _format_local in lark_calendar_tools does — otherwise
+        # comparing it with an aware bound raises TypeError (L8).
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def get_freebusy(
+    *,
+    user_open_id: str,
+    time_min: str,
+    time_max: str,
+) -> dict:
+    """POST /open-apis/calendar/v4/freebusy/list — busy intervals only."""
+    if not user_open_id or not str(user_open_id).strip():
+        return {"error": "user_open_id must not be empty"}
+    if not time_min or not time_max:
+        return {"error": "time_min and time_max are required (RFC3339)"}
+    start = _parse_rfc3339(time_min)
+    end = _parse_rfc3339(time_max)
+    if start is None or end is None:
+        return {"error": "time_min and time_max must be valid RFC3339 datetimes"}
+    if end <= start:
+        return {"error": "time_max must be after time_min"}
+    if end - start > _MAX_FREEBUSY_RANGE:
+        return {"error": "freebusy query range must not exceed 90 days"}
+    try:
+        client, model = _calendar_model()
+    except RuntimeError as exc:
+        return {"error": str(exc)}
+    req = (
+        model.ListFreebusyRequest.builder()
+        .user_id_type("open_id")
+        .request_body(
+            model.ListFreebusyRequestBody.builder()
+            .time_min(time_min.strip())
+            .time_max(time_max.strip())
+            .user_id(str(user_open_id).strip())
+            .build()
+        )
+        .build()
+    )
+    try:
+        resp = client.calendar.v4.freebusy.list(req)
+    except Exception as exc:  # noqa: BLE001 — provider failure is data
+        logger.warning("Lark get_freebusy raised: %s", exc)
+        return {"error": f"lark get_freebusy raised: {exc}"[:500]}
+    code = getattr(resp, "code", None)
+    if code == _MISSING_FREEBUSY_SCOPE:
+        msg = str(getattr(resp, "msg", "") or "")[:200]
+        logger.warning("Lark get_freebusy missing scope: code=%s msg=%s", code, msg)
+        return {
+            "error": (
+                "lark get_freebusy failed (code 99991672): missing calendar scope — "
+                "enable calendar:calendar.free_busy:read or calendar:calendar:readonly "
+                "on the Lark Custom App"
+            )
+        }
+    err = _check(resp, what="get_freebusy")
+    if err is not None:
+        return err
+    data = resp.data
+    intervals: list[dict] = []
+    for item in getattr(data, "freebusy_list", None) or []:
+        intervals.append(
+            {
+                "start_time": getattr(item, "start_time", None),
+                "end_time": getattr(item, "end_time", None),
+            }
+        )
+    return {"busy_intervals": intervals, "count": len(intervals)}

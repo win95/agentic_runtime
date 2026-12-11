@@ -1,0 +1,1239 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quản lý Agent + Harness — Admin UI (kỳ 1, chỉ đọc)</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; background: #f4f6f8; color: #1c2733; font-size: 14px; line-height: 1.5; }
+  header { background: #12263f; color: #fff; padding: 14px 24px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+  header h1 { font-size: 18px; font-weight: 600; }
+  header .sub { font-size: 12px; color: #9fb3c8; }
+  .live-badge { background: #1e7d32; color: #fff; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 4px; letter-spacing: .04em; }
+  .readonly-badge { background: #5b6b7a; color: #fff; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 4px; letter-spacing: .04em; }
+  .health-pill { font-size: 12px; color: #9fb3c8; }
+  .health-pill b { color: #fff; }
+  nav { background: #fff; border-bottom: 1px solid #dfe5ea; padding: 0 16px; display: flex; gap: 2px; overflow-x: auto; position: sticky; top: 0; z-index: 10; }
+  nav button { border: 0; background: none; padding: 12px 14px; font-size: 13px; font-weight: 600; color: #51606e; cursor: pointer; border-bottom: 3px solid transparent; white-space: nowrap; }
+  nav button:hover { color: #12263f; }
+  nav button.active { color: #0b5fff; border-bottom-color: #0b5fff; }
+  main { max-width: 1180px; margin: 0 auto; padding: 20px 16px 60px; }
+  .screen { display: none; }
+  .screen.active { display: block; }
+  h2 { font-size: 20px; margin-bottom: 4px; }
+  .screen-desc { color: #5b6b7a; margin-bottom: 16px; font-size: 13px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .card { background: #fff; border: 1px solid #dfe5ea; border-radius: 8px; padding: 14px 16px; }
+  .card h3 { font-size: 13px; color: #5b6b7a; font-weight: 600; margin-bottom: 6px; }
+  .card .big { font-size: 26px; font-weight: 700; }
+  .card .note { font-size: 12px; color: #7a8a99; margin-top: 4px; }
+  .src { display: inline-block; font-size: 11px; background: #eef2f5; color: #51606e; border: 1px solid #dfe5ea; border-radius: 4px; padding: 1px 6px; margin-top: 8px; }
+  .src b { color: #0b5fff; }
+  table { width: 100%; border-collapse: collapse; background: #fff; font-size: 13px; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid #e8edf0; vertical-align: top; }
+  th { background: #f7f9fb; font-size: 12px; color: #5b6b7a; text-transform: uppercase; letter-spacing: .03em; }
+  tr:hover td { background: #fafbfc; }
+  .pill { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 20px; }
+  .ok { background: #e3f5e9; color: #1e7d32; }
+  .warn { background: #fff3d6; color: #8a6d00; }
+  .bad { background: #fde8e8; color: #b42318; }
+  .muted { background: #eef2f5; color: #51606e; }
+  .info { background: #e3eefc; color: #0b5fff; }
+  .btn { border: 1px solid #c9d4dc; background: #fff; border-radius: 6px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer; margin-right: 6px; }
+  .btn:hover { background: #f0f4f7; }
+  .btn.primary { background: #0b5fff; border-color: #0b5fff; color: #fff; }
+  .btn.danger { color: #b42318; border-color: #f0b4b4; }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .section { margin-bottom: 20px; }
+  .section > h3 { font-size: 15px; margin-bottom: 8px; }
+  .empty { background: #fff; border: 1px dashed #c9d4dc; border-radius: 8px; padding: 28px 16px; text-align: center; color: #7a8a99; }
+  .empty b { color: #51606e; display: block; margin-bottom: 4px; font-size: 14px; }
+  .empty.err { border-color: #f0b4b4; background: #fdeeee; }
+  .empty.err b { color: #b42318; }
+  .loading { background: #fff; border: 1px solid #dfe5ea; border-radius: 8px; padding: 28px 16px; text-align: center; color: #7a8a99; }
+  .callout { border-left: 4px solid #b7791f; background: #fff8e6; padding: 10px 14px; border-radius: 0 6px 6px 0; margin-bottom: 16px; font-size: 13px; }
+  .callout.red { border-left-color: #b42318; background: #fdeeee; }
+  .callout.blue { border-left-color: #0b5fff; background: #eef4fe; }
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 720px) { .two-col { grid-template-columns: 1fr; } }
+  .kv { display: grid; grid-template-columns: 190px 1fr; gap: 4px 12px; font-size: 13px; }
+  .kv dt { color: #5b6b7a; }
+  .kv dd { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12.5px; word-break: break-all; }
+  code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12px; background: #eef2f5; padding: 1px 5px; border-radius: 4px; }
+  .tabs-sub { display: flex; gap: 6px; margin-bottom: 12px; flex-wrap: wrap; }
+  .tabs-sub button { border: 1px solid #c9d4dc; background: #fff; border-radius: 20px; padding: 5px 12px; font-size: 12px; font-weight: 600; cursor: pointer; }
+  .tabs-sub button.active { background: #12263f; color: #fff; border-color: #12263f; }
+  footer { text-align: center; color: #7a8a99; font-size: 12px; padding: 24px; }
+  .log { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; background: #12263f; color: #c8e1ff; border-radius: 8px; padding: 12px 14px; white-space: pre-wrap; word-break: break-all; }
+  .toolbar { display: flex; justify-content: flex-end; margin-bottom: 12px; }
+  .muted-note { font-size: 12px; color: #7a8a99; margin-top: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Quản lý Agent + Harness</h1>
+    <div class="sub">agentic_runtime · nhánh mcp-lark · Admin UI — dữ liệu thật từ <code>/api/</code></div>
+  </div>
+  <span class="live-badge">DỮ LIỆU THẬT</span>
+  <span class="readonly-badge">KỲ 1 — CHỈ ĐỌC</span>
+  <span style="margin-left:auto; font-size:12px; color:#9fb3c8;" class="health-pill" id="healthBadge">Hệ thống: <b>đang kiểm tra…</b></span>
+  <button class="btn" style="margin-left:8px" onclick="reloadCurrentScreen()" title="Xóa cache và tải lại dữ liệu màn hiện tại">↻ Tải lại</button>
+</header>
+
+<nav id="mainNav">
+  <button data-screen="dashboard" class="active">Tổng quan</button>
+  <button data-screen="missions">Missions</button>
+  <button data-screen="agents">Agents &amp; Versions</button>
+  <button data-screen="runtimes">Runtimes &amp; Todos</button>
+  <button data-screen="executions">Executions</button>
+  <button data-screen="limits">Harness Limits</button>
+  <button data-screen="cost">Chi phí</button>
+  <button data-screen="router">Router</button>
+  <button data-screen="schedules">Schedules &amp; Loops</button>
+  <button data-screen="tools">Tools / MCP / Lark</button>
+  <button data-screen="settings">Cài đặt</button>
+</nav>
+
+<main>
+
+<!-- ============ DASHBOARD ============ -->
+<section class="screen active" id="dashboard">
+  <h2>Tổng quan</h2>
+  <p class="screen-desc">Trạng thái hệ thống lúc mở trang. Mọi con số đều đọc từ API admin (<code>/api/health</code>, <code>/api/overview</code>, <code>/api/missions</code>, <code>/api/runtimes</code>, <code>/api/executions</code>, <code>/api/router</code>). Ô nào hiện “—” là API không trả trường đó — không phải số 0.</p>
+  <div id="body-dashboard"><div class="loading">Đang tải dữ liệu…</div></div>
+</section>
+
+<!-- ============ MISSIONS ============ -->
+<section class="screen" id="missions">
+  <h2>Missions</h2>
+  <p class="screen-desc">Mission là config nghiệp vụ (không phải LangGraph). Danh sách đọc từ <code>GET /api/missions</code>. <b>Không có nút sửa trên UI</b> — sửa mission = sửa YAML rồi re-seed (không có <code>PATCH /missions/{id}</code>). Kỳ 1 chỉ đọc: nút Thêm/Xóa bị tắt.</p>
+  <div id="body-missions"><div class="loading">Đang tải dữ liệu…</div></div>
+  <div class="section" id="missionDetail" style="display:none"></div>
+  <div class="section">
+    <h3>Mission catalog &amp; drift</h3>
+    <div class="card" id="missionDrift">
+      <p>Catalog lấy từ bảng <code>missions</code> (DB-driven, không hard-code). Mission thiếu <code>objective</code> hoặc <code>agent_id</code> vào danh sách <code>unusable</code> — không bị drop lặng.</p>
+      <p style="margin-top:8px" id="missionDriftLine">Đang tải…</p>
+      <span class="src">Đọc trực tiếp từ <b>GET /api/missions</b> · drift chỉ log lúc khởi động</span>
+    </div>
+  </div>
+  <div class="section">
+    <h3>Thêm / xóa mission</h3>
+    <div class="card">
+      <p>Thêm: <code>POST /missions</code> (API key, đã có). Xóa: <code>DELETE /missions/{id}</code> — bị chặn nếu còn execution/schedule (<code>MissionHasExecutionsError</code> / <code>MissionHasSchedulesError</code>).</p>
+      <p style="margin-top:8px"><button class="btn" disabled title="Kỳ 1 chỉ đọc — thao tác ghi chưa có trên UI">＋ Thêm mission (kỳ 1 chỉ đọc)</button>
+      <button class="btn danger" disabled title="Kỳ 1 chỉ đọc — thao tác ghi chưa có trên UI">Xóa mission (kỳ 1 chỉ đọc)</button></p>
+      <span class="src">Thao tác ghi qua <b>API đã có</b> · sửa nội dung = sửa YAML + re-seed</span>
+    </div>
+  </div>
+</section>
+
+<!-- ============ AGENTS ============ -->
+<section class="screen" id="agents">
+  <h2>Agents &amp; Versions</h2>
+  <p class="screen-desc">Agent đọc từ <code>GET /api/agents</code>. Version là snapshot bất biến — sửa agent = re-seed tạo version mới, rollback = activate version cũ. Kỳ 1 chỉ đọc: nút Activate bị tắt.</p>
+  <div id="body-agents"><div class="loading">Đang tải dữ liệu…</div></div>
+  <div class="section" id="agentVersions"></div>
+  <div class="section">
+    <h3>Skill map / flows — agent-lark (12 flow)</h3>
+    <div class="card">
+      <p><code>route, alert-create, alert-send, task-query, card, calendar-query, base-query, answer, file, alert-resolve, task-remind, task-sync</code> (+ <code>active_round</code> chỉ trong goal của flow <code>route</code>).</p>
+      <p style="margin-top:6px; font-size:12px; color:#7a8a99">Worker (lark-worker) là subagent, không phải mission riêng — xem trong mission YAML <code>execution.subagents</code>.</p>
+      <span class="src">Đọc trực tiếp từ <b>skills/agent-lark/SKILL.md</b> + <b>mission YAML</b> — không có API liệt kê skill/flow (bảng tham chiếu theo code, không phải dữ liệu live)</span>
+    </div>
+  </div>
+</section>
+
+<!-- ============ RUNTIMES & TODOS ============ -->
+<section class="screen" id="runtimes">
+  <h2>Mission Runtimes &amp; Todos</h2>
+  <p class="screen-desc">Runtime là một instance của mission cho một working session. Đọc từ <code>GET /api/runtimes</code> + <code>GET /api/runtimes/{id}/todos</code>. <b>F11 duyệt bằng card Lark — UI chỉ xem todo list</b> (quyết định 2026-12-09). Kỳ 1 chỉ đọc: nút Deactivate bị tắt.</p>
+  <div id="body-runtimes"><div class="loading">Đang tải dữ liệu…</div></div>
+  <div class="section" id="todoSection" style="display:none"></div>
+  <div class="section">
+    <h3>F11 — duyệt bằng card Lark (UI chỉ xem)</h3>
+    <div class="card">
+      <p><b>F11 duyệt bằng card Lark — UI chỉ xem.</b> Theo quyết định 2026-12-09, UI không làm duyệt/từ chối F11 và không cần API <code>POST /mission-runtimes/todos/{approval_id}/approve|deny</code> nữa (tổng API mới: 0). UI chỉ show todo list, kể cả todo <code>pending_approval</code>.</p>
+      <p style="margin-top:6px; font-size:12px; color:#7a8a99">API thêm/sửa todo thủ công cũng đã bỏ theo quyết định mới — UI chỉ xem, không cho operator tự thêm/hoàn thành todo. Khi duyệt bằng card Lark mà list đã đủ cap → trả <code>"capped"</code>, row ở lại <code>pending_approval</code>; từ chối → <code>rejected</code> + <code>decision_note</code>. Logic này nằm trong <code>apply_approval</code>.</p>
+    </div>
+  </div>
+  <div class="section">
+    <h3>Tick / rounds / refresh (beat-driven)</h3>
+    <div class="card">
+      <p>Beat tick active runtimes mỗi <code>MISSION_RUNTIME_ACTIVE_TICK_MINUTES</code> (mặc định 5 phút); đủ số rounds tối đa → <code>deactivated</code> + <code>deactivated_reason="max_rounds_reached"</code>; todo rỗng quá 1h → refresh từ setup. Không có endpoint trigger tick thủ công.</p>
+      <span class="src">Đọc trực tiếp từ <b>GET /api/runtimes</b> (rounds_completed, last_tick_at, last_refresh_at) + <b>log beat</b> · lịch beat trong <b>app/worker/celery_app.py</b></span>
+    </div>
+  </div>
+</section>
+
+<!-- ============ EXECUTIONS ============ -->
+<section class="screen" id="executions">
+  <h2>Executions &amp; Lịch sử</h2>
+  <p class="screen-desc">Đọc từ <code>GET /api/executions?limit=50</code>. Hàng <code>fast-*</code> là fast-answer/clarify (P1), không dispatch Celery. Kỳ 1 chỉ đọc: nút Cancel/Resume/Stream bị tắt. LLM usage, audit log, LTM và phê duyệt phá hoại chưa có endpoint trong contract kỳ 1 — xem ghi chú ở từng mục.</p>
+  <div class="tabs-sub" id="execFilters">
+    <button data-filter="all" class="active" onclick="setExecFilter('all')">Tất cả</button>
+    <button data-filter="SUCCEEDED" onclick="setExecFilter('SUCCEEDED')">SUCCEEDED</button>
+    <button data-filter="FAILED" onclick="setExecFilter('FAILED')">FAILED</button>
+    <button data-filter="fast" onclick="setExecFilter('fast')">fast-answer</button>
+    <button data-filter="RUNNING" onclick="setExecFilter('RUNNING')">RUNNING</button>
+  </div>
+  <div id="body-executions"><div class="loading">Đang tải dữ liệu…</div></div>
+  <div class="section" id="execDetail" style="display:none"></div>
+  <div class="two-col">
+    <div class="section">
+      <h3>LLM usage</h3>
+      <div id="body-llmUsage"><div class="empty"><b>Chưa có dữ liệu qua API kỳ 1</b>Bảng <code>llm_usage</code> không có endpoint trong contract kỳ 1 — đọc trực tiếp bảng DB (xem đề xuất §2.5). Không hiện số giả.</div></div>
+      <span class="src">Đọc trực tiếp từ <b>bảng llm_usage</b> — không có endpoint · không có cost</span>
+    </div>
+    <div class="section">
+      <h3>Audit log — tool call</h3>
+      <div id="body-auditLog"><div class="empty"><b>Chưa có dữ liệu qua API kỳ 1</b>Bảng <code>audit_logs</code> không có endpoint trong contract kỳ 1 — đọc trực tiếp bảng DB (xem đề xuất §2.5). Không hiện số giả.</div></div>
+      <span class="src">Đọc trực tiếp từ <b>bảng audit_logs</b> — không có endpoint</span>
+    </div>
+  </div>
+  <div class="section">
+    <h3>Long-term memory (LTM) — ví dụ trạng thái rỗng</h3>
+    <div class="empty"><b>Chưa có bản ghi LTM nào qua API kỳ 1</b>Bảng <code>long_term_memories</code> không có endpoint trong contract kỳ 1. LTM chỉ được ghi khi context budget cắt turn (nguồn trim / session_cap) — trống là trạng thái bình thường, không phải lỗi.</div>
+    <span class="src">Đọc trực tiếp từ <b>bảng long_term_memories</b> — không có endpoint</span>
+  </div>
+  <div class="section">
+    <h3>Phê duyệt phá hoại (khác F11)</h3>
+    <div class="card">
+      <p>Yêu cầu <code>delete_mission</code> / <code>cancel_execution</code> của admin_bot cần phê duyệt riêng (single-use, hết hạn 60 phút). Đã có API đầy đủ: <code>GET /permissions</code>, <code>POST …/approve|deny</code> — nhưng chưa có endpoint trong contract kỳ 1 nên màn này chưa hiển thị số pending thật.</p>
+      <p style="margin-top:6px"><span class="pill muted">Chưa lấy được số pending — không có endpoint trong contract kỳ 1</span></p>
+      <span class="src">Đọc trực tiếp từ <b>GET /permissions</b> · bảng <b>permission_requests</b> (chưa nối ở kỳ 1)</span>
+    </div>
+  </div>
+</section>
+
+<!-- ============ HARNESS LIMITS ============ -->
+<section class="screen" id="limits">
+  <h2>Harness Limits</h2>
+  <p class="screen-desc">Limit rải rác 3 nơi — màn này là bảng tra cứu gộp đọc từ <code>GET /api/limits</code>. <b>Mỗi limit ghi rõ: nguồn + đổi ở đâu thì hiệu lực khi nào.</b> UI không cho sửa trực tiếp trên màn này ở kỳ 1–2; sửa = sửa nguồn rồi re-seed / restart / deploy (xem kỳ 3 trong tài liệu đề xuất).</p>
+  <div class="callout"><b>Quy tắc đọc bảng:</b> <span class="pill info">YAML → re-seed</span> &nbsp; <span class="pill warn">.env → restart</span> &nbsp; <span class="pill bad">Code hằng số → deploy</span> &nbsp; Đổi ở UI mà không làm bước hiệu lực thì limit cũ vẫn chạy — màn này phải ghi rõ điều đó ở từng dòng.</div>
+  <div id="body-limits"><div class="loading">Đang tải dữ liệu…</div></div>
+  <div class="callout red"><b>Thao tác nguy hiểm (kỳ 3 mới có):</b> sửa limit trên UI rồi “áp dụng” — thực chất là sửa YAML/.env + re-seed/restart. UI kỳ 1 <b>không có nút sửa limit</b>; khi build kỳ 3, nút “Áp dụng” phải hiện rõ bước hiệu lực (re-seed / restart / deploy) và yêu cầu xác nhận, vì sửa sai có thể làm agent chạy vượt budget hoặc dừng hẳn.</div>
+</section>
+
+<!-- ============ CHI PHÍ ============ -->
+<section class="screen" id="cost">
+  <h2>Chi phí (cost) + DM cap</h2>
+  <p class="screen-desc">Chi phí LLM hôm nay (theo UTC) so với cap nhóm 1, và số DM đã gửi/user hôm nay so với cap chống spam. Đọc từ <code>GET /api/cost</code> — counter Redis <code>llm:cost:*</code> (USD cents, cộng dồn mỗi execution) và <code>lark:dm_cap:*</code> (số DM). Kỳ 1 chỉ đọc: không có nút reset counter.</p>
+  <div id="body-cost"><div class="loading">Đang tải dữ liệu…</div></div>
+</section>
+
+<!-- ============ ROUTER ============ -->
+<section class="screen" id="router">
+  <h2>Router</h2>
+  <p class="screen-desc">Router là pre-filter rẻ: rules trước, model sau; fail-open. Đọc từ <code>GET /api/router</code>. Không có endpoint xem lại lịch sử route — lịch sử suy ra từ bảng <code>executions</code> (execution thật + row <code>fast-*</code>) và log.</p>
+  <div id="body-router"><div class="loading">Đang tải dữ liệu…</div></div>
+  <div class="section" id="routerRulesStatic">
+    <h3>Rules resolve_mission (thứ tự cố định, rules-only)</h3>
+    <table>
+      <tr><th>#</th><th>Rule</th><th>Nguồn</th><th>Ghi chú</th></tr>
+      <tr><td>1</td><td>mode (trong catalog.mode_map)</td><td><code>runtime/router/resolve_mission.py</code></td><td>scheduled mode → execute</td></tr>
+      <tr><td>2</td><td>flush</td><td>code</td><td>flush pending turns</td></tr>
+      <tr><td>3</td><td>card_action.mission_id</td><td>code</td><td>từ card Lark</td></tr>
+      <tr><td>4</td><td>binding (Redis, TTL 7 ngày)</td><td><code>router:mission-binding:{session}</code></td><td>binding khác mission → clarify, nêu tên mission đó (F5c)</td></tr>
+      <tr><td>5</td><td><b>single_mission</b> (mới, push 335c62ea)</td><td>code</td><td>catalog đúng 1 mission = mission đã load → resolve thẳng, source="single_mission"</td></tr>
+      <tr><td>—</td><td>Không rule nào trúng → clarify (F1)</td><td>code</td><td>Không đoán; confidence rule = 1.0</td></tr>
+    </table>
+    <span class="src">Đọc trực tiếp từ <b>runtime/router/resolve_mission.py:78-…</b> — không có API xem/sửa rule (bảng tham chiếu theo code)</span>
+  </div>
+  <div id="body-router-extra"></div>
+  <div class="callout"><b>Không lấy được từ xa (ngoại lệ):</b> router metrics E3 và RAG pool stats chỉ sống trong RAM tiến trình — UI hiển thị số tổng hợp từ log, không hiển thị số live theo thời gian thực. Nếu cần số live thì mới cân nhắc thêm <code>GET /router/metrics</code> (tran quyết).</div>
+</section>
+
+<!-- ============ SCHEDULES ============ -->
+<section class="screen" id="schedules">
+  <h2>Schedules &amp; Loops</h2>
+  <p class="screen-desc">Đọc từ <code>GET /api/schedules</code>. Loop trong mission YAML được seed materialize thành Schedule row (lần đầu disabled) — sau đó quản lý hoàn toàn qua API schedules. Xóa loop khỏi YAML <b>không</b> xóa row. Kỳ 1 chỉ đọc: nút Enable/Disable/Sửa bị tắt.</p>
+  <div id="body-schedules"><div class="loading">Đang tải dữ liệu…</div></div>
+  <div class="section">
+    <h3>Beat — lịch chạy nền (code, không API trigger)</h3>
+    <table>
+      <tr><th>Beat task</th><th>Chu kỳ</th><th>Việc làm</th></tr>
+      <tr><td>run-due-schedules-every-minute</td><td>60s</td><td>Chạy schedule đến hạn</td></tr>
+      <tr><td>tick-active-mission-runtimes</td><td>5 phút (MISSION_RUNTIME_ACTIVE_TICK_MINUTES)</td><td>Tick runtime đang active, tối đa 1 round/runtime/tick</td></tr>
+      <tr><td>reap-stale-executions</td><td>300s</td><td>Dọn execution RUNNING quá hạn</td></tr>
+      <tr><td>run-ingest-batch / ontology-projection-drain / sandbox-reap-idle</td><td>theo config</td><td>Ingest RAG / drain projection / dọn sandbox</td></tr>
+    </table>
+    <span class="src">Đọc trực tiếp từ <b>app/worker/celery_app.py:48-86</b> + <b>log worker</b> — không có endpoint trigger beat/tick (bảng tham chiếu theo code)</span>
+  </div>
+</section>
+
+<!-- ============ TOOLS / MCP / LARK ============ -->
+<section class="screen" id="tools">
+  <h2>Tools / MCP / Lark</h2>
+  <p class="screen-desc">Tool registry đọc từ <code>GET /api/tools</code>. MCP map và Lark config đọc trực tiếp từ <code>.env</code>/code — không có API liệt kê; các mục đó hiển thị theo dữ liệu <code>/api/tools</code> trả về, nếu thiếu thì ghi rõ chưa lấy được.</p>
+  <div id="body-tools"><div class="loading">Đang tải dữ liệu…</div></div>
+  <div id="body-tools-extra"></div>
+</section>
+
+<!-- ============ SETTINGS ============ -->
+<section class="screen" id="settings">
+  <h2>Cài đặt</h2>
+  <p class="screen-desc">Màn này chỉ <b>hiển thị</b> config đang hiệu lực (đọc từ <code>GET /api/settings</code>) và ghi rõ đổi ở đâu — không sửa trực tiếp. Secret chỉ hiện tên biến + trạng thái đã set/chưa set, không hiện giá trị.</p>
+  <div id="body-settings"><div class="loading">Đang tải dữ liệu…</div></div>
+  <div class="section">
+    <h3>Env split theo service</h3>
+    <div class="card">
+      <p>Root <code>.env</code> giữ biến chung; mỗi service có file riêng (<code>.env.api</code>, <code>.env.worker</code>, <code>.env.worker-lark</code>, <code>.env.lark-frame</code>, …). Compose load <code>[.env, .env.&lt;service&gt;]</code>; chạy tay dùng <code>scripts/run-service.sh</code> (thứ tự ưu tiên: shell &gt; file service &gt; .env).</p>
+      <p style="margin-top:6px; font-size:12px; color:#7a8a99">Lưu ý: nếu file <code>.env.lark-frame</code> thật vẫn còn <code>FRAME_HEALTH_PORT=8002</code> thì phải sửa tay thành 8003 (rag giữ 8002).</p>
+      <span class="src">Đọc trực tiếp từ <b>.env.*.example</b> · <b>docker-compose.yml</b> · <b>scripts/run-service.sh</b> (bảng tham chiếu theo repo)</span>
+    </div>
+  </div>
+  <div class="section">
+    <h3>Bảo mật &amp; truy cập (đề xuất — xem tài liệu)</h3>
+    <div class="card">
+      <p>UI dùng chung API key hiện có (<code>require_api_key</code>) để gọi API admin đã có; đọc DB/Redis/YAML/.env/log qua backend UI chạy cùng máy với API (không mở DB ra internet). Không tạo tài khoản/đăng nhập riêng ở kỳ 1 — ai cầm API key thì vào được; ghi log mọi thao tác ghi.</p>
+      <p style="margin-top:6px"><button class="btn danger" disabled title="Kỳ 1 chỉ đọc — thao tác ghi chưa có trên UI">Re-seed từ YAML (kỳ 1 chỉ đọc — nguy hiểm)</button></p>
+    </div>
+  </div>
+</section>
+
+</main>
+<footer>Admin UI kỳ 1 — chỉ đọc · Dữ liệu thật từ <code>/api/</code> (backend <code>services/admin_ui</code>) · Dựa trên inventory 2026-12-09 (9 nhóm, 46 mục) · Đề xuất đầy đủ xem tài liệu kèm theo.</footer>
+
+<script>
+'use strict';
+/* Admin UI kỳ 1 — chỉ đọc. Mọi dữ liệu đều lấy từ /api/ theo contract:
+   GET /api/{health,overview,missions,agents,runtimes,runtimes/{id}/todos,
+   executions?limit=,limits,cost,router,schedules,tools,settings}
+   Envelope: {"data": ..., "source": "...", "retrieved_at": "...",
+              "unavailable": null | "<lý do>"}.
+   Hình dạng của "data" chưa được backend chốt cứng nên mọi renderer đều
+   phòng thủ: chấp nhận list hoặc object, thiếu trường nào thì hiện "—"
+   kèm ghi chú, không bịa số. */
+var API = {
+  health: '/api/health',
+  overview: '/api/overview',
+  missions: '/api/missions',
+  agents: '/api/agents',
+  runtimes: '/api/runtimes',
+  todos: function (id) { return '/api/runtimes/' + encodeURIComponent(id) + '/todos'; },
+  executions: function (limit) { return '/api/executions?limit=' + limit; },
+  limits: '/api/limits',
+  cost: '/api/cost',
+  router: '/api/router',
+  schedules: '/api/schedules',
+  tools: '/api/tools',
+  settings: '/api/settings'
+};
+
+var cache = {};          // path -> envelope (xóa khi bấm "Tải lại")
+var loadedScreens = {};  // screen id -> true
+var state = { missions: [], agents: [], runtimes: [], executions: [], execFilter: 'all', currentScreen: 'dashboard' };
+
+/* ---------- helpers ---------- */
+function esc(v) {
+  return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+function fmtVal(v) {
+  if (v == null || v === '') return '—';
+  if (Array.isArray(v)) return v.map(function (x) { return (x && typeof x === 'object') ? JSON.stringify(x) : String(x); }).join(', ');
+  if (typeof v === 'object') return JSON.stringify(v);
+  return String(v);
+}
+function cell(v) {
+  if (v == null || v === '') return '<span style="color:#7a8a99">—</span>';
+  return esc(fmtVal(v));
+}
+function pick(obj, keys) {
+  if (!obj || typeof obj !== 'object') return undefined;
+  for (var i = 0; i < keys.length; i++) {
+    if (obj[keys[i]] != null && obj[keys[i]] !== '') return obj[keys[i]];
+  }
+  return undefined;
+}
+function asList(data) {
+  if (Array.isArray(data)) return data;
+  if (data && typeof data === 'object') {
+    var keys = ['items', 'list', 'rows', 'missions', 'agents', 'runtimes', 'executions', 'todos', 'schedules', 'tools', 'versions', 'variables', 'env', 'bindings', 'results'];
+    for (var i = 0; i < keys.length; i++) {
+      if (Array.isArray(data[keys[i]])) return data[keys[i]];
+    }
+    for (var k in data) { if (Array.isArray(data[k])) return data[k]; }
+    if (data.id != null || data.name != null) return [data];
+  }
+  return [];
+}
+function asObj(data) {
+  return (data && typeof data === 'object' && !Array.isArray(data)) ? data : {};
+}
+function fmtTime(iso) {
+  if (iso == null || iso === '') return '—';
+  var d = new Date(iso);
+  if (isNaN(d.getTime())) return esc(String(iso));
+  return esc(d.toLocaleString('vi-VN', { hour12: false }));
+}
+function isToday(iso) {
+  var d = new Date(iso);
+  if (isNaN(d.getTime())) return false;
+  return d.toDateString() === new Date().toDateString();
+}
+function shortId(v) {
+  var s = String(v == null ? '' : v);
+  return s.length > 14 ? s.slice(0, 8) + '…' : s;
+}
+function statusPill(v) {
+  var s = String(v == null ? '' : v).toLowerCase().replace(/[\s-]+/g, '_');
+  var cls = 'muted';
+  if (['ok', 'succeeded', 'success', 'active', 'enabled', 'completed', 'true', 'healthy'].indexOf(s) >= 0) cls = 'ok';
+  else if (['failed', 'error', 'expired', 'rejected', 'degraded', 'false', 'disabled'].indexOf(s) >= 0) cls = 'bad';
+  else if (['pending', 'pending_approval', 'running', 'in_progress', 'warn', 'warning'].indexOf(s) >= 0) cls = 'warn';
+  else if (['fast_answer', 'fast', 'clarify', 'hold', 'info'].indexOf(s) >= 0) cls = 'info';
+  return '<span class="pill ' + cls + '">' + esc(fmtVal(v)) + '</span>';
+}
+function srcLine(env, fallbackLabel) {
+  var src = esc((env && env.source) || fallbackLabel || 'API');
+  var when = (env && env.retrieved_at) ? ' · lấy lúc ' + fmtTime(env.retrieved_at) : '';
+  return '<span class="src">Đọc từ <b>' + src + '</b>' + when + '</span>';
+}
+function warnHtml(env) {
+  // Backend trả data từng phần + unavailable nêu phần thiếu (envelope.py):
+  // render phần đọc được, hiện lý do thiếu dưới dạng cảnh báo — không giấu data.
+  if (!env || !env.unavailable) return '';
+  return '<div class="callout"><b>Lưu ý:</b> ' + esc(env.unavailable) + '</div>';
+}
+function loadingHtml() { return '<div class="loading">Đang tải dữ liệu…</div>'; }
+function emptyHtml(title, detail) {
+  return '<div class="empty"><b>' + esc(title) + '</b>' + esc(detail || '') + '</div>';
+}
+function unavailableHtml(env, what) {
+  var reason = (env && env.unavailable) ? env.unavailable : 'Không rõ lý do.';
+  return '<div class="empty err"><b>Không lấy được dữ liệu' + (what ? ' — ' + esc(what) : '') + '</b>'
+    + esc(reason) + '<br><span style="font-size:12px">Nguồn: ' + esc((env && env.source) || 'API') + '. Kiểm tra backend admin_ui đang chạy và DB/Redis có kết nối không.</span></div>';
+}
+function kvHtml(obj, skipKeys) {
+  var skip = skipKeys || [];
+  var rows = Object.keys(obj).filter(function (k) { return skip.indexOf(k) < 0; }).map(function (k) {
+    return '<dt>' + esc(k) + '</dt><dd>' + esc(fmtVal(obj[k])) + '</dd>';
+  });
+  return rows.length ? '<dl class="kv">' + rows.join('') + '</dl>' : emptyHtml('Không có trường nào để hiển thị', '');
+}
+function tableFromRows(rows, title) {
+  if (!rows.length) return emptyHtml('Chưa có dữ liệu', '');
+  var cols = [];
+  rows.forEach(function (r) {
+    Object.keys(r).forEach(function (k) { if (cols.indexOf(k) < 0) cols.push(k); });
+  });
+  var html = '<table><tr>' + cols.map(function (c) { return '<th>' + esc(c) + '</th>'; }).join('') + '</tr>';
+  rows.forEach(function (r) {
+    html += '<tr>' + cols.map(function (c) { return '<td>' + cell(r[c]) + '</td>'; }).join('') + '</tr>';
+  });
+  html += '</table>';
+  return (title ? '<h3>' + esc(title) + '</h3>' : '') + html;
+}
+
+/* ---------- fetch ---------- */
+async function getEnv(path) {
+  if (cache[path]) return cache[path];
+  var env;
+  try {
+    var res = await fetch(path, { headers: { 'Accept': 'application/json' } });
+    var text = await res.text();
+    try { env = JSON.parse(text); } catch (e) { env = null; }
+    if (!env || typeof env !== 'object') {
+      env = { data: null, source: path, retrieved_at: null, unavailable: 'Trả về không phải JSON (HTTP ' + res.status + ')' };
+    }
+    if (!res.ok && !env.unavailable) env.unavailable = 'HTTP ' + res.status + ' khi gọi ' + path;
+  } catch (e) {
+    env = { data: null, source: path, retrieved_at: null, unavailable: 'Không kết nối được API: ' + (e && e.message ? e.message : e) };
+  }
+  env._path = path;
+  cache[path] = env;
+  return env;
+}
+async function refreshHealthBadge() {
+  var env = await getEnv(API.health);
+  var el = document.getElementById('healthBadge');
+  if (!el) return;
+  var d = asObj(env.data);
+  // Health thật trả data (status + checks) kèm unavailable khi 1 nguồn down — hiện status, không báo mất kết nối.
+  if (!Object.keys(d).length) { el.innerHTML = 'Hệ thống: <b style="color:#ff9d9d">không kết nối được API</b>'; return; }
+  var st = pick(d, ['status', 'state']) || '—';
+  var degraded = pick(d, ['harness_index_degraded', 'degraded']);
+  var pill = (String(st).toLowerCase() === 'ok' && !degraded) ? '<span class="pill ok">OK</span>' : '<span class="pill warn">degraded</span>';
+  el.innerHTML = 'Hệ thống: ' + pill + (degraded ? ' · harness index degraded' : '');
+}
+
+/* ---------- điều hướng ---------- */
+var loaders = {};
+var navBtns = document.querySelectorAll('#mainNav button');
+function showScreen(id) {
+  state.currentScreen = id;
+  document.querySelectorAll('.screen').forEach(function (s) { s.classList.toggle('active', s.id === id); });
+  navBtns.forEach(function (b) { b.classList.toggle('active', b.dataset.screen === id); });
+  window.scrollTo(0, 0);
+  if (!loadedScreens[id] && loaders[id]) { loadedScreens[id] = true; loaders[id](); }
+}
+navBtns.forEach(function (b) { b.addEventListener('click', function () { showScreen(b.dataset.screen); }); });
+function reloadCurrentScreen() {
+  cache = {};
+  var id = state.currentScreen;
+  loadedScreens[id] = false;
+  document.getElementById('healthBadge').innerHTML = 'Hệ thống: <b>đang kiểm tra…</b>';
+  refreshHealthBadge();
+  loadedScreens[id] = true;
+  if (loaders[id]) loaders[id]();
+}
+
+/* ---------- DASHBOARD ---------- */
+loaders.dashboard = async function () {
+  var el = document.getElementById('body-dashboard');
+  el.innerHTML = loadingHtml();
+  var res = await Promise.all([
+    getEnv(API.health), getEnv(API.overview), getEnv(API.missions),
+    getEnv(API.runtimes), getEnv(API.executions(5)), getEnv(API.router)
+  ]);
+  var health = res[0], overview = res[1], missionsEnv = res[2], runtimesEnv = res[3], execsEnv = res[4], routerEnv = res[5];
+  var ov = asObj(overview.data);
+  var missionList = asList(missionsEnv.data);
+  var runtimeList = asList(runtimesEnv.data);
+  var execList = asList(execsEnv.data);
+  state.runtimes = runtimeList;
+
+  // Hệ thống — backend trả data (status + checks) kèm unavailable khi 1 nguồn down: hiện cả hai.
+  var healthHtml;
+  var hd = asObj(health.data);
+  if (!Object.keys(hd).length) {
+    healthHtml = '<div class="callout red"><b>Trạng thái hệ thống:</b> không lấy được — ' + esc(health.unavailable || 'Không rõ lý do.') + ' ' + srcLine(health, 'GET /api/health') + '</div>';
+  } else {
+    var hStatus = pick(hd, ['status', 'state']);
+    var hDegraded = pick(hd, ['harness_index_degraded', 'degraded']);
+    var checks = asObj(hd.checks);
+    var checksHtml = Object.keys(checks).length ? ' &nbsp;' + Object.keys(checks).map(function (k) {
+      var c = asObj(checks[k]);
+      return esc(k) + ': ' + (c.reachable ? '<span class="pill ok">ok</span>' : '<span class="pill bad">lỗi</span>');
+    }).join(' · ') : '';
+    healthHtml = '<div class="callout blue"><b>Trạng thái hệ thống:</b> ' + statusPill(hStatus || '—')
+      + (hDegraded != null ? ' &nbsp;harness_index_degraded: <code>' + esc(String(hDegraded)) + '</code>' : '')
+      + checksHtml
+      + (health.unavailable ? '<br><span style="color:#8a6d00">Lưu ý: ' + esc(health.unavailable) + '</span>' : '')
+      + ' ' + srcLine(health, 'GET /api/health') + '</div>';
+  }
+
+  // Todo chờ duyệt: ưu tiên overview, nếu không có thì đếm qua /todos từng runtime (giới hạn 10 runtime)
+  var pending = pick(ov, ['pending_approval_todos', 'pending_approvals', 'todos_pending_approval', 'pending_approval_count']);
+  var pendingNote = 'Duyệt bằng card Lark — UI chỉ xem (quyết định 2026-12-09)';
+  var pendingSrc = srcLine(overview, 'GET /api/overview');
+  if (pending == null && runtimeList.length && runtimeList.length <= 10) {
+    try {
+      var counts = await Promise.all(runtimeList.map(function (rt) {
+        return getEnv(API.todos(pick(rt, ['id', 'runtime_id']) || ''));
+      }));
+      pending = 0;
+      counts.forEach(function (env) {
+        asList(env.data).forEach(function (t) {
+          if (String(pick(t, ['status']) || '').toLowerCase() === 'pending_approval') pending += 1;
+        });
+      });
+      pendingSrc = '<span class="src">Đếm từ <b>GET /api/runtimes/{id}/todos</b> (status=pending_approval)</span>';
+    } catch (e) { pending = null; }
+  }
+
+  // Execution hôm nay — backend thật: executions_today = {total, by_status, fast_answers}
+  var execTodayRaw = pick(ov, ['executions_today', 'executions_today_count', 'today_executions']);
+  var execToday = (execTodayRaw && typeof execTodayRaw === 'object') ? execTodayRaw.total : execTodayRaw;
+  var execTodayNote;
+  if (execToday != null) {
+    var byStatus = (execTodayRaw && typeof execTodayRaw === 'object') ? asObj(execTodayRaw.by_status) : {};
+    var okN = pick(ov, ['executions_today_succeeded', 'today_succeeded']) ?? byStatus.SUCCEEDED;
+    var fastN = pick(ov, ['executions_today_fast', 'today_fast_answer']) ?? ((execTodayRaw && typeof execTodayRaw === 'object') ? execTodayRaw.fast_answers : undefined);
+    var failN = pick(ov, ['executions_today_failed', 'today_failed']) ?? byStatus.FAILED;
+    execTodayNote = [okN, fastN, failN].some(function (x) { return x != null; })
+      ? esc(fmtVal(okN != null ? okN : '—')) + ' SUCCEEDED · ' + esc(fmtVal(fastN != null ? fastN : '—')) + ' fast-answer · ' + esc(fmtVal(failN != null ? failN : '—')) + ' FAILED'
+      : 'Số execution hôm nay';
+  } else {
+    var todayList = execList.filter(function (x) { return isToday(pick(x, ['created_at', 'started_at', 'start_time', 'created'])); });
+    execToday = todayList.length ? todayList.length : null;
+    execTodayNote = todayList.length ? 'Đếm từ 5 execution gần nhất có ngày tạo hôm nay' : 'Không lấy được số theo ngày từ API — chỉ hiện 5 execution gần nhất';
+  }
+
+  // Drift — backend thật: drift = {harness_index_degraded, log_lines, note} (từ log khởi động)
+  var drift = asObj(pick(ov, ['drift', 'drift_check']));
+  var driftHtml;
+  if (drift.harness_index_degraded != null || Array.isArray(drift.log_lines) || drift.note != null) {
+    var degraded = drift.harness_index_degraded === true;
+    var nLines = Array.isArray(drift.log_lines) ? drift.log_lines.length : 0;
+    driftHtml = '<div class="big" style="font-size:18px; color:' + (degraded ? '#b42318' : '#1e7d32') + '">' + (degraded ? 'Harness index degraded' : 'Không thấy drift trong log') + '</div>'
+      + '<div class="note">' + esc(fmtVal(drift.note || '')) + (nLines ? ' · ' + nLines + ' dòng log chứa “drift”.' : '') + '</div>';
+  } else if (Object.keys(drift).length) {
+    var m = pick(drift, ['missing_tools', 'missing']), u = pick(drift, ['ungranted_tools', 'ungranted']), r = pick(drift, ['rag_not_loaded']);
+    var total = [m, u, r].reduce(function (a, x) { return a + (typeof x === 'number' ? x : (Array.isArray(x) ? x.length : 0)); }, 0);
+    driftHtml = '<div class="big" style="font-size:18px; color:' + (total === 0 ? '#1e7d32' : '#b42318') + '">' + (total === 0 ? 'Không có drift' : 'Có drift: ' + total) + '</div>'
+      + '<div class="note">missing_tools: ' + esc(fmtVal(m != null ? m : '—')) + ' · ungranted: ' + esc(fmtVal(u != null ? u : '—')) + ' · rag_not_loaded: ' + esc(fmtVal(r != null ? r : '—')) + '</div>';
+  } else {
+    driftHtml = '<div class="big" style="font-size:18px">—</div><div class="note">Drift chỉ có trong log khởi động — API không trả trường này.</div>';
+  }
+
+  // Router (shape backend thật: decisions = counts, decision_rate = tỉ lệ 0..1, fallback_rate = tỉ lệ 0..1)
+  var routerData = asObj(routerEnv.data);
+  var decisions = asObj(pick(routerData, ['decisions', 'decision_mix', 'mix']));
+  var decisionRate = asObj(pick(routerData, ['decision_rate']));
+  var routerTotal = pick(routerData, ['total']);
+  var routerHtml;
+  var execPct = pick(decisions, ['execute_pct', 'execute_percent']) ?? pick(routerData, ['execute_pct', 'execute_percent']);
+  if (execPct == null) {
+    if (decisionRate.execute != null) execPct = Math.round(decisionRate.execute * 1000) / 10;
+    else if (typeof decisions.execute === 'number' && typeof routerTotal === 'number' && routerTotal > 0) execPct = Math.round(decisions.execute / routerTotal * 1000) / 10;
+  }
+  var p95 = pick(routerData, ['p95_latency_ms', 'p95_latency', 'latency_p95_ms']);
+  var fallback = pick(routerData, ['fallback_rate', 'fallback_pct']);
+  if (typeof fallback === 'number' && fallback <= 1) fallback = (Math.round(fallback * 1000) / 10) + '%';
+  var mixNote = Object.keys(decisions).length
+    ? Object.keys(decisions).map(function (k) { return esc(k) + ' ' + esc(fmtVal(decisions[k])); }).join(' · ')
+    : '';
+  if (execPct != null || p95 != null || fallback != null || Object.keys(decisions).length) {
+    routerHtml = '<div class="big">' + esc(fmtVal(execPct != null ? execPct : '—')) + (typeof execPct === 'number' ? '% execute' : '') + '</div>'
+      + '<div class="note">' + (mixNote ? mixNote + ' · ' : '') + 'p95 latency ' + esc(fmtVal(p95 != null ? p95 : '—')) + (p95 != null ? ' ms' : '') + ' · fallback ' + esc(fmtVal(fallback != null ? fallback : '—')) + '</div>';
+  } else {
+    routerHtml = '<div class="big">—</div><div class="note">Số router tổng hợp từ log — API không trả trường này (metrics E3 chỉ in-memory).</div>';
+  }
+
+  var activeRuntimes = pick(ov, ['runtimes_active', 'active_runtimes', 'active_runtime_count']);
+  if (activeRuntimes == null) {
+    // DB vắng thì runtimes_active = null — không đoán 0 từ list rỗng.
+    activeRuntimes = runtimesEnv.unavailable ? null : runtimeList.filter(function (r) { return String(pick(r, ['status']) || '').toLowerCase() === 'active'; }).length;
+  }
+
+  var cards = '<div class="grid">'
+    + '<div class="card"><h3>Mission đang load</h3><div class="big">' + (missionList.length ? missionList.length : (missionsEnv.unavailable ? '—' : 0)) + '</div><div class="note">' + esc(missionList.slice(0, 3).map(function (m) { return pick(m, ['id', 'name']); }).filter(Boolean).join(', ') || (missionsEnv.unavailable ? missionsEnv.unavailable : 'Không lấy được danh sách mission')) + '</div>' + srcLine(missionsEnv, 'GET /api/missions') + '</div>'
+    + '<div class="card"><h3>Runtime đang active</h3><div class="big">' + esc(fmtVal(activeRuntimes)) + '</div><div class="note">' + (runtimesEnv.unavailable ? esc(runtimesEnv.unavailable) : runtimeList.length + ' runtime trả về từ API') + '</div>' + srcLine(runtimesEnv, 'GET /api/runtimes') + '</div>'
+    + '<div class="card"><h3>Todo chờ duyệt (F11)</h3><div class="big" style="color:#b42318">' + esc(fmtVal(pending != null ? pending : '—')) + '</div><div class="note">' + pendingNote + '</div>' + pendingSrc + '</div>'
+    + '<div class="card"><h3>Execution hôm nay</h3><div class="big">' + esc(fmtVal(execToday != null ? execToday : '—')) + '</div><div class="note">' + execTodayNote + '</div>' + srcLine(overview.unavailable ? execsEnv : overview, 'GET /api/overview') + '</div>'
+    + '<div class="card"><h3>Drift check lúc khởi động</h3>' + driftHtml + srcLine(overview, 'GET /api/overview · log khởi động') + '</div>'
+    + '<div class="card"><h3>Router — quyết định (từ log)</h3>' + routerHtml + srcLine(routerEnv, 'GET /api/router · log router.metrics') + '</div>'
+    + '</div>';
+
+  // Cảnh báo: chỉ từ dữ liệu thật, không bịa
+  var warnings = [];
+  if (Array.isArray(ov.warnings)) {
+    ov.warnings.forEach(function (w) {
+      if (typeof w === 'string') warnings.push({ level: 'Chú ý', text: w });
+      else warnings.push({ level: pick(w, ['level', 'severity']) || 'Chú ý', text: pick(w, ['text', 'message', 'content']) || JSON.stringify(w) });
+    });
+  }
+  if (typeof pending === 'number' && pending > 0) warnings.push({ level: 'Chú ý', text: pending + ' todo đang chờ duyệt F11 — duyệt bằng card Lark.' });
+  if (pick(ov, ['tasklist_count', 'tasklists_shared']) === 0) warnings.push({ level: 'Chú ý', text: 'Chưa có tasklist nào được share với bot — lark_list_tasklists trả count: 0.' });
+  if (pick(ov, ['worker_budget_decided']) === false) warnings.push({ level: 'Thông tin', text: 'worker_budget trong mission YAML đang comment — giá trị mặc định chưa được tran quyết.' });
+  var warnSection;
+  if (warnings.length) {
+    warnSection = '<table><tr><th>Mức</th><th>Nội dung</th></tr>' + warnings.map(function (w) {
+      var cls = String(w.level).toLowerCase().indexOf('thông') >= 0 ? 'info' : 'warn';
+      return '<tr><td><span class="pill ' + cls + '">' + esc(w.level) + '</span></td><td>' + esc(w.text) + '</td></tr>';
+    }).join('') + '</table>';
+  } else {
+    warnSection = emptyHtml('Không có cảnh báo', overview.unavailable ? 'Không lấy được dữ liệu cảnh báo từ API.' : 'Không có cảnh báo nào từ dữ liệu API trả về.');
+  }
+
+  var rtRows = runtimeList.slice(0, 5).map(function (r) {
+    var tc = asObj(pick(r, ['todo_counts']));
+    var openTodos = tc.open != null ? tc.open : pick(r, ['open_todos', 'todo_count', 'todos_open']);
+    return '<tr><td><code>' + esc(shortId(pick(r, ['id', 'runtime_id']))) + '</code></td><td>' + esc(fmtVal(pick(r, ['mission_id', 'mission']))) + '</td><td>'
+      + esc(fmtVal(pick(r, ['rounds_completed', 'rounds']))) + ' / ' + esc(fmtVal(pick(r, ['max_rounds', 'max_runs']) || pick(ov, ['max_rounds']) || '—')) + '</td><td>'
+      + esc(fmtVal(openTodos)) + '</td><td>' + statusPill(pick(r, ['status'])) + '</td></tr>';
+  }).join('');
+  var rtTable = runtimeList.length
+    ? warnHtml(runtimesEnv) + '<table><tr><th>Runtime</th><th>Mission</th><th>Rounds</th><th>Todo mở</th><th>Trạng thái</th></tr>' + rtRows + '</table>' + srcLine(runtimesEnv, 'GET /api/runtimes')
+    : (runtimesEnv.unavailable ? unavailableHtml(runtimesEnv, 'runtimes') : emptyHtml('Chưa có runtime nào', 'Bảng mission_runtimes đang trống — đây là trạng thái bình thường, không phải lỗi.'));
+
+  var exRows = execList.slice(0, 5).map(function (x) {
+    return '<tr><td><code>' + esc(shortId(pick(x, ['id', 'execution_id']))) + '</code></td><td>' + esc(fmtVal(pick(x, ['mission_id', 'mission']))) + '</td><td>'
+      + statusPill(pick(x, ['status'])) + '</td><td>' + fmtTime(pick(x, ['created_at', 'started_at', 'start_time'])) + '</td><td>'
+      + fmtTime(pick(x, ['finished_at', 'ended_at', 'end_time'])) + '</td></tr>';
+  }).join('');
+  var exTable = execList.length
+    ? warnHtml(execsEnv) + '<table><tr><th>ID</th><th>Mission</th><th>Trạng thái</th><th>Bắt đầu</th><th>Kết thúc</th></tr>' + exRows + '</table>' + srcLine(execsEnv, 'GET /api/executions?limit=5')
+    : (execsEnv.unavailable ? unavailableHtml(execsEnv, 'executions') : emptyHtml('Chưa có execution nào', 'Bảng executions đang trống.'));
+
+  el.innerHTML = healthHtml + cards
+    + '<div class="two-col"><div class="section"><h3>Runtime đang chạy</h3>' + rtTable + '</div>'
+    + '<div class="section"><h3>Cảnh báo cần chú ý</h3>' + warnSection + srcLine(overview, 'GET /api/overview') + '</div></div>'
+    + '<div class="section"><h3>Execution gần nhất</h3>' + exTable + '</div>';
+};
+
+/* ---------- MISSIONS ---------- */
+loaders.missions = async function () {
+  var el = document.getElementById('body-missions');
+  el.innerHTML = loadingHtml();
+  var env = await getEnv(API.missions);
+  var list = asList(env.data);
+  state.missions = list;
+  if (!list.length) {
+    el.innerHTML = env.unavailable ? unavailableHtml(env, 'missions') : emptyHtml('Chưa có mission nào', 'Bảng missions đang trống — đây là trạng thái bình thường, không phải lỗi.');
+  } else {
+    var rows = list.map(function (m) {
+      var id = pick(m, ['id', 'mission_id', 'name']);
+      var caps = pick(m, ['capabilities']);
+      var harness = asObj(pick(m, ['harness', 'execution_config']));
+      return '<tr><td><b>' + esc(fmtVal(id)) + '</b></td><td>' + esc(fmtVal(pick(m, ['agent_id', 'agent']))) + '</td><td>'
+        + esc(String(pick(m, ['objective']) || '—').slice(0, 120)) + '</td><td>' + esc(fmtVal(caps)) + '</td><td>'
+        + (Object.keys(harness).length ? '<span class="pill info">đã merge defaults</span>' : '<span class="pill muted">mặc định</span>') + '</td><td>'
+        + '<button class="btn" onclick="showMissionDetail(' + esc(JSON.stringify(String(id))) + ')">Xem chi tiết</button></td></tr>';
+    }).join('');
+    el.innerHTML = warnHtml(env) + '<div class="section"><table><tr><th>Mission</th><th>Agent</th><th>Objective</th><th>Capabilities</th><th>Harness</th><th>Thao tác</th></tr>'
+      + rows + '</table>' + srcLine(env, 'GET /api/missions') + '</div>';
+  }
+  var unusable = asList(pick(asObj(env.data), ['unusable', 'unusable_missions']));
+  var driftLine = document.getElementById('missionDriftLine');
+  if (driftLine) {
+    driftLine.innerHTML = unusable.length
+      ? '<span class="pill bad">Drift: ' + unusable.length + ' unusable</span> &nbsp;' + esc(unusable.map(function (u) { return pick(u, ['id', 'name']) || JSON.stringify(u); }).join(', '))
+      : '<span class="pill ok">Drift: 0 unusable</span> &nbsp;(số thật chỉ có trong log khởi động nếu API không trả trường unusable.)';
+  }
+};
+function showMissionDetail(id) {
+  var m = state.missions.find(function (x) { return String(pick(x, ['id', 'mission_id', 'name'])) === String(id); });
+  var panel = document.getElementById('missionDetail');
+  if (!m) { panel.style.display = 'none'; return; }
+  panel.style.display = 'block';
+  panel.innerHTML = '<h3>Chi tiết mission — ' + esc(fmtVal(pick(m, ['id', 'mission_id', 'name']))) + '</h3><div class="card">'
+    + kvHtml(m, ['id', 'mission_id', 'name']) + '<span class="src">Đọc từ <b>GET /api/missions</b> · harness đã merge xem ở tab <b>Harness Limits</b></span></div>';
+  panel.scrollIntoView({ behavior: 'smooth' });
+}
+
+/* ---------- AGENTS ---------- */
+loaders.agents = async function () {
+  var el = document.getElementById('body-agents');
+  el.innerHTML = loadingHtml();
+  var env = await getEnv(API.agents);
+  var list = asList(env.data);
+  state.agents = list;
+  if (!list.length) {
+    el.innerHTML = env.unavailable ? unavailableHtml(env, 'agents') : emptyHtml('Chưa có agent nào', 'Bảng agents đang trống.');
+    return;
+  }
+  var rows = list.map(function (a) {
+    var id = pick(a, ['id', 'agent_id', 'name']);
+    var hist = pick(a, ['session_history']);
+    var histTxt = hist == null ? '—' : (typeof hist === 'object' ? fmtVal(pick(hist, ['turns', 'max_turns']) || pick(hist, ['tokens', 'max_tokens']) || JSON.stringify(hist)) : fmtVal(hist));
+    // Backend thật: agent không có active_version — version active là phần tử is_active trong versions[].
+    var vers = asList(pick(a, ['versions', 'agent_versions']));
+    var activeVer = vers.find(function (v) { return pick(v, ['is_active']) === true; });
+    var ver = pick(a, ['active_version', 'current_version']) || (activeVer ? pick(activeVer, ['version']) : null);
+    var pNote = pick(a, ['provider_note']);
+    return '<tr><td><b>' + esc(fmtVal(id)) + '</b></td><td>' + esc(fmtVal(pick(a, ['provider']))) + ' / ' + esc(fmtVal(pick(a, ['model', 'llm_model'])))
+      + (pNote ? '<br><span style="font-size:12px;color:#7a8a99">' + esc(pNote) + '</span>' : '') + '</td><td>'
+      + esc(fmtVal(pick(a, ['temperature', 'temp']))) + '</td><td>' + esc(histTxt) + '</td><td>'
+      + (ver != null ? esc(fmtVal(ver)) + ' <span class="pill ok">active</span>' : '<span class="pill muted">—</span>') + '</td><td>'
+      + '<button class="btn" onclick="showAgentVersions(' + esc(JSON.stringify(String(id))) + ')">Xem versions</button></td></tr>';
+  }).join('');
+  el.innerHTML = warnHtml(env) + '<div class="section"><table><tr><th>Agent</th><th>Provider / Model (hiệu lực)</th><th>Temp</th><th>Session history (ghim)</th><th>Version đang active</th><th>Thao tác</th></tr>'
+    + rows + '</table>'
+    + '<p class="muted-note">Nhãn <code>openai</code> của admin_bot (nếu có) là legacy = provider global, không phải provider thật. Model global xem qua <code>GET /models</code>; model per-agent đọc bảng <code>agent_versions</code>.</p>'
+    + srcLine(env, 'GET /api/agents') + '</div>';
+};
+function showAgentVersions(id) {
+  var a = state.agents.find(function (x) { return String(pick(x, ['id', 'agent_id', 'name'])) === String(id); });
+  var panel = document.getElementById('agentVersions');
+  if (!a) return;
+  var vers = asList(pick(a, ['versions', 'agent_versions']));
+  var html = '<h3>Versions — ' + esc(fmtVal(id)) + '</h3>';
+  if (!vers.length) {
+    html += emptyHtml('Không có danh sách version trong dữ liệu /api/agents trả về', 'Xem qua GET /agents/{id}/versions — endpoint này chưa có trong contract kỳ 1.');
+  } else {
+    html += '<table><tr><th>Version</th><th>Provider / Model</th><th>Manifest SHA</th><th>Git SHA</th><th>Trạng thái</th><th>Thao tác</th></tr>'
+      + vers.map(function (v) {
+        var active = String(pick(v, ['status']) || '').toLowerCase() === 'active' || pick(v, ['is_active']) === true;
+        return '<tr><td>' + esc(fmtVal(pick(v, ['version', 'id', 'name']))) + '</td><td>' + esc(fmtVal(pick(v, ['provider']))) + ' / ' + esc(fmtVal(pick(v, ['model']))) + '</td><td><code>'
+          + esc(shortId(pick(v, ['manifest_sha', 'manifest_sha256']))) + '</code></td><td><code>' + esc(shortId(pick(v, ['git_sha', 'git_commit']))) + '</code></td><td>'
+          + (active ? '<span class="pill ok">active</span>' : '<span class="pill muted">cũ</span>') + '</td><td>'
+          + (active ? '<button class="btn" disabled>Đang active</button>' : '<button class="btn" disabled title="Kỳ 1 chỉ đọc — activate version (rollback) chưa có trên UI">Activate (rollback) — kỳ 1 chỉ đọc</button>') + '</td></tr>';
+      }).join('') + '</table>'
+      + '<p class="muted-note">Activate version cũ = rollback (đổi prompt + tool manifest + provider/model cũ ngay lập tức) — thao tác nguy hiểm, cần xác nhận 2 bước khi có ở kỳ sau.</p>';
+  }
+  html += '<span class="src">Đọc từ <b>GET /api/agents</b> · activate qua <b>POST /agents/{id}/versions/{v}/activate</b> (API key, đã có — chưa gắn ở kỳ 1)</span>';
+  panel.innerHTML = html;
+  panel.scrollIntoView({ behavior: 'smooth' });
+}
+
+/* ---------- RUNTIMES & TODOS ---------- */
+loaders.runtimes = async function () {
+  var el = document.getElementById('body-runtimes');
+  el.innerHTML = loadingHtml();
+  var env = await getEnv(API.runtimes);
+  var list = asList(env.data);
+  state.runtimes = list;
+  if (!list.length) {
+    el.innerHTML = env.unavailable ? unavailableHtml(env, 'runtimes') : emptyHtml('Chưa có runtime nào', 'Bảng mission_runtimes đang trống — đây là trạng thái bình thường, không phải lỗi.');
+    return;
+  }
+  var rows = list.map(function (r) {
+    var id = pick(r, ['id', 'runtime_id']);
+    var status = pick(r, ['status']);
+    var expired = String(status || '').toLowerCase() === 'expired';
+    return '<tr><td><code>' + esc(shortId(id)) + '</code></td><td>' + esc(fmtVal(pick(r, ['mission_id', 'mission']))) + '<br><span style="color:#7a8a99">' + esc(fmtVal(pick(r, ['session_id', 'chat_id', 'session']))) + '</span></td><td>'
+      + statusPill(status) + (pick(r, ['is_active']) === true ? ' · is_active ✓' : '') + '</td><td>' + esc(fmtVal(pick(r, ['generation']))) + '</td><td>'
+      + esc(fmtVal(pick(r, ['rounds_completed', 'rounds']))) + ' / ' + esc(fmtVal(pick(r, ['max_rounds', 'max_runs']) || '—')) + '</td><td>'
+      + fmtTime(pick(r, ['last_tick_at', 'last_tick'])) + '</td><td>' + fmtTime(pick(r, ['last_refresh_at', 'last_refresh'])) + '</td><td>'
+      + '<button class="btn" onclick="showTodos(' + esc(JSON.stringify(String(id))) + ')">Xem todos</button> '
+      + (expired
+        ? '<span style="font-size:12px; color:#7a8a99">Expired không resume được — generation mới bắt đầu từ setup list.</span>'
+        : '<button class="btn danger" disabled title="Kỳ 1 chỉ đọc — deactivate chưa có trên UI">Deactivate</button>') + '</td></tr>';
+  }).join('');
+  el.innerHTML = warnHtml(env) + '<div class="section"><h3>Runtimes</h3><table><tr><th>Runtime</th><th>Mission / Session</th><th>Status</th><th>Generation</th><th>Rounds</th><th>Tick gần nhất</th><th>Refresh gần nhất</th><th>Thao tác</th></tr>'
+    + rows + '</table>' + srcLine(env, 'GET /api/runtimes')
+    + '<p class="muted-note">Activate/deactivate qua <code>POST /mission-runtimes/{id}/activate|deactivate</code> (API key, đã có) — chưa gắn ở kỳ 1.</p></div>';
+};
+async function showTodos(runtimeId) {
+  var panel = document.getElementById('todoSection');
+  panel.style.display = 'block';
+  panel.innerHTML = '<h3>Todos — runtime ' + esc(runtimeId) + '</h3><div class="loading">Đang tải todos…</div>';
+  panel.scrollIntoView({ behavior: 'smooth' });
+  var env = await getEnv(API.todos(runtimeId));
+  var head = '<h3>Todos — runtime <code>' + esc(runtimeId) + '</code></h3>'
+    + '<div class="callout"><b>F11 duyệt bằng card Lark — UI chỉ xem.</b> Todo ngoài setup list hoặc vượt cap sẽ vào <code>pending_approval</code>. UI kỳ 1 không có nút Duyệt/Từ chối.</div>';
+  var list = asList(env.data);
+  var pendingN = list.filter(function (t) { return String(pick(t, ['status']) || '').toLowerCase() === 'pending_approval'; }).length;
+  if (!list.length) {
+    panel.innerHTML = head + (env.unavailable ? unavailableHtml(env, 'todos của runtime ' + runtimeId) : emptyHtml('Runtime này chưa có todo nào', 'Todo list đang trống — runtime mới hoặc todos đã hoàn thành hết.'));
+    return;
+  }
+  var rows = list.map(function (t) {
+    return '<tr><td>' + esc(fmtVal(pick(t, ['content', 'title', 'todo']))) + '</td><td>' + esc(fmtVal(pick(t, ['origin']))) + '</td><td>'
+      + statusPill(pick(t, ['status'])) + '</td><td>' + esc(fmtVal(pick(t, ['proposed_by', 'created_by']))) + '</td><td>'
+      + esc(fmtVal(pick(t, ['decision_note', 'note']))) + '</td></tr>';
+  }).join('');
+  panel.innerHTML = head + warnHtml(env)
+    + '<p style="margin-bottom:8px"><b>Chờ duyệt F11: ' + pendingN + ' todo</b> · tổng ' + list.length + ' todo.</p>'
+    + '<table><tr><th>Todo</th><th>Origin</th><th>Trạng thái</th><th>Đề xuất bởi</th><th>Ghi chú quyết định</th></tr>' + rows + '</table>'
+    + srcLine(env, 'GET /api/runtimes/{id}/todos')
+    + '<p class="muted-note">Cap 20 todo mở/runtime · dedupe theo content_hash.</p>';
+}
+
+/* ---------- EXECUTIONS ---------- */
+loaders.executions = async function () {
+  var el = document.getElementById('body-executions');
+  el.innerHTML = loadingHtml();
+  var env = await getEnv(API.executions(50));
+  var list = asList(env.data);
+  state.executions = list;
+  if (!list.length) {
+    el.innerHTML = env.unavailable ? unavailableHtml(env, 'executions') : emptyHtml('Chưa có execution nào', 'Bảng executions đang trống.');
+    return;
+  }
+  renderExecTable(env);
+};
+function setExecFilter(f) {
+  state.execFilter = f;
+  document.querySelectorAll('#execFilters button').forEach(function (b) { b.classList.toggle('active', b.dataset.filter === f); });
+  var env = cache[API.executions(50)];
+  if (env) renderExecTable(env);
+}
+function renderExecTable(env) {
+  var el = document.getElementById('body-executions');
+  var list = state.executions;
+  var f = state.execFilter;
+  var filtered = list.filter(function (x) {
+    var st = String(pick(x, ['status']) || '').toUpperCase();
+    var id = String(pick(x, ['id', 'execution_id']) || '');
+    if (f === 'all') return true;
+    if (f === 'fast') return id.indexOf('fast-') === 0 || st === 'FAST_ANSWER' || st === 'FAST-ANSWER';
+    return st === f;
+  });
+  if (!list.length) {
+    el.innerHTML = emptyHtml('Chưa có execution nào', 'Bảng executions đang trống.');
+    return;
+  }
+  if (!filtered.length) {
+    el.innerHTML = emptyHtml('Không có execution nào khớp bộ lọc "' + f + '"', 'Thử bộ lọc khác — tổng ' + list.length + ' execution trả về từ API.') + srcLine(env, 'GET /api/executions?limit=50');
+    return;
+  }
+  var rows = filtered.map(function (x) {
+    var id = pick(x, ['id', 'execution_id']);
+    var st = pick(x, ['status']);
+    var running = String(st || '').toUpperCase() === 'RUNNING';
+    var failed = String(st || '').toUpperCase() === 'FAILED';
+    return '<tr><td><code>' + esc(shortId(id)) + '</code></td><td>' + esc(fmtVal(pick(x, ['mission_id', 'mission']))) + '</td><td>'
+      + esc(fmtVal(pick(x, ['agent_id', 'agent']))) + ' / ' + esc(fmtVal(pick(x, ['agent_version', 'version']))) + '</td><td>'
+      + esc(fmtVal(pick(x, ['mission_runtime_id', 'runtime_id', 'runtime']))) + '</td><td>' + statusPill(st) + '</td><td>'
+      + fmtTime(pick(x, ['created_at', 'started_at', 'start_time'])) + '</td><td>' + esc(fmtVal(pick(x, ['duration_ms', 'duration']))) + '</td><td>'
+      + '<button class="btn" onclick="showExecDetail(' + esc(JSON.stringify(String(id))) + ')">Chi tiết</button>'
+      + (running ? ' <button class="btn" disabled title="Kỳ 1 chỉ đọc — stream/cancel chưa có trên UI">Stream (SSE)</button> <button class="btn danger" disabled title="Kỳ 1 chỉ đọc — cancel chưa có trên UI">Cancel</button>' : '')
+      + (failed ? ' <button class="btn" disabled title="Kỳ 1 chỉ đọc — resume chưa có trên UI">Resume</button>' : '')
+      + '</td></tr>';
+  }).join('');
+  el.innerHTML = warnHtml(env) + '<div class="section"><table><tr><th>ID</th><th>Mission</th><th>Agent / Version</th><th>Runtime</th><th>Trạng thái</th><th>Bắt đầu</th><th>Thời lượng</th><th>Thao tác</th></tr>'
+    + rows + '</table>' + srcLine(env, 'GET /api/executions?limit=50')
+    + '<p class="muted-note">Chi tiết qua <code>GET /executions/{id}</code> · kết quả <code>GET /executions/{id}/result</code> · stream <code>GET /executions/{id}/stream</code> — các endpoint này chưa có trong contract kỳ 1 nên màn chi tiết chỉ hiển thị trường có trong row trả về.</p></div>';
+}
+function showExecDetail(id) {
+  var x = state.executions.find(function (e) { return String(pick(e, ['id', 'execution_id'])) === String(id); });
+  var panel = document.getElementById('execDetail');
+  if (!x) { panel.style.display = 'none'; return; }
+  var result = asObj(pick(x, ['result']));
+  panel.style.display = 'block';
+  panel.innerHTML = '<h3>Chi tiết execution — <code>' + esc(String(id)) + '</code></h3><div class="two-col">'
+    + '<div class="card"><h3>Input / Output</h3>' + kvHtml(x, ['result'])
+    + (Object.keys(result).length ? '<h3 style="margin-top:12px">Result</h3>' + kvHtml(result) : '<p class="muted-note">Không có trường result trong row trả về.</p>')
+    + '<span class="src">Đọc từ <b>GET /api/executions?limit=50</b> · bảng <b>execution_results</b></span></div>'
+    + '<div class="card"><h3>Session &amp; history</h3><p>Session <code>' + esc(fmtVal(pick(x, ['session_id', 'session']))) + '</code>. History chỉ tính execution TERMINAL, lọc theo đúng generation runtime (D8).</p>'
+    + '<p class="muted-note">Chi tiết session qua <code>GET /sessions/{id}</code> — chưa có trong contract kỳ 1.</p>'
+    + '<span class="src">Đọc từ <b>GET /sessions/{id}</b> · logic <b>app/services/session_service.py</b></span></div></div>';
+  panel.scrollIntoView({ behavior: 'smooth' });
+}
+
+/* ---------- HARNESS LIMITS ---------- */
+loaders.limits = async function () {
+  var el = document.getElementById('body-limits');
+  el.innerHTML = loadingHtml();
+  var env = await getEnv(API.limits);
+  var data = env.data;
+  var html = renderLimitsData(data);
+  if (!html) {
+    el.innerHTML = env.unavailable ? unavailableHtml(env, 'limits') : emptyHtml('Chưa có dữ liệu limits', 'GET /api/limits trả về rỗng — chưa có limit nào được backend tổng hợp.');
+    return;
+  }
+  el.innerHTML = warnHtml(env) + html + '<div style="margin-top:12px">' + srcLine(env, 'GET /api/limits') + '</div>'
+    + '<p class="muted-note"><b>Worker budget:</b> <code>execution.worker_budget</code> trong mission YAML đang comment — mặc định 10 calls / 0 tokens, <span class="pill warn">chưa được tran quyết</span>. Giá trị này hiển thị theo đúng dữ liệu API trả về, không ghi đè tay.</p>';
+};
+function renderLimitsData(data) {
+  if (data == null) return '';
+  if (Array.isArray(data)) {
+    if (!data.length) return '';
+    // Dạng backend thật (services/admin_ui/limits.py build_limits):
+    // flat rows {group, name, value, unit, source, change_where, effective_when, note}
+    if (data.every(function (r) { return r && typeof r === 'object' && r.group != null && r.name != null; })) {
+      var groups = {};
+      var order = [];
+      data.forEach(function (r) {
+        var g = String(r.group);
+        if (!groups[g]) { groups[g] = []; order.push(g); }
+        groups[g].push(r);
+      });
+      return order.map(function (g) {
+        var rows = groups[g].map(function (r) {
+          return {
+            'Tên': r.name,
+            'Giá trị': r.value == null ? '—' : fmtVal(r.value) + (r.unit ? ' ' + r.unit : ''),
+            'Mặc định': r.default == null ? '—' : fmtVal(r.default) + (r.unit ? ' ' + r.unit : ''),
+            'Nguồn': r.source,
+            'Đổi ở đâu': r.change_where,
+            'Hiệu lực khi nào': r.effective_when,
+            'Ghi chú': r.note
+          };
+        });
+        return '<div class="section">' + tableFromRows(rows, g) + '</div>';
+      }).join('');
+    }
+    if (data.every(function (g) { return g && typeof g === 'object' && Array.isArray(g.rows); })) {
+      return data.map(function (g) {
+        return '<div class="section">' + tableFromRows(g.rows, pick(g, ['title', 'name', 'group'])) + '<span class="src">Đọc từ <b>GET /api/limits</b></span></div>';
+      }).join('');
+    }
+    if (data.every(function (r) { return r && typeof r === 'object'; })) {
+      return '<div class="section">' + tableFromRows(data, 'Limits') + '</div>';
+    }
+    return '<div class="section"><pre class="log">' + esc(JSON.stringify(data, null, 2)) + '</pre></div>';
+  }
+  if (typeof data === 'object') {
+    var parts = [];
+    var scalars = {};
+    Object.keys(data).forEach(function (k) {
+      var v = data[k];
+      if (Array.isArray(v)) {
+        if (v.length && v.every(function (r) { return r && typeof r === 'object'; })) parts.push('<div class="section">' + tableFromRows(v, k) + '</div>');
+        else if (v.length) parts.push('<div class="section"><h3>' + esc(k) + '</h3><div class="card">' + esc(v.join(', ')) + '</div></div>');
+      } else if (v && typeof v === 'object') {
+        parts.push('<div class="section"><h3>' + esc(k) + '</h3><div class="card">' + kvHtml(v) + '</div></div>');
+      } else {
+        scalars[k] = v;
+      }
+    });
+    if (Object.keys(scalars).length) parts.unshift('<div class="section"><div class="card">' + kvHtml(scalars) + '</div></div>');
+    return parts.join('');
+  }
+  return '<div class="section"><pre class="log">' + esc(String(data)) + '</pre></div>';
+}
+
+/* ---------- COST ---------- */
+loaders.cost = async function () {
+  var el = document.getElementById('body-cost');
+  el.innerHTML = loadingHtml();
+  var env = await getEnv(API.cost);
+  var d = asObj(env.data);
+  if (!Object.keys(d).length) {
+    el.innerHTML = env.unavailable ? unavailableHtml(env, 'cost') : emptyHtml('Chưa có dữ liệu chi phí', 'GET /api/cost trả về rỗng.');
+    return;
+  }
+  var caps = asObj(pick(d, ['caps']));
+  var account = asObj(pick(d, ['account']));
+  var missions = asList(pick(d, ['missions']));
+  var dm = asList(pick(d, ['dm']));
+  var parts = [];
+  var accSpent = pick(account, ['spent_usd']);
+  var accCap = pick(caps, ['account_day_usd']);
+  var accPct = pick(account, ['pct']);
+  parts.push('<div class="grid">'
+    + '<div class="card"><h3>Account hôm nay (' + esc(fmtVal(pick(d, ['date']))) + ' UTC)</h3><div class="big">' + (accSpent != null ? '$' + esc(fmtVal(accSpent)) : '—') + '</div><div class="note">cap $' + esc(fmtVal(accCap)) + (accPct != null ? ' · ' + esc(fmtVal(accPct)) + '%' : '') + '</div>' + srcLine(env, 'GET /api/cost · Redis llm:cost:account:{date}') + '</div>'
+    + '<div class="card"><h3>Cap mỗi execution</h3><div class="big">' + (pick(caps, ['execution_usd']) != null ? '$' + esc(fmtVal(pick(caps, ['execution_usd']))) : '—') + '</div><div class="note">vượt thì dừng run, trả kết quả dở dang</div>' + srcLine(env, 'GET /api/cost') + '</div>'
+    + '<div class="card"><h3>Cap mỗi mission / ngày</h3><div class="big">' + (pick(caps, ['mission_day_usd']) != null ? '$' + esc(fmtVal(pick(caps, ['mission_day_usd']))) : '—') + '</div><div class="note">vượt thì run theo lịch/active của mission đó tạm dừng tới hôm sau</div>' + srcLine(env, 'GET /api/cost') + '</div>'
+    + '</div>');
+  if (missions.length) {
+    var rows = missions.map(function (m) {
+      return '<tr><td><code>' + esc(fmtVal(pick(m, ['mission_id']))) + '</code></td><td>' + (pick(m, ['spent_usd']) != null ? '$' + esc(fmtVal(pick(m, ['spent_usd']))) : '—') + '</td><td>' + (pick(m, ['cap_usd']) != null ? '$' + esc(fmtVal(pick(m, ['cap_usd']))) : '—') + '</td><td>' + (pick(m, ['pct']) != null ? esc(fmtVal(pick(m, ['pct']))) + '%' : '—') + '</td></tr>';
+    }).join('');
+    parts.push('<div class="section"><h3>Chi phí theo mission (hôm nay)</h3><table><tr><th>Mission</th><th>Đã chi</th><th>Cap/ngày</th><th>% cap</th></tr>' + rows + '</table>' + srcLine(env, 'GET /api/cost · Redis llm:cost:mission:{id}:{date}') + '</div>');
+  } else {
+    parts.push('<div class="section"><h3>Chi phí theo mission (hôm nay)</h3>' + emptyHtml('Chưa có chi phí nào hôm nay', 'Counter llm:cost:mission:{id}:{date} chỉ xuất hiện sau execution đầu tiên tính phí. Trống là bình thường khi chưa chạy gì hôm nay.') + '<span class="src">Đọc từ <b>GET /api/cost</b></span></div>');
+  }
+  if (dm.length) {
+    var dmRows = dm.map(function (u) {
+      return '<tr><td><code>' + esc(fmtVal(pick(u, ['user_id']))) + '</code></td><td>' + esc(fmtVal(pick(u, ['sent_today']))) + '</td><td>' + esc(fmtVal(pick(u, ['cap']))) + '</td></tr>';
+    }).join('');
+    parts.push('<div class="section"><h3>DM đã gửi / user (hôm nay, run theo lịch/active)</h3><table><tr><th>User</th><th>Đã gửi</th><th>Cap/ngày</th></tr>' + dmRows + '</table>' + srcLine(env, 'GET /api/cost · Redis lark:dm_cap:{user}:{date}') + '<p class="muted-note">DM interactive (user nhắn bot trước) không bị cap — chỉ run theo lịch/active mới đếm.</p></div>');
+  } else {
+    parts.push('<div class="section"><h3>DM đã gửi / user (hôm nay, run theo lịch/active)</h3>' + emptyHtml('Chưa có DM nào hôm nay', 'Counter lark:dm_cap:{user}:{date} chỉ xuất hiện sau DM đầu tiên của run theo lịch/active. Trống là bình thường.') + '<span class="src">Đọc từ <b>GET /api/cost</b></span></div>');
+  }
+  el.innerHTML = warnHtml(env) + parts.join('');
+};
+
+/* ---------- ROUTER ---------- */
+loaders.router = async function () {
+  var el = document.getElementById('body-router');
+  el.innerHTML = loadingHtml();
+  var env = await getEnv(API.router);
+  var d = asObj(env.data);
+  if (!Object.keys(d).length) {
+    el.innerHTML = env.unavailable ? unavailableHtml(env, 'router') : emptyHtml('Chưa có dữ liệu router', 'GET /api/router trả về rỗng.');
+    document.getElementById('body-router-extra').innerHTML = '';
+    return;
+  }
+  // Rules: backend thật trả rules[] trong /api/router — render từ API, ẩn bảng tĩnh theo code.
+  var rules = asList(pick(d, ['rules']));
+  var rulesSec = document.getElementById('routerRulesStatic');
+  if (rulesSec && rules.length) {
+    rulesSec.innerHTML = '<h3>Rules resolve_mission (thứ tự cố định, rules-only)</h3><table><tr><th>#</th><th>Rule</th><th>Mô tả</th><th>Nguồn</th></tr>'
+      + rules.map(function (r) {
+        return '<tr><td>' + esc(fmtVal(pick(r, ['order']))) + '</td><td>' + esc(fmtVal(pick(r, ['rule']))) + '</td><td>' + esc(fmtVal(pick(r, ['description']))) + '</td><td><code>' + esc(fmtVal(pick(r, ['source']))) + '</code></td></tr>';
+      }).join('') + '</table><span class="src">Đọc từ <b>GET /api/router</b> · runtime/router/resolve_mission.py — không có API xem/sửa rule</span>';
+  }
+  var decisions = asObj(pick(d, ['decisions', 'decision_mix', 'mix']));
+  var decisionRate = asObj(pick(d, ['decision_rate']));
+  var total = pick(d, ['total']);
+  var execCount = pick(decisions, ['execute']);
+  var execPct = pick(decisions, ['execute_pct', 'execute_percent']) ?? pick(d, ['execute_pct', 'execute_percent']);
+  if (execPct == null) {
+    if (decisionRate.execute != null) execPct = Math.round(decisionRate.execute * 1000) / 10;
+    else if (typeof execCount === 'number' && typeof total === 'number' && total > 0) execPct = Math.round(execCount / total * 1000) / 10;
+  }
+  var p95 = pick(d, ['p95_latency_ms', 'p95_latency', 'latency_p95_ms']);
+  var fallback = pick(d, ['fallback_rate', 'fallback_pct']);
+  if (typeof fallback === 'number' && fallback <= 1) fallback = (Math.round(fallback * 1000) / 10) + '%';
+  var pendingTurns = pick(d, ['pending_turns', 'pending_count']);
+  var pendingN = Array.isArray(pendingTurns) ? pendingTurns.length : pendingTurns;
+  var mixNote = Object.keys(decisions).length
+    ? Object.keys(decisions).map(function (k) { return esc(k) + ' ' + esc(fmtVal(decisions[k])); }).join(' · ') + (total != null ? ' · tổng ' + esc(fmtVal(total)) + ' dòng log' : '')
+    : 'Quyết định tổng hợp từ log — không có số live (E3 chỉ in-memory, reset khi restart).';
+  el.innerHTML = warnHtml(env) + '<div class="grid">'
+    + '<div class="card"><h3>Quyết định (tổng hợp từ log)</h3><div class="big">' + esc(fmtVal(execPct != null ? execPct : '—')) + (typeof execPct === 'number' ? '% execute' : '') + '</div><div class="note">' + mixNote + '</div>' + srcLine(env, 'GET /api/router · log router.metrics') + '</div>'
+    + '<div class="card"><h3>p95 latency</h3><div class="big">' + esc(fmtVal(p95 != null ? p95 : '—')) + (p95 != null ? ' ms' : '') + '</div><div class="note">deque tối đa 1000 mẫu/latency trong RAM</div>' + srcLine(env, 'GET /api/router · runtime/router/metrics.py:75-108') + '</div>'
+    + '<div class="card"><h3>Fallback rate</h3><div class="big">' + esc(fmtVal(fallback != null ? fallback : '—')) + '</div><div class="note">fallback → execute (fail-open)</div>' + srcLine(env, 'GET /api/router · log router.metrics') + '</div>'
+    + '<div class="card"><h3>Pending turns (hold/merge)</h3><div class="big">' + esc(fmtVal(pendingN != null ? pendingN : '—')) + '</div><div class="note">TTL 3600s · flush sau hold_seconds = 20s (theo config)</div>' + srcLine(env, 'GET /api/router · Redis router:pending:{mission}:{session}') + '</div>'
+    + '</div>'
+    + (pick(d, ['metrics_note']) ? '<p class="muted-note">' + esc(fmtVal(pick(d, ['metrics_note']))) + '</p>' : '');
+  var extra = document.getElementById('body-router-extra');
+  var parts = [];
+  var bindings = asList(pick(d, ['bindings', 'mission_bindings']));
+  if (bindings.length) {
+    parts.push('<div class="section"><h3>Mission binding (Redis)</h3><table><tr><th>Session</th><th>Mission</th><th>Source</th><th>Ghi lúc</th><th>Thao tác</th></tr>'
+      + bindings.map(function (b) {
+        return '<tr><td><code>' + esc(shortId(pick(b, ['session_id', 'session']))) + '</code></td><td>' + esc(fmtVal(pick(b, ['mission_id', 'mission']))) + '</td><td>'
+          + esc(fmtVal(pick(b, ['source']))) + '</td><td>' + fmtTime(pick(b, ['at', 'ttl', 'ttl_remaining'])) + '</td><td>'
+          + '<button class="btn danger" disabled title="Kỳ 1 chỉ đọc — xóa binding (DEL Redis) chưa có trên UI">Xóa binding</button></td></tr>';
+      }).join('') + '</table><span class="src">Đọc từ <b>GET /api/router</b> · Redis <code>router:mission-binding:{session_id}</code> · xóa bằng <code>DEL</code> trực tiếp, không cần API</span></div>');
+  } else {
+    parts.push('<div class="section"><h3>Mission binding (Redis)</h3>' + emptyHtml('Không có binding nào trong dữ liệu API trả về', 'Binding lưu trên Redis router:mission-binding:{session_id}, TTL 7 ngày. Trống là bình thường khi chưa có session nào resolve.') + '<span class="src">Đọc từ <b>GET /api/router</b></span></div>');
+  }
+  // Config: backend thật trả config = router_configs[] (list theo mission), không phải object phẳng.
+  var cfgRaw = pick(d, ['config', 'router_config']);
+  var cfgList = Array.isArray(cfgRaw) ? cfgRaw : null;
+  var cfg = cfgList ? null : asObj(cfgRaw);
+  if (cfgList && cfgList.length) {
+    parts.push('<div class="section"><h3>Router config (theo mission YAML)</h3>' + cfgList.map(function (c) {
+      var cc = asObj(pick(c, ['config']));
+      return '<div class="card" style="margin-bottom:8px"><h3>' + esc(fmtVal(pick(c, ['mission_id']))) + '</h3>' + kvHtml(cc) + '<span class="src">' + esc(fmtVal(pick(c, ['yaml_path']))) + '</span></div>';
+    }).join('') + '<span class="src">Đọc từ <b>GET /api/router</b> · mission YAML harness.router + .env</span></div>');
+  } else if (cfg && Object.keys(cfg).length) {
+    parts.push('<div class="section"><h3>Router config</h3><div class="card">' + kvHtml(cfg) + '<span class="src">Đọc từ <b>GET /api/router</b> · mission YAML harness.router + .env</span></div></div>');
+  } else {
+    parts.push('<div class="section"><h3>Router config</h3>' + emptyHtml('Không có router config trong dữ liệu API trả về', 'Config nằm trong mission YAML harness.router + .env ROUTER_LLM_MODEL + runtime/router/model.py.') + '</div>');
+  }
+  var routerModel = pick(d, ['router_model']);
+  var routerModelNote = pick(d, ['router_model_note']);
+  if (routerModel != null || routerModelNote != null) {
+    parts.push('<div class="section"><h3>Router model</h3><div class="card"><dl class="kv"><dt>ROUTER_LLM_MODEL</dt><dd>' + esc(fmtVal(routerModel)) + '</dd></dl>'
+      + (routerModelNote ? '<p class="muted-note">' + esc(fmtVal(routerModelNote)) + '</p>' : '')
+      + '<span class="src">Đọc từ <b>GET /api/router</b> · .env</span></div></div>');
+  }
+  var logs = pick(d, ['recent_logs', 'logs', 'recent_routes']);
+  if (Array.isArray(logs) && logs.length) {
+    parts.push('<div class="section"><h3>Log route gần nhất</h3><div class="log">' + esc(logs.map(function (l) { return typeof l === 'string' ? l : JSON.stringify(l); }).join('\n')) + '</div><span class="src">Đọc từ <b>GET /api/router</b> · log API — dòng <code>router.metrics</code> là phần durable duy nhất của E3</span></div>');
+  } else if (typeof logs === 'string' && logs) {
+    parts.push('<div class="section"><h3>Log route gần nhất</h3><div class="log">' + esc(logs) + '</div></div>');
+  } else {
+    parts.push('<div class="section"><h3>Log route gần nhất</h3>' + emptyHtml('Không có log route trong dữ liệu API trả về', 'Log route đọc trực tiếp từ log API — dòng router.metrics là phần durable duy nhất của E3.') + '</div>');
+  }
+  extra.innerHTML = '<div class="two-col">' + parts.slice(0, 2).join('') + '</div>' + parts.slice(2).join('');
+};
+
+/* ---------- SCHEDULES ---------- */
+loaders.schedules = async function () {
+  var el = document.getElementById('body-schedules');
+  el.innerHTML = loadingHtml();
+  var env = await getEnv(API.schedules);
+  var list = asList(env.data);
+  // Loop gốc trong mission YAML (backend thật trả kèm trong /api/schedules: {schedules, loops, via})
+  // — hiển thị cả khi schedules rỗng (platform + DB cùng down) vì loops vẫn đọc được từ YAML.
+  var loops = asList(pick(asObj(env.data), ['loops']));
+  var loopsHtml = '';
+  if (loops.length) {
+    loopsHtml = '<div class="section"><h3>Loop gốc trong mission YAML</h3><table><tr><th>Loop</th><th>Mission</th><th>Cron</th><th>Enabled (YAML)</th><th>Mô tả</th></tr>'
+      + loops.map(function (l) {
+        return '<tr><td><code>' + esc(fmtVal(pick(l, ['id']))) + '</code></td><td>' + esc(fmtVal(pick(l, ['mission_id']))) + '</td><td>' + esc(fmtVal(pick(l, ['cron']))) + '</td><td>'
+          + statusPill(pick(l, ['enabled']) === true ? 'enabled' : (pick(l, ['enabled']) === false ? 'disabled' : pick(l, ['status']))) + '</td><td>' + esc(fmtVal(pick(l, ['description']))) + '</td></tr>';
+      }).join('') + '</table><span class="src">Đọc từ <b>GET /api/schedules</b> · seeds/missions/*.yaml</span>'
+      + '<p class="muted-note">Xóa loop khỏi YAML KHÔNG xóa Schedule row — disable/delete qua API schedules.</p></div>';
+  }
+  if (!list.length) {
+    el.innerHTML = (env.unavailable ? unavailableHtml(env, 'schedules') : emptyHtml('Chưa có schedule nào', 'Bảng schedules đang trống — loop trong mission YAML được seed materialize thành Schedule row (lần đầu disabled).')) + loopsHtml;
+    return;
+  }
+  var rows = list.map(function (s) {
+    var id = pick(s, ['id', 'schedule_id', 'name']);
+    return '<tr><td><code>' + esc(fmtVal(id)) + '</code></td><td>' + esc(fmtVal(pick(s, ['mission_id', 'mission']))) + '</td><td>'
+      + esc(fmtVal(pick(s, ['cron', 'cron_expression', 'schedule']))) + '</td><td>' + esc(fmtVal(pick(s, ['source']))) + '</td><td>'
+      + statusPill(pick(s, ['enabled']) === true ? 'enabled' : (pick(s, ['enabled']) === false ? 'disabled' : pick(s, ['status']))) + '</td><td>'
+      + fmtTime(pick(s, ['next_run_at', 'next_run'])) + '</td><td>' + esc(fmtVal(pick(s, ['last_error']))) + '</td><td>'
+      + '<button class="btn" disabled title="Kỳ 1 chỉ đọc — enable/disable/sửa chưa có trên UI">Enable / Sửa — kỳ 1 chỉ đọc</button></td></tr>';
+  }).join('');
+  el.innerHTML = warnHtml(env) + '<div class="section"><table><tr><th>Schedule</th><th>Mission</th><th>Cron (UTC)</th><th>Nguồn</th><th>Enabled</th><th>Next run</th><th>Last error</th><th>Thao tác</th></tr>'
+    + rows + '</table>' + srcLine(env, 'GET /api/schedules')
+    + '<p class="muted-note">Enable loop remind sẽ chạy nhắc task lúc 09:05 thứ 2–6 giờ VN, gửi tin nhắn cho task_assignees — thao tác nguy hiểm, cần xác nhận khi có ở kỳ sau.</p></div>';
+  el.innerHTML += loopsHtml;
+};
+
+/* ---------- TOOLS ---------- */
+loaders.tools = async function () {
+  var el = document.getElementById('body-tools');
+  el.innerHTML = loadingHtml();
+  var env = await getEnv(API.tools);
+  var d = env.data;
+  var list = asList((d && typeof d === 'object' && !Array.isArray(d)) ? (d.tools || d.db_tools || d) : d);
+  if (!list.length) {
+    el.innerHTML = emptyHtml('Chưa có tool nào trong registry', env.unavailable ? env.unavailable : 'GET /api/tools trả về rỗng.');
+  } else {
+    var rows = list.map(function (t) {
+      return '<tr><td>' + esc(fmtVal(pick(t, ['name', 'tool']))) + '</td><td>' + esc(fmtVal(pick(t, ['capability']))) + '</td><td>'
+        + esc(fmtVal(pick(t, ['read_only', 'readonly']))) + '</td><td>' + esc(fmtVal(pick(t, ['timeout', 'timeout_seconds']))) + '</td><td>'
+        + esc(fmtVal(pick(t, ['retry', 'retries', 'max_retries', 'retry_count']))) + '</td><td>' + esc(fmtVal(pick(t, ['source', 'origin', 'implementation']))) + '</td></tr>';
+    }).join('');
+    el.innerHTML = warnHtml(env) + '<div class="section"><h3>Tool registry</h3><table><tr><th>Tool</th><th>Capability</th><th>Read-only</th><th>Timeout</th><th>Retry</th><th>Nguồn</th></tr>'
+      + rows + '</table>' + srcLine(env, 'GET /api/tools · GET /tools/db') + '</div>';
+  }
+  var extra = document.getElementById('body-tools-extra');
+  var obj = asObj(d);
+  // MCP: backend thật trả mcp = {lark: {server_url, transport, capabilities, capabilities_note}, rag: {...}}.
+  var mcp = asObj(pick(obj, ['mcp_servers', 'mcp', 'capability_map']));
+  var lark = asObj(pick(obj, ['lark']));
+  var drift = asObj(pick(obj, ['drift']));
+  var ragPool = asObj(pick(obj, ['rag_pool', 'rag_pool_stats']));
+  var parts = [];
+  var mcpHtml;
+  if (Object.keys(mcp).length) {
+    mcpHtml = Object.keys(mcp).map(function (k) {
+      var s = asObj(mcp[k]);
+      var caps = pick(s, ['capabilities']);
+      var capsTxt;
+      if (caps == null) capsTxt = '—';
+      else if (typeof caps === 'object' && !Array.isArray(caps)) {
+        // Backend thật: capabilities = {mcp_tool: {capability, as, read_only, timeout_seconds, ...}}.
+        capsTxt = Object.keys(caps).map(function (ck) {
+          var cv = asObj(caps[ck]);
+          var alias = pick(cv, ['as']);
+          var cap = pick(cv, ['capability']);
+          return alias ? alias + (cap ? ' (' + cap + ')' : '') : ck;
+        }).join(', ');
+      } else capsTxt = fmtVal(caps);
+      return '<div class="card" style="margin-bottom:8px"><h3>' + esc(k.toUpperCase()) + '</h3><dl class="kv"><dt>server_url</dt><dd>' + esc(fmtVal(pick(s, ['server_url']))) + '</dd><dt>transport</dt><dd>' + esc(fmtVal(pick(s, ['transport']))) + '</dd><dt>capabilities</dt><dd>' + esc(capsTxt) + '</dd></dl>'
+        + (pick(s, ['capabilities_note']) ? '<p class="muted-note">' + esc(fmtVal(pick(s, ['capabilities_note']))) + '</p>' : '') + '</div>';
+    }).join('') + '<p class="muted-note">Tool không có mapping → DENIED. Server <code>hotel</code> đã chết (PR #20 xóa agent) — chỉ còn lark + rag.</p>';
+  } else {
+    mcpHtml = emptyHtml('Chưa có dữ liệu MCP map qua API kỳ 1', 'MCP map đọc trực tiếp từ .env · runtime/tools/mcp_adapter.py — không có API liệt kê.');
+  }
+  parts.push('<div class="section"><h3>MCP servers &amp; capability map</h3>' + mcpHtml
+    + '<span class="src">Đọc từ <b>GET /api/tools</b> · .env · runtime/tools/mcp_adapter.py</span></div>');
+  parts.push('<div class="section"><h3>Drift check &amp; RAG pool</h3>'
+    + (Object.keys(drift).length || Object.keys(ragPool).length
+      ? '<div class="card">' + (Object.keys(drift).length ? '<p><b>Drift:</b></p>' + kvHtml(drift) : '')
+        + (Object.keys(ragPool).length ? '<p style="margin-top:8px"><b>RAG pool stats:</b></p>' + kvHtml(ragPool) + '<p class="muted-note"><span class="pill warn">chỉ in-memory trong worker</span> — khỏe mạnh khi hits &gt;&gt; refreshes.</p>' : '') + '</div>'
+      : emptyHtml('Chưa có dữ liệu drift / RAG pool qua API kỳ 1', 'Drift chỉ log 1 dòng WARN lúc khởi động; RAG pool stats chỉ in-memory trong worker, không lấy được từ xa.'))
+    + '<span class="src">Đọc từ <b>GET /api/tools</b> · log khởi động · runtime/rag_mcp_client.py:107-116</span></div>');
+  parts.push('<div class="section"><h3>Lark — allowlist, tasklists, Base</h3>'
+    + (Object.keys(lark).length
+      ? '<div class="card">' + kvHtml(lark) + '</div>'
+      : '<table><tr><th>Mục</th><th>Trạng thái</th><th>Nguồn đọc</th></tr>'
+        + '<tr><td>Allowlist (LARK_ALLOWLIST)</td><td>Chưa lấy được qua API kỳ 1</td><td><code>.env</code> — đổi = sửa .env + restart frame</td></tr>'
+        + '<tr><td>Tasklists đã share với bot</td><td>Chưa lấy được qua API kỳ 1 — không có bảng/config nào lưu; chỉ biết khi gọi <code>lark_list_tasklists</code> thấy <code>count: 0</code> hoặc đọc log</td><td>log tool</td></tr>'
+        + '<tr><td>Base “CRM 0.5 TEST”</td><td>Chưa lấy được qua API kỳ 1 — app_token truyền theo từng lần gọi, không lưu chung</td><td>Gọi <code>lark_list_base_tables</code> với app_token đã biết; Lark không có API liệt kê Base</td></tr>'
+        + '<tr><td>Scopes</td><td>Sống trong Lark console (tạo version → Publish) — UI không quản lý được</td><td><code>docs/features/lark-agent-setup.md:125-137</code></td></tr>'
+        + '<tr><td>File gửi qua Lark</td><td><span class="pill warn">Chưa có tool lark_send_file</span> — file relay bằng link presigned MinIO 24h</td><td><code>runtime/tools/lark_tools.py</code></td></tr></table>')
+    + '<span class="src">Đọc từ <b>GET /api/tools</b> · .env · docs/features/lark-agent-setup.md</span></div>');
+  extra.innerHTML = '<div class="two-col">' + parts.slice(0, 2).join('') + '</div>' + parts[2];
+};
+
+/* ---------- SETTINGS ---------- */
+loaders.settings = async function () {
+  var el = document.getElementById('body-settings');
+  el.innerHTML = loadingHtml();
+  var env = await getEnv(API.settings);
+  var d = env.data;
+  var list = asList((d && typeof d === 'object' && !Array.isArray(d)) ? (d.variables || d.env || d) : d);
+  if (!list.length && !(d && typeof d === 'object' && Object.keys(d).length)) {
+    el.innerHTML = env.unavailable ? unavailableHtml(env, 'settings') : emptyHtml('Chưa có biến .env nào qua API', 'GET /api/settings trả về rỗng — backend chưa tổng hợp biến .env.');
+    return;
+  }
+  var rows;
+  if (list.length && typeof list[0] === 'object') {
+    rows = list.map(function (v) {
+      var name = pick(v, ['name', 'variable', 'key']);
+      var isSecret = pick(v, ['secret', 'is_secret']) === true;
+      var isSet = pick(v, ['set', 'is_set']);
+      var val = pick(v, ['value']);
+      var exVal = pick(v, ['example_value']);
+      var definedIn = pick(v, ['defined_in']);
+      var shown;
+      if (isSecret) shown = '<span class="pill muted">•••••••• (secret — chỉ hiện tên biến)</span>' + (isSet != null ? ' · ' + (isSet ? 'đã set' : 'chưa set') : '');
+      else if (val != null) shown = esc(fmtVal(val));
+      else if (exVal != null) shown = esc(fmtVal(exVal)) + ' <span style="color:#7a8a99">(giá trị mẫu trong .env.example)</span>';
+      else if (isSet != null) shown = isSet ? 'đã set' : 'chưa set';
+      else shown = '—';
+      var where = definedIn != null ? (Array.isArray(definedIn) ? definedIn.join(', ') : definedIn) : pick(v, ['description', 'purpose', 'used_for']);
+      return '<tr><td>' + esc(fmtVal(name)) + '</td><td>' + shown + '</td><td>' + esc(fmtVal(where)) + '</td><td>' + esc(fmtVal(pick(v, ['effective', 'effect', 'change']))) + '</td></tr>';
+    }).join('');
+  } else {
+    rows = Object.keys(asObj(d)).map(function (k) {
+      var v = d[k];
+      var shown = (v && typeof v === 'object') ? esc(fmtVal(pick(v, ['value']))) + (pick(v, ['secret', 'is_secret']) ? ' <span class="pill muted">secret — chỉ hiện tên biến</span>' : '') : esc(fmtVal(v));
+      return '<tr><td>' + esc(k) + '</td><td>' + shown + '</td><td>—</td><td>—</td></tr>';
+    }).join('');
+  }
+  var splitNote = pick(asObj(d), ['env_split_note']);
+  el.innerHTML = warnHtml(env) + '<div class="section"><h3>Biến .env quan trọng (tên biến + giá trị không-secret)</h3><table><tr><th>Biến</th><th>Giá trị</th><th>Định nghĩa ở</th><th>Đổi → hiệu lực</th></tr>'
+    + rows + '</table>' + srcLine(env, 'GET /api/settings')
+    + (splitNote ? '<p class="muted-note">' + esc(fmtVal(splitNote)) + '</p>' : '')
+    + '<p class="muted-note">File <code>.env</code> thật không nằm trong repo. Secret chỉ hiện tên biến, không hiện giá trị.</p></div>';
+};
+
+/* ---------- boot ---------- */
+refreshHealthBadge();
+loaders.dashboard();
+</script>
+</body>
+</html>

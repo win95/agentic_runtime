@@ -8,10 +8,16 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# appuser's uid/gid are build args so compose can match the host user
+# that owns bind-mounted files (e.g. ~/.aws for Bedrock — the AWS CLI
+# writes them mode 600). Default stays 10001 for standalone builds.
+ARG APP_UID=10001
+ARG APP_GID=10001
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl build-essential \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --create-home --uid 10001 appuser
+    && groupadd --gid "${APP_GID}" appuser \
+    && useradd --create-home --uid "${APP_UID}" --gid "${APP_GID}" appuser
 
 COPY requirements.txt ./
 RUN pip install --upgrade pip \
@@ -22,8 +28,6 @@ COPY pyproject.toml README.md ./
 COPY app ./app
 COPY runtime ./runtime
 COPY infra ./infra
-COPY ingest ./ingest
-COPY ontology ./ontology
 COPY seeds ./seeds
 COPY skills ./skills
 COPY alembic ./alembic
