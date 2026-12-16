@@ -4,7 +4,7 @@
 #   lark-redis    dedupe (SeenSet DB 2) + marker DB 0
 #   user-postgres Postgres riêng cho user-service (DB user_service)
 #   user-service  danh tính user (cổng chặn user lạ ở frame)
-#   openmausbot   Lark Assistant (mặc định) + Agent CRM, webhook trên Unix socket
+#   openmausbot   Lark_Assistant (mặc định) + Agent_CRM, webhook trên Unix socket
 #   lark-frame    WS tới Lark, forward event đã verify/allowlist sang OpenMausBot
 #
 # Dùng:
@@ -67,8 +67,8 @@ services:
       retries: 10
     restart: unless-stopped
 
-  # Danh tính user cho cổng chặn ở frame (frame gọi by-identity bằng
-  # X-Service-Key; code cổng là bước sau, compose này chỉ dựng service).
+  # Danh tính user cho frame (by-identity + X-Service-Key, enrich-only
+  # fail-open; chặn user lạ chỉ khi LARK_USER_GATE=1, chỉ Agent_CRM).
   user-service:
     build:
       context: .
@@ -80,10 +80,9 @@ services:
       # muốn trỏ DB stack chính (giá trị phải với tới được từ container).
       USER_SERVICE_DATABASE_URL: ${USER_SERVICE_DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@user-postgres:5432/user_service}
       # Phải khớp JWT_SECRET của platform nếu dùng chung token.
-      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set in .env}
-      # Frame gọi admin identity endpoints bằng key này; thiếu là
-      # compose dừng ngay thay vì service chạy với cổng fail-closed.
-      USER_SERVICE_API_KEY: ${USER_SERVICE_API_KEY:?USER_SERVICE_API_KEY must be set in .env}
+      JWT_SECRET: ${JWT_SECRET:-}
+      # Thiếu key thì identity rỗng, lõi vẫn chạy (fail-open).
+      USER_SERVICE_API_KEY: ${USER_SERVICE_API_KEY:-}
       # Rate limiting login/register; DB 3 vì DB 2 là dedupe của frame.
       REDIS_URL: redis://lark-redis:6379/3
     env_file:
@@ -122,8 +121,8 @@ services:
       OMB_WEBHOOK_SOCKET: /run/openmausbot/webhooks.sock
       # Bot mặc định nhận tin Lark + danh sách bot có thể routing tới.
       # Tên phải khớp `name` trong /data/bots.json.
-      OMB_BOT_NAME: ${OPENMAUSBOT_BOT_NAME:-Lark Assistant}
-      OMB_WEBHOOK_BOTS: ${OPENMAUSBOT_WEBHOOK_BOTS:-Lark Assistant,Agent CRM}
+      OMB_BOT_NAME: ${OPENMAUSBOT_BOT_NAME:-Lark_Assistant}
+      OMB_WEBHOOK_BOTS: ${OPENMAUSBOT_WEBHOOK_BOTS:-Lark_Assistant,Agent_CRM}
     ports:
       # Local UI only. Webhook port 8800 không publish ra host.
       - "127.0.0.1:${OPENMAUSBOT_PORT:-8799}:8799"
@@ -136,6 +135,7 @@ services:
       test:
         - CMD-SHELL
         - >-
+          test -s /run/openmausbot/webhooks.json &&
           test -s /run/openmausbot/webhook.json &&
           test -s /run/openmausbot/api-token &&
           node -e "fetch('http://127.0.0.1:8799/api/webhooks').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
@@ -170,12 +170,15 @@ services:
       OPENMAUSBOT_API_BASE: http://openmausbot:8799
       OPENMAUSBOT_API_TOKEN: /run/openmausbot/api-token
       OPENMAUSBOT_REPLY_TIMEOUT: ${OPENMAUSBOT_REPLY_TIMEOUT:-180}
-      # Cổng danh tính: by-identity + service key.
+      # Danh tính enrich-only fail-open; gate tắt mặc định.
       USER_SERVICE_URL: http://user-service:8001
-      USER_SERVICE_API_KEY: ${USER_SERVICE_API_KEY:?USER_SERVICE_API_KEY must be set in .env}
-      # Rule routing: tin thường -> Lark Assistant; /crm ... -> Agent CRM.
+      USER_SERVICE_API_KEY: ${USER_SERVICE_API_KEY:-}
+      LARK_USER_GATE: ${LARK_USER_GATE:-}
+      LARK_HISTORY_MAX_CHARS: ${LARK_HISTORY_MAX_CHARS:-7000}
+      LARK_HISTORY_TTL_SECONDS: ${LARK_HISTORY_TTL_SECONDS:-86400}
+      # Rule routing: tin thường -> Lark_Assistant; /crm ... -> Agent_CRM.
       # Có thể override bằng LARK_OPENMAUSBOT_ROUTES trong .env.
-      LARK_OPENMAUSBOT_ROUTES: '${LARK_OPENMAUSBOT_ROUTES:-{"default":"Lark Assistant","routes":[{"prefix":"/crm","bot":"Agent CRM","strip_prefix":true}]}}'
+      LARK_OPENMAUSBOT_ROUTES: '${LARK_OPENMAUSBOT_ROUTES:-{"default":"Lark_Assistant","routes":[{"prefix":"/crm","bot":"Agent_CRM","strip_prefix":true}]}}'
     secrets:
       - lark_app_secret
     env_file:

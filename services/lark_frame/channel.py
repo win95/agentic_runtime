@@ -137,6 +137,7 @@ async def run_channel(state: FrameState) -> None:
                 "operator_id": {
                     "open_id": getattr(operator, "open_id", "") or "",
                     "user_id": getattr(operator, "user_id", "") or "",
+                    "union_id": getattr(operator, "union_id", "") or "",
                 }
             },
         }

@@ -251,6 +251,24 @@ class SeenSet:
         except Exception:  # noqa: BLE001 — Redis read failed: no binding
             return None
 
+    def mark_if_absent(self, key: str) -> bool:
+        """Service call: atomic dedupe mark; False when already present."""
+        if self._redis is not None:
+            try:
+                return bool(
+                    self._redis.set(
+                        f"lark:seen:{key}", "1", nx=True, ex=self.ttl_seconds
+                    )
+                )
+            except Exception:  # noqa: BLE001 — fall through to memory
+                pass
+        with self._lock:
+            expiry = self._memory.get(key)
+            if expiry is not None and expiry > time.time():
+                return False
+            self._memory[key] = time.time() + self.ttl_seconds
+            return True
+
     def mark(self, key: str) -> None:
         if self._redis is not None:
             try:

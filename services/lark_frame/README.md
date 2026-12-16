@@ -91,7 +91,10 @@ the bot's output. `PLATFORM_BASE_URL` / `PLATFORM_API_KEY` are then unused.
 | `OPENMAUSBOT_API_BASE` | no | OpenMausBot UI/API base, default `http://openmausbot:8799`. |
 | `OPENMAUSBOT_API_TOKEN` | no | Bearer token file for reading run results, default `/run/openmausbot/api-token`. |
 | `OPENMAUSBOT_REPLY_TIMEOUT` | no | Max seconds to wait for a bot answer, default `180`. |
-| `LARK_OPENMAUSBOT_ROUTES` | no | JSON routing rules, e.g. `{"default":"Lark Assistant","routes":[{"prefix":"/crm","bot":"Agent CRM","strip_prefix":true}]}`. Rules may match `prefix`, `chat_id` or `sender`; first match wins. |
+| `LARK_OPENMAUSBOT_ROUTES` | no | JSON routing rules, e.g. `{"default":"Lark_Assistant","routes":[{"prefix":"/crm","bot":"Agent_CRM","strip_prefix":true}]}`. Rules may match `prefix` (word boundary, leading @mention tolerated), `chat_id` or `sender`; first match wins. Exact `/crm` replies with usage guidance. |
+| `USER_SERVICE_URL` / `USER_SERVICE_API_KEY` | no | Identity enrichment via user_service by-identity (union first, then open_id). Empty or unreachable = empty identity, forwarding continues (fail-open). |
+| `LARK_USER_GATE` | no | Default off (open). `1` blocks verified unknown/disabled users from `Agent_CRM` only; outages still fail open. Blocked messages are not dedupe-marked. |
+| `LARK_HISTORY_MAX_CHARS` / `LARK_HISTORY_TTL_SECONDS` | no | Per bot+session history in Redis, char cap only (default 7000), sliding TTL (default 86400). `bắt đầu lại` / `/reset` clears one bot's history. |
 
 With the manifest form, the frame selects a bot by name and posts to that
 bot's webhook. Bot names must match `name` in OpenMausBot's `/data/bots.json`;
@@ -103,7 +106,8 @@ same time (two Lark consumers on one app). It lives behind the
 
 ### Standalone compose
 
-The three services this flow needs (`lark-redis`, `openmausbot`,
+The services this flow needs (`lark-redis`, `user-postgres`,
+`user-service`, `openmausbot`,
 `lark-frame`) are defined in `docker-compose.openmausbot.yml` at the repo
 root — separate from the platform stack:
 
@@ -132,6 +136,7 @@ platform's `redis` service.
 | `platform.py` | Outbound HTTP (urllib): sync user, enqueue, platform health, the frame's own Lark sends, bot identity. |
 | `webhook.py` | `ThreadingHTTPServer` + verification (SHA256, `app_id`, token, AES decrypt) + card dispatch. |
 | `channel.py` | WS mode via `lark_oapi.channel.FeishuChannel` (legacy, supported until 2027-06-02). |
+| `mausbot_context.py` | Identity lookup (user_service, cached, fail-open) + per bot+session history (Redis, char cap). |
 | `__main__.py` | Env → config → transport switch. |
 
 ## What the frame sends (only these)

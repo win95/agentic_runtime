@@ -113,6 +113,11 @@ def load_config() -> FrameConfig:
             _env("OPENMAUSBOT_REPLY_TIMEOUT", "180") or 180
         ),
         openmausbot_routes=openmausbot_routes,
+        user_service_url=_env("USER_SERVICE_URL"),
+        user_service_api_key=_env("USER_SERVICE_API_KEY"),
+        user_gate=_env("LARK_USER_GATE", "").lower() in ("1", "true", "yes", "on"),
+        history_max_chars=int(_env("LARK_HISTORY_MAX_CHARS", "7000") or 7000),
+        history_ttl_seconds=int(_env("LARK_HISTORY_TTL_SECONDS", "86400") or 86400),
     )
 
 

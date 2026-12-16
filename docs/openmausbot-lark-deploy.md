@@ -42,8 +42,8 @@ Runtime state (NOT in git, must be recreated on a new machine):
   `im.message.receive_v1` (and card actions if used). Credentials:
   `LARK_APP_ID`, `LARK_APP_SECRET`.
 - Claude Code auth on the host (`~/.claude`) OR an API-key setup supported
-  by the Claude engine inside OpenMausBot. The Lark bots (`Lark Assistant`,
-  `Agent CRM`) use the `claude` engine (`claude-sonnet-5-5`).
+  by the Claude engine inside OpenMausBot. The Lark bots (`Lark_Assistant`,
+  `Agent_CRM`) use the `claude` engine (`claude-sonnet-5-5`).
 
 ## 1) Configure `.env`
 
@@ -63,10 +63,13 @@ LARK_ALLOW_ALL=1                 # whole org can use the bot (after Lark app is 
 
 # Optional
 OPENMAUSBOT_PORT=8799            # host UI bind, 127.0.0.1 only
-OPENMAUSBOT_BOT_NAME=Lark Assistant        # default receiver
-OPENMAUSBOT_WEBHOOK_BOTS=Lark Assistant,Agent CRM
-# Optional routing rule (tin /crm ... -> Agent CRM, còn lại -> default):
-# LARK_OPENMAUSBOT_ROUTES={"default":"Lark Assistant","routes":[{"prefix":"/crm","bot":"Agent CRM","strip_prefix":true}]}
+OPENMAUSBOT_BOT_NAME=Lark_Assistant        # default receiver
+OPENMAUSBOT_WEBHOOK_BOTS=Lark_Assistant,Agent_CRM
+# Optional routing rule (tin /crm ... -> Agent_CRM, còn lại -> default):
+# LARK_OPENMAUSBOT_ROUTES={"default":"Lark_Assistant","routes":[{"prefix":"/crm","bot":"Agent_CRM","strip_prefix":true}]}
+# Identity/history (fail-open; gate off by default):
+# JWT_SECRET=...  USER_SERVICE_API_KEY=...  # user-service in this compose
+# LARK_USER_GATE=0   # 1 = block unknown/disabled users from Agent_CRM only
 OPENMAUSBOT_REPLY_TIMEOUT=180
 ```
 
@@ -200,8 +203,23 @@ address, not `0.0.0.0`.
   holds Claude auth; `openmausbot-run` holds the generated webhook
   credential/socket/token (ephemeral, regenerated on start).
 - **Secrets:** never commit `.env`, webhook secrets, or `/data` contents.
-- **Conversation memory:** each Lark message currently runs as an independent
-  OpenMausBot run (no shared chat thread). Add threading if you need memory.
+- **Conversation memory:** the frame keeps per bot+session history in Redis
+  (char cap `LARK_HISTORY_MAX_CHARS`, default 7000, no turn cap; sliding TTL
+  `LARK_HISTORY_TTL_SECONDS`, default 24h) and appends it to the instruction.
+  Send `bắt đầu lại` or `/reset` to clear one bot's history. Redis down =
+  empty history, the bot still answers.
+- **Identity:** the frame looks the sender up in `user-service`
+  (by-identity, union first) and appends name/email/role to the instruction.
+  Enrich-only and fail-open: service down / no row / no key = empty identity,
+  the bot still answers. `LARK_USER_GATE=1` additionally blocks verified
+  unknown (404) / disabled (403) users from `Agent_CRM` only; outages still
+  fail open. First run needs the user-service migration + user rows (see the
+  compose header); identity rows are separate from the main stack unless
+  `USER_SERVICE_DATABASE_URL` points at its DB.
+- **Bot rename order:** rename bots inside OpenMausBot FIRST
+  (`Lark_Assistant` / `Agent_CRM`), then recreate `openmausbot` +
+  `lark-frame` so env names, manifest and routes agree. Attach the
+  awing-base MCP only to `Agent_CRM` if per-bot MCP is supported.
 - **No typing indicator:** reply is sent when the run finishes (timeout
   `OPENMAUSBOT_REPLY_TIMEOUT`, default 180s). Max reply 4000 chars.
 - **Shared backend:** all allowed Lark users share the selected OpenMausBot

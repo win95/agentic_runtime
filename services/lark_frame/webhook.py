@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import threading
 import time
 import uuid
@@ -16,6 +17,12 @@ from urllib.parse import urlparse
 
 from services.lark_frame import openmausbot as omb_io
 from services.lark_frame import platform as platform_io
+from services.lark_frame.mausbot_context import (
+    CRM_BOT_NAMES,
+    HistoryStore,
+    IdentityResolver,
+    identity_block,
+)
 from services.lark_frame.routing import (
     CARD_APPROVAL_MISSING_TEXT,
     CARD_MISSION_MISMATCH_TEXT,
@@ -43,6 +50,21 @@ MISSION_ID = DEFAULT_LARK_MISSION_ID
 OPENMAUSBOT_DOWN_TEXT = (
     "OpenMausBot chưa trả lời được lúc này, bạn thử lại sau ít phút."
 )
+CRM_GATE_REFUSAL_TEXT = (
+    "Bạn chưa có quyền dùng Agent_CRM. Liên hệ admin để được cấp "
+    "tài khoản rồi thử lại nhé."
+)
+CRM_PREFIX_GUIDANCE_TEXT = (
+    "Bạn gõ /crm kèm nội dung cần tra cứu CRM nhé, "
+    "ví dụ: /crm báo cáo pipeline."
+)
+HISTORY_RESET_TEXT = "Đã xóa lịch sử hội thoại với {bot}. Bạn bắt đầu lại nhé."
+ASSISTANT_CRM_GUIDANCE = (
+    "Nếu yêu cầu liên quan CRM (khách hàng, deal, pipeline, báo cáo "
+    "bán hàng), hãy hướng dẫn người dùng gõ /crm kèm nội dung để "
+    "chuyển sang Agent_CRM."
+)
+RESET_KEYWORDS = frozenset({"bắt đầu lại", "/reset"})
 
 # Phase 6 (final, F6 hardening): the only card actions the bot knows.
 # Anything else is refused at the card path instead of enqueued as a
@@ -98,8 +120,17 @@ class FrameConfig:
     openmausbot_api_base: str = "http://openmausbot:8799"
     openmausbot_api_token: str = "/run/openmausbot/api-token"
     openmausbot_reply_timeout: int = 180
-    # Routing rules: {"default":"Bot Name","routes":[{"prefix":"/crm","bot":"Agent CRM","strip_prefix":true}, ...]}
+    # Routing rules JSON: default bot + prefix/chat/sender routes.
     openmausbot_routes: dict = field(default_factory=dict)
+    # Identity enrichment via user_service (fail-open; empty = skipped).
+    user_service_url: str = ""
+    user_service_api_key: str = ""
+    # Gate flag (env LARK_USER_GATE, default off): when on, verified
+    # unknown/disabled users are blocked from the CRM bot only.
+    user_gate: bool = False
+    # Conversation history: char cap only (no turn cap), sliding TTL.
+    history_max_chars: int = 7000
+    history_ttl_seconds: int = 86400
 
     @property
     def forward_to_openmausbot(self) -> bool:
@@ -121,6 +152,14 @@ class FrameState:
         self.seen = SeenSet(config.redis_url, broker_redis_url=config.broker_redis_url)
         self.started_at = time.time()
         self.bot_open_id = config.bot_open_id
+        self.identity = IdentityResolver(
+            config.user_service_url, config.user_service_api_key
+        )
+        self.history = HistoryStore(
+            config.redis_url,
+            max_chars=config.history_max_chars,
+            ttl_seconds=config.history_ttl_seconds,
+        )
         # open_id -> (expires_at, {"name", "email"} | None)
         self._contacts: dict[str, tuple[float, dict | None]] = {}
         self._contacts_lock = threading.Lock()
@@ -187,16 +226,16 @@ class FrameState:
 def verify_signature(headers, body: bytes, encrypt_key: str) -> bool:
     """SHA256 request signature (the SDK's exact algorithm) + freshness."""
     if not encrypt_key:
-        return False
+        return None
     timestamp = headers.get("X-Lark-Request-Timestamp") or ""
     nonce = headers.get("X-Lark-Request-Nonce") or ""
     signature = headers.get("X-Lark-Signature") or ""
     try:
         ts = int(timestamp)
     except (TypeError, ValueError):
-        return False
+        return None
     if abs(time.time() - ts) > SIGNATURE_MAX_AGE_SECONDS:
-        return False
+        return None
     expected = hashlib.sha256((timestamp + nonce + encrypt_key).encode("utf-8") + body).hexdigest()
     return hmac.compare_digest(signature, expected)
 
@@ -204,7 +243,7 @@ def verify_signature(headers, body: bytes, encrypt_key: str) -> bool:
 def _token_matches(token: str, verification_token: str) -> bool:
     """A verification token matches only when one is configured."""
     if not verification_token:
-        return False
+        return None
     return hmac.compare_digest(token or "", verification_token)
 
 
@@ -483,30 +522,44 @@ def select_openmausbot_bot(
     """Pick the OpenMausBot bot for one Lark message.
 
     Rules come from ``LARK_OPENMAUSBOT_ROUTES`` (JSON):
-    ``{"default": "Lark Assistant", "routes": [
-       {"prefix": "/crm", "bot": "Agent CRM", "strip_prefix": true}]}``
+    ``{"default": "Lark_Assistant", "routes": [
+       {"prefix": "/crm", "bot": "Agent_CRM", "strip_prefix": true}]}``
     A rule may match on ``prefix`` (message text), ``chat_id`` or
     ``sender`` (Lark open_id). The first matching rule wins; otherwise
-    the configured default bot is used. Returns ``(bot, effective_text)``.
+    the configured default bot is used. Returns ``(bot, effective_text)``;
+    a prefix match with an empty remainder returns ``""`` as the text.
     """
     routes = config.openmausbot_routes or {}
     default = str(routes.get("default") or "")
     effective = text
     stripped = text.strip()
+    # Group text may start with a mention token ("@Bot /crm ...");
+    # retry prefix matching without it, conservatively one token.
+    candidates = [stripped]
+    mention = re.match(r"^@\S+\s+(.*)$", stripped, flags=re.DOTALL)
+    if mention:
+        candidates.append(mention.group(1).strip())
     for rule in routes.get("routes") or []:
         if not isinstance(rule, dict) or not rule.get("bot"):
             continue
         matched = False
         prefix = str(rule.get("prefix") or "")
-        if prefix and stripped.lower().startswith(prefix.lower()):
+        if prefix:
+            for candidate in candidates:
+                if not candidate.lower().startswith(prefix.lower()):
+                    continue
+                rest = candidate[len(prefix):]
+                if rest and not rest[0].isspace():
+                    continue  # word boundary: /crmx is not /crm
+                matched = True
+                if rule.get("strip_prefix"):
+                    effective = rest.strip()
+                elif candidate is not stripped:
+                    effective = candidate
+                break
+        if not matched and rule.get("chat_id") and str(rule["chat_id"]) == chat_id:
             matched = True
-            if rule.get("strip_prefix"):
-                remainder = stripped[len(prefix):].strip()
-                if remainder:
-                    effective = remainder
-        elif rule.get("chat_id") and str(rule["chat_id"]) == chat_id:
-            matched = True
-        elif rule.get("sender") and str(rule["sender"]) == sender_open_id:
+        elif not matched and rule.get("sender") and str(rule["sender"]) == sender_open_id:
             matched = True
         if matched:
             return str(rule["bot"]), effective
@@ -522,22 +575,33 @@ def forward_to_openmausbot(
     event: str,
     payload_extra: dict | None = None,
     bot: str | None = None,
-) -> bool:
-    """One event -> OpenMausBot webhook -> Lark reply. Never raises."""
+    instruction_extra: str = "",
+) -> str | None:
+    """Service call: one event -> OpenMausBot -> Lark reply; output or None."""
     cfg = state.config
     delivery_id = f"lark:{message_id or uuid.uuid4().hex}"
+    instruction = (
+        "Trả lời ngắn gọn bằng tiếng Việt, chỉ gửi nội dung tin nhắn "
+        "cho người dùng Lark, không thêm tiêu đề hay giải thích."
+    )
+    if instruction_extra:
+        instruction = f"{instruction}\n{instruction_extra}"
     payload = {
         "event": event,
         "chat_id": chat_id,
         "message_id": message_id,
         "text": text,
-        "instruction": (
-            "Trả lời ngắn gọn bằng tiếng Việt, chỉ gửi nội dung tin nhắn "
-            "cho người dùng Lark, không thêm tiêu đề hay giải thích."
-        ),
+        "instruction": instruction,
     }
     if payload_extra:
-        payload.update(payload_extra)
+        # Extra fields never overwrite the core payload keys.
+        payload.update(
+            {
+                k: v
+                for k, v in payload_extra.items()
+                if k not in ("event", "text", "instruction", "chat_id", "message_id")
+            }
+        )
     try:
         receipt = omb_io.deliver(
             cfg.openmausbot_webhook_socket or "",
@@ -559,7 +623,7 @@ def forward_to_openmausbot(
             message_id=message_id,
             text=OPENMAUSBOT_DOWN_TEXT,
         )
-        return False
+        return None
     run_id = str(receipt.get("runId") or "")
     if not run_id:
         state.log_event(
@@ -574,7 +638,7 @@ def forward_to_openmausbot(
             message_id=message_id,
             text=OPENMAUSBOT_DOWN_TEXT,
         )
-        return False
+        return None
     state.log_event(
         event_id=message_id,
         decision="openmausbot_run",
@@ -596,7 +660,7 @@ def forward_to_openmausbot(
             message_id=message_id,
             text=OPENMAUSBOT_DOWN_TEXT,
         )
-        return False
+        return None
     if not platform_io.send_or_reply_text(
         cfg.app_id,
         cfg.app_secret,
@@ -609,27 +673,41 @@ def forward_to_openmausbot(
             decision="openmausbot_reply_failed",
             run_id=run_id,
         )
-        return False
+        return None
     state.log_event(
         event_id=message_id,
         decision="openmausbot_replied",
         run_id=run_id,
         chat_id=chat_id,
     )
-    return True
+    return output[:4000]
 
 
-def dispatch_message_to_openmausbot(state: FrameState, msg: NormalizedMessage) -> None:
-    """Background the OpenMausBot round-trip so Lark is acknowledged fast."""
-    sender_open_id = str((msg.sender_id or {}).get("open_id") or "")
-    bot, effective_text = select_openmausbot_bot(
-        state.config,
-        text=msg.text,
-        chat_id=msg.chat_id,
-        sender_open_id=sender_open_id,
+def _gate_blocks(state: FrameState, bot: str, outcome: str) -> bool:
+    """Router call: gate flag on + CRM bot + verified unknown/disabled."""
+    return (
+        state.config.user_gate
+        and bot in CRM_BOT_NAMES
+        and outcome in ("unknown", "disabled")
     )
+
+
+def _resolve_identity(state: FrameState, union_id: str, open_id: str, bot: str, event_id: str):
+    """Service call: identity lookup + outcome log; never raises."""
+    result = state.identity.resolve(union_id, open_id)
+    state.log_event(
+        event_id=event_id,
+        decision="identity_lookup",
+        outcome=result.outcome,
+        bot=bot,
+        user_id=(result.identity or {}).get("user_id", ""),
+    )
+    return result
+
+
+def _run_message_forward(state, msg, bot, effective_text, identity, session_id) -> None:
+    """Service call: history load -> forward -> store, serialized per session."""
     extra = {
-        "event": "lark.message.receive_v1",
         "chat_type": msg.chat_type,
         "sender": {k: v for k, v in (msg.sender_id or {}).items() if v},
         "root_id": msg.root_id or "",
@@ -638,25 +716,113 @@ def dispatch_message_to_openmausbot(state: FrameState, msg: NormalizedMessage) -
         "message_type": msg.msg_type,
         "target_bot": bot,
     }
+    with state.history.lock(bot, session_id):
+        blocks = [
+            identity_block(identity),
+            state.history.load_block(bot, session_id),
+        ]
+        if bot not in CRM_BOT_NAMES:
+            blocks.append(ASSISTANT_CRM_GUIDANCE)
+        output = forward_to_openmausbot(
+            state,
+            text=effective_text,
+            chat_id=msg.chat_id,
+            message_id=msg.message_id,
+            event="lark.message.receive_v1",
+            payload_extra=extra,
+            bot=bot,
+            instruction_extra="\n".join(b for b in blocks if b),
+        )
+        if output:
+            state.history.store(
+                bot,
+                session_id,
+                sender=(identity or {}).get("display_name") or "",
+                text=effective_text,
+                reply=output,
+            )
+
+
+def dispatch_message_to_openmausbot(
+    state: FrameState, msg: NormalizedMessage, decision: RouteDecision
+) -> int:
+    """Router call: select bot -> identity/gate -> mark seen -> dispatch."""
+    cfg = state.config
+    sender_open_id = str((msg.sender_id or {}).get("open_id") or "")
+    union_id = str((msg.sender_id or {}).get("union_id") or "")
+    bot, effective_text = select_openmausbot_bot(
+        cfg, text=msg.text, chat_id=msg.chat_id, sender_open_id=sender_open_id
+    )
     state.log_event(
         event_id=msg.message_id,
         decision="openmausbot_route",
         bot=bot,
         chat_id=msg.chat_id,
     )
+    result = _resolve_identity(state, union_id, sender_open_id, bot, msg.message_id)
+    if _gate_blocks(state, bot, result.outcome):
+        # Not marked seen: after being granted access the same
+        # message can be sent again and will pass.
+        platform_io.send_or_reply_text(
+            cfg.app_id,
+            cfg.app_secret,
+            chat_id=msg.chat_id,
+            message_id=msg.message_id,
+            text=CRM_GATE_REFUSAL_TEXT,
+        )
+        state.log_event(
+            event_id=msg.message_id,
+            decision="user_blocked",
+            reason=result.outcome,
+            bot=bot,
+            chat_id=msg.chat_id,
+        )
+        return 200
+    session_id = decision.session_id or session_id_for(
+        msg.chat_id, sender_open_id, cfg.mission_id
+    )
+    if bot in CRM_BOT_NAMES and not effective_text:
+        if not state.seen.mark_if_absent(msg.message_id):
+            state.log_event(event_id=msg.message_id, decision="drop", reason="duplicate")
+            return 200
+        platform_io.send_or_reply_text(
+            cfg.app_id,
+            cfg.app_secret,
+            chat_id=msg.chat_id,
+            message_id=msg.message_id,
+            text=CRM_PREFIX_GUIDANCE_TEXT,
+        )
+        state.log_event(event_id=msg.message_id, decision="crm_prefix_guidance", bot=bot)
+        return 200
+    if effective_text.strip().lower().rstrip(".!") in RESET_KEYWORDS:
+        if not state.seen.mark_if_absent(msg.message_id):
+            state.log_event(event_id=msg.message_id, decision="drop", reason="duplicate")
+            return 200
+        with state.history.lock(bot, session_id):
+            state.history.clear(bot, session_id)
+        platform_io.send_or_reply_text(
+            cfg.app_id,
+            cfg.app_secret,
+            chat_id=msg.chat_id,
+            message_id=msg.message_id,
+            text=HISTORY_RESET_TEXT.format(bot=bot),
+        )
+        state.log_event(event_id=msg.message_id, decision="history_reset", bot=bot)
+        return 200
+    if not state.seen.mark_if_absent(msg.message_id):
+        state.log_event(event_id=msg.message_id, decision="drop", reason="duplicate")
+        return 200
+    state.log_event(
+        event_id=msg.message_id,
+        decision="openmausbot_forward",
+        chat_id=msg.chat_id,
+    )
     threading.Thread(
-        target=forward_to_openmausbot,
-        kwargs={
-            "state": state,
-            "text": effective_text,
-            "chat_id": msg.chat_id,
-            "message_id": msg.message_id,
-            "event": "lark.message",
-            "payload_extra": extra,
-            "bot": bot,
-        },
+        target=_run_message_forward,
+        args=(state, msg, bot, effective_text, result.identity, session_id),
         daemon=True,
     ).start()
+    return 200
 
 
 def handle_message_event(state: FrameState, event: dict) -> int:
@@ -688,16 +854,7 @@ def handle_message_event(state: FrameState, event: dict) -> int:
     )
     if decision.action == "route":
         if state.config.forward_to_openmausbot:
-            # Dedupe before starting the worker so a Lark retry cannot
-            # enqueue the same turn twice while it is still running.
-            state.seen.mark(msg.message_id)
-            state.log_event(
-                event_id=msg.message_id,
-                decision="openmausbot_forward",
-                chat_id=msg.chat_id,
-            )
-            dispatch_message_to_openmausbot(state, msg)
-            return 200
+            return dispatch_message_to_openmausbot(state, msg, decision)
         return handle_routed_message(state, msg, decision)
     if decision.action == "refuse":
         platform_io.send_or_reply_text(
@@ -725,7 +882,9 @@ def handle_message_event(state: FrameState, event: dict) -> int:
     return 200
 
 
-def handle_card_action(state: FrameState, payload: dict) -> None:
+def handle_card_action(
+    state: FrameState, payload: dict, dedupe_key: str | None = None
+) -> None:
     """One card action -> enqueue the resolve run (background thread)."""
     cfg = state.config
     action = payload.get("action") or {}
@@ -820,6 +979,40 @@ def handle_card_action(state: FrameState, payload: dict) -> None:
         )
         return
     if cfg.forward_to_openmausbot:
+        # Router call: chat/sender rules route cards; prefix cannot match.
+        bot, _ = select_openmausbot_bot(
+            cfg, text="", chat_id=chat_id, sender_open_id=open_id
+        )
+        state.log_event(
+            event_id=open_message_id,
+            decision="openmausbot_route",
+            bot=bot,
+            chat_id=chat_id,
+        )
+        result = _resolve_identity(state, union_id, open_id, bot, open_message_id)
+        if _gate_blocks(state, bot, result.outcome):
+            # Before dedupe-mark: re-click works once access is granted.
+            platform_io.send_or_reply_text(
+                cfg.app_id,
+                cfg.app_secret,
+                chat_id=chat_id,
+                message_id=open_message_id,
+                text=CRM_GATE_REFUSAL_TEXT,
+            )
+            state.log_event(
+                event_id=open_message_id,
+                decision="user_blocked",
+                reason=result.outcome,
+                bot=bot,
+                chat_id=chat_id,
+            )
+            return
+        if dedupe_key and not state.seen.mark_if_absent(dedupe_key):
+            state.log_event(decision="drop", reason="duplicate_card")
+            return
+        blocks = [identity_block(result.identity)]
+        if bot not in CRM_BOT_NAMES:
+            blocks.append(ASSISTANT_CRM_GUIDANCE)
         forward_to_openmausbot(
             state,
             text=(
@@ -829,8 +1022,25 @@ def handle_card_action(state: FrameState, payload: dict) -> None:
             chat_id=chat_id,
             message_id=f"{open_message_id}:{action_name}",
             event="lark.card_action",
-            payload_extra={"action": action_name, "value": value},
+            payload_extra={
+                "action": action_name,
+                "value": value,
+                "target_bot": bot,
+                "sender": {
+                    k: v
+                    for k, v in (
+                        ("union_id", union_id),
+                        ("open_id", open_id),
+                    )
+                    if v
+                },
+            },
+            bot=bot,
+            instruction_extra="\n".join(b for b in blocks if b),
         )
+        return
+    if dedupe_key and not state.seen.mark_if_absent(dedupe_key):
+        state.log_event(decision="drop", reason="duplicate_card")
         return
     # Phase 6 (final, F6 hardening — structural checks first, before
     # any resolve/enqueue): an unknown action is refused, and a todo
@@ -1017,8 +1227,11 @@ def dispatch_card_action(state: FrameState, payload: dict) -> str:
     if state.seen.contains(dedupe_key):
         state.log_event(decision="drop", reason="duplicate_card")
         return "duplicate"
-    state.seen.mark(dedupe_key)
-    threading.Thread(target=handle_card_action, args=(state, payload), daemon=True).start()
+    # Marking happens inside handle_card_action after the identity
+    # gate, so a blocked operator can re-click once granted access.
+    threading.Thread(
+        target=handle_card_action, args=(state, payload, dedupe_key), daemon=True
+    ).start()
     return "accepted"
 
 
