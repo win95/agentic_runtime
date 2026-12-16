@@ -1,19 +1,28 @@
 # Lark -> OpenMausBot bridge (standalone compose)
 #
-# Chỉ 3 dịch vụ cần thiết cho luồng Lark ingress:
-#   lark-redis   dedupe (SeenSet DB 2) + marker DB 0
-#   openmausbot  MausBot, webhook receiver trên Unix socket
-#   lark-frame   WS tới Lark, forward event đã verify/allowlist sang OpenMausBot
+# Các dịch vụ cần thiết cho luồng Lark ingress:
+#   lark-redis    dedupe (SeenSet DB 2) + marker DB 0
+#   user-postgres Postgres riêng cho user-service (DB user_service)
+#   user-service  danh tính user (cổng chặn user lạ ở frame, bước sau)
+#   openmausbot   MausBot, webhook receiver trên Unix socket
+#   lark-frame    WS tới Lark, forward event đã verify/allowlist sang OpenMausBot
 #
 # Dùng:
 #   docker compose -f docker-compose.openmausbot.yml up -d --build
 #   docker compose -f docker-compose.openmausbot.yml logs -f lark-frame
 #   docker compose -f docker-compose.openmausbot.yml down      (giữ volume)
 #
+# Lần đầu (DB trống) phải chạy migration tay, service không tự migrate:
+#   docker compose -f docker-compose.openmausbot.yml exec \
+#     -w /app/services/user_service user-service python -m alembic upgrade head
+#
 # Project name được đặt cố định để các volume openmausbot-data,
 # openmausbot-run và claude-home trỏ đúng vào dữ liệu đã seed từ host.
 # Redis đặt tên lark-redis (không phải "redis") để không đụng container
 # redis của stack chính (docker-compose.yml) khi chạy cùng lúc.
+# user-postgres cũng vậy (không phải "postgres"); user-service giữ tên
+# như stack chính nên hai stack không chạy user-service cùng lúc được
+# (trùng container + cổng 8001) — đổi USER_SERVICE_PORT nếu cần.
 name: agentic_runtime
 
 # LARK_APP_SECRET là Docker secret, không bao giờ để dưới dạng env value:
@@ -34,6 +43,67 @@ services:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  # Postgres riêng cho user-service, stack trial tự chứa. Mặc định
+  # user rows tách khỏi stack chính; muốn dùng chung một identity
+  # store thì set USER_SERVICE_DATABASE_URL trỏ DB của stack chính.
+  user-postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: user_service
+    ports:
+      # Loopback only, cổng lệch 5432 của stack chính.
+      - "127.0.0.1:${USER_POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - user-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Danh tính user cho cổng chặn ở frame (frame gọi by-identity bằng
+  # X-Service-Key; code cổng là bước sau, compose này chỉ dựng service).
+  user-service:
+    build:
+      context: .
+      dockerfile: services/user_service/Dockerfile
+    environment:
+      # env_file .env inject LARK_APP_SECRET; service này không cần.
+      LARK_APP_SECRET: ""
+      # Override bằng USER_SERVICE_DATABASE_URL trong .env/shell nếu
+      # muốn trỏ DB stack chính (giá trị phải với tới được từ container).
+      USER_SERVICE_DATABASE_URL: ${USER_SERVICE_DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@user-postgres:5432/user_service}
+      # Phải khớp JWT_SECRET của platform nếu dùng chung token.
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set in .env}
+      # Frame gọi admin identity endpoints bằng key này; thiếu là
+      # compose dừng ngay thay vì service chạy với cổng fail-closed.
+      USER_SERVICE_API_KEY: ${USER_SERVICE_API_KEY:?USER_SERVICE_API_KEY must be set in .env}
+      # Rate limiting login/register; DB 3 vì DB 2 là dedupe của frame.
+      REDIS_URL: redis://lark-redis:6379/3
+    env_file:
+      - path: .env
+        required: false
+      - path: .env.user-service
+        required: false
+    ports:
+      # Loopback only: tạo/xem user rows qua admin API từ host.
+      - "127.0.0.1:${USER_SERVICE_PORT:-8001}:8001"
+    depends_on:
+      user-postgres:
+        condition: service_healthy
+      lark-redis:
+        condition: service_healthy
+    healthcheck:
+      # /health là static ok, không kiểm DB/migration.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')"]
+      interval: 10s
+      timeout: 5s
       retries: 10
     restart: unless-stopped
 
@@ -96,6 +166,9 @@ services:
       OPENMAUSBOT_API_BASE: http://openmausbot:8799
       OPENMAUSBOT_API_TOKEN: /run/openmausbot/api-token
       OPENMAUSBOT_REPLY_TIMEOUT: ${OPENMAUSBOT_REPLY_TIMEOUT:-180}
+      # Cổng danh tính (bước sau frame mới đọc): by-identity + service key.
+      USER_SERVICE_URL: http://user-service:8001
+      USER_SERVICE_API_KEY: ${USER_SERVICE_API_KEY:?USER_SERVICE_API_KEY must be set in .env}
     secrets:
       - lark_app_secret
     env_file:
@@ -113,6 +186,8 @@ services:
         condition: service_healthy
       openmausbot:
         condition: service_healthy
+      user-service:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8003/healthz')"]
       interval: 10s
@@ -122,6 +197,7 @@ services:
 
 volumes:
   lark-redis-data:
+  user-postgres-data:
   openmausbot-data:
   openmausbot-run:
   # Chứa bản copy của ~/.claude từ host (credentials + settings).
