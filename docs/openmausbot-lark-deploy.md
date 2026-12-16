@@ -194,6 +194,43 @@ docker compose -f docker-compose.openmausbot.yml restart openmausbot
 Security note: the proxy has no auth; bind it only to a private docker-bridge
 address, not `0.0.0.0`.
 
+## 8) File download links for Agent_CRM (interim)
+
+Real Lark file send is not built; the bot returns a presigned MinIO
+download link in its reply text instead. The `file-link-mcp` service
+exposes one MCP tool, `upload_file_for_download(path)`, which uploads a
+file from the shared `openmausbot-output` volume to MinIO and returns a
+presigned URL (TTL `MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS`, default 24h).
+
+- The bot writes files for the user to `/home/node/output/` (the shared
+  volume; the wrapper reads it read-only at `/output`). The frame
+  instruction for `Agent_CRM` already tells it to write there, call the
+  tool, and include the returned link with its expiry.
+- Limits: `FILE_LINK_MAX_BYTES` (default 10 MiB) and an extension
+  allowlist (`FILE_LINK_ALLOWED_EXTENSIONS`, default
+  csv/xlsx/xls/pdf/txt/md/json/xml/html/log/docx/pptx/png/jpg/jpeg/gif/zip;
+  set `*` for permissive). Paths escaping the output volume are refused.
+- Env (`.env`): `FILE_LINK_MCP_TOKEN` (required — empty means the
+  wrapper refuses every upload with 401) plus the platform `MINIO_*`
+  names (`MINIO_ENDPOINT`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`,
+  `MINIO_BUCKET`, `MINIO_SECURE`, `MINIO_REGION`).
+  `MINIO_PRESIGN_ENDPOINT` must be reachable from the user's browser,
+  not just from containers. Wrapper down / MinIO down = the bot still
+  replies in text, just without a link.
+- Add the MCP in OpenMausBot (`/data/config.json`, `mcpServers`) and
+  restart `openmausbot`. Attach it only to `Agent_CRM` if per-bot MCP
+  is supported; if MCP config is global, `Lark_Assistant` also gets the
+  upload tool (it can only upload files already in the output volume).
+
+```json
+"file-link": {
+  "type": "http",
+  "url": "http://file-link-mcp:8005/mcp",
+  "headers": {"X-Api-Key": "<FILE_LINK_MCP_TOKEN>"},
+  "enabled": true
+}
+```
+
 ## Operations / caveats
 
 - **Single consumer rule:** never run this `lark-frame` and the legacy

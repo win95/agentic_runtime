@@ -95,6 +95,7 @@ the bot's output. `PLATFORM_BASE_URL` / `PLATFORM_API_KEY` are then unused.
 | `USER_SERVICE_URL` / `USER_SERVICE_API_KEY` | no | Identity enrichment via user_service by-identity (union first, then open_id). Empty or unreachable = empty identity, forwarding continues (fail-open). |
 | `LARK_USER_GATE` | no | Default off (open). `1` blocks verified unknown/disabled users from `Agent_CRM` only; outages still fail open. Blocked messages are not dedupe-marked. |
 | `LARK_HISTORY_MAX_CHARS` / `LARK_HISTORY_TTL_SECONDS` | no | Per bot+session history in Redis, char cap only (default 7000), sliding TTL (default 86400). `bắt đầu lại` / `/reset` clears one bot's history. |
+| (file links) | no | `Agent_CRM` instruction tells the bot to write user files to `/home/node/output/`, call the `file-link-mcp` tool `upload_file_for_download`, and include the presigned download link (24h) in the reply. Interim until real Lark file send; see deploy doc section 8. |
 
 With the manifest form, the frame selects a bot by name and posts to that
 bot's webhook. Bot names must match `name` in OpenMausBot's `/data/bots.json`;

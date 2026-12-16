@@ -5,6 +5,7 @@
 #   user-postgres Postgres riêng cho user-service (DB user_service)
 #   user-service  danh tính user (cổng chặn user lạ ở frame)
 #   openmausbot   Lark_Assistant (mặc định) + Agent_CRM, webhook trên Unix socket
+#   file-link-mcp upload file output của bot lên MinIO, trả link tải 24h
 #   lark-frame    WS tới Lark, forward event đã verify/allowlist sang OpenMausBot
 #
 # Dùng:
@@ -131,6 +132,8 @@ services:
       - openmausbot-run:/run/openmausbot
       # Claude auth/config seed từ ~/.claude trên host.
       - claude-home:/home/node/.claude
+      # File bot tạo cho user ghi vào đây; file-link-mcp đọc để upload.
+      - openmausbot-output:/home/node/output
     healthcheck:
       test:
         - CMD-SHELL
@@ -143,6 +146,45 @@ services:
       timeout: 5s
       retries: 24
       start_period: 30s
+    restart: unless-stopped
+
+  # Upload file trong volume output lên MinIO, trả presigned link 24h
+  # qua MCP tool upload_file_for_download (gắn cho Agent_CRM).
+  # Service phụ trợ: chết thì bot vẫn trả lời text, chỉ không có link.
+  file-link-mcp:
+    build:
+      context: .
+      dockerfile: services/file_link_mcp/Dockerfile
+    environment:
+      LARK_APP_SECRET: ""
+      FILE_LINK_OUTPUT_DIR: /output
+      FILE_LINK_MAX_BYTES: ${FILE_LINK_MAX_BYTES:-10485760}
+      FILE_LINK_ALLOWED_EXTENSIONS: ${FILE_LINK_ALLOWED_EXTENSIONS:-}
+      # Token bắt buộc: rỗng thì wrapper từ chối mọi upload (401).
+      FILE_LINK_MCP_TOKEN: ${FILE_LINK_MCP_TOKEN:-}
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-}
+      MINIO_BUCKET: ${MINIO_BUCKET:-agentic-runtime}
+      MINIO_SECURE: ${MINIO_SECURE:-false}
+      MINIO_REGION: ${MINIO_REGION:-us-east-1}
+      # Endpoint trong presigned URL phải với tới được từ trình duyệt user.
+      MINIO_PRESIGN_ENDPOINT: ${MINIO_PRESIGN_ENDPOINT:-}
+      MINIO_PRESIGN_SECURE: ${MINIO_PRESIGN_SECURE:-}
+      MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS: ${MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS:-86400}
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      # Loopback only để debug; MausBot gọi qua tên service trong network.
+      - "127.0.0.1:${FILE_LINK_MCP_PORT:-8005}:8005"
+    volumes:
+      - openmausbot-output:/output:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8005/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
     restart: unless-stopped
 
   # Ingress duy nhất cho app Lark. Không enqueue vào platform /executions.
@@ -202,6 +244,8 @@ services:
         condition: service_started
       user-service:
         condition: service_started
+      file-link-mcp:
+        condition: service_started
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8003/healthz')"]
       interval: 10s
@@ -214,6 +258,8 @@ volumes:
   user-postgres-data:
   openmausbot-data:
   openmausbot-run:
+  # File bot tạo cho user; sau này frame gửi file thật cũng dùng volume này.
+  openmausbot-output:
   # Chứa bản copy của ~/.claude từ host (credentials + settings).
   # Lần đầu trên máy mới:
   #   docker volume create agentic_runtime_claude-home

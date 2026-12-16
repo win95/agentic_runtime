@@ -64,6 +64,12 @@ ASSISTANT_CRM_GUIDANCE = (
     "bán hàng), hãy hướng dẫn người dùng gõ /crm kèm nội dung để "
     "chuyển sang Agent_CRM."
 )
+CRM_FILE_LINK_GUIDANCE = (
+    "Khi tạo file cho người dùng, hãy ghi file vào thư mục "
+    "/home/node/output/, gọi tool upload_file_for_download với tên "
+    "file đó, rồi đưa link tải trả về vào câu trả lời và nói rõ "
+    "link hết hạn sau 24 giờ."
+)
 RESET_KEYWORDS = frozenset({"bắt đầu lại", "/reset"})
 
 # Phase 6 (final, F6 hardening): the only card actions the bot knows.
@@ -723,6 +729,8 @@ def _run_message_forward(state, msg, bot, effective_text, identity, session_id) 
         ]
         if bot not in CRM_BOT_NAMES:
             blocks.append(ASSISTANT_CRM_GUIDANCE)
+        else:
+            blocks.append(CRM_FILE_LINK_GUIDANCE)
         output = forward_to_openmausbot(
             state,
             text=effective_text,
@@ -1013,6 +1021,8 @@ def handle_card_action(
         blocks = [identity_block(result.identity)]
         if bot not in CRM_BOT_NAMES:
             blocks.append(ASSISTANT_CRM_GUIDANCE)
+        else:
+            blocks.append(CRM_FILE_LINK_GUIDANCE)
         forward_to_openmausbot(
             state,
             text=(
