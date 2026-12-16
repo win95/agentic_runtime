@@ -13,9 +13,10 @@ Code/config (commit these):
   reuses the same named volumes).
 - `services/openmausbot/Dockerfile` — pins `openmausbot@0.1.201` and
   `@anthropic-ai/claude-code@2.1.341`, runs as non-root (`node`).
-- `services/openmausbot/entrypoint.sh` — starts OpenMausBot, creates the
-  `lark-frame-forward` webhook for `MausBot`, writes the webhook
-  credential + Unix socket + a local API token to the shared run volume.
+- `services/openmausbot/entrypoint.sh` — starts OpenMausBot, creates one
+  `lark-frame-forward-<bot>` webhook per bot in `OMB_WEBHOOK_BOTS`, writes a
+  `{default, routes}` credential manifest + Unix socket + a local API token
+  to the shared run volume.
 - `services/lark_frame/openmausbot.py` — posts events to the webhook over
   the Unix socket and polls `/api/routines` for the run output.
 - `services/lark_frame/webhook.py`, `services/lark_frame/__main__.py` —
@@ -41,8 +42,8 @@ Runtime state (NOT in git, must be recreated on a new machine):
   `im.message.receive_v1` (and card actions if used). Credentials:
   `LARK_APP_ID`, `LARK_APP_SECRET`.
 - Claude Code auth on the host (`~/.claude`) OR an API-key setup supported
-  by the Claude engine inside OpenMausBot. The seeded `MausBot` uses the
-  `claude` engine (`claude-sonnet-5-5`).
+  by the Claude engine inside OpenMausBot. The Lark bots (`Lark Assistant`,
+  `Agent CRM`) use the `claude` engine (`claude-sonnet-5-5`).
 
 ## 1) Configure `.env`
 
@@ -62,7 +63,10 @@ LARK_ALLOW_ALL=1                 # whole org can use the bot (after Lark app is 
 
 # Optional
 OPENMAUSBOT_PORT=8799            # host UI bind, 127.0.0.1 only
-OPENMAUSBOT_BOT_NAME=MausBot
+OPENMAUSBOT_BOT_NAME=Lark Assistant        # default receiver
+OPENMAUSBOT_WEBHOOK_BOTS=Lark Assistant,Agent CRM
+# Optional routing rule (tin /crm ... -> Agent CRM, còn lại -> default):
+# LARK_OPENMAUSBOT_ROUTES={"default":"Lark Assistant","routes":[{"prefix":"/crm","bot":"Agent CRM","strip_prefix":true}]}
 OPENMAUSBOT_REPLY_TIMEOUT=180
 ```
 
@@ -200,8 +204,8 @@ address, not `0.0.0.0`.
   OpenMausBot run (no shared chat thread). Add threading if you need memory.
 - **No typing indicator:** reply is sent when the run finishes (timeout
   `OPENMAUSBOT_REPLY_TIMEOUT`, default 180s). Max reply 4000 chars.
-- **Shared backend:** all allowed Lark users share one MausBot + its MCP/tool
-  permissions. Restrict with `LARK_ALLOWLIST` if needed.
+- **Shared backend:** all allowed Lark users share the selected OpenMausBot
+  bot + its MCP/tool permissions. Restrict with `LARK_ALLOWLIST` if needed.
 
 ## Redeploy on another machine (checklist)
 

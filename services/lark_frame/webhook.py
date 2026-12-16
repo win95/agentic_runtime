@@ -98,6 +98,8 @@ class FrameConfig:
     openmausbot_api_base: str = "http://openmausbot:8799"
     openmausbot_api_token: str = "/run/openmausbot/api-token"
     openmausbot_reply_timeout: int = 180
+    # Routing rules: {"default":"Bot Name","routes":[{"prefix":"/crm","bot":"Agent CRM","strip_prefix":true}, ...]}
+    openmausbot_routes: dict = field(default_factory=dict)
 
     @property
     def forward_to_openmausbot(self) -> bool:
@@ -471,6 +473,46 @@ def handle_routed_message(
     return 200
 
 
+def select_openmausbot_bot(
+    config: FrameConfig,
+    *,
+    text: str,
+    chat_id: str = "",
+    sender_open_id: str = "",
+) -> tuple[str, str]:
+    """Pick the OpenMausBot bot for one Lark message.
+
+    Rules come from ``LARK_OPENMAUSBOT_ROUTES`` (JSON):
+    ``{"default": "Lark Assistant", "routes": [
+       {"prefix": "/crm", "bot": "Agent CRM", "strip_prefix": true}]}``
+    A rule may match on ``prefix`` (message text), ``chat_id`` or
+    ``sender`` (Lark open_id). The first matching rule wins; otherwise
+    the configured default bot is used. Returns ``(bot, effective_text)``.
+    """
+    routes = config.openmausbot_routes or {}
+    default = str(routes.get("default") or "")
+    effective = text
+    stripped = text.strip()
+    for rule in routes.get("routes") or []:
+        if not isinstance(rule, dict) or not rule.get("bot"):
+            continue
+        matched = False
+        prefix = str(rule.get("prefix") or "")
+        if prefix and stripped.lower().startswith(prefix.lower()):
+            matched = True
+            if rule.get("strip_prefix"):
+                remainder = stripped[len(prefix):].strip()
+                if remainder:
+                    effective = remainder
+        elif rule.get("chat_id") and str(rule["chat_id"]) == chat_id:
+            matched = True
+        elif rule.get("sender") and str(rule["sender"]) == sender_open_id:
+            matched = True
+        if matched:
+            return str(rule["bot"]), effective
+    return default, effective
+
+
 def forward_to_openmausbot(
     state: FrameState,
     *,
@@ -479,6 +521,7 @@ def forward_to_openmausbot(
     message_id: str,
     event: str,
     payload_extra: dict | None = None,
+    bot: str | None = None,
 ) -> bool:
     """One event -> OpenMausBot webhook -> Lark reply. Never raises."""
     cfg = state.config
@@ -501,6 +544,7 @@ def forward_to_openmausbot(
             cfg.openmausbot_webhook_credential,
             payload,
             delivery_id,
+            bot=bot,
         )
     except Exception as exc:  # noqa: BLE001 — bridge must not kill the frame
         state.log_event(
@@ -577,6 +621,13 @@ def forward_to_openmausbot(
 
 def dispatch_message_to_openmausbot(state: FrameState, msg: NormalizedMessage) -> None:
     """Background the OpenMausBot round-trip so Lark is acknowledged fast."""
+    sender_open_id = str((msg.sender_id or {}).get("open_id") or "")
+    bot, effective_text = select_openmausbot_bot(
+        state.config,
+        text=msg.text,
+        chat_id=msg.chat_id,
+        sender_open_id=sender_open_id,
+    )
     extra = {
         "event": "lark.message.receive_v1",
         "chat_type": msg.chat_type,
@@ -585,16 +636,24 @@ def dispatch_message_to_openmausbot(state: FrameState, msg: NormalizedMessage) -
         "parent_id": msg.parent_id or "",
         "thread_id": msg.thread_id or "",
         "message_type": msg.msg_type,
+        "target_bot": bot,
     }
+    state.log_event(
+        event_id=msg.message_id,
+        decision="openmausbot_route",
+        bot=bot,
+        chat_id=msg.chat_id,
+    )
     threading.Thread(
         target=forward_to_openmausbot,
         kwargs={
             "state": state,
-            "text": msg.text,
+            "text": effective_text,
             "chat_id": msg.chat_id,
             "message_id": msg.message_id,
             "event": "lark.message",
             "payload_extra": extra,
+            "bot": bot,
         },
         daemon=True,
     ).start()

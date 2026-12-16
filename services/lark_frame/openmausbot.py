@@ -34,9 +34,26 @@ class UnixHTTPConnection(http.client.HTTPConnection):
         self.sock = sock
 
 
-def webhook_path(credential_file: str | Path) -> str:
-    """Read the hook path (including its secret) written by the bootstrap."""
+def _load_credential(credential_file: str | Path, bot: str | None = None) -> dict:
     data = json.loads(Path(credential_file).read_text(encoding="utf-8"))
+    # Manifest form: {"default": "...", "routes": {"Bot": {...credential...}}}
+    routes = data.get("routes")
+    if isinstance(routes, dict):
+        name = bot or data.get("default")
+        if name and name in routes and isinstance(routes[name], dict):
+            return routes[name]
+        if not bot and routes:
+            # fall back to first route
+            first = next(iter(routes.values()))
+            if isinstance(first, dict):
+                return first
+        raise ValueError(f"No OpenMausBot webhook credential for bot {bot!r}")
+    return data
+
+
+def webhook_path(credential_file: str | Path, bot: str | None = None) -> str:
+    """Read the hook path (including its secret) written by the bootstrap."""
+    data = _load_credential(credential_file, bot)
     raw = data.get("url") or ""
     if not raw:
         endpoint = (data.get("endpoint") or "").rstrip("/")
@@ -56,6 +73,7 @@ def deliver(
     payload: dict,
     delivery_id: str,
     timeout: float = 10.0,
+    bot: str | None = None,
 ) -> dict:
     """POST one event to OpenMausBot. Returns its JSON receipt."""
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -67,7 +85,7 @@ def deliver(
     }
     conn = UnixHTTPConnection(socket_path, timeout=timeout)
     try:
-        conn.request("POST", webhook_path(credential_file), body=body, headers=headers)
+        conn.request("POST", webhook_path(credential_file, bot), body=body, headers=headers)
         response = conn.getresponse()
         raw = response.read().decode("utf-8", errors="replace")
         if response.status != 202:

@@ -87,10 +87,15 @@ the bot's output. `PLATFORM_BASE_URL` / `PLATFORM_API_KEY` are then unused.
 | --- | --- | --- |
 | `LARK_FORWARD_OPENMAUSBOT` | no | `1` enables the OpenMausBot bridge (default off in plain dev-compose usage). |
 | `OPENMAUSBOT_WEBHOOK_SOCKET` | yes when forwarding | Unix socket path shared from the `openmausbot` container (`/run/openmausbot/webhooks.sock`). |
-| `OPENMAUSBOT_WEBHOOK_CREDENTIAL` | no | JSON file with the generated webhook path/secret, default `/run/openmausbot/webhook.json`. |
+| `OPENMAUSBOT_WEBHOOK_CREDENTIAL` | no | JSON file with the generated webhook path/secret, default `/run/openmausbot/webhook.json`. The standalone compose uses the manifest `/run/openmausbot/webhooks.json` (`{"default": ..., "routes": {"Bot": {...}}}`). |
 | `OPENMAUSBOT_API_BASE` | no | OpenMausBot UI/API base, default `http://openmausbot:8799`. |
 | `OPENMAUSBOT_API_TOKEN` | no | Bearer token file for reading run results, default `/run/openmausbot/api-token`. |
 | `OPENMAUSBOT_REPLY_TIMEOUT` | no | Max seconds to wait for a bot answer, default `180`. |
+| `LARK_OPENMAUSBOT_ROUTES` | no | JSON routing rules, e.g. `{"default":"Lark Assistant","routes":[{"prefix":"/crm","bot":"Agent CRM","strip_prefix":true}]}`. Rules may match `prefix`, `chat_id` or `sender`; first match wins. |
+
+With the manifest form, the frame selects a bot by name and posts to that
+bot's webhook. Bot names must match `name` in OpenMausBot's `/data/bots.json`;
+`OMB_WEBHOOK_BOTS` in the compose lists the bots whose webhooks are created.
 
 The old platform flow is still available but must **never** run at the
 same time (two Lark consumers on one app). It lives behind the

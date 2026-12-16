@@ -3,8 +3,8 @@
 # Các dịch vụ cần thiết cho luồng Lark ingress:
 #   lark-redis    dedupe (SeenSet DB 2) + marker DB 0
 #   user-postgres Postgres riêng cho user-service (DB user_service)
-#   user-service  danh tính user (cổng chặn user lạ ở frame, bước sau)
-#   openmausbot   MausBot, webhook receiver trên Unix socket
+#   user-service  danh tính user (cổng chặn user lạ ở frame)
+#   openmausbot   Lark Assistant (mặc định) + Agent CRM, webhook trên Unix socket
 #   lark-frame    WS tới Lark, forward event đã verify/allowlist sang OpenMausBot
 #
 # Dùng:
@@ -120,7 +120,10 @@ services:
       OMB_DATA_DIR: /data
       OMB_WEBHOOK_RUN_DIR: /run/openmausbot
       OMB_WEBHOOK_SOCKET: /run/openmausbot/webhooks.sock
-      OMB_BOT_NAME: ${OPENMAUSBOT_BOT_NAME:-MausBot}
+      # Bot mặc định nhận tin Lark + danh sách bot có thể routing tới.
+      # Tên phải khớp `name` trong /data/bots.json.
+      OMB_BOT_NAME: ${OPENMAUSBOT_BOT_NAME:-Lark Assistant}
+      OMB_WEBHOOK_BOTS: ${OPENMAUSBOT_WEBHOOK_BOTS:-Lark Assistant,Agent CRM}
     ports:
       # Local UI only. Webhook port 8800 không publish ra host.
       - "127.0.0.1:${OPENMAUSBOT_PORT:-8799}:8799"
@@ -162,13 +165,17 @@ services:
       FRAME_HEALTH_PORT: 8003
       LARK_FORWARD_OPENMAUSBOT: "1"
       OPENMAUSBOT_WEBHOOK_SOCKET: /run/openmausbot/webhooks.sock
-      OPENMAUSBOT_WEBHOOK_CREDENTIAL: /run/openmausbot/webhook.json
+      # webhooks.json = manifest {default, routes} do entrypoint ghi ra.
+      OPENMAUSBOT_WEBHOOK_CREDENTIAL: /run/openmausbot/webhooks.json
       OPENMAUSBOT_API_BASE: http://openmausbot:8799
       OPENMAUSBOT_API_TOKEN: /run/openmausbot/api-token
       OPENMAUSBOT_REPLY_TIMEOUT: ${OPENMAUSBOT_REPLY_TIMEOUT:-180}
-      # Cổng danh tính (bước sau frame mới đọc): by-identity + service key.
+      # Cổng danh tính: by-identity + service key.
       USER_SERVICE_URL: http://user-service:8001
       USER_SERVICE_API_KEY: ${USER_SERVICE_API_KEY:?USER_SERVICE_API_KEY must be set in .env}
+      # Rule routing: tin thường -> Lark Assistant; /crm ... -> Agent CRM.
+      # Có thể override bằng LARK_OPENMAUSBOT_ROUTES trong .env.
+      LARK_OPENMAUSBOT_ROUTES: '${LARK_OPENMAUSBOT_ROUTES:-{"default":"Lark Assistant","routes":[{"prefix":"/crm","bot":"Agent CRM","strip_prefix":true}]}}'
     secrets:
       - lark_app_secret
     env_file:

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Start OpenMausBot and publish the generated webhook credential on the
+# Start OpenMausBot and publish the generated webhook credentials on the
 # shared run volume so lark-frame can post to its loopback Unix socket.
 set -eu
 
@@ -7,7 +7,9 @@ DATA_DIR="${OMB_DATA_DIR:-/data}"
 RUN_DIR="${OMB_WEBHOOK_RUN_DIR:-/run/openmausbot}"
 PORT="${OMB_PORT:-8799}"
 BASE="http://127.0.0.1:${PORT}"
-BOT_NAME="${OMB_BOT_NAME:-MausBot}"
+# Default bot for Lark messages; additional bots can be listed in
+# OMB_WEBHOOK_BOTS so the frame can route by rule without a restart.
+BOT_NAME="${OMB_BOT_NAME:-Lark Assistant}"
 
 mkdir -p "$DATA_DIR" "$RUN_DIR"
 
@@ -27,12 +29,13 @@ cleanup() {
 }
 trap cleanup TERM INT EXIT
 
-node - "$BASE" "$RUN_DIR" "$BOT_NAME" <<'NODE'
+node - "$BASE" "$RUN_DIR" "$BOT_NAME" "${OMB_WEBHOOK_BOTS:-$BOT_NAME}" <<'NODE'
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
-const [base, runDir, botName] = process.argv.slice(2);
+const [base, runDir, botName, botNamesCsv] = process.argv.slice(2);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const slug = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'bot';
 
 async function api(pathname, options = {}, attempts = 60) {
   let lastError;
@@ -56,49 +59,75 @@ async function jsonApi(pathname, options) {
 
 async function main() {
   await api('/api/webhooks');
-
   const bots = await jsonApi('/api/bots');
-  const bot =
-    bots.bots?.find((item) => item.name === botName) ??
-    bots.bots?.find((item) => item.defaultBot && Object.keys(item.defaultBot).length > 0) ??
-    bots.bots?.[0];
-  if (!bot?.id) throw new Error('OpenMausBot has no bot to receive Lark messages');
+  const botList = bots.bots ?? [];
+  const byName = new Map(botList.map((b) => [b.name, b]));
 
+  const wantedNames = (botNamesCsv || botName)
+    .split(',').map((s) => s.trim()).filter(Boolean);
+  if (!wantedNames.includes(botName)) wantedNames.unshift(botName);
+
+  const selected = [];
+  for (const name of wantedNames) {
+    const bot = byName.get(name);
+    if (bot && !selected.find((x) => x.id === bot.id)) selected.push(bot);
+  }
+  if (!selected.length) {
+    const fallback =
+      botList.find((item) => item.defaultBot && Object.keys(item.defaultBot).length > 0) ??
+      botList[0];
+    if (fallback) selected.push(fallback);
+  }
+  if (!selected.length) throw new Error('OpenMausBot has no bot to receive Lark messages');
+  const defaultBot = selected.find((b) => b.name === botName) ?? selected[0];
+
+  // Recreate our managed hooks on each boot: the 0.1.201 API only returns
+  // the secret at creation time, and the frame reads the fresh manifest.
   const current = await jsonApi('/api/webhooks');
   for (const webhook of current.webhooks ?? []) {
-    if (webhook.name === 'lark-frame-forward') {
+    if (webhook.name.startsWith('lark-frame-forward') || webhook.name === 'lark-forward') {
       await api(`/api/webhooks/${encodeURIComponent(webhook.id)}`, { method: 'DELETE' });
     }
   }
 
-  const created = await jsonApi('/api/webhooks', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      name: 'lark-frame-forward',
-      prompt:
-        'Bạn nhận một tin nhắn từ Lark. Trả lời ngắn gọn bằng tiếng Việt, ' +
-        'chỉ gửi nội dung tin nhắn cho người dùng, không thêm tiêu đề hay giải thích.',
+  const routes = {};
+  for (const bot of selected) {
+    const created = await jsonApi('/api/webhooks', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: `lark-frame-forward-${slug(bot.name)}`,
+        prompt:
+          'Bạn nhận một tin nhắn từ Lark. Trả lời ngắn gọn bằng tiếng Việt, ' +
+          'chỉ gửi nội dung tin nhắn cho người dùng, không thêm tiêu đề hay giải thích.',
+        botId: bot.id,
+        runOn: 'maus',
+        delivery: 'run',
+        enabled: true,
+      }),
+    });
+    const credential = created.credential;
+    if (!credential?.url) throw new Error(`No webhook credential for bot ${bot.name}`);
+    const parsed = new URL(credential.url);
+    routes[bot.name] = {
+      name: bot.name,
       botId: bot.id,
-      runOn: 'maus',
-      delivery: 'run',
-      enabled: true,
-    }),
-  });
+      url: credential.url,
+      endpoint: credential.endpointUrl,
+      secret: credential.secret,
+      path: parsed.pathname,
+    };
+    console.log(`openmausbot webhook ready for ${bot.name}`);
+  }
 
-  const credential = created.credential;
-  if (!credential?.url) throw new Error('OpenMausBot did not return a webhook credential');
-  const parsed = new URL(credential.url);
-  const payload = {
-    url: credential.url,
-    endpoint: credential.endpointUrl,
-    secret: credential.secret,
-    path: parsed.pathname,
-    botId: bot.id,
-  };
-  const target = path.join(runDir, 'webhook.json');
-  await fs.writeFile(target, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o644 });
-  console.log(`openmausbot webhook ready for ${bot.name} at ${credential.endpointUrl}`);
+  const defaultCred = routes[defaultBot.name];
+  await fs.mkdir(runDir, { recursive: true });
+  await fs.writeFile(path.join(runDir, 'webhook.json'), `${JSON.stringify(defaultCred, null, 2)}\n`, { mode: 0o644 });
+  await fs.writeFile(
+    path.join(runDir, 'webhooks.json'),
+    `${JSON.stringify({ default: defaultBot.name, routes }, null, 2)}\n`,
+    { mode: 0o644 },
+  );
 }
 
 main().catch((error) => {

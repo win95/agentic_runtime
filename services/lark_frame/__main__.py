@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import sys
 from pathlib import Path
@@ -60,6 +61,16 @@ def load_config() -> FrameConfig:
             "LARK_FORWARD_OPENMAUSBOT requires OPENMAUSBOT_WEBHOOK_SOCKET "
             "(the shared Unix socket from the openmausbot service)"
         )
+    routes_raw = _env("LARK_OPENMAUSBOT_ROUTES", "").strip()
+    openmausbot_routes: dict = {}
+    if routes_raw:
+        try:
+            parsed_routes = json.loads(routes_raw)
+        except json.JSONDecodeError as exc:
+            raise SystemExit(f"LARK_OPENMAUSBOT_ROUTES is not valid JSON: {exc}") from exc
+        if not isinstance(parsed_routes, dict):
+            raise SystemExit("LARK_OPENMAUSBOT_ROUTES must be a JSON object")
+        openmausbot_routes = parsed_routes
     if transport == "webhook" and (not verification_token or not encrypt_key):
         # Fail-fast (P0-1): without these the webhook signature /
         # token checks have nothing to verify against and the frame
@@ -101,6 +112,7 @@ def load_config() -> FrameConfig:
         openmausbot_reply_timeout=int(
             _env("OPENMAUSBOT_REPLY_TIMEOUT", "180") or 180
         ),
+        openmausbot_routes=openmausbot_routes,
     )
 
 
