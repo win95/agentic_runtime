@@ -181,13 +181,17 @@ services:
     volumes:
       - ./services/lark_frame:/app/services/lark_frame:ro
       - openmausbot-run:/run/openmausbot:ro
+    # Nguyên tắc tran 2026-12-16: service ngoài chết thì lõi vẫn chạy,
+    # chỉ rỗng dữ liệu — frame không chờ dependency healthy mới start;
+    # danh tính/lịch sử degrade rỗng, tin đầu có thể down-text tới
+    # khi MausBot bootstrap xong.
     depends_on:
       lark-redis:
-        condition: service_healthy
+        condition: service_started
       openmausbot:
-        condition: service_healthy
+        condition: service_started
       user-service:
-        condition: service_healthy
+        condition: service_started
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8003/healthz')"]
       interval: 10s
