@@ -274,6 +274,7 @@ def route_message(
     rate_limiter: RateLimiter,
     via_card_action: bool = False,
     mission_id: str | None = None,
+    allow_all: bool = False,
 ) -> RouteDecision:
     """Decide what the frame does with one inbound message."""
     if msg.msg_type != "text":
@@ -291,7 +292,7 @@ def route_message(
             # Loose mode (bot open_id unknown — see README): route
             # only when somebody was @-mentioned at all.
             return RouteDecision("drop", "not_mentioned", message=msg)
-    if open_id not in allowlist:
+    if not allow_all and open_id not in allowlist:
         if rate_limiter.allow_refusal(open_id):
             return RouteDecision("refuse", "not_allowlisted", message=msg)
         return RouteDecision("drop", "refusal_rate_limited", message=msg)

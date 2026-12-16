@@ -100,7 +100,12 @@ services:
       timeout: 5s
       retries: 10
 
+  # LEGACY: Lark ingress + OpenMausBot now live in the standalone
+  # docker-compose.openmausbot.yml. This service is kept only for the old
+  # platform flow; it must NOT run at the same time. Enable explicitly
+  # with `--profile legacy-lark-frame` if you really need it.
   lark-frame:
+    profiles: ["legacy-lark-frame"]
     build:
       context: .
       dockerfile: services/lark_frame/Dockerfile

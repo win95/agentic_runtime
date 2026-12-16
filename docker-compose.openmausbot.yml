@@ -1,0 +1,137 @@
+# Lark -> OpenMausBot bridge (standalone compose)
+#
+# Chỉ 3 dịch vụ cần thiết cho luồng Lark ingress:
+#   lark-redis   dedupe (SeenSet DB 2) + marker DB 0
+#   openmausbot  MausBot, webhook receiver trên Unix socket
+#   lark-frame   WS tới Lark, forward event đã verify/allowlist sang OpenMausBot
+#
+# Dùng:
+#   docker compose -f docker-compose.openmausbot.yml up -d --build
+#   docker compose -f docker-compose.openmausbot.yml logs -f lark-frame
+#   docker compose -f docker-compose.openmausbot.yml down      (giữ volume)
+#
+# Project name được đặt cố định để các volume openmausbot-data,
+# openmausbot-run và claude-home trỏ đúng vào dữ liệu đã seed từ host.
+# Redis đặt tên lark-redis (không phải "redis") để không đụng container
+# redis của stack chính (docker-compose.yml) khi chạy cùng lúc.
+name: agentic_runtime
+
+# LARK_APP_SECRET là Docker secret, không bao giờ để dưới dạng env value:
+# env_file .env inject mọi biến, nên ta blank biến này và đọc từ file
+# /run/secrets/lark_app_secret qua LARK_APP_SECRET_FILE.
+x-lark-app-secret-file: &lark-app-secret-file
+  LARK_APP_SECRET: ""
+  LARK_APP_SECRET_FILE: /run/secrets/lark_app_secret
+
+services:
+  lark-redis:
+    image: redis:7-alpine
+    # Không publish 6379: chỉ dùng nội bộ trong compose này.
+    command: ["redis-server", "--save", "60", "1", "--appendonly", "yes"]
+    volumes:
+      - lark-redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  # OpenMausBot chạy dưới user `node` (Claude Code từ chối root với
+  # --dangerously-skip-permissions). entrypoint tự tạo webhook
+  # `lark-frame-forward`, ghi credential/socket/API token vào shared volume.
+  openmausbot:
+    build:
+      context: .
+      dockerfile: services/openmausbot/Dockerfile
+    environment:
+      OMB_PORT: 8799
+      OMB_WEBHOOK_PORT: 8800
+      OMB_DATA_DIR: /data
+      OMB_WEBHOOK_RUN_DIR: /run/openmausbot
+      OMB_WEBHOOK_SOCKET: /run/openmausbot/webhooks.sock
+      OMB_BOT_NAME: ${OPENMAUSBOT_BOT_NAME:-MausBot}
+    ports:
+      # Local UI only. Webhook port 8800 không publish ra host.
+      - "127.0.0.1:${OPENMAUSBOT_PORT:-8799}:8799"
+    volumes:
+      - openmausbot-data:/data
+      - openmausbot-run:/run/openmausbot
+      # Claude auth/config seed từ ~/.claude trên host.
+      - claude-home:/home/node/.claude
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          test -s /run/openmausbot/webhook.json &&
+          test -s /run/openmausbot/api-token &&
+          node -e "fetch('http://127.0.0.1:8799/api/webhooks').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 30s
+    restart: unless-stopped
+
+  # Ingress duy nhất cho app Lark. Không enqueue vào platform /executions.
+  lark-frame:
+    build:
+      context: .
+      dockerfile: services/lark_frame/Dockerfile
+    environment:
+      <<: *lark-app-secret-file
+      LARK_TRANSPORT: websocket
+      LARK_APP_ID: ${LARK_APP_ID:?LARK_APP_ID must be set in .env}
+      # To allow the whole org, set LARK_ALLOW_ALL=1 in .env (and make
+      # LARK_ALLOWLIST optional below). Leave allow_all off to restrict
+      # to the allowlist.
+      LARK_ALLOW_ALL: ${LARK_ALLOW_ALL:-}
+      LARK_ALLOWLIST: ${LARK_ALLOWLIST:-}
+      LARK_BOT_OPEN_ID: ${LARK_BOT_OPEN_ID:-}
+      REDIS_URL: redis://lark-redis:6379/2
+      CELERY_BROKER_URL: redis://lark-redis:6379/0
+      FRAME_HEALTH_PORT: 8003
+      LARK_FORWARD_OPENMAUSBOT: "1"
+      OPENMAUSBOT_WEBHOOK_SOCKET: /run/openmausbot/webhooks.sock
+      OPENMAUSBOT_WEBHOOK_CREDENTIAL: /run/openmausbot/webhook.json
+      OPENMAUSBOT_API_BASE: http://openmausbot:8799
+      OPENMAUSBOT_API_TOKEN: /run/openmausbot/api-token
+      OPENMAUSBOT_REPLY_TIMEOUT: ${OPENMAUSBOT_REPLY_TIMEOUT:-180}
+    secrets:
+      - lark_app_secret
+    env_file:
+      - path: .env
+        required: false
+      - path: .env.lark-frame
+        required: false
+    ports:
+      - "8003:8003"
+    volumes:
+      - ./services/lark_frame:/app/services/lark_frame:ro
+      - openmausbot-run:/run/openmausbot:ro
+    depends_on:
+      lark-redis:
+        condition: service_healthy
+      openmausbot:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8003/healthz')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  lark-redis-data:
+  openmausbot-data:
+  openmausbot-run:
+  # Chứa bản copy của ~/.claude từ host (credentials + settings).
+  # Lần đầu trên máy mới:
+  #   docker volume create agentic_runtime_claude-home
+  #   docker run --rm -v agentic_runtime_claude-home:/home \
+  #     -v "$HOME/.claude":/seed:ro alpine:3.20 sh -c \
+  #     'rm -rf /home/* /home/.[!.]* /home/..?* 2>/dev/null || true; cp -a /seed/. /home/; chmod -R a+rwX /home'
+  claude-home:
+
+secrets:
+  lark_app_secret:
+    environment: LARK_APP_SECRET

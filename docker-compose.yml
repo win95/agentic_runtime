@@ -232,6 +232,9 @@ services:
       rag-mcp-server:
         condition: service_started
 
+  # NOTE: Lark ingress + OpenMausBot live in the standalone
+  # docker-compose.openmausbot.yml, not in this platform stack. Running
+  # both files together would create two Lark consumers on one app.
   user-service:
     build:
       context: .

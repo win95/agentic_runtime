@@ -1,0 +1,120 @@
+"""Minimal client for forwarding Lark events into an OpenMausBot container.
+
+OpenMausBot's webhook receiver listens on loopback by default. Inside the
+compose stack it is exposed to the frame as a Unix socket on a shared volume,
+so no TCP port has to be published between the two containers.
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import logging
+import socket
+import time
+import urllib.request
+from pathlib import Path
+from urllib.parse import urlparse
+
+logger = logging.getLogger(__name__)
+
+
+class UnixHTTPConnection(http.client.HTTPConnection):
+    """HTTPConnection that dials a Unix domain socket."""
+
+    def __init__(self, socket_path: str, timeout: float = 10.0):
+        super().__init__("localhost", timeout=timeout)
+        self.socket_path = socket_path
+
+    def connect(self) -> None:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        if self.timeout is not None:
+            sock.settimeout(self.timeout)
+        sock.connect(self.socket_path)
+        self.sock = sock
+
+
+def webhook_path(credential_file: str | Path) -> str:
+    """Read the hook path (including its secret) written by the bootstrap."""
+    data = json.loads(Path(credential_file).read_text(encoding="utf-8"))
+    raw = data.get("url") or ""
+    if not raw:
+        endpoint = (data.get("endpoint") or "").rstrip("/")
+        secret = data.get("secret") or ""
+        raw = f"{endpoint}/{secret}" if endpoint and secret else ""
+    if not raw:
+        raise ValueError("OpenMausBot webhook credential has no url")
+    path = urlparse(raw).path
+    if not path.startswith("/hooks/"):
+        raise ValueError("OpenMausBot webhook credential is not a /hooks/ URL")
+    return path
+
+
+def deliver(
+    socket_path: str,
+    credential_file: str | Path,
+    payload: dict,
+    delivery_id: str,
+    timeout: float = 10.0,
+) -> dict:
+    """POST one event to OpenMausBot. Returns its JSON receipt."""
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Length": str(len(body)),
+        "Idempotency-Key": delivery_id,
+        "X-Webhook-Event": payload.get("event") or "lark.message",
+    }
+    conn = UnixHTTPConnection(socket_path, timeout=timeout)
+    try:
+        conn.request("POST", webhook_path(credential_file), body=body, headers=headers)
+        response = conn.getresponse()
+        raw = response.read().decode("utf-8", errors="replace")
+        if response.status != 202:
+            raise RuntimeError(f"OpenMausBot webhook returned {response.status}: {raw[:200]}")
+        result = json.loads(raw or "{}")
+        if not isinstance(result, dict):
+            raise RuntimeError("OpenMausBot webhook returned a non-object receipt")
+        return result
+    finally:
+        conn.close()
+
+
+def wait_for_output(
+    api_base: str,
+    run_id: str,
+    timeout: float = 180.0,
+    interval: float = 1.0,
+    token_file: str | Path | None = None,
+) -> str | None:
+    """Poll /api/routines until the webhook run finishes; return its output."""
+    url = f"{api_base.rstrip('/')}/api/routines"
+    headers: dict[str, str] = {}
+    if token_file and Path(token_file).is_file():
+        token = Path(token_file).read_text(encoding="utf-8").strip()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(url, headers=headers)
+    deadline = time.monotonic() + max(1.0, timeout)
+    warned = False
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                data = json.loads(response.read().decode("utf-8"))
+            runs = data.get("runs") or []
+            run = next((item for item in runs if item.get("id") == run_id), None)
+            if run is not None:
+                status = str(run.get("status") or "")
+                if status in ("completed", "failed", "cancelled", "canceled", "error"):
+                    output = str(run.get("output") or "").strip()
+                    if output:
+                        return output
+                    if status != "completed":
+                        return f"OpenMausBot không hoàn tất được (trạng thái: {status})."
+                    return None
+        except Exception as exc:  # noqa: BLE001 — keep polling
+            if not warned:
+                warned = True
+                logger.warning("OpenMausBot result poll failed: %s", str(exc)[:200])
+        time.sleep(interval)
+    return None

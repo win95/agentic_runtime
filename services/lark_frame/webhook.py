@@ -9,10 +9,12 @@ import json
 import logging
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
+from services.lark_frame import openmausbot as omb_io
 from services.lark_frame import platform as platform_io
 from services.lark_frame.routing import (
     CARD_APPROVAL_MISSING_TEXT,
@@ -37,6 +39,10 @@ logger = logging.getLogger(__name__)
 # One source for the default mission: routing.DEFAULT_LARK_MISSION_ID
 # (env LARK_MISSION_ID overrides it in __main__.load_config).
 MISSION_ID = DEFAULT_LARK_MISSION_ID
+
+OPENMAUSBOT_DOWN_TEXT = (
+    "OpenMausBot chưa trả lời được lúc này, bạn thử lại sau ít phút."
+)
 
 # Phase 6 (final, F6 hardening): the only card actions the bot knows.
 # Anything else is refused at the card path instead of enqueued as a
@@ -64,6 +70,9 @@ class FrameConfig:
     platform_base_url: str = "http://localhost:8000"
     platform_api_key: str = ""
     allowlist: set = field(default_factory=set)
+    # When True, any Lark user (any tenant) may use the bot. The
+    # allowlist is ignored; rate limits and @bot checks still apply.
+    allow_all: bool = False
     bot_open_id: str | None = None  # None -> fetch at startup via bot/v3/info
     host: str = "0.0.0.0"
     port: int = 8000
@@ -80,6 +89,19 @@ class FrameConfig:
     # Mission to enqueue (env LARK_MISSION_ID; default is the
     # agent_lark_me mission).
     mission_id: str = MISSION_ID
+    # OpenMausBot forwarding mode: when the Unix socket is set, routed
+    # Lark messages go to the OpenMausBot container instead of the
+    # platform's /executions path. The credential file is shared on the
+    # same compose volume and holds the /hooks/<id>/<secret> path.
+    openmausbot_webhook_socket: str | None = None
+    openmausbot_webhook_credential: str = "/run/openmausbot/webhook.json"
+    openmausbot_api_base: str = "http://openmausbot:8799"
+    openmausbot_api_token: str = "/run/openmausbot/api-token"
+    openmausbot_reply_timeout: int = 180
+
+    @property
+    def forward_to_openmausbot(self) -> bool:
+        return bool(self.openmausbot_webhook_socket)
 
 
 # Sender profile (Lark contact API) cache: a success is reused for a day,
@@ -449,6 +471,135 @@ def handle_routed_message(
     return 200
 
 
+def forward_to_openmausbot(
+    state: FrameState,
+    *,
+    text: str,
+    chat_id: str,
+    message_id: str,
+    event: str,
+    payload_extra: dict | None = None,
+) -> bool:
+    """One event -> OpenMausBot webhook -> Lark reply. Never raises."""
+    cfg = state.config
+    delivery_id = f"lark:{message_id or uuid.uuid4().hex}"
+    payload = {
+        "event": event,
+        "chat_id": chat_id,
+        "message_id": message_id,
+        "text": text,
+        "instruction": (
+            "Trả lời ngắn gọn bằng tiếng Việt, chỉ gửi nội dung tin nhắn "
+            "cho người dùng Lark, không thêm tiêu đề hay giải thích."
+        ),
+    }
+    if payload_extra:
+        payload.update(payload_extra)
+    try:
+        receipt = omb_io.deliver(
+            cfg.openmausbot_webhook_socket or "",
+            cfg.openmausbot_webhook_credential,
+            payload,
+            delivery_id,
+        )
+    except Exception as exc:  # noqa: BLE001 — bridge must not kill the frame
+        state.log_event(
+            event_id=message_id,
+            decision="openmausbot_deliver_error",
+            error=str(exc)[:200],
+        )
+        platform_io.send_or_reply_text(
+            cfg.app_id,
+            cfg.app_secret,
+            chat_id=chat_id,
+            message_id=message_id,
+            text=OPENMAUSBOT_DOWN_TEXT,
+        )
+        return False
+    run_id = str(receipt.get("runId") or "")
+    if not run_id:
+        state.log_event(
+            event_id=message_id,
+            decision="openmausbot_no_run",
+            receipt=str(receipt)[:200],
+        )
+        platform_io.send_or_reply_text(
+            cfg.app_id,
+            cfg.app_secret,
+            chat_id=chat_id,
+            message_id=message_id,
+            text=OPENMAUSBOT_DOWN_TEXT,
+        )
+        return False
+    state.log_event(
+        event_id=message_id,
+        decision="openmausbot_run",
+        run_id=run_id,
+        chat_id=chat_id,
+    )
+    output = omb_io.wait_for_output(
+        cfg.openmausbot_api_base,
+        run_id,
+        timeout=cfg.openmausbot_reply_timeout,
+        token_file=cfg.openmausbot_api_token,
+    )
+    if not output:
+        state.log_event(event_id=message_id, decision="openmausbot_no_output", run_id=run_id)
+        platform_io.send_or_reply_text(
+            cfg.app_id,
+            cfg.app_secret,
+            chat_id=chat_id,
+            message_id=message_id,
+            text=OPENMAUSBOT_DOWN_TEXT,
+        )
+        return False
+    if not platform_io.send_or_reply_text(
+        cfg.app_id,
+        cfg.app_secret,
+        chat_id=chat_id,
+        message_id=message_id,
+        text=output[:4000],
+    ):
+        state.log_event(
+            event_id=message_id,
+            decision="openmausbot_reply_failed",
+            run_id=run_id,
+        )
+        return False
+    state.log_event(
+        event_id=message_id,
+        decision="openmausbot_replied",
+        run_id=run_id,
+        chat_id=chat_id,
+    )
+    return True
+
+
+def dispatch_message_to_openmausbot(state: FrameState, msg: NormalizedMessage) -> None:
+    """Background the OpenMausBot round-trip so Lark is acknowledged fast."""
+    extra = {
+        "event": "lark.message.receive_v1",
+        "chat_type": msg.chat_type,
+        "sender": {k: v for k, v in (msg.sender_id or {}).items() if v},
+        "root_id": msg.root_id or "",
+        "parent_id": msg.parent_id or "",
+        "thread_id": msg.thread_id or "",
+        "message_type": msg.msg_type,
+    }
+    threading.Thread(
+        target=forward_to_openmausbot,
+        kwargs={
+            "state": state,
+            "text": msg.text,
+            "chat_id": msg.chat_id,
+            "message_id": msg.message_id,
+            "event": "lark.message",
+            "payload_extra": extra,
+        },
+        daemon=True,
+    ).start()
+
+
 def handle_message_event(state: FrameState, event: dict) -> int:
     """One message event -> HTTP status. Never raises."""
     msg = normalize_message_event(event)
@@ -474,8 +625,20 @@ def handle_message_event(state: FrameState, event: dict) -> int:
         allowlist=state.config.allowlist,
         rate_limiter=state.rate_limiter,
         mission_id=state.config.mission_id,
+        allow_all=state.config.allow_all,
     )
     if decision.action == "route":
+        if state.config.forward_to_openmausbot:
+            # Dedupe before starting the worker so a Lark retry cannot
+            # enqueue the same turn twice while it is still running.
+            state.seen.mark(msg.message_id)
+            state.log_event(
+                event_id=msg.message_id,
+                decision="openmausbot_forward",
+                chat_id=msg.chat_id,
+            )
+            dispatch_message_to_openmausbot(state, msg)
+            return 200
         return handle_routed_message(state, msg, decision)
     if decision.action == "refuse":
         platform_io.send_or_reply_text(
@@ -566,6 +729,7 @@ def handle_card_action(state: FrameState, payload: dict) -> None:
         rate_limiter=state.rate_limiter,
         via_card_action=True,
         mission_id=cfg.mission_id,
+        allow_all=cfg.allow_all,
     )
     if decision.action == "refuse":
         platform_io.send_or_reply_text(
@@ -594,6 +758,19 @@ def handle_card_action(state: FrameState, payload: dict) -> None:
             action=action_name,
             chat_id=chat_id,
             reason=decision.reason,
+        )
+        return
+    if cfg.forward_to_openmausbot:
+        forward_to_openmausbot(
+            state,
+            text=(
+                f"Người dùng bấm nút {action_name} trong Lark. "
+                f"Dữ liệu thẻ: {json.dumps(value, ensure_ascii=False)}"
+            ),
+            chat_id=chat_id,
+            message_id=f"{open_message_id}:{action_name}",
+            event="lark.card_action",
+            payload_extra={"action": action_name, "value": value},
         )
         return
     # Phase 6 (final, F6 hardening — structural checks first, before

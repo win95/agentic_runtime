@@ -67,12 +67,51 @@ editing its code.
 | `LARK_ENCRYPT_KEY` | webhook | Only when the app encrypts events; then the SHA256 signature is also verified. |
 | `PLATFORM_BASE_URL` | yes | Platform API, default `http://localhost:8000`. |
 | `PLATFORM_API_KEY` | yes | The platform's `API_KEY` (D-LARK-10). Never in chat, never in the repo. |
-| `LARK_ALLOWLIST` | yes | Comma-separated sender open_ids (D-LARK-06). Empty = everyone refused. |
+| `LARK_ALLOWLIST` | conditional | Comma-separated sender `open_id`s. Required when `LARK_ALLOW_ALL` is off; ignored when on. |
+| `LARK_ALLOW_ALL` | no | `1`/`true` = allow any Lark user who can reach the bot (whole org share). Rate limits and group @bot checks still apply. Keep off and use `LARK_ALLOWLIST` to restrict to specific people. |
 | `LARK_BOT_OPEN_ID` | no | Override for @bot detection; unset = fetched via `bot/v3/info` at startup, loose mode (any mention routes) when that fails. |
 | `LARK_TRANSPORT` | no | `webhook` (default) or `websocket`. |
 | `FRAME_HOST` / `FRAME_PORT` | no | Default `0.0.0.0:8000`. |
 | `FRAME_HEALTH_PORT` | no | Health-only server in `websocket` mode, default `8003` (`FRAME_PORT` 8000 is taken by the platform). |
 | `REDIS_URL` | no | Durable dedupe (seen-set). Unset = in-memory (lost on restart). |
+
+### OpenMausBot forwarding mode (current default in the main compose)
+
+When `LARK_FORWARD_OPENMAUSBOT=1`, the frame stops enqueueing into the
+platform `/executions` path. After the usual verification / allowlist /
+@bot / dedupe checks it POSTs the event to OpenMausBot's webhook through a
+shared Unix socket, waits for the run to finish, and replies in Lark with
+the bot's output. `PLATFORM_BASE_URL` / `PLATFORM_API_KEY` are then unused.
+
+| Var | Required | Notes |
+| --- | --- | --- |
+| `LARK_FORWARD_OPENMAUSBOT` | no | `1` enables the OpenMausBot bridge (default off in plain dev-compose usage). |
+| `OPENMAUSBOT_WEBHOOK_SOCKET` | yes when forwarding | Unix socket path shared from the `openmausbot` container (`/run/openmausbot/webhooks.sock`). |
+| `OPENMAUSBOT_WEBHOOK_CREDENTIAL` | no | JSON file with the generated webhook path/secret, default `/run/openmausbot/webhook.json`. |
+| `OPENMAUSBOT_API_BASE` | no | OpenMausBot UI/API base, default `http://openmausbot:8799`. |
+| `OPENMAUSBOT_API_TOKEN` | no | Bearer token file for reading run results, default `/run/openmausbot/api-token`. |
+| `OPENMAUSBOT_REPLY_TIMEOUT` | no | Max seconds to wait for a bot answer, default `180`. |
+
+The old platform flow is still available but must **never** run at the
+same time (two Lark consumers on one app). It lives behind the
+`legacy-lark-frame` profile in `docker-compose.dev.yml`.
+
+### Standalone compose
+
+The three services this flow needs (`lark-redis`, `openmausbot`,
+`lark-frame`) are defined in `docker-compose.openmausbot.yml` at the repo
+root — separate from the platform stack:
+
+```sh
+docker compose -f docker-compose.openmausbot.yml up -d --build
+docker compose -f docker-compose.openmausbot.yml logs -f lark-frame
+docker compose -f docker-compose.openmausbot.yml down   # keeps volumes
+```
+
+First run on a fresh machine needs the `claude-home` volume seeded from
+the host's `~/.claude` (see the comment on that volume in the compose
+file). Redis is named `lark-redis` so it does not collide with the
+platform's `redis` service.
 
 ## Health
 
