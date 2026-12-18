@@ -212,6 +212,22 @@ def _agent_created_ids(context: HookContext) -> frozenset:
     return frozenset()
 
 
+def _json_id_list(value: str) -> list[str]:
+    """The ids of a JSON-list target string, or [] when it is not one."""
+    stripped = value.strip()
+    if not stripped.startswith("["):
+        return []
+    try:
+        parsed = json.loads(stripped)
+    except ValueError:
+        return []
+    if not isinstance(parsed, list) or not parsed:
+        return []
+    if not all(isinstance(i, str) and i for i in parsed):
+        return []
+    return parsed
+
+
 def guard_destructive_target(context: HookContext) -> HookDecision | None:
     """PreToolUse: a destructive call needs its target id in the input."""
     id_keys = _destructive_target_keys(context.tool_name)
@@ -224,6 +240,12 @@ def guard_destructive_target(context: HookContext) -> HookDecision | None:
         if not isinstance(target, str) or not target:
             continue
         if target in serialized_input or target in created:
+            continue
+        # A JSON list of ids (e.g. record_ids_json on an MCP delete):
+        # every id must be named in the input or created by this run —
+        # the list's exact JSON spelling never appears in a chat message.
+        ids = _json_id_list(target)
+        if ids and all(i in serialized_input or i in created for i in ids):
             continue
         return HookDecision.deny(
             f"Tool '{context.tool_name}' denied by hook "

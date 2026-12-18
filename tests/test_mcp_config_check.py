@@ -73,6 +73,20 @@ def lark_map(monkeypatch):
         "rag_mcp_tool_capabilities",
         _example_value("RAG_MCP_TOOL_CAPABILITIES"),
     )
+    # Reference config for the AWING Base server too (.env.example
+    # carries AWING_BASE_MCP_SERVER_URL + AWING_BASE_MCP_TOOL_CAPABILITIES):
+    # without it agent_manager_crm_mission's crm_read / crm_write would
+    # always report as unbacked capabilities.
+    monkeypatch.setattr(
+        settings,
+        "awing_base_mcp_server_url",
+        _example_value("AWING_BASE_MCP_SERVER_URL"),
+    )
+    monkeypatch.setattr(
+        settings,
+        "awing_base_mcp_tool_capabilities",
+        _example_value("AWING_BASE_MCP_TOOL_CAPABILITIES"),
+    )
     monkeypatch.setattr(settings, "config_drift_check", True)
     monkeypatch.setattr(settings, "config_drift_strict", False)
     return _set

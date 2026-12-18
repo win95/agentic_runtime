@@ -51,8 +51,16 @@ DEFAULT_QUEUE = "celery"
 # so every mission run by agent_lark_me (chat mission, mission-runtime
 # missions, ...) must land on its queue. MISSION_QUEUE_MAP stays as an
 # explicit per-mission override (checked first, backward compatible).
-AGENT_QUEUE_MAP: dict[str, str] = {"agent_lark_me": "lark"}
-MISSION_QUEUE_MAP: dict[str, str] = {"agent_lark_me_mission": "lark"}
+# agent_manager_crm (Lark CRM bot, 2026-12-11) answers in Lark too, so
+# it needs the same worker: Lark credentials + lark_reply_message.
+AGENT_QUEUE_MAP: dict[str, str] = {
+    "agent_lark_me": "lark",
+    "agent_manager_crm": "lark",
+}
+MISSION_QUEUE_MAP: dict[str, str] = {
+    "agent_lark_me_mission": "lark",
+    "agent_manager_crm_mission": "lark",
+}
 
 
 def queue_for_mission(mission_id: str | None, agent_id: str | None = None) -> str:

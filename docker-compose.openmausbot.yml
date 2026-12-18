@@ -1,0 +1,291 @@
+# Lark -> OpenMausBot bridge (standalone compose)
+#
+# Các dịch vụ cần thiết cho luồng Lark ingress:
+#   lark-redis    dedupe (SeenSet DB 2) + marker DB 0
+#   user-postgres Postgres riêng cho user-service (DB user_service)
+#   user-service  danh tính user (cổng chặn user lạ ở frame)
+#   openmausbot   Lark_Assistant (mặc định) + Agent_CRM, webhook trên Unix socket
+#   file-link-mcp upload file output của bot lên MinIO, trả link tải 24h
+#   lark-frame    WS tới Lark, forward event đã verify/allowlist sang OpenMausBot
+#
+# Dùng:
+#   docker compose -f docker-compose.openmausbot.yml up -d --build
+#   docker compose -f docker-compose.openmausbot.yml logs -f lark-frame
+#   docker compose -f docker-compose.openmausbot.yml down      (giữ volume)
+#
+# Lần đầu (DB trống) phải chạy migration tay, service không tự migrate:
+#   docker compose -f docker-compose.openmausbot.yml exec \
+#     -w /app/services/user_service user-service python -m alembic upgrade head
+#
+# Project name được đặt cố định để các volume openmausbot-data,
+# openmausbot-run và claude-home trỏ đúng vào dữ liệu đã seed từ host.
+# Redis đặt tên lark-redis (không phải "redis") để không đụng container
+# redis của stack chính (docker-compose.yml) khi chạy cùng lúc.
+# user-postgres cũng vậy (không phải "postgres"); user-service giữ tên
+# như stack chính nên hai stack không chạy user-service cùng lúc được
+# (trùng container + cổng 8001) — đổi USER_SERVICE_PORT nếu cần.
+name: agentic_runtime
+
+# LARK_APP_SECRET là Docker secret, không bao giờ để dưới dạng env value:
+# env_file .env inject mọi biến, nên ta blank biến này và đọc từ file
+# /run/secrets/lark_app_secret qua LARK_APP_SECRET_FILE. Secret của app
+# CRM thứ hai (LARK_CRM_APP_SECRET) cũng vậy.
+x-lark-app-secret-file: &lark-app-secret-file
+  LARK_APP_SECRET: ""
+  LARK_APP_SECRET_FILE: /run/secrets/lark_app_secret
+  LARK_CRM_APP_SECRET: ""
+  LARK_CRM_APP_SECRET_FILE: /run/secrets/lark_crm_app_secret
+
+services:
+  lark-redis:
+    image: redis:7-alpine
+    # Không publish 6379: chỉ dùng nội bộ trong compose này.
+    command: ["redis-server", "--save", "60", "1", "--appendonly", "yes"]
+    volumes:
+      - lark-redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  # Postgres riêng cho user-service, stack trial tự chứa. Mặc định
+  # user rows tách khỏi stack chính; muốn dùng chung một identity
+  # store thì set USER_SERVICE_DATABASE_URL trỏ DB của stack chính.
+  user-postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: user_service
+    ports:
+      # Loopback only, cổng lệch 5432 của stack chính.
+      - "127.0.0.1:${USER_POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - user-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Danh tính user cho frame (by-identity + X-Service-Key, enrich-only
+  # fail-open; chặn user lạ chỉ khi LARK_USER_GATE=1, chỉ Agent_CRM).
+  user-service:
+    build:
+      context: .
+      dockerfile: services/user_service/Dockerfile
+    environment:
+      # env_file .env inject Lark secrets; service này không cần.
+      LARK_APP_SECRET: ""
+      LARK_CRM_APP_SECRET: ""
+      # Override bằng USER_SERVICE_DATABASE_URL trong .env/shell nếu
+      # muốn trỏ DB stack chính (giá trị phải với tới được từ container).
+      USER_SERVICE_DATABASE_URL: ${USER_SERVICE_DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@user-postgres:5432/user_service}
+      # Phải khớp JWT_SECRET của platform nếu dùng chung token.
+      JWT_SECRET: ${JWT_SECRET:-}
+      # Thiếu key thì identity rỗng, lõi vẫn chạy (fail-open).
+      USER_SERVICE_API_KEY: ${USER_SERVICE_API_KEY:-}
+      # Rate limiting login/register; DB 3 vì DB 2 là dedupe của frame.
+      REDIS_URL: redis://lark-redis:6379/3
+    env_file:
+      - path: .env
+        required: false
+      - path: .env.user-service
+        required: false
+    ports:
+      # Loopback only: tạo/xem user rows qua admin API từ host.
+      - "127.0.0.1:${USER_SERVICE_PORT:-8001}:8001"
+    depends_on:
+      user-postgres:
+        condition: service_healthy
+      lark-redis:
+        condition: service_healthy
+    healthcheck:
+      # /health là static ok, không kiểm DB/migration.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # OpenMausBot chạy dưới user `node` (Claude Code từ chối root với
+  # --dangerously-skip-permissions). entrypoint tự tạo webhook
+  # `lark-frame-forward`, ghi credential/socket/API token vào shared volume.
+  openmausbot:
+    build:
+      context: .
+      dockerfile: services/openmausbot/Dockerfile
+    environment:
+      OMB_PORT: 8799
+      OMB_WEBHOOK_PORT: 8800
+      OMB_DATA_DIR: /data
+      OMB_WEBHOOK_RUN_DIR: /run/openmausbot
+      OMB_WEBHOOK_SOCKET: /run/openmausbot/webhooks.sock
+      # Bot mặc định nhận tin Lark + danh sách bot có thể routing tới.
+      # Tên phải khớp `name` trong /data/bots.json.
+      OMB_BOT_NAME: ${OPENMAUSBOT_BOT_NAME:-Lark_Assistant}
+      OMB_WEBHOOK_BOTS: ${OPENMAUSBOT_WEBHOOK_BOTS:-Lark_Assistant,Agent_CRM}
+    ports:
+      # Local UI only. Webhook port 8800 không publish ra host.
+      - "127.0.0.1:${OPENMAUSBOT_PORT:-8799}:8799"
+    volumes:
+      - openmausbot-data:/data
+      - openmausbot-run:/run/openmausbot
+      # Claude auth/config seed từ ~/.claude trên host.
+      - claude-home:/home/node/.claude
+      # File bot tạo cho user ghi vào đây; file-link-mcp đọc để upload.
+      - openmausbot-output:/home/node/output
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          test -s /run/openmausbot/webhooks.json &&
+          test -s /run/openmausbot/webhook.json &&
+          test -s /run/openmausbot/api-token &&
+          node -e "fetch('http://127.0.0.1:8799/api/webhooks').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 30s
+    restart: unless-stopped
+
+  # Upload file trong volume output lên MinIO, trả presigned link 24h
+  # qua MCP tool upload_file_for_download (gắn cho Agent_CRM).
+  # Service phụ trợ: chết thì bot vẫn trả lời text, chỉ không có link.
+  file-link-mcp:
+    build:
+      context: .
+      dockerfile: services/file_link_mcp/Dockerfile
+    environment:
+      LARK_APP_SECRET: ""
+      LARK_CRM_APP_SECRET: ""
+      FILE_LINK_OUTPUT_DIR: /output
+      FILE_LINK_MAX_BYTES: ${FILE_LINK_MAX_BYTES:-10485760}
+      FILE_LINK_ALLOWED_EXTENSIONS: ${FILE_LINK_ALLOWED_EXTENSIONS:-}
+      # Token bắt buộc: rỗng thì wrapper từ chối mọi upload (401).
+      FILE_LINK_MCP_TOKEN: ${FILE_LINK_MCP_TOKEN:-}
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-}
+      MINIO_BUCKET: ${MINIO_BUCKET:-agentic-runtime}
+      MINIO_SECURE: ${MINIO_SECURE:-false}
+      MINIO_REGION: ${MINIO_REGION:-us-east-1}
+      # Endpoint trong presigned URL phải với tới được từ trình duyệt user.
+      MINIO_PRESIGN_ENDPOINT: ${MINIO_PRESIGN_ENDPOINT:-}
+      MINIO_PRESIGN_SECURE: ${MINIO_PRESIGN_SECURE:-}
+      MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS: ${MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS:-86400}
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      # Loopback only để debug; MausBot gọi qua tên service trong network.
+      - "127.0.0.1:${FILE_LINK_MCP_PORT:-8005}:8005"
+    volumes:
+      - openmausbot-output:/output:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8005/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Ingress duy nhất cho app Lark. Không enqueue vào platform /executions.
+  lark-frame:
+    build:
+      context: .
+      dockerfile: services/lark_frame/Dockerfile
+    environment:
+      <<: *lark-app-secret-file
+      LARK_TRANSPORT: websocket
+      LARK_APP_ID: ${LARK_APP_ID:?LARK_APP_ID must be set in .env}
+      # To allow the whole org, set LARK_ALLOW_ALL=1 in .env (and make
+      # LARK_ALLOWLIST optional below). Leave allow_all off to restrict
+      # to the allowlist.
+      LARK_ALLOW_ALL: ${LARK_ALLOW_ALL:-}
+      LARK_ALLOWLIST: ${LARK_ALLOWLIST:-}
+      LARK_BOT_OPEN_ID: ${LARK_BOT_OPEN_ID:-}
+      # Bot Lark thứ hai nối thẳng Agent_CRM (không cần gõ /crm).
+      # Để trống cả hai = tắt, frame chạy một app như cũ. Secret đi
+      # qua Docker secret lark_crm_app_secret, không để plain ở đây.
+      # open_id khác nhau theo app: LARK_ALLOW_ALL áp cho cả hai app,
+      # còn allowlist riêng của app CRM là LARK_CRM_ALLOWLIST.
+      LARK_CRM_APP_ID: ${LARK_CRM_APP_ID:-}
+      LARK_CRM_BOT_NAME: ${LARK_CRM_BOT_NAME:-Agent_CRM}
+      LARK_CRM_ALLOWLIST: ${LARK_CRM_ALLOWLIST:-}
+      LARK_CRM_BOT_OPEN_ID: ${LARK_CRM_BOT_OPEN_ID:-}
+      REDIS_URL: redis://lark-redis:6379/2
+      CELERY_BROKER_URL: redis://lark-redis:6379/0
+      FRAME_HEALTH_PORT: 8003
+      LARK_FORWARD_OPENMAUSBOT: "1"
+      OPENMAUSBOT_WEBHOOK_SOCKET: /run/openmausbot/webhooks.sock
+      # webhooks.json = manifest {default, routes} do entrypoint ghi ra.
+      OPENMAUSBOT_WEBHOOK_CREDENTIAL: /run/openmausbot/webhooks.json
+      OPENMAUSBOT_API_BASE: http://openmausbot:8799
+      OPENMAUSBOT_API_TOKEN: /run/openmausbot/api-token
+      OPENMAUSBOT_REPLY_TIMEOUT: ${OPENMAUSBOT_REPLY_TIMEOUT:-180}
+      # Danh tính enrich-only fail-open; gate tắt mặc định.
+      USER_SERVICE_URL: http://user-service:8001
+      USER_SERVICE_API_KEY: ${USER_SERVICE_API_KEY:-}
+      LARK_USER_GATE: ${LARK_USER_GATE:-}
+      LARK_HISTORY_MAX_CHARS: ${LARK_HISTORY_MAX_CHARS:-7000}
+      LARK_HISTORY_TTL_SECONDS: ${LARK_HISTORY_TTL_SECONDS:-86400}
+      # Rule routing: tin thường -> Lark_Assistant; /crm ... -> Agent_CRM.
+      # Có thể override bằng LARK_OPENMAUSBOT_ROUTES trong .env.
+      LARK_OPENMAUSBOT_ROUTES: '${LARK_OPENMAUSBOT_ROUTES:-{"default":"Lark_Assistant","routes":[{"prefix":"/crm","bot":"Agent_CRM","strip_prefix":true}]}}'
+    secrets:
+      - lark_app_secret
+      - lark_crm_app_secret
+    env_file:
+      - path: .env
+        required: false
+      - path: .env.lark-frame
+        required: false
+    ports:
+      - "8003:8003"
+    volumes:
+      - ./services/lark_frame:/app/services/lark_frame:ro
+      - openmausbot-run:/run/openmausbot:ro
+    # Nguyên tắc tran 2026-12-16: service ngoài chết thì lõi vẫn chạy,
+    # chỉ rỗng dữ liệu — frame không chờ dependency healthy mới start;
+    # danh tính/lịch sử degrade rỗng, tin đầu có thể down-text tới
+    # khi MausBot bootstrap xong.
+    depends_on:
+      lark-redis:
+        condition: service_started
+      openmausbot:
+        condition: service_started
+      user-service:
+        condition: service_started
+      file-link-mcp:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8003/healthz')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  lark-redis-data:
+  user-postgres-data:
+  openmausbot-data:
+  openmausbot-run:
+  # File bot tạo cho user; sau này frame gửi file thật cũng dùng volume này.
+  openmausbot-output:
+  # Chứa bản copy của ~/.claude từ host (credentials + settings).
+  # Lần đầu trên máy mới:
+  #   docker volume create agentic_runtime_claude-home
+  #   docker run --rm -v agentic_runtime_claude-home:/home \
+  #     -v "$HOME/.claude":/seed:ro alpine:3.20 sh -c \
+  #     'rm -rf /home/* /home/.[!.]* /home/..?* 2>/dev/null || true; cp -a /seed/. /home/; chmod -R a+rwX /home'
+  claude-home:
+
+secrets:
+  lark_app_secret:
+    environment: LARK_APP_SECRET
+  # Rỗng khi chưa tạo app CRM: frame tự tắt bot CRM, bot chính vẫn chạy.
+  lark_crm_app_secret:
+    environment: LARK_CRM_APP_SECRET

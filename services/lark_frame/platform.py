@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -15,7 +16,10 @@ logger = logging.getLogger(__name__)
 LARK_DOMAIN = "https://open.larksuite.com"
 _TIMEOUT_SECONDS = FRAME_TIMEOUT_SECONDS
 
-_tenant_token: dict = {"token": None, "expires_at": 0.0}
+# Tenant tokens are per Lark app: two apps in one frame must never
+# share a cached token (app A's token cannot send as app B).
+_tenant_tokens: dict[str, dict] = {}
+_tenant_tokens_lock = threading.Lock()
 
 
 class PlatformError(Exception):
@@ -168,9 +172,11 @@ def platform_health(base_url: str, timeout: float = 2.0) -> bool:
 
 
 def _tenant_access_token(app_id: str, app_secret: str) -> str | None:
-    """The frame's own tenant token, cached until expiry (never logged)."""
-    if _tenant_token["token"] and _tenant_token["expires_at"] > time.time() + 60:
-        return _tenant_token["token"]
+    """Service call: one app's tenant token, cached per app_id."""
+    with _tenant_tokens_lock:
+        cached = _tenant_tokens.get(app_id) or {}
+        if cached.get("token") and cached.get("expires_at", 0) > time.time() + 60:
+            return cached["token"]
     try:
         _, body = _post_json(
             f"{LARK_DOMAIN}/open-apis/auth/v3/tenant_access_token/internal",
@@ -179,18 +185,21 @@ def _tenant_access_token(app_id: str, app_secret: str) -> str | None:
             _TIMEOUT_SECONDS,
         )
     except PlatformError as exc:
-        logger.warning("Lark tenant token fetch failed: %s", exc)
+        logger.warning("Lark tenant token fetch failed for app %s: %s", app_id, exc)
         return None
     if body.get("code") != 0:
         logger.warning(
-            "Lark tenant token failed: code=%s", body.get("code")
+            "Lark tenant token failed for app %s: code=%s", app_id, body.get("code")
         )
         return None
     token = body.get("tenant_access_token")
     if not token:
         return None
-    _tenant_token["token"] = token
-    _tenant_token["expires_at"] = time.time() + int(body.get("expire") or 7200)
+    with _tenant_tokens_lock:
+        _tenant_tokens[app_id] = {
+            "token": token,
+            "expires_at": time.time() + int(body.get("expire") or 7200),
+        }
     return token
 
 

@@ -7,6 +7,10 @@ import logging
 logger = logging.getLogger(__name__)
 
 LARK_MISSION_ID = "agent_lark_me_mission"
+# Every mission whose runs come from a Lark chat (the frame's
+# LARK_MISSION_ID points at one of these). The harness flag
+# notifications.lark_failure_notice must also be on for the mission.
+LARK_MISSION_IDS = frozenset({LARK_MISSION_ID, "agent_manager_crm_mission"})
 _FAILURE_TEXT = "Bot gặp lỗi khi xử lý tin của bạn, vui lòng thử lại sau."
 
 
@@ -22,7 +26,7 @@ def notify_lark_execution_failed(
         if (
             status != "FAILED"
             or not lark_failure_notice
-            or mission_id != LARK_MISSION_ID
+            or mission_id not in LARK_MISSION_IDS
         ):
             return
         # An active round is system-initiated (beat / worker chain), not

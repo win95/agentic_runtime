@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import sys
 from pathlib import Path
@@ -10,7 +11,7 @@ from dotenv import load_dotenv
 
 from runtime.env_secrets import getenv_secret
 from services.lark_frame.log_redaction import install_secret_redaction
-from services.lark_frame.webhook import FrameConfig, FrameState, run_webhook
+from services.lark_frame.webhook import MISSION_ID, FrameConfig, FrameState, run_webhook
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +38,7 @@ def load_config() -> FrameConfig:
             "LARK_APP_ID / LARK_APP_SECRET are not set — create the agent's "
             "own Custom App first (Step 1 of the lark_me plan)"
         )
+    allow_all = _env("LARK_ALLOW_ALL", "").lower() in ("1", "true", "yes", "on")
     allowlist = {
         part.strip()
         for part in _env("LARK_ALLOWLIST").split(",")
@@ -47,6 +49,28 @@ def load_config() -> FrameConfig:
         raise SystemExit(f"unknown LARK_TRANSPORT: {transport!r}")
     verification_token = _env("LARK_VERIFICATION_TOKEN")
     encrypt_key = _env("LARK_ENCRYPT_KEY")
+    forward_to_openmausbot = _env("LARK_FORWARD_OPENMAUSBOT", "").lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+    openmausbot_socket = _env("OPENMAUSBOT_WEBHOOK_SOCKET") or None
+    if forward_to_openmausbot and not openmausbot_socket:
+        raise SystemExit(
+            "LARK_FORWARD_OPENMAUSBOT requires OPENMAUSBOT_WEBHOOK_SOCKET "
+            "(the shared Unix socket from the openmausbot service)"
+        )
+    routes_raw = _env("LARK_OPENMAUSBOT_ROUTES", "").strip()
+    openmausbot_routes: dict = {}
+    if routes_raw:
+        try:
+            parsed_routes = json.loads(routes_raw)
+        except json.JSONDecodeError as exc:
+            raise SystemExit(f"LARK_OPENMAUSBOT_ROUTES is not valid JSON: {exc}") from exc
+        if not isinstance(parsed_routes, dict):
+            raise SystemExit("LARK_OPENMAUSBOT_ROUTES must be a JSON object")
+        openmausbot_routes = parsed_routes
     if transport == "webhook" and (not verification_token or not encrypt_key):
         # Fail-fast (P0-1): without these the webhook signature /
         # token checks have nothing to verify against and the frame
@@ -56,6 +80,22 @@ def load_config() -> FrameConfig:
             "LARK_ENCRYPT_KEY / LARK_VERIFICATION_TOKEN are required in "
             "webhook mode — set them in .env (Step 1 of the lark_me plan)"
         )
+    # Second Lark app wired 1:1 to Agent_CRM. Partial config disables
+    # the feature with a clear log instead of stopping the frame: the
+    # default app must keep serving (fail-open, tran 2026-12-16).
+    crm_app_id = _env("LARK_CRM_APP_ID")
+    crm_app_secret = _env("LARK_CRM_APP_SECRET")
+    if bool(crm_app_id) != bool(crm_app_secret):
+        logger.error(
+            "LARK_CRM_APP_ID / LARK_CRM_APP_SECRET must be set together "
+            "— CRM Lark bot disabled, default bot keeps serving"
+        )
+        crm_app_id = crm_app_secret = ""
+    crm_allowlist = {
+        part.strip()
+        for part in _env("LARK_CRM_ALLOWLIST").split(",")
+        if part.strip()
+    }
     return FrameConfig(
         app_id=app_id,
         app_secret=app_secret,
@@ -64,6 +104,7 @@ def load_config() -> FrameConfig:
         platform_base_url=_env("PLATFORM_BASE_URL", "http://localhost:8000"),
         platform_api_key=_env("PLATFORM_API_KEY"),
         allowlist=allowlist,
+        allow_all=allow_all,
         bot_open_id=_env("LARK_BOT_OPEN_ID") or None,
         host=_env("FRAME_HOST", "0.0.0.0"),
         port=int(_env("FRAME_PORT", "8000") or 8000),
@@ -71,7 +112,35 @@ def load_config() -> FrameConfig:
         redis_url=_env("REDIS_URL") or None,
         broker_redis_url=_env("CELERY_BROKER_URL") or None,
         transport=transport,
-        mission_id=_env("LARK_MISSION_ID", "agent_lark_me_mission"),
+        # Default agent_lark_me_mission (webhook.MISSION_ID); set
+        # LARK_MISSION_ID=agent_manager_crm_mission to switch the bot.
+        mission_id=_env("LARK_MISSION_ID", MISSION_ID),
+        openmausbot_webhook_socket=openmausbot_socket,
+        openmausbot_webhook_credential=(
+            _env("OPENMAUSBOT_WEBHOOK_CREDENTIAL") or "/run/openmausbot/webhook.json"
+        ),
+        openmausbot_api_base=(
+            _env("OPENMAUSBOT_API_BASE") or "http://openmausbot:8799"
+        ),
+        openmausbot_api_token=(
+            _env("OPENMAUSBOT_API_TOKEN") or "/run/openmausbot/api-token"
+        ),
+        openmausbot_reply_timeout=int(
+            _env("OPENMAUSBOT_REPLY_TIMEOUT", "180") or 180
+        ),
+        openmausbot_routes=openmausbot_routes,
+        user_service_url=_env("USER_SERVICE_URL"),
+        user_service_api_key=_env("USER_SERVICE_API_KEY"),
+        user_gate=_env("LARK_USER_GATE", "").lower() in ("1", "true", "yes", "on"),
+        history_max_chars=int(_env("LARK_HISTORY_MAX_CHARS", "7000") or 7000),
+        history_ttl_seconds=int(_env("LARK_HISTORY_TTL_SECONDS", "86400") or 86400),
+        crm_app_id=crm_app_id,
+        crm_app_secret=crm_app_secret,
+        crm_bot_name=_env("LARK_CRM_BOT_NAME", "Agent_CRM") or "Agent_CRM",
+        crm_allowlist=crm_allowlist,
+        crm_bot_open_id=_env("LARK_CRM_BOT_OPEN_ID") or None,
+        crm_verification_token=_env("LARK_CRM_VERIFICATION_TOKEN"),
+        crm_encrypt_key=_env("LARK_CRM_ENCRYPT_KEY"),
     )
 
 
@@ -87,17 +156,28 @@ def main() -> None:
     if env_path is not None:
         logger.info("Lark frame loaded env from %s", env_path)
     config = load_config()
-    if not config.platform_api_key:
+    if not config.platform_api_key and not config.forward_to_openmausbot:
         logger.warning(
             "PLATFORM_API_KEY is empty — the frame cannot call the "
             "platform (every enqueue will fail)"
         )
-    if not config.allowlist:
+    if config.allow_all:
+        logger.info(
+            "LARK_ALLOW_ALL is enabled — any Lark user who can reach the bot "
+            "may use it (rate limits and @bot checks still apply)"
+        )
+    elif not config.allowlist:
         logger.warning(
             "LARK_ALLOWLIST is empty — every sender will be refused "
-            "until tran adds open_ids to it"
+            "until open_ids are added (or set LARK_ALLOW_ALL=1)"
         )
     state = FrameState(config)
+    if state.crm_app:
+        logger.info(
+            "CRM Lark bot enabled: second app wired 1:1 to MausBot "
+            "bot %s (no /crm prefix needed there)",
+            state.crm_app.fixed_bot,
+        )
     if config.transport == "websocket":
         import asyncio
 

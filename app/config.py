@@ -234,6 +234,13 @@ class Settings(BaseSettings):
     rag_mcp_server_url: str = ""
     rag_mcp_transport: str = "streamable_http"
     rag_mcp_tool_capabilities: str = ""
+    # AWING Base MCP server (Sales CRM on Lark Base, agent_manager_crm):
+    # streamable-http on the host (127.0.0.1:8008/mcp outside Docker;
+    # host.docker.internal:8008/mcp inside Docker — 127.0.0.1 in a
+    # container is the container itself, not the host).
+    awing_base_mcp_server_url: str = ""
+    awing_base_mcp_transport: str = "streamable_http"
+    awing_base_mcp_tool_capabilities: str = ""
     # Service API key the rag server checks (X-API-Key) on its REST
     # routes and its /mcp endpoint; the MCP adapter and the RAG MCP
     # client send it on every rag connection. Same lookup as the rag

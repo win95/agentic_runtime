@@ -415,6 +415,11 @@ _MCP_SERVERS: dict[str, tuple[str, str, str]] = {
         "rag_mcp_transport",
         "rag_mcp_tool_capabilities",
     ),
+    "awing-base": (
+        "awing_base_mcp_server_url",
+        "awing_base_mcp_transport",
+        "awing_base_mcp_tool_capabilities",
+    ),
 }
 
 
@@ -478,8 +483,8 @@ def _capability_map(server: str) -> dict[str, _ToolMapping]:
 # server's capability map is unconfigured in .env, its tools are
 # still legitimate max_calls keys — a missing env entry must not
 # turn a real MCP cap into a seed failure. Keep in sync with
-# LARK_MCP_TOOL_CAPABILITIES / RAG_MCP_TOOL_CAPABILITIES in
-# .env.example. The dead "hotel" server is deliberately excluded
+# LARK_MCP_TOOL_CAPABILITIES / RAG_MCP_TOOL_CAPABILITIES /
+# AWING_BASE_MCP_TOOL_CAPABILITIES in .env.example. The dead "hotel"
 # (PR #20 removed the hotel agent; its map is test/compat only).
 KNOWN_MCP_TOOL_NAMES = frozenset(
     {
@@ -495,6 +500,18 @@ KNOWN_MCP_TOOL_NAMES = frozenset(
         "search_worker_documents",
         "rag_hybrid_search",
         "rag_vector_search",
+        # AWING Base server (AWING_BASE_MCP_TOOL_CAPABILITIES).
+        "base_skill",
+        "base_manager_skill",
+        "base_inventory",
+        "base_cbc_guide",
+        "base_schema",
+        "base_explore",
+        "base_record_read",
+        "base_record_relations",
+        "base_analytics",
+        "base_record_mutate",
+        "base_record_delete",
     }
 )
 
