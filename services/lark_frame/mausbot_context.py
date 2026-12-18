@@ -50,7 +50,9 @@ class IdentityResolver:
         self._cache: dict[str, tuple[float, IdentityResult]] = {}
         self._lock = threading.Lock()
 
-    def resolve(self, union_id: str = "", open_id: str = "") -> IdentityResult:
+    def resolve(
+        self, union_id: str = "", open_id: str = "", app_name: str = ""
+    ) -> IdentityResult:
         """Service call: union identity first, then open_id; never raises."""
         if not self.base_url or not self.api_key:
             return IdentityResult("skipped")
@@ -61,7 +63,9 @@ class IdentityResolver:
             external_ids.append(open_id)
         if not external_ids:
             return IdentityResult("skipped")
-        cache_key = "|".join(external_ids)
+        # open_id differs per Lark app, so the cache is namespaced by
+        # entry app: one app's result never serves the other app.
+        cache_key = f"{app_name}|" + "|".join(external_ids)
         now = time.time()
         with self._lock:
             hit = self._cache.get(cache_key)

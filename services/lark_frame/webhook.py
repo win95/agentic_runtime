@@ -58,11 +58,21 @@ CRM_PREFIX_GUIDANCE_TEXT = (
     "Bạn gõ /crm kèm nội dung cần tra cứu CRM nhé, "
     "ví dụ: /crm báo cáo pipeline."
 )
+CRM_APP_GUIDANCE_TEXT = (
+    "Bạn nhắn nội dung cần tra cứu CRM nhé, "
+    "ví dụ: báo cáo pipeline tuần này."
+)
 HISTORY_RESET_TEXT = "Đã xóa lịch sử hội thoại với {bot}. Bạn bắt đầu lại nhé."
 ASSISTANT_CRM_GUIDANCE = (
     "Nếu yêu cầu liên quan CRM (khách hàng, deal, pipeline, báo cáo "
     "bán hàng), hãy hướng dẫn người dùng gõ /crm kèm nội dung để "
     "chuyển sang Agent_CRM."
+)
+ASSISTANT_CRM_APP_GUIDANCE = (
+    "Nếu yêu cầu liên quan CRM (khách hàng, deal, pipeline, báo cáo "
+    "bán hàng), hãy hướng dẫn người dùng nhắn cho bot Agent_CRM "
+    "trong danh sách chat Lark (hoặc gõ /crm kèm nội dung ở đây) "
+    "để Agent_CRM xử lý."
 )
 CRM_FILE_LINK_GUIDANCE = (
     "Khi tạo file cho người dùng, hãy ghi file vào thư mục "
@@ -137,10 +147,53 @@ class FrameConfig:
     # Conversation history: char cap only (no turn cap), sliding TTL.
     history_max_chars: int = 7000
     history_ttl_seconds: int = 86400
+    # Second Lark app (env LARK_CRM_APP_ID/SECRET): a dedicated bot in
+    # the Lark chat list wired 1:1 to the CRM MausBot bot, so users
+    # pick the bot instead of typing /crm. Empty = feature off and
+    # the frame behaves exactly as the single-app build.
+    crm_app_id: str = ""
+    crm_app_secret: str = ""
+    crm_bot_name: str = "Agent_CRM"
+    # open_ids differ per Lark app, so the CRM app has its own
+    # allowlist; allow_all is shared (LARK_ALLOW_ALL covers both).
+    crm_allowlist: set = field(default_factory=set)
+    crm_bot_open_id: str | None = None
+    # Webhook transport only: the CRM app's own verification values.
+    crm_verification_token: str = ""
+    crm_encrypt_key: str = ""
 
     @property
     def forward_to_openmausbot(self) -> bool:
         return bool(self.openmausbot_webhook_socket)
+
+    @property
+    def crm_app_enabled(self) -> bool:
+        return bool(self.crm_app_id and self.crm_app_secret)
+
+
+@dataclass
+class LarkApp:
+    """One Lark Custom App served by this frame."""
+
+    name: str  # "default" | "crm" — log/health/dedupe namespace
+    app_id: str
+    app_secret: str
+    # Non-empty: every message/card on this app goes to this MausBot
+    # bot (no prefix routing). Empty: LARK_OPENMAUSBOT_ROUTES rules.
+    fixed_bot: str = ""
+    allowlist: set = field(default_factory=set)
+    allow_all: bool = False
+    bot_open_id: str | None = None  # fetched at startup when unset
+    verification_token: str = ""
+    encrypt_key: str = ""
+    # WS liveness for /healthz: None = not known yet / webhook mode.
+    connected: bool | None = None
+    last_event_at: float = 0.0
+
+    @property
+    def namespace(self) -> str:
+        """Service call: key namespace; default app keeps legacy keys."""
+        return "" if self.name == "default" else self.name
 
 
 # Sender profile (Lark contact API) cache: a success is reused for a day,
@@ -157,7 +210,39 @@ class FrameState:
         self.rate_limiter = RateLimiter()
         self.seen = SeenSet(config.redis_url, broker_redis_url=config.broker_redis_url)
         self.started_at = time.time()
-        self.bot_open_id = config.bot_open_id
+        self.default_app = LarkApp(
+            name="default",
+            app_id=config.app_id,
+            app_secret=config.app_secret,
+            allowlist=config.allowlist,
+            allow_all=config.allow_all,
+            bot_open_id=config.bot_open_id,
+            verification_token=config.verification_token,
+            encrypt_key=config.encrypt_key,
+        )
+        self.crm_app: LarkApp | None = None
+        if config.crm_app_enabled:
+            self.crm_app = LarkApp(
+                name="crm",
+                app_id=config.crm_app_id,
+                app_secret=config.crm_app_secret,
+                fixed_bot=config.crm_bot_name or "Agent_CRM",
+                allowlist=config.crm_allowlist,
+                allow_all=config.allow_all,
+                bot_open_id=config.crm_bot_open_id,
+                verification_token=config.crm_verification_token,
+                encrypt_key=config.crm_encrypt_key,
+            )
+            if not config.allow_all and not config.crm_allowlist:
+                logger.warning(
+                    "CRM Lark app configured but LARK_CRM_ALLOWLIST is "
+                    "empty and LARK_ALLOW_ALL is off — every sender on "
+                    "the CRM bot will be refused (open_ids differ per "
+                    "Lark app, the default allowlist does not apply)"
+                )
+        self.apps: list[LarkApp] = [self.default_app] + (
+            [self.crm_app] if self.crm_app else []
+        )
         self.identity = IdentityResolver(
             config.user_service_url, config.user_service_api_key
         )
@@ -166,22 +251,41 @@ class FrameState:
             max_chars=config.history_max_chars,
             ttl_seconds=config.history_ttl_seconds,
         )
-        # open_id -> (expires_at, {"name", "email"} | None)
-        self._contacts: dict[str, tuple[float, dict | None]] = {}
+        # (app name, open_id) -> (expires_at, {"name", "email"} | None)
+        self._contacts: dict[tuple[str, str], tuple[float, dict | None]] = {}
         self._contacts_lock = threading.Lock()
 
-    def sender_profile(self, open_id: str) -> dict:
+    @property
+    def bot_open_id(self) -> str | None:
+        """Service call: default app's bot open_id (legacy accessor)."""
+        return self.default_app.bot_open_id
+
+    @bot_open_id.setter
+    def bot_open_id(self, value: str | None) -> None:
+        self.default_app.bot_open_id = value
+
+    def seen_key(self, app: LarkApp, key: str) -> str:
+        """Service call: dedupe key namespaced per Lark app."""
+        return f"{app.namespace}:{key}" if app.namespace else key
+
+    def rate_key(self, app: LarkApp, open_id: str) -> str:
+        """Service call: rate-limit key namespaced per Lark app."""
+        return f"{app.namespace}:{open_id}" if app.namespace else open_id
+
+    def sender_profile(self, open_id: str, app: LarkApp | None = None) -> dict:
         """The sender's Lark name + email, looked up at most once per"""
+        app = app or self.default_app
         if not open_id:
             return {}
+        cache_key = (app.name, open_id)
         now = time.time()
         with self._contacts_lock:
-            hit = self._contacts.get(open_id)
+            hit = self._contacts.get(cache_key)
             if hit is not None and hit[0] > now:
                 return dict(hit[1] or {})
         try:
             contact = platform_io.fetch_lark_contact(
-                self.config.app_id, self.config.app_secret, open_id=open_id
+                app.app_id, app.app_secret, open_id=open_id
             )
         except Exception as exc:  # noqa: BLE001 — never break routing
             contact = {"error": str(exc)[:200], "permission": False}
@@ -207,26 +311,38 @@ class FrameState:
                 )
             ttl = CONTACT_CACHE_SECONDS
         with self._contacts_lock:
-            self._contacts[open_id] = (now + ttl, profile)
+            self._contacts[cache_key] = (now + ttl, profile)
         return dict(profile or {})
 
     def log_event(self, **fields) -> None:
         """One structured log line per event (for 'bot im lặng' debug)."""
         logger.info("lark event %s", " ".join(f"{k}={v}" for k, v in fields.items()))
 
-    def ensure_bot_open_id(self) -> None:
-        """Learn the bot's own open_id once (for @bot detection)."""
-        if self.bot_open_id:
+    def ensure_bot_open_id(self, app: LarkApp | None = None) -> None:
+        """Learn one app's bot open_id once (for @bot detection)."""
+        app = app or self.default_app
+        if app.bot_open_id:
             return
-        self.bot_open_id = platform_io.fetch_bot_open_id(self.config.app_id, self.config.app_secret)
-        if self.bot_open_id:
-            logger.info("Lark bot open_id resolved")
+        app.bot_open_id = platform_io.fetch_bot_open_id(app.app_id, app.app_secret)
+        if app.bot_open_id:
+            logger.info("Lark bot open_id resolved (app=%s)", app.name)
         else:
             logger.warning(
-                "Lark bot open_id unknown — group routing falls back to "
-                "loose mode (any mention routes); set LARK_BOT_OPEN_ID "
-                "or check the app credentials"
+                "Lark bot open_id unknown (app=%s) — group routing falls "
+                "back to loose mode (any mention routes); set the app's "
+                "bot open_id env or check its credentials",
+                app.name,
             )
+
+    def ensure_all_bot_open_ids(self) -> None:
+        """Service call: resolve every app's bot id; one failure is local."""
+        for app in self.apps:
+            try:
+                self.ensure_bot_open_id(app)
+            except Exception as exc:  # noqa: BLE001 — other apps keep serving
+                logger.warning(
+                    "Lark bot open_id fetch failed (app=%s): %s", app.name, exc
+                )
 
 
 def verify_signature(headers, body: bytes, encrypt_key: str) -> bool:
@@ -351,13 +467,17 @@ def _route_via_router(
 
 
 def handle_routed_message(
-    state: FrameState, msg: NormalizedMessage, decision: RouteDecision
+    state: FrameState,
+    msg: NormalizedMessage,
+    decision: RouteDecision,
+    app: LarkApp | None = None,
 ) -> int:
     """Sync the sender, route via the fast router, fall back to enqueue."""
     cfg = state.config
+    app = app or state.default_app
     open_id = (msg.sender_id or {}).get("open_id") or ""
     union_id = (msg.sender_id or {}).get("union_id") or ""
-    profile = state.sender_profile(open_id)
+    profile = state.sender_profile(open_id, app)
     try:
         synced = platform_io.sync_user(
             cfg.platform_base_url,
@@ -370,10 +490,10 @@ def handle_routed_message(
         user_id = synced.get("user_id")
     except platform_io.PlatformError as exc:
         state.log_event(event_id=msg.message_id, decision="platform_error", error=str(exc)[:200])
-        if state.rate_limiter.allow_platform_down_notice(open_id):
+        if state.rate_limiter.allow_platform_down_notice(state.rate_key(app, open_id)):
             platform_io.send_or_reply_text(
-                cfg.app_id,
-                cfg.app_secret,
+                app.app_id,
+                app.app_secret,
                 chat_id=msg.chat_id,
                 message_id=msg.message_id,
                 text=PLATFORM_DOWN_TEXT,
@@ -382,15 +502,17 @@ def handle_routed_message(
     except Exception as exc:  # noqa: BLE001 — the frame must never die here
         state.log_event(event_id=msg.message_id, decision="error", error=str(exc)[:200])
         return 500
-    session_id = decision.session_id or session_id_for(msg.chat_id, open_id, cfg.mission_id)
+    session_id = decision.session_id or session_id_for(
+        msg.chat_id, open_id, cfg.mission_id, app.namespace
+    )
     status, resp = _route_via_router(state, msg, session_id, user_id)
     if status == 200 and isinstance(resp, dict):
         action = resp.get("action")
         if action == "fast_answer":
             reply = resp.get("reply") or ""
             if not platform_io.send_or_reply_text(
-                cfg.app_id,
-                cfg.app_secret,
+                app.app_id,
+                app.app_secret,
                 chat_id=msg.chat_id,
                 message_id=msg.message_id,
                 text=reply,
@@ -399,7 +521,7 @@ def handle_routed_message(
                 # Lark retries and the turn is answered again.
                 state.log_event(event_id=msg.message_id, decision="reply_failed")
                 return 500
-            state.seen.mark(msg.message_id)
+            state.seen.mark(state.seen_key(app, msg.message_id))
             state.log_event(
                 event_id=msg.message_id,
                 decision="routed_fast_answer",
@@ -409,7 +531,7 @@ def handle_routed_message(
             )
             return 200
         if action == "hold":
-            state.seen.mark(msg.message_id)
+            state.seen.mark(state.seen_key(app, msg.message_id))
             state.log_event(
                 event_id=msg.message_id,
                 decision="routed_hold",
@@ -425,7 +547,7 @@ def handle_routed_message(
                     decision="routed_fallback",
                     error=str(resp.get("fallback"))[:200],
                 )
-            state.seen.mark(msg.message_id)
+            state.seen.mark(state.seen_key(app, msg.message_id))
             state.log_event(
                 event_id=msg.message_id,
                 decision="routed",
@@ -443,13 +565,13 @@ def handle_routed_message(
         # Invalid input / mission gone — re-enqueueing fails the same
         # way. One notice, mark seen, 200.
         platform_io.send_or_reply_text(
-            cfg.app_id,
-            cfg.app_secret,
+            app.app_id,
+            app.app_secret,
             chat_id=msg.chat_id,
             message_id=msg.message_id,
             text=ROUTER_ERROR_TEXT,
         )
-        state.seen.mark(msg.message_id)
+        state.seen.mark(state.seen_key(app, msg.message_id))
         state.log_event(
             event_id=msg.message_id,
             decision="router_rejected",
@@ -460,7 +582,7 @@ def handle_routed_message(
     # direct enqueue path — unless the router already claimed this
     # message (marker §7.3), in which case do not double-enqueue.
     if msg.message_id and state.seen.contains_key(f"router:exec:{msg.message_id}"):
-        state.seen.mark(msg.message_id)
+        state.seen.mark(state.seen_key(app, msg.message_id))
         state.log_event(
             event_id=msg.message_id,
             decision="routed_marker",
@@ -492,10 +614,10 @@ def handle_routed_message(
         )
     except platform_io.PlatformError as exc:
         state.log_event(event_id=msg.message_id, decision="platform_error", error=str(exc)[:200])
-        if state.rate_limiter.allow_platform_down_notice(open_id):
+        if state.rate_limiter.allow_platform_down_notice(state.rate_key(app, open_id)):
             platform_io.send_or_reply_text(
-                cfg.app_id,
-                cfg.app_secret,
+                app.app_id,
+                app.app_secret,
                 chat_id=msg.chat_id,
                 message_id=msg.message_id,
                 text=PLATFORM_DOWN_TEXT,
@@ -507,7 +629,7 @@ def handle_routed_message(
         # dropped connection.
         state.log_event(event_id=msg.message_id, decision="error", error=str(exc)[:200])
         return 500
-    state.seen.mark(msg.message_id)
+    state.seen.mark(state.seen_key(app, msg.message_id))
     state.log_event(
         event_id=msg.message_id,
         decision="routed",
@@ -582,9 +704,11 @@ def forward_to_openmausbot(
     payload_extra: dict | None = None,
     bot: str | None = None,
     instruction_extra: str = "",
+    app: LarkApp | None = None,
 ) -> str | None:
     """Service call: one event -> OpenMausBot -> Lark reply; output or None."""
     cfg = state.config
+    app = app or state.default_app
     delivery_id = f"lark:{message_id or uuid.uuid4().hex}"
     instruction = (
         "Trả lời ngắn gọn bằng tiếng Việt, chỉ gửi nội dung tin nhắn "
@@ -598,6 +722,7 @@ def forward_to_openmausbot(
         "message_id": message_id,
         "text": text,
         "instruction": instruction,
+        "entry_app": app.name,
     }
     if payload_extra:
         # Extra fields never overwrite the core payload keys.
@@ -623,8 +748,8 @@ def forward_to_openmausbot(
             error=str(exc)[:200],
         )
         platform_io.send_or_reply_text(
-            cfg.app_id,
-            cfg.app_secret,
+            app.app_id,
+            app.app_secret,
             chat_id=chat_id,
             message_id=message_id,
             text=OPENMAUSBOT_DOWN_TEXT,
@@ -638,8 +763,8 @@ def forward_to_openmausbot(
             receipt=str(receipt)[:200],
         )
         platform_io.send_or_reply_text(
-            cfg.app_id,
-            cfg.app_secret,
+            app.app_id,
+            app.app_secret,
             chat_id=chat_id,
             message_id=message_id,
             text=OPENMAUSBOT_DOWN_TEXT,
@@ -660,16 +785,16 @@ def forward_to_openmausbot(
     if not output:
         state.log_event(event_id=message_id, decision="openmausbot_no_output", run_id=run_id)
         platform_io.send_or_reply_text(
-            cfg.app_id,
-            cfg.app_secret,
+            app.app_id,
+            app.app_secret,
             chat_id=chat_id,
             message_id=message_id,
             text=OPENMAUSBOT_DOWN_TEXT,
         )
         return None
     if not platform_io.send_or_reply_text(
-        cfg.app_id,
-        cfg.app_secret,
+        app.app_id,
+        app.app_secret,
         chat_id=chat_id,
         message_id=message_id,
         text=output[:4000],
@@ -689,30 +814,65 @@ def forward_to_openmausbot(
     return output[:4000]
 
 
+def _is_crm_bot(state: FrameState, bot: str) -> bool:
+    """Router call: CRM bot by known name or configured CRM bot name."""
+    return bot in CRM_BOT_NAMES or bot == state.config.crm_bot_name
+
+
 def _gate_blocks(state: FrameState, bot: str, outcome: str) -> bool:
     """Router call: gate flag on + CRM bot + verified unknown/disabled."""
     return (
         state.config.user_gate
-        and bot in CRM_BOT_NAMES
+        and _is_crm_bot(state, bot)
         and outcome in ("unknown", "disabled")
     )
 
 
-def _resolve_identity(state: FrameState, union_id: str, open_id: str, bot: str, event_id: str):
+def _assistant_guidance(state: FrameState) -> str:
+    """Service call: CRM guidance matching the configured entry points."""
+    return ASSISTANT_CRM_APP_GUIDANCE if state.crm_app else ASSISTANT_CRM_GUIDANCE
+
+
+def _resolve_identity(
+    state: FrameState,
+    union_id: str,
+    open_id: str,
+    bot: str,
+    event_id: str,
+    app: LarkApp | None = None,
+):
     """Service call: identity lookup + outcome log; never raises."""
-    result = state.identity.resolve(union_id, open_id)
+    app = app or state.default_app
+    result = state.identity.resolve(union_id, open_id, app_name=app.name)
     state.log_event(
         event_id=event_id,
         decision="identity_lookup",
         outcome=result.outcome,
         bot=bot,
+        app=app.name,
         user_id=(result.identity or {}).get("user_id", ""),
     )
     return result
 
 
-def _run_message_forward(state, msg, bot, effective_text, identity, session_id) -> None:
+def _fixed_bot_text(text: str) -> str:
+    """Router call: text for a fixed-bot app (mention + /crm stripped)."""
+    stripped = text.strip()
+    mention = re.match(r"^@\S+\s+(.*)$", stripped, flags=re.DOTALL)
+    if mention:
+        stripped = mention.group(1).strip()
+    if stripped.lower().startswith("/crm"):
+        rest = stripped[len("/crm"):]
+        if not rest or rest[0].isspace():
+            return rest.strip()
+    return stripped
+
+
+def _run_message_forward(
+    state, msg, bot, effective_text, identity, session_id, app=None
+) -> None:
     """Service call: history load -> forward -> store, serialized per session."""
+    app = app or state.default_app
     extra = {
         "chat_type": msg.chat_type,
         "sender": {k: v for k, v in (msg.sender_id or {}).items() if v},
@@ -727,8 +887,8 @@ def _run_message_forward(state, msg, bot, effective_text, identity, session_id) 
             identity_block(identity),
             state.history.load_block(bot, session_id),
         ]
-        if bot not in CRM_BOT_NAMES:
-            blocks.append(ASSISTANT_CRM_GUIDANCE)
+        if not _is_crm_bot(state, bot):
+            blocks.append(_assistant_guidance(state))
         else:
             blocks.append(CRM_FILE_LINK_GUIDANCE)
         output = forward_to_openmausbot(
@@ -740,6 +900,7 @@ def _run_message_forward(state, msg, bot, effective_text, identity, session_id) 
             payload_extra=extra,
             bot=bot,
             instruction_extra="\n".join(b for b in blocks if b),
+            app=app,
         )
         if output:
             state.history.store(
@@ -752,28 +913,39 @@ def _run_message_forward(state, msg, bot, effective_text, identity, session_id) 
 
 
 def dispatch_message_to_openmausbot(
-    state: FrameState, msg: NormalizedMessage, decision: RouteDecision
+    state: FrameState,
+    msg: NormalizedMessage,
+    decision: RouteDecision,
+    app: LarkApp | None = None,
 ) -> int:
     """Router call: select bot -> identity/gate -> mark seen -> dispatch."""
     cfg = state.config
+    app = app or state.default_app
     sender_open_id = str((msg.sender_id or {}).get("open_id") or "")
     union_id = str((msg.sender_id or {}).get("union_id") or "")
-    bot, effective_text = select_openmausbot_bot(
-        cfg, text=msg.text, chat_id=msg.chat_id, sender_open_id=sender_open_id
-    )
+    if app.fixed_bot:
+        # Dedicated CRM bot: no prefix needed, /crm still stripped.
+        bot, effective_text = app.fixed_bot, _fixed_bot_text(msg.text)
+    else:
+        bot, effective_text = select_openmausbot_bot(
+            cfg, text=msg.text, chat_id=msg.chat_id, sender_open_id=sender_open_id
+        )
     state.log_event(
         event_id=msg.message_id,
         decision="openmausbot_route",
         bot=bot,
+        app=app.name,
         chat_id=msg.chat_id,
     )
-    result = _resolve_identity(state, union_id, sender_open_id, bot, msg.message_id)
+    result = _resolve_identity(
+        state, union_id, sender_open_id, bot, msg.message_id, app
+    )
     if _gate_blocks(state, bot, result.outcome):
         # Not marked seen: after being granted access the same
         # message can be sent again and will pass.
         platform_io.send_or_reply_text(
-            cfg.app_id,
-            cfg.app_secret,
+            app.app_id,
+            app.app_secret,
             chat_id=msg.chat_id,
             message_id=msg.message_id,
             text=CRM_GATE_REFUSAL_TEXT,
@@ -783,91 +955,103 @@ def dispatch_message_to_openmausbot(
             decision="user_blocked",
             reason=result.outcome,
             bot=bot,
+            app=app.name,
             chat_id=msg.chat_id,
         )
         return 200
     session_id = decision.session_id or session_id_for(
-        msg.chat_id, sender_open_id, cfg.mission_id
+        msg.chat_id, sender_open_id, cfg.mission_id, app.namespace
     )
-    if bot in CRM_BOT_NAMES and not effective_text:
-        if not state.seen.mark_if_absent(msg.message_id):
+    if _is_crm_bot(state, bot) and not effective_text:
+        if not state.seen.mark_if_absent(state.seen_key(app, msg.message_id)):
             state.log_event(event_id=msg.message_id, decision="drop", reason="duplicate")
             return 200
         platform_io.send_or_reply_text(
-            cfg.app_id,
-            cfg.app_secret,
+            app.app_id,
+            app.app_secret,
             chat_id=msg.chat_id,
             message_id=msg.message_id,
-            text=CRM_PREFIX_GUIDANCE_TEXT,
+            text=CRM_APP_GUIDANCE_TEXT if app.fixed_bot else CRM_PREFIX_GUIDANCE_TEXT,
         )
-        state.log_event(event_id=msg.message_id, decision="crm_prefix_guidance", bot=bot)
+        state.log_event(
+            event_id=msg.message_id, decision="crm_prefix_guidance", bot=bot, app=app.name
+        )
         return 200
     if effective_text.strip().lower().rstrip(".!") in RESET_KEYWORDS:
-        if not state.seen.mark_if_absent(msg.message_id):
+        if not state.seen.mark_if_absent(state.seen_key(app, msg.message_id)):
             state.log_event(event_id=msg.message_id, decision="drop", reason="duplicate")
             return 200
         with state.history.lock(bot, session_id):
             state.history.clear(bot, session_id)
         platform_io.send_or_reply_text(
-            cfg.app_id,
-            cfg.app_secret,
+            app.app_id,
+            app.app_secret,
             chat_id=msg.chat_id,
             message_id=msg.message_id,
             text=HISTORY_RESET_TEXT.format(bot=bot),
         )
-        state.log_event(event_id=msg.message_id, decision="history_reset", bot=bot)
+        state.log_event(
+            event_id=msg.message_id, decision="history_reset", bot=bot, app=app.name
+        )
         return 200
-    if not state.seen.mark_if_absent(msg.message_id):
+    if not state.seen.mark_if_absent(state.seen_key(app, msg.message_id)):
         state.log_event(event_id=msg.message_id, decision="drop", reason="duplicate")
         return 200
     state.log_event(
         event_id=msg.message_id,
         decision="openmausbot_forward",
+        app=app.name,
         chat_id=msg.chat_id,
     )
     threading.Thread(
         target=_run_message_forward,
-        args=(state, msg, bot, effective_text, result.identity, session_id),
+        args=(state, msg, bot, effective_text, result.identity, session_id, app),
         daemon=True,
     ).start()
     return 200
 
 
-def handle_message_event(state: FrameState, event: dict) -> int:
+def handle_message_event(
+    state: FrameState, event: dict, app: LarkApp | None = None
+) -> int:
     """One message event -> HTTP status. Never raises."""
+    app = app or state.default_app
+    app.last_event_at = time.time()
     msg = normalize_message_event(event)
     if msg is None:
-        state.log_event(decision="drop", reason="bad_event")
+        state.log_event(decision="drop", reason="bad_event", app=app.name)
         return 200
     # Content-free inbound line: ids + thread shape only (no text, no
     # sender ids), so threading can be checked from the frame log.
     state.log_event(
         event_id=msg.message_id,
         decision="inbound",
+        app=app.name,
         root_id=msg.root_id or "",
         parent_id=msg.parent_id or "",
         thread_id=msg.thread_id or "",
         chat_type=msg.chat_type or "",
     )
-    if state.seen.contains(msg.message_id):
+    if state.seen.contains(state.seen_key(app, msg.message_id)):
         state.log_event(event_id=msg.message_id, decision="drop", reason="duplicate")
         return 200
     decision = route_message(
         msg,
-        bot_open_id=state.bot_open_id,
-        allowlist=state.config.allowlist,
+        bot_open_id=app.bot_open_id,
+        allowlist=app.allowlist,
         rate_limiter=state.rate_limiter,
         mission_id=state.config.mission_id,
-        allow_all=state.config.allow_all,
+        allow_all=app.allow_all,
+        namespace=app.namespace,
     )
     if decision.action == "route":
         if state.config.forward_to_openmausbot:
-            return dispatch_message_to_openmausbot(state, msg, decision)
-        return handle_routed_message(state, msg, decision)
+            return dispatch_message_to_openmausbot(state, msg, decision, app)
+        return handle_routed_message(state, msg, decision, app)
     if decision.action == "refuse":
         platform_io.send_or_reply_text(
-            state.config.app_id,
-            state.config.app_secret,
+            app.app_id,
+            app.app_secret,
             chat_id=msg.chat_id,
             message_id=msg.message_id,
             text=REFUSAL_TEXT,
@@ -876,10 +1060,10 @@ def handle_message_event(state: FrameState, event: dict) -> int:
         return 200
     if decision.action == "rate_limited":
         open_id = (msg.sender_id or {}).get("open_id") or ""
-        if state.rate_limiter.allow_rate_notice(open_id):
+        if state.rate_limiter.allow_rate_notice(state.rate_key(app, open_id)):
             platform_io.send_or_reply_text(
-                state.config.app_id,
-                state.config.app_secret,
+                app.app_id,
+                app.app_secret,
                 chat_id=msg.chat_id,
                 message_id=msg.message_id,
                 text=RATE_LIMIT_TEXT,
@@ -891,10 +1075,15 @@ def handle_message_event(state: FrameState, event: dict) -> int:
 
 
 def handle_card_action(
-    state: FrameState, payload: dict, dedupe_key: str | None = None
+    state: FrameState,
+    payload: dict,
+    dedupe_key: str | None = None,
+    app: LarkApp | None = None,
 ) -> None:
     """One card action -> enqueue the resolve run (background thread)."""
     cfg = state.config
+    app = app or state.default_app
+    app.last_event_at = time.time()
     action = payload.get("action") or {}
     value_raw = action.get("value") or ""
     try:
@@ -950,17 +1139,18 @@ def handle_card_action(
     )
     decision = route_message(
         card_msg,
-        bot_open_id=state.bot_open_id,
-        allowlist=cfg.allowlist,
+        bot_open_id=app.bot_open_id,
+        allowlist=app.allowlist,
         rate_limiter=state.rate_limiter,
         via_card_action=True,
         mission_id=cfg.mission_id,
-        allow_all=cfg.allow_all,
+        allow_all=app.allow_all,
+        namespace=app.namespace,
     )
     if decision.action == "refuse":
         platform_io.send_or_reply_text(
-            cfg.app_id,
-            cfg.app_secret,
+            app.app_id,
+            app.app_secret,
             chat_id=chat_id,
             message_id=open_message_id,
             text=REFUSAL_TEXT,
@@ -968,10 +1158,10 @@ def handle_card_action(
         state.log_event(decision="card_refuse", action=action_name, chat_id=chat_id)
         return
     if decision.action == "rate_limited":
-        if state.rate_limiter.allow_rate_notice(open_id):
+        if state.rate_limiter.allow_rate_notice(state.rate_key(app, open_id)):
             platform_io.send_or_reply_text(
-                cfg.app_id,
-                cfg.app_secret,
+                app.app_id,
+                app.app_secret,
                 chat_id=chat_id,
                 message_id=open_message_id,
                 text=RATE_LIMIT_TEXT,
@@ -987,22 +1177,28 @@ def handle_card_action(
         )
         return
     if cfg.forward_to_openmausbot:
-        # Router call: chat/sender rules route cards; prefix cannot match.
-        bot, _ = select_openmausbot_bot(
-            cfg, text="", chat_id=chat_id, sender_open_id=open_id
-        )
+        # Router call: fixed-bot app wins; else chat/sender card rules.
+        if app.fixed_bot:
+            bot = app.fixed_bot
+        else:
+            bot, _ = select_openmausbot_bot(
+                cfg, text="", chat_id=chat_id, sender_open_id=open_id
+            )
         state.log_event(
             event_id=open_message_id,
             decision="openmausbot_route",
             bot=bot,
+            app=app.name,
             chat_id=chat_id,
         )
-        result = _resolve_identity(state, union_id, open_id, bot, open_message_id)
+        result = _resolve_identity(
+            state, union_id, open_id, bot, open_message_id, app
+        )
         if _gate_blocks(state, bot, result.outcome):
             # Before dedupe-mark: re-click works once access is granted.
             platform_io.send_or_reply_text(
-                cfg.app_id,
-                cfg.app_secret,
+                app.app_id,
+                app.app_secret,
                 chat_id=chat_id,
                 message_id=open_message_id,
                 text=CRM_GATE_REFUSAL_TEXT,
@@ -1012,6 +1208,7 @@ def handle_card_action(
                 decision="user_blocked",
                 reason=result.outcome,
                 bot=bot,
+                app=app.name,
                 chat_id=chat_id,
             )
             return
@@ -1019,8 +1216,8 @@ def handle_card_action(
             state.log_event(decision="drop", reason="duplicate_card")
             return
         blocks = [identity_block(result.identity)]
-        if bot not in CRM_BOT_NAMES:
-            blocks.append(ASSISTANT_CRM_GUIDANCE)
+        if not _is_crm_bot(state, bot):
+            blocks.append(_assistant_guidance(state))
         else:
             blocks.append(CRM_FILE_LINK_GUIDANCE)
         forward_to_openmausbot(
@@ -1047,6 +1244,7 @@ def handle_card_action(
             },
             bot=bot,
             instruction_extra="\n".join(b for b in blocks if b),
+            app=app,
         )
         return
     if dedupe_key and not state.seen.mark_if_absent(dedupe_key):
@@ -1065,15 +1263,17 @@ def handle_card_action(
     if action_name not in CARD_ACTIONS:
         logger.warning("Card action unknown %r — refusing", action_name)
         platform_io.send_or_reply_text(
-            cfg.app_id,
-            cfg.app_secret,
+            app.app_id,
+            app.app_secret,
             chat_id=chat_id,
             message_id=open_message_id,
             text=CARD_UNKNOWN_ACTION_TEXT,
         )
         state.log_event(decision="card_unknown_action", action=action_name, chat_id=chat_id)
         return
-    card_session_id = decision.session_id or session_id_for(chat_id, open_id, cfg.mission_id)
+    card_session_id = decision.session_id or session_id_for(
+        chat_id, open_id, cfg.mission_id, app.namespace
+    )
     if action_name in ("todo_approve", "todo_reject"):
         approval_ids = list(value.get("approval_ids") or [])
         if value.get("approval_id") is not None:
@@ -1083,8 +1283,8 @@ def handle_card_action(
                 "Card action %r without any approval id — refusing", action_name
             )
             platform_io.send_or_reply_text(
-                cfg.app_id,
-                cfg.app_secret,
+                app.app_id,
+                app.app_secret,
                 chat_id=chat_id,
                 message_id=open_message_id,
                 text=CARD_APPROVAL_MISSING_TEXT,
@@ -1105,8 +1305,8 @@ def handle_card_action(
             cfg.mission_id,
         )
         platform_io.send_or_reply_text(
-            cfg.app_id,
-            cfg.app_secret,
+            app.app_id,
+            app.app_secret,
             chat_id=chat_id,
             message_id=open_message_id,
             text=CARD_MISSION_MISMATCH_TEXT.format(
@@ -1140,15 +1340,15 @@ def handle_card_action(
     if card_runtime is None:
         logger.warning("Card action %r refused: mission runtime undetermined", action_name)
         platform_io.send_or_reply_text(
-            cfg.app_id,
-            cfg.app_secret,
+            app.app_id,
+            app.app_secret,
             chat_id=chat_id,
             message_id=open_message_id,
             text=MISSION_UNDETERMINED_TEXT,
         )
         state.log_event(decision="card_mission_undetermined", action=action_name, chat_id=chat_id)
         return
-    profile = state.sender_profile(open_id)
+    profile = state.sender_profile(open_id, app)
     try:
         synced = platform_io.sync_user(
             cfg.platform_base_url,
@@ -1218,29 +1418,36 @@ def handle_card_action(
             chat_id=chat_id,
             error=str(exc)[:200],
         )
-        if state.rate_limiter.allow_platform_down_notice(open_id):
+        if state.rate_limiter.allow_platform_down_notice(state.rate_key(app, open_id)):
             platform_io.send_or_reply_text(
-                cfg.app_id,
-                cfg.app_secret,
+                app.app_id,
+                app.app_secret,
                 chat_id=chat_id,
                 message_id=open_message_id,
                 text=PLATFORM_DOWN_TEXT,
             )
 
 
-def dispatch_card_action(state: FrameState, payload: dict) -> str:
+def dispatch_card_action(
+    state: FrameState, payload: dict, app: LarkApp | None = None
+) -> str:
     """Dedupe + dispatch one card action. Returns "accepted" or "duplicate"."""
+    app = app or state.default_app
     context = payload.get("context") or {}
     action = payload.get("action") or {}
     value_raw = action.get("value") or ""
-    dedupe_key = f"card:{context.get('open_message_id') or ''}:{value_raw}"
+    dedupe_key = state.seen_key(
+        app, f"card:{context.get('open_message_id') or ''}:{value_raw}"
+    )
     if state.seen.contains(dedupe_key):
-        state.log_event(decision="drop", reason="duplicate_card")
+        state.log_event(decision="drop", reason="duplicate_card", app=app.name)
         return "duplicate"
     # Marking happens inside handle_card_action after the identity
     # gate, so a blocked operator can re-click once granted access.
     threading.Thread(
-        target=handle_card_action, args=(state, payload, dedupe_key), daemon=True
+        target=handle_card_action,
+        args=(state, payload, dedupe_key, app),
+        daemon=True,
     ).start()
     return "accepted"
 
@@ -1250,12 +1457,27 @@ def _serve_health(handler, state: FrameState) -> bool:
     path = urlparse(handler.path).path
     if path == "/healthz":
         uptime = int(time.time() - state.started_at)
+        now = time.time()
         handler._send_json(
             200,
             {
                 "status": "ok",
                 "transport": state.config.transport,
                 "uptime_seconds": uptime,
+                # Per Lark app: WS liveness (null = unknown/webhook)
+                # and seconds since its last inbound event.
+                "apps": {
+                    app.name: {
+                        "connected": app.connected,
+                        "fixed_bot": app.fixed_bot or None,
+                        "last_event_age_seconds": (
+                            int(now - app.last_event_at)
+                            if app.last_event_at
+                            else None
+                        ),
+                    }
+                    for app in state.apps
+                },
             },
         )
         return True
@@ -1315,45 +1537,47 @@ def make_handler(state: FrameState):
             if body is None:
                 self._send_json(400, {"error": "invalid json"})
                 return
-            if not verify_signature(self.headers, raw, state.config.encrypt_key):
-                state.log_event(decision="drop", reason="bad_signature", path=path)
-                self._send_json(401, {"error": "bad signature"})
-                return
-            try:
-                body = decrypt_payload(body, state.config.encrypt_key)
-            except ValueError as exc:
-                state.log_event(decision="drop", reason="decrypt_failed", path=path)
-                self._send_json(400, {"error": str(exc)})
+            # Identify the sending Lark app: signature + decrypt +
+            # token/app_id must all verify against ONE app's values.
+            # Event headers carry app_id; card callbacks and
+            # url_verification carry only the token, which therefore
+            # also selects the app (keep the two apps' tokens distinct).
+            app = None
+            for cand in state.apps:
+                if not verify_signature(self.headers, raw, cand.encrypt_key):
+                    continue
+                try:
+                    cand_body = decrypt_payload(body, cand.encrypt_key)
+                except ValueError:
+                    continue
+                cand_header = cand_body.get("header") or {}
+                if cand_body.get("type") == "event_callback":
+                    if cand_header.get("app_id") != cand.app_id:
+                        continue
+                    if not _token_matches(
+                        cand_header.get("token") or "", cand.verification_token
+                    ):
+                        continue
+                elif cand_body.get("type") in (
+                    "card.action.trigger",
+                    "url_verification",
+                ):
+                    if not _token_matches(
+                        cand_body.get("token") or "", cand.verification_token
+                    ):
+                        continue
+                app, body = cand, cand_body
+                break
+            if app is None:
+                state.log_event(decision="drop", reason="unverified", path=path)
+                self._send_json(401, {"error": "unverified event"})
                 return
             if body.get("type") == "url_verification":
-                if not _token_matches(body.get("token") or "", state.config.verification_token):
-                    self._send_json(401, {"error": "bad verification token"})
-                    return
                 # The challenge must be returned verbatim, within 1s.
                 self._send_json(200, {"challenge": body.get("challenge")})
                 return
-            # Token + app_id are checked on EVERY event, not only on
-            # url_verification (they used to be skipped here). The
-            # event header carries both; a card callback carries the
-            # token at the top level and no app_id at all — for cards
-            # the signature + token are the authentication.
             header = body.get("header") or {}
-            if body.get("type") == "event_callback":
-                if not _token_matches(header.get("token") or "", state.config.verification_token):
-                    state.log_event(decision="drop", reason="bad_token", path=path)
-                    self._send_json(401, {"error": "bad verification token"})
-                    return
-                app_id = header.get("app_id") or ""
-                if not app_id or app_id != state.config.app_id:
-                    state.log_event(decision="drop", reason="bad_app_id", path=path)
-                    self._send_json(401, {"error": "bad app_id"})
-                    return
-            elif body.get("type") == "card.action.trigger":
-                if not _token_matches(body.get("token") or "", state.config.verification_token):
-                    state.log_event(decision="drop", reason="bad_token", path=path)
-                    self._send_json(401, {"error": "bad verification token"})
-                    return
-            else:
+            if body.get("type") not in ("event_callback", "card.action.trigger"):
                 self._send_json(200, {})
                 return
             if path == "/lark/events":
@@ -1368,7 +1592,7 @@ def make_handler(state: FrameState):
                     )
                     self._send_json(200, {})
                     return
-                status = handle_message_event(state, body.get("event") or {})
+                status = handle_message_event(state, body.get("event") or {}, app)
                 self._send_json(status, {})
                 return
             # /lark/card
@@ -1377,7 +1601,7 @@ def make_handler(state: FrameState):
                 return
             # Respond first (the card UI waits on it); heavy work runs
             # in a background thread — see dispatch_card_action.
-            result = dispatch_card_action(state, body)
+            result = dispatch_card_action(state, body, app)
             toast = "Đã xử lý rồi." if result == "duplicate" else "Đã nhận, bot đang xử lý."
             self._send_json(200, {"toast": {"type": "info", "content": toast}})
 
@@ -1438,7 +1662,16 @@ def run_webhook(state: FrameState) -> None:
             "LARK_ENCRYPT_KEY / LARK_VERIFICATION_TOKEN are required in "
             "webhook mode — without them event verification is fail-open"
         )
-    state.ensure_bot_open_id()
+    state.ensure_all_bot_open_ids()
+    if state.crm_app and not (
+        state.crm_app.encrypt_key and state.crm_app.verification_token
+    ):
+        logger.warning(
+            "CRM Lark app in webhook mode without its own "
+            "LARK_CRM_ENCRYPT_KEY/LARK_CRM_VERIFICATION_TOKEN — its "
+            "events cannot verify and will be refused; the default "
+            "app is unaffected"
+        )
     server = ThreadingHTTPServer((state.config.host, state.config.port), make_handler(state))
     logger.info(
         "Lark webhook frame listening on %s:%s (transport=%s)",

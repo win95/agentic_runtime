@@ -96,6 +96,11 @@ the bot's output. `PLATFORM_BASE_URL` / `PLATFORM_API_KEY` are then unused.
 | `LARK_USER_GATE` | no | Default off (open). `1` blocks verified unknown/disabled users from `Agent_CRM` only; outages still fail open. Blocked messages are not dedupe-marked. |
 | `LARK_HISTORY_MAX_CHARS` / `LARK_HISTORY_TTL_SECONDS` | no | Per bot+session history in Redis, char cap only (default 7000), sliding TTL (default 86400). `bắt đầu lại` / `/reset` clears one bot's history. |
 | (file links) | no | `Agent_CRM` instruction tells the bot to write user files to `/home/node/output/`, call the `file-link-mcp` tool `upload_file_for_download`, and include the presigned download link (24h) in the reply. Interim until real Lark file send; see deploy doc section 8. |
+| `LARK_CRM_APP_ID` / `LARK_CRM_APP_SECRET` | no | Second Lark Custom App wired 1:1 to the CRM MausBot bot — users pick that bot in the Lark chat list, no `/crm` prefix. Both or neither; partial config disables it with a log error. Empty = single-app behaviour. See deploy doc section 9. |
+| `LARK_CRM_BOT_NAME` | no | MausBot bot the CRM app forwards to, default `Agent_CRM`. |
+| `LARK_CRM_ALLOWLIST` | conditional | Sender `open_id`s for the CRM app (they differ per Lark app). Required when `LARK_ALLOW_ALL` is off; `LARK_ALLOW_ALL` covers both apps. |
+| `LARK_CRM_BOT_OPEN_ID` | no | CRM bot's own open_id override for @bot detection; unset = fetched at startup. |
+| `LARK_CRM_VERIFICATION_TOKEN` / `LARK_CRM_ENCRYPT_KEY` | webhook | The CRM app's own webhook verification values. Keep the token distinct from the default app's — it selects the app for card callbacks. |
 
 With the manifest form, the frame selects a bot by name and posts to that
 bot's webhook. Bot names must match `name` in OpenMausBot's `/data/bots.json`;
@@ -125,7 +130,7 @@ platform's `redis` service.
 
 ## Health
 
-- `GET /healthz` — liveness: `{"status": "ok", "transport": ..., "uptime_seconds": N}`.
+- `GET /healthz` — liveness: `{"status": "ok", "transport": ..., "uptime_seconds": N, "apps": {"default": {"connected": ..., "fixed_bot": ..., "last_event_age_seconds": ...}, "crm": {...}}}`. Per Lark app: WS liveness (`null` = unknown yet / webhook mode) and seconds since its last inbound event. Status stays `ok` when one app is down — the other keeps serving.
 - `GET /readyz` — 200 only when the platform's `GET /health` answers.
 - In `websocket` mode the two endpoints run on a separate health-only server (`FRAME_HEALTH_PORT`, default `8003`), started before the WS connects — so `/healthz` answers even while the WS is down/reconnecting. It serves no POST routes (`/lark/events` is 404 there).
 
@@ -135,8 +140,8 @@ platform's `redis` service.
 | --- | --- |
 | `routing.py` | Pure routing logic (no I/O): allowlist, @bot, rate limit, session id, seen-set. Shared by both transports. |
 | `platform.py` | Outbound HTTP (urllib): sync user, enqueue, platform health, the frame's own Lark sends, bot identity. |
-| `webhook.py` | `ThreadingHTTPServer` + verification (SHA256, `app_id`, token, AES decrypt) + card dispatch. |
-| `channel.py` | WS mode via `lark_oapi.channel.FeishuChannel` (legacy, supported until 2027-06-02). |
+| `webhook.py` | `ThreadingHTTPServer` + per-app verification (SHA256, `app_id`, token, AES decrypt) + card dispatch; app identity threaded through routing/identity/history/reply. |
+| `channel.py` | WS mode via `lark_oapi.channel.FeishuChannel`, one supervised connection per Lark app (default + optional CRM app), each on its own event loop. |
 | `mausbot_context.py` | Identity lookup (user_service, cached, fail-open) + per bot+session history (Redis, char cap). |
 | `__main__.py` | Env → config → transport switch. |
 

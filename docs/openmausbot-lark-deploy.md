@@ -231,6 +231,80 @@ presigned URL (TTL `MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS`, default 24h).
 }
 ```
 
+## 9) Second Lark bot for Agent_CRM (no `/crm` prefix)
+
+Typing `/crm` on every message is hard to use, so the frame can serve
+a **second Lark Custom App** wired 1:1 to the `Agent_CRM` MausBot bot.
+Users pick the bot in the Lark chat list: the existing bot stays
+`Lark_Assistant` (routing rules as today, `/crm` still works there),
+the new bot is CRM directly — no prefix needed (`/crm ...` typed there
+is stripped anyway). `Lark_Assistant`'s instruction then points CRM
+requests at the `Agent_CRM` bot.
+
+Create the app in the Lark Developer Console:
+
+1. Create a new Custom App, name it e.g. `Agent_CRM`, set its avatar.
+2. Enable the **Bot** capability.
+3. Mirror the scopes of the existing app. The frame itself needs:
+   receive DM messages (`im:message.p2p_msg:readonly`), receive group
+   @mentions (`im:message.group_at_msg:readonly`), send/reply as bot
+   (`im:message:send_as_bot`), plus the contact scopes the identity
+   enrichment uses (`contact:user.base:readonly`,
+   `contact:user.email:readonly`). Mirroring the existing app is the
+   authoritative list.
+4. Event subscription: same mode as the existing app — WebSocket
+   (long connection) with `im.message.receive_v1`, and card action
+   callbacks if cards are used. No request URL in WebSocket mode.
+   (Webhook mode instead: register the same `/lark/events` +
+   `/lark/card` URLs and set `LARK_CRM_VERIFICATION_TOKEN` +
+   `LARK_CRM_ENCRYPT_KEY`; keep its verification token distinct from
+   the default app's — the token selects the app for card callbacks.)
+5. Version Management & Release: publish a version and set **App
+   Availability** to the target org/department. Restricting
+   availability here is Lark-layer access control for the CRM bot —
+   users outside it cannot even find the bot.
+6. Add the bot to any group chats that should talk to CRM (group
+   messages still need an @mention of that bot).
+
+Configure `.env` and recreate only the frame:
+
+```env
+LARK_CRM_APP_ID=cli_xxx
+LARK_CRM_APP_SECRET=xxx        # goes to the frame as a Docker secret
+# LARK_CRM_BOT_NAME=Agent_CRM  # MausBot bot name (default)
+# LARK_CRM_ALLOWLIST=ou_a,ou_b # only when LARK_ALLOW_ALL is off;
+                               # open_ids differ per Lark app, so the
+                               # default allowlist does not apply here
+# LARK_CRM_BOT_OPEN_ID=ou_xxx  # optional @bot detection override
+```
+
+```sh
+docker compose -f docker-compose.openmausbot.yml up -d --force-recreate lark-frame
+docker compose -f docker-compose.openmausbot.yml logs -f lark-frame
+curl localhost:8003/healthz   # "apps": {"default": {...}, "crm": {...}}
+```
+
+Verify: DM the new `Agent_CRM` bot a CRM question with **no** `/crm`
+prefix. The frame log shows `decision=openmausbot_route bot=Agent_CRM
+app=crm`, and the reply comes from the new bot. A normal DM to the old
+bot still routes `app=default bot=Lark_Assistant`.
+
+Behaviour notes:
+
+- Empty `LARK_CRM_APP_ID`/`LARK_CRM_APP_SECRET` = feature off, frame
+  behaves exactly as the single-app build. Setting only one of the
+  pair logs an error and disables the CRM bot; the default bot keeps
+  serving. A wrong CRM secret likewise only takes the CRM bot down
+  (WS retries with backoff, `/healthz` shows `crm.connected=false`).
+- Identity/history/gate semantics are unchanged. `open_id` differs per
+  Lark app; identity lookup is union-first so the same user row
+  resolves from either bot. History is per bot+session, so the CRM
+  bot's conversation is separate from `/crm` turns on the old bot.
+  `LARK_USER_GATE=1` blocks unknown/disabled users from `Agent_CRM`
+  through either entry point.
+- Card actions on the CRM bot go to `Agent_CRM`; cards on the default
+  bot keep the chat/sender routing rules.
+
 ## Operations / caveats
 
 - **Single consumer rule:** never run this `lark-frame` and the legacy

@@ -28,10 +28,13 @@ name: agentic_runtime
 
 # LARK_APP_SECRET là Docker secret, không bao giờ để dưới dạng env value:
 # env_file .env inject mọi biến, nên ta blank biến này và đọc từ file
-# /run/secrets/lark_app_secret qua LARK_APP_SECRET_FILE.
+# /run/secrets/lark_app_secret qua LARK_APP_SECRET_FILE. Secret của app
+# CRM thứ hai (LARK_CRM_APP_SECRET) cũng vậy.
 x-lark-app-secret-file: &lark-app-secret-file
   LARK_APP_SECRET: ""
   LARK_APP_SECRET_FILE: /run/secrets/lark_app_secret
+  LARK_CRM_APP_SECRET: ""
+  LARK_CRM_APP_SECRET_FILE: /run/secrets/lark_crm_app_secret
 
 services:
   lark-redis:
@@ -75,8 +78,9 @@ services:
       context: .
       dockerfile: services/user_service/Dockerfile
     environment:
-      # env_file .env inject LARK_APP_SECRET; service này không cần.
+      # env_file .env inject Lark secrets; service này không cần.
       LARK_APP_SECRET: ""
+      LARK_CRM_APP_SECRET: ""
       # Override bằng USER_SERVICE_DATABASE_URL trong .env/shell nếu
       # muốn trỏ DB stack chính (giá trị phải với tới được từ container).
       USER_SERVICE_DATABASE_URL: ${USER_SERVICE_DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@user-postgres:5432/user_service}
@@ -157,6 +161,7 @@ services:
       dockerfile: services/file_link_mcp/Dockerfile
     environment:
       LARK_APP_SECRET: ""
+      LARK_CRM_APP_SECRET: ""
       FILE_LINK_OUTPUT_DIR: /output
       FILE_LINK_MAX_BYTES: ${FILE_LINK_MAX_BYTES:-10485760}
       FILE_LINK_ALLOWED_EXTENSIONS: ${FILE_LINK_ALLOWED_EXTENSIONS:-}
@@ -202,6 +207,15 @@ services:
       LARK_ALLOW_ALL: ${LARK_ALLOW_ALL:-}
       LARK_ALLOWLIST: ${LARK_ALLOWLIST:-}
       LARK_BOT_OPEN_ID: ${LARK_BOT_OPEN_ID:-}
+      # Bot Lark thứ hai nối thẳng Agent_CRM (không cần gõ /crm).
+      # Để trống cả hai = tắt, frame chạy một app như cũ. Secret đi
+      # qua Docker secret lark_crm_app_secret, không để plain ở đây.
+      # open_id khác nhau theo app: LARK_ALLOW_ALL áp cho cả hai app,
+      # còn allowlist riêng của app CRM là LARK_CRM_ALLOWLIST.
+      LARK_CRM_APP_ID: ${LARK_CRM_APP_ID:-}
+      LARK_CRM_BOT_NAME: ${LARK_CRM_BOT_NAME:-Agent_CRM}
+      LARK_CRM_ALLOWLIST: ${LARK_CRM_ALLOWLIST:-}
+      LARK_CRM_BOT_OPEN_ID: ${LARK_CRM_BOT_OPEN_ID:-}
       REDIS_URL: redis://lark-redis:6379/2
       CELERY_BROKER_URL: redis://lark-redis:6379/0
       FRAME_HEALTH_PORT: 8003
@@ -223,6 +237,7 @@ services:
       LARK_OPENMAUSBOT_ROUTES: '${LARK_OPENMAUSBOT_ROUTES:-{"default":"Lark_Assistant","routes":[{"prefix":"/crm","bot":"Agent_CRM","strip_prefix":true}]}}'
     secrets:
       - lark_app_secret
+      - lark_crm_app_secret
     env_file:
       - path: .env
         required: false
@@ -271,3 +286,6 @@ volumes:
 secrets:
   lark_app_secret:
     environment: LARK_APP_SECRET
+  # Rỗng khi chưa tạo app CRM: frame tự tắt bot CRM, bot chính vẫn chạy.
+  lark_crm_app_secret:
+    environment: LARK_CRM_APP_SECRET

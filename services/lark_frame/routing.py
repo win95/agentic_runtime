@@ -85,17 +85,26 @@ class RouteDecision:
 DEFAULT_LARK_MISSION_ID = "agent_lark_me_mission"
 
 
-def session_id_for(chat_id: str, open_id: str, mission_id: str | None = None) -> str:
+def session_id_for(
+    chat_id: str,
+    open_id: str,
+    mission_id: str | None = None,
+    namespace: str = "",
+) -> str:
     """Per-(chat, user[, mission]) session id (D-LARK-11)."""
     # The default mission keeps the original hash so its existing
     # sessions (history, bindings) stay the same. Any other mission
     # gets its own session per chat/user: a session is bound to one
     # mission + agent (session_service.check_session_binding_async),
     # so reusing the old id under a new mission would be refused.
+    # A namespace (second Lark app) likewise gets its own sessions:
+    # chat/open ids already differ per app, this makes it explicit.
     if mission_id in (None, "", DEFAULT_LARK_MISSION_ID):
         key = f"{chat_id}|{open_id}"
     else:
         key = f"{mission_id}|{chat_id}|{open_id}"
+    if namespace:
+        key = f"{namespace}|{key}"
     digest = hashlib.sha1(key.encode("utf-8")).hexdigest()
     return f"lark-{digest[:16]}"
 
@@ -293,6 +302,7 @@ def route_message(
     via_card_action: bool = False,
     mission_id: str | None = None,
     allow_all: bool = False,
+    namespace: str = "",
 ) -> RouteDecision:
     """Decide what the frame does with one inbound message."""
     if msg.msg_type != "text":
@@ -302,6 +312,9 @@ def route_message(
     open_id = (msg.sender_id or {}).get("open_id") or ""
     if not open_id:
         return RouteDecision("drop", "no_sender_open_id", message=msg)
+    # Rate-limit keys are namespaced per Lark app (open_id already
+    # differs per app; the prefix keeps the two apps fully separate).
+    rate_key = f"{namespace}:{open_id}" if namespace else open_id
     if not via_card_action and msg.chat_type in ("group", "topic"):
         if bot_open_id:
             if bot_open_id not in (msg.mentions or []):
@@ -311,14 +324,14 @@ def route_message(
             # only when somebody was @-mentioned at all.
             return RouteDecision("drop", "not_mentioned", message=msg)
     if not allow_all and open_id not in allowlist:
-        if rate_limiter.allow_refusal(open_id):
+        if rate_limiter.allow_refusal(rate_key):
             return RouteDecision("refuse", "not_allowlisted", message=msg)
         return RouteDecision("drop", "refusal_rate_limited", message=msg)
-    if not rate_limiter.allow_sender(open_id):
+    if not rate_limiter.allow_sender(rate_key):
         return RouteDecision("rate_limited", "rate_limited", message=msg)
     return RouteDecision(
         "route",
         "ok",
-        session_id=session_id_for(msg.chat_id, open_id, mission_id),
+        session_id=session_id_for(msg.chat_id, open_id, mission_id, namespace),
         message=msg,
     )

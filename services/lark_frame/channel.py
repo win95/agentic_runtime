@@ -5,6 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
+import time
+from urllib.parse import parse_qs, urlparse
 
 # NOTE: this import MUST stay at module level, never moved inside
 # run_channel. lark_oapi/ws/client.py captures
@@ -20,12 +23,122 @@ from services.lark_frame.routing import (
 )
 from services.lark_frame.webhook import (
     FrameState,
+    LarkApp,
     dispatch_card_action,
     handle_message_event,
     start_health_server,
 )
 
 logger = logging.getLogger(__name__)
+
+# Retry delay after one app's WS start fails (bad secret, Lark down);
+# doubles per failure up to the cap. Other apps keep serving.
+WS_RETRY_SECONDS = 30.0
+WS_RETRY_MAX_SECONDS = 300.0
+
+try:
+    import lark_oapi.channel.channel as _channel_module
+    import websockets
+    from lark_oapi.ws import client as _ws_client_module
+    from lark_oapi.ws.client import Client as _WSClientBase
+    from lark_oapi.ws.exception import ClientException, ConnectionClosedException
+except Exception:  # noqa: BLE001 — SDK shape changed; single-app fallback
+    _WSClientBase = None
+
+
+if _WSClientBase is not None:
+
+    class _PerAppWSClient(_WSClientBase):
+        """Service call: WS client driving its own event loop per app.
+
+        The SDK's Client.start() drives one module-global loop, so two
+        apps in one process collide ("event loop already running") and
+        one app's handshake can stall the other. This subclass mirrors
+        start/_connect/_receive_message_loop with the running loop of
+        its own thread; everything else (reconnect, ping, frame
+        handling) is inherited unchanged.
+        """
+
+        def start(self) -> None:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            try:
+                try:
+                    loop.run_until_complete(self._connect())
+                except ClientException as exc:
+                    logger.error(self._fmt_log("connect failed, err: {}", exc))
+                    raise
+                except Exception as exc:  # noqa: BLE001 — mirror SDK start()
+                    logger.error(self._fmt_log("connect failed, err: {}", exc))
+                    loop.run_until_complete(self._disconnect())
+                    if self._auto_reconnect:
+                        loop.run_until_complete(self._reconnect())
+                    else:
+                        raise
+                loop.create_task(self._ping_loop())
+                loop.run_until_complete(self._sleep_forever())
+            finally:
+                loop.close()
+
+        @staticmethod
+        async def _sleep_forever() -> None:
+            while True:
+                await asyncio.sleep(3600)
+
+        async def _connect(self) -> None:
+            await self._lock.acquire()
+            if self._conn is not None:
+                return
+            try:
+                conn_url = _ws_client_module.build_connection_url(
+                    self._get_conn_url(), self._connection_host
+                )
+                query = parse_qs(urlparse(conn_url).query)
+                conn = await websockets.connect(
+                    conn_url,
+                    **_ws_client_module._ws_connect_kwargs(
+                        self._connection_headers
+                    ),
+                )
+                self._conn = conn
+                self._conn_url = conn_url
+                self._conn_id = query["device_id"][0]
+                self._service_id = query["service_id"][0]
+                logger.info(self._fmt_log("connected to {}", conn_url))
+                asyncio.get_running_loop().create_task(
+                    self._receive_message_loop()
+                )
+            except Exception as exc:
+                # Mirror the SDK: handshake errors become typed errors.
+                from websockets.exceptions import InvalidHandshake
+
+                if isinstance(exc, InvalidHandshake):
+                    _ws_client_module._parse_ws_conn_exception(exc)
+                raise
+            finally:
+                self._lock.release()
+
+        async def _receive_message_loop(self) -> None:
+            try:
+                while True:
+                    if self._conn is None:
+                        raise ConnectionClosedException("connection is closed")
+                    msg = await self._conn.recv()
+                    asyncio.get_running_loop().create_task(
+                        self._handle_message(msg)
+                    )
+            except Exception as exc:  # noqa: BLE001 — mirror SDK loop
+                logger.error(
+                    self._fmt_log("receive message loop exit, err: {}", exc)
+                )
+                await self._disconnect()
+                if self._auto_reconnect:
+                    await self._reconnect()
+                else:
+                    raise
+
+    # FeishuChannel builds its WS client via this module global.
+    _channel_module.WSClient = _PerAppWSClient
 
 
 def normalize_channel_message(msg) -> NormalizedMessage | None:
@@ -74,27 +187,20 @@ def normalize_channel_message(msg) -> NormalizedMessage | None:
     )
 
 
-async def run_channel(state: FrameState) -> None:
-    """Connect the WS channel forever (auto-reconnect is the SDK's)."""
-    # Liveness for the supervisor (D-LARK-18): the channel opens no
-    # HTTP server of its own, so the health server runs alongside it
-    # on FRAME_HEALTH_PORT (default 8003). Started before connect()
-    # so /healthz answers even while the WS is down/reconnecting.
-    # A bind failure raises — fail fast at startup.
-    start_health_server(state)
-    cfg = state.config
-    state.ensure_bot_open_id()
+def _build_channel(state: FrameState, app: LarkApp) -> FeishuChannel:
+    """Service call: one app's WS channel with app-bound handlers."""
     channel = FeishuChannel(
-        app_id=cfg.app_id,
-        app_secret=cfg.app_secret,
+        app_id=app.app_id,
+        app_secret=app.app_secret,
         domain="https://open.larksuite.com",
     )
 
     async def on_message(msg) -> None:
+        app.connected = True
         normalized = normalize_channel_message(msg)
         if normalized is None:
             # No message_id / chat_id — visible, not a silent drop.
-            state.log_event(decision="drop", reason="unnormalized")
+            state.log_event(decision="drop", reason="unnormalized", app=app.name)
             return
         # The message path is sync (urllib) — run it off the loop.
         await asyncio.to_thread(handle_message_event, state, {
@@ -115,9 +221,10 @@ async def run_channel(state: FrameState) -> None:
                 "sender_type": normalized.sender_type,
                 "sender_id": normalized.sender_id,
             },
-        })
+        }, app)
 
     async def on_card_action(event) -> None:
+        app.connected = True
         # Rebuild the webhook-shaped payload from the SDK event so the
         # one card dispatcher serves both transports. The SDK's
         # CardActionEvent carries the card's chat_id — it goes into
@@ -141,21 +248,85 @@ async def run_channel(state: FrameState) -> None:
                 }
             },
         }
-        await asyncio.to_thread(dispatch_card_action, state, payload)
+        await asyncio.to_thread(dispatch_card_action, state, payload, app)
 
     async def on_reconnecting() -> None:
-        logger.warning("Lark WS channel reconnecting...")
+        app.connected = False
+        logger.warning("Lark WS channel reconnecting (app=%s)...", app.name)
 
     async def on_reconnected() -> None:
-        logger.info("Lark WS channel reconnected")
+        app.connected = True
+        logger.info("Lark WS channel reconnected (app=%s)", app.name)
 
     async def on_error(err) -> None:
-        logger.warning("Lark WS channel error: %s", err)
+        app.connected = False
+        logger.warning("Lark WS channel error (app=%s): %s", app.name, err)
 
     channel.on("message", on_message)
     channel.on("cardAction", on_card_action)
     channel.on("reconnecting", on_reconnecting)
     channel.on("reconnected", on_reconnected)
     channel.on("error", on_error)
-    logger.info("Lark WS channel connecting (transport=websocket)...")
-    await channel.connect()
+    return channel
+
+
+def _serve_app(state: FrameState, app: LarkApp) -> None:
+    """Service call: supervise one app's WS; failure never kills others."""
+    backoff = WS_RETRY_SECONDS
+    while True:
+        channel = _build_channel(state, app)
+        logger.info(
+            "Lark WS channel connecting (app=%s, transport=websocket)...",
+            app.name,
+        )
+        try:
+            asyncio.run(channel.connect())
+        except Exception as exc:  # noqa: BLE001 — one app down, rest serve
+            app.connected = False
+            logger.error(
+                "Lark WS channel failed (app=%s): %s — retrying in %ss; "
+                "other Lark apps keep serving",
+                app.name,
+                exc,
+                int(backoff),
+            )
+            time.sleep(backoff)
+            backoff = min(backoff * 2, WS_RETRY_MAX_SECONDS)
+            continue
+        # A real WS connect() blocks forever; a clean return means the
+        # transport ended (or a stub) — do not spin rebuilding it.
+        app.connected = False
+        logger.warning("Lark WS channel ended (app=%s)", app.name)
+        return
+
+
+async def run_channel(state: FrameState) -> None:
+    """Connect every configured app's WS channel forever."""
+    # Liveness for the supervisor (D-LARK-18): the channel opens no
+    # HTTP server of its own, so the health server runs alongside it
+    # on FRAME_HEALTH_PORT (default 8003). Started before connect()
+    # so /healthz answers even while a WS is down/reconnecting.
+    # A bind failure raises — fail fast at startup.
+    start_health_server(state)
+    if len(state.apps) > 1 and _WSClientBase is None:
+        logger.error(
+            "lark_oapi WS client shape changed — per-app loops "
+            "unavailable, serving only the default Lark app"
+        )
+        apps = [state.default_app]
+    else:
+        apps = state.apps
+    state.ensure_all_bot_open_ids()
+    threads = [
+        threading.Thread(
+            target=_serve_app,
+            args=(state, app),
+            daemon=True,
+            name=f"lark-ws-{app.name}",
+        )
+        for app in apps
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        await asyncio.to_thread(thread.join)

@@ -80,6 +80,22 @@ def load_config() -> FrameConfig:
             "LARK_ENCRYPT_KEY / LARK_VERIFICATION_TOKEN are required in "
             "webhook mode — set them in .env (Step 1 of the lark_me plan)"
         )
+    # Second Lark app wired 1:1 to Agent_CRM. Partial config disables
+    # the feature with a clear log instead of stopping the frame: the
+    # default app must keep serving (fail-open, tran 2026-12-16).
+    crm_app_id = _env("LARK_CRM_APP_ID")
+    crm_app_secret = _env("LARK_CRM_APP_SECRET")
+    if bool(crm_app_id) != bool(crm_app_secret):
+        logger.error(
+            "LARK_CRM_APP_ID / LARK_CRM_APP_SECRET must be set together "
+            "— CRM Lark bot disabled, default bot keeps serving"
+        )
+        crm_app_id = crm_app_secret = ""
+    crm_allowlist = {
+        part.strip()
+        for part in _env("LARK_CRM_ALLOWLIST").split(",")
+        if part.strip()
+    }
     return FrameConfig(
         app_id=app_id,
         app_secret=app_secret,
@@ -118,6 +134,13 @@ def load_config() -> FrameConfig:
         user_gate=_env("LARK_USER_GATE", "").lower() in ("1", "true", "yes", "on"),
         history_max_chars=int(_env("LARK_HISTORY_MAX_CHARS", "7000") or 7000),
         history_ttl_seconds=int(_env("LARK_HISTORY_TTL_SECONDS", "86400") or 86400),
+        crm_app_id=crm_app_id,
+        crm_app_secret=crm_app_secret,
+        crm_bot_name=_env("LARK_CRM_BOT_NAME", "Agent_CRM") or "Agent_CRM",
+        crm_allowlist=crm_allowlist,
+        crm_bot_open_id=_env("LARK_CRM_BOT_OPEN_ID") or None,
+        crm_verification_token=_env("LARK_CRM_VERIFICATION_TOKEN"),
+        crm_encrypt_key=_env("LARK_CRM_ENCRYPT_KEY"),
     )
 
 
@@ -149,6 +172,12 @@ def main() -> None:
             "until open_ids are added (or set LARK_ALLOW_ALL=1)"
         )
     state = FrameState(config)
+    if state.crm_app:
+        logger.info(
+            "CRM Lark bot enabled: second app wired 1:1 to MausBot "
+            "bot %s (no /crm prefix needed there)",
+            state.crm_app.fixed_bot,
+        )
     if config.transport == "websocket":
         import asyncio
 
