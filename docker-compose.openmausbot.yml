@@ -115,6 +115,11 @@ services:
   # --dangerously-skip-permissions). entrypoint tự tạo webhook
   # `lark-frame-forward`, ghi credential/socket/API token vào shared volume.
   openmausbot:
+    # MCP chạy trên máy chủ (awing-base :8008, mcp_tools_bot :3003): cấu hình
+    # MCP trong MausBot dùng http://host.docker.internal:<port>/mcp, không
+    # gắn IP LAN, nên chuyển máy (VM) không phải sửa URL.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     build:
       context: .
       dockerfile: services/openmausbot/Dockerfile
