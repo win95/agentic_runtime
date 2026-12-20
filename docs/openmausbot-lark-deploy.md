@@ -65,8 +65,8 @@ LARK_ALLOW_ALL=1                 # whole org can use the bot (after Lark app is 
 OPENMAUSBOT_PORT=8799            # host UI bind, 127.0.0.1 only
 OPENMAUSBOT_BOT_NAME=Lark_Assistant        # default receiver
 OPENMAUSBOT_WEBHOOK_BOTS=Lark_Assistant,Agent_CRM
-# Optional routing rule (tin /crm ... -> Agent_CRM, còn lại -> default):
-# LARK_OPENMAUSBOT_ROUTES={"default":"Lark_Assistant","routes":[{"prefix":"/crm","bot":"Agent_CRM","strip_prefix":true}]}
+# Mỗi bot Lark nối 1:1 một bot MausBot (không còn /crm):
+# LARK_OPENMAUSBOT_ROUTES={"default":"Lark_Assistant","routes":[]}
 # Identity/history (fail-open; gate off by default):
 # JWT_SECRET=...  USER_SERVICE_API_KEY=...  # user-service in this compose
 # LARK_USER_GATE=0   # 1 = block unknown/disabled users from Agent_CRM only
@@ -231,14 +231,12 @@ presigned URL (TTL `MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS`, default 24h).
 }
 ```
 
-## 9) Second Lark bot for Agent_CRM (no `/crm` prefix)
+## 9) Second Lark bot for Agent_CRM (one Lark bot per MausBot bot)
 
-Typing `/crm` on every message is hard to use, so the frame can serve
-a **second Lark Custom App** wired 1:1 to the `Agent_CRM` MausBot bot.
-Users pick the bot in the Lark chat list: the existing bot stays
-`Lark_Assistant` (routing rules as today, `/crm` still works there),
-the new bot is CRM directly — no prefix needed (`/crm ...` typed there
-is stripped anyway). `Lark_Assistant`'s instruction then points CRM
+The frame serves a **second Lark Custom App** wired 1:1 to the
+`Agent_CRM` MausBot bot. Users pick the bot in the Lark chat list: the
+existing bot is `Lark_Assistant`, the new bot is `Agent_CRM`. There is
+no `/crm` prefix routing; `Lark_Assistant`'s instruction points CRM
 requests at the `Agent_CRM` bot.
 
 Create the app in the Lark Developer Console:
@@ -284,8 +282,7 @@ docker compose -f docker-compose.openmausbot.yml logs -f lark-frame
 curl localhost:8003/healthz   # "apps": {"default": {...}, "crm": {...}}
 ```
 
-Verify: DM the new `Agent_CRM` bot a CRM question with **no** `/crm`
-prefix. The frame log shows `decision=openmausbot_route bot=Agent_CRM
+Verify: DM the new `Agent_CRM` bot a CRM question. The frame log shows `decision=openmausbot_route bot=Agent_CRM
 app=crm`, and the reply comes from the new bot. A normal DM to the old
 bot still routes `app=default bot=Lark_Assistant`.
 
@@ -298,8 +295,7 @@ Behaviour notes:
   (WS retries with backoff, `/healthz` shows `crm.connected=false`).
 - Identity/history/gate semantics are unchanged. `open_id` differs per
   Lark app; identity lookup is union-first so the same user row
-  resolves from either bot. History is per bot+session, so the CRM
-  bot's conversation is separate from `/crm` turns on the old bot.
+  resolves from either bot. History is per bot+session.
   `LARK_USER_GATE=1` blocks unknown/disabled users from `Agent_CRM`
   through either entry point.
 - Card actions on the CRM bot go to `Agent_CRM`; cards on the default

@@ -1,0 +1,276 @@
+"""Bot reply -> Lark message: markdown cards, tables, buttons, directives.
+
+The MausBot bots answer in markdown. Lark's ``text`` message shows ``**`` and
+``| … |`` as raw characters, so a rich reply is rendered as Card JSON 2.0:
+markdown elements, GFM tables as card ``table`` components, long answers split
+over several cards (each well under Lark's ~30 KB card limit).
+
+Bots may end a reply with directives that the frame turns into UI:
+
+- ``[[NUT: A | B | C]]``  one-tap choice buttons (first = primary, a "Huỷ"/
+  "Hủy"/"Không" choice = danger). A tap is sent back to the bot as text.
+- ``[[XIN_QUYEN]]``       a "Gửi yêu cầu cấp quyền" button (user not in Staff).
+- ``[[CHUYEN_CRM]]``      Lark_Assistant hands the question to Agent_CRM.
+
+When a feature is off the directive is removed and replaced by plain text,
+so a soul that emits it never leaks ``[[…]]`` to users.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+
+# A card stays well below Lark's 30 KB request limit.
+MAX_CARD_BYTES = 24_000
+# One markdown element; long paragraphs are cut at line breaks.
+MAX_MD_CHARS = 5_000
+TABLE_PAGE_SIZE = 10
+MAX_TABLE_ROWS = 100
+MAX_BUTTONS = 6
+
+_DIRECTIVE = re.compile(r"\[\[\s*(NUT|XIN_QUYEN|CHUYEN_CRM)\s*(?::([^\]]*))?\]\]", re.IGNORECASE)
+_TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
+_HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.*)$")
+_DANGER = ("huỷ", "hủy", "không", "từ chối", "cancel")
+
+ACCESS_REQUEST_LABEL = "Gửi yêu cầu cấp quyền"
+ACCESS_REQUEST_FALLBACK = "Liên hệ admin CRM để được thêm vào bảng Staff."
+
+
+@dataclass
+class Directives:
+    text: str
+    buttons: list[str] = field(default_factory=list)
+    access_request: bool = False
+    handoff: bool = False
+
+
+def parse_directives(output: str) -> Directives:
+    """Router call: strip ``[[…]]`` directives from a bot reply."""
+    found = Directives(text=output or "")
+    for kind, arg in _DIRECTIVE.findall(output or ""):
+        kind = kind.upper()
+        if kind == "NUT":
+            for label in (arg or "").split("|"):
+                label = label.strip()[:40]
+                if label and label not in found.buttons:
+                    found.buttons.append(label)
+        elif kind == "XIN_QUYEN":
+            found.access_request = True
+        elif kind == "CHUYEN_CRM":
+            found.handoff = True
+    found.buttons = found.buttons[:MAX_BUTTONS]
+    found.text = re.sub(r"\n{3,}", "\n\n", _DIRECTIVE.sub("", output or "")).strip()
+    return found
+
+
+def text_fallback(d: Directives) -> str:
+    """Router call: the reply as plain text when buttons are off."""
+    parts = [d.text] if d.text else []
+    if d.buttons:
+        parts.append("Bạn trả lời: " + " / ".join(d.buttons))
+    if d.access_request:
+        parts.append(ACCESS_REQUEST_FALLBACK)
+    return "\n\n".join(parts).strip()
+
+
+def looks_rich(text: str) -> bool:
+    """Router call: does the text need a card (markdown / long)?"""
+    if len(text) > 600:
+        return True
+    return bool(
+        re.search(r"\*\*|__|^\s*[-*]\s|^\s*\d+\.\s|^\s*\||^#{1,6}\s|\[[^\]]+\]\(https?://", text, re.MULTILINE)
+    )
+
+
+# ---------------------------------------------------------------- markdown -> elements
+
+
+def _split_row(line: str) -> list[str]:
+    line = line.strip()
+    if line.startswith("|"):
+        line = line[1:]
+    if line.endswith("|"):
+        line = line[:-1]
+    return [c.strip().replace("<br>", "\n") for c in re.split(r"(?<!\\)\|", line)]
+
+
+def _table_element(header: list[str], rows: list[list[str]]) -> dict:
+    cols = [f"c{i}" for i in range(len(header))]
+    return {
+        "tag": "table",
+        "page_size": TABLE_PAGE_SIZE,
+        "row_height": "low",
+        "header_style": {"bold": True, "background_style": "grey", "text_align": "left"},
+        "columns": [
+            {"name": c, "display_name": (h or " ")[:60], "data_type": "lark_md", "width": "auto"}
+            for c, h in zip(cols, header)
+        ],
+        "rows": [
+            {c: (row[i] if i < len(row) else "") for i, c in enumerate(cols)}
+            for row in rows[:MAX_TABLE_ROWS]
+        ],
+    }
+
+
+def _md_element(text: str) -> dict:
+    return {"tag": "markdown", "content": text}
+
+
+def _normalize_md(text: str) -> str:
+    # Headings render inconsistently across Lark clients: make them bold.
+    out = []
+    for line in text.split("\n"):
+        m = _HEADING.match(line)
+        out.append(f"**{m.group(2).strip()}**" if m else line)
+    return "\n".join(out)
+
+
+def _chunks(text: str, limit: int) -> list[str]:
+    if len(text) <= limit:
+        return [text]
+    parts, cur = [], ""
+    for line in text.split("\n"):
+        while len(line) > limit:
+            if cur:
+                parts.append(cur)
+                cur = ""
+            parts.append(line[:limit])
+            line = line[limit:]
+        if len(cur) + len(line) + 1 > limit:
+            parts.append(cur)
+            cur = line
+        else:
+            cur = f"{cur}\n{line}" if cur else line
+    if cur:
+        parts.append(cur)
+    return parts
+
+
+def markdown_elements(text: str) -> list[dict]:
+    """Router call: markdown -> card 2.0 elements (tables become tables)."""
+    lines = (text or "").split("\n")
+    elements: list[dict] = []
+    buf: list[str] = []
+    i = 0
+
+    def flush() -> None:
+        block = "\n".join(buf).strip()
+        buf.clear()
+        if block:
+            for part in _chunks(_normalize_md(block), MAX_MD_CHARS):
+                elements.append(_md_element(part))
+
+    while i < len(lines):
+        line = lines[i]
+        if (
+            "|" in line
+            and i + 1 < len(lines)
+            and _TABLE_SEP.match(lines[i + 1])
+            and len(_split_row(line)) >= 2
+        ):
+            flush()
+            header = _split_row(line)
+            i += 2
+            rows = []
+            while i < len(lines) and "|" in lines[i] and lines[i].strip():
+                rows.append(_split_row(lines[i]))
+                i += 1
+            elements.append(_table_element(header, rows))
+            if len(rows) > MAX_TABLE_ROWS:
+                elements.append(_md_element(f"_… và {len(rows) - MAX_TABLE_ROWS} dòng nữa._"))
+            continue
+        buf.append(line)
+        i += 1
+    flush()
+    return elements
+
+
+# ---------------------------------------------------------------- cards
+
+
+def card(elements: list[dict], header: str | None = None, template: str = "blue") -> dict:
+    """Router call: a card 2.0 document (updatable, so taps can edit it)."""
+    doc: dict = {
+        "schema": "2.0",
+        "config": {"update_multi": True, "width_mode": "fill"},
+        "body": {"elements": elements or [_md_element(" ")]},
+    }
+    if header:
+        doc["header"] = {"title": {"tag": "plain_text", "content": header[:100]}, "template": template}
+    return doc
+
+
+def button_row(buttons: list[tuple[str, dict]]) -> dict:
+    """Router call: one row of buttons ``[(label, value), …]``; a value
+    ``{"url": …}`` opens that link, any other value is a callback."""
+    columns = []
+    for idx, (label, value) in enumerate(buttons):
+        style = "danger" if label.strip().lower().startswith(_DANGER) else ("primary" if idx == 0 else "default")
+        behavior = (
+            {"type": "open_url", "default_url": value["url"]}
+            if set(value) == {"url"}
+            else {"type": "callback", "value": value}
+        )
+        columns.append(
+            {
+                "tag": "column",
+                "width": "auto",
+                "elements": [
+                    {
+                        "tag": "button",
+                        "text": {"tag": "plain_text", "content": label},
+                        "type": style,
+                        "behaviors": [behavior],
+                    }
+                ],
+            }
+        )
+    return {"tag": "column_set", "flex_mode": "flow", "horizontal_spacing": "small", "columns": columns}
+
+
+def _size(doc: dict) -> int:
+    return len(json.dumps(doc, ensure_ascii=False).encode("utf-8"))
+
+
+def reply_cards(text: str, footer: list[dict] | None = None, header: str | None = None) -> list[dict]:
+    """Router call: one reply -> 1..n cards; ``footer`` goes on the last."""
+    elements = markdown_elements(text)
+    cards: list[dict] = []
+    cur: list[dict] = []
+    for el in elements:
+        if cur and _size(card(cur + [el])) > MAX_CARD_BYTES:
+            cards.append(card(cur))
+            cur = []
+        cur.append(el)
+    if cur or not cards:
+        cards.append(card(cur))
+    if footer:
+        last = cards[-1]["body"]["elements"]
+        if _size(card(last + footer)) > MAX_CARD_BYTES:
+            cards.append(card(list(footer)))
+        else:
+            last.extend(footer)
+    if header:
+        cards[0]["header"] = {"title": {"tag": "plain_text", "content": header[:100]}, "template": "blue"}
+    return cards
+
+
+def without_buttons(doc: dict, note: str) -> dict:
+    """Router call: the same card with its button rows replaced by a note."""
+    elements = [
+        el
+        for el in (doc.get("body") or {}).get("elements") or []
+        if el.get("tag") not in ("column_set", "button", "action")
+    ]
+    elements.append(_md_element(note))
+    new = dict(doc)
+    new["body"] = {**(doc.get("body") or {}), "elements": elements}
+    return new
+
+
+def split_text(text: str, limit: int = 3800) -> list[str]:
+    """Router call: plain-text fallback split (no silent truncation)."""
+    return _chunks(text, limit) if text else []

@@ -21,6 +21,16 @@ def _env(name: str, default: str = "") -> str:
     return getenv_secret(name, default)
 
 
+def _flag(name: str) -> bool:
+    """``$NAME`` is 1/true/yes/on."""
+    return _env(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _csv(name: str) -> tuple:
+    """``$NAME`` as a tuple of non-empty comma-separated values."""
+    return tuple(p.strip() for p in _env(name, "").split(",") if p.strip())
+
+
 def load_env_file(path: Path | None = None) -> Path | None:
     """Load the repo-root .env into os.environ; returns the path loaded."""
     env_path = path or Path(__file__).resolve().parents[2] / ".env"
@@ -131,7 +141,13 @@ def load_config() -> FrameConfig:
         openmausbot_routes=openmausbot_routes,
         user_service_url=_env("USER_SERVICE_URL"),
         user_service_api_key=_env("USER_SERVICE_API_KEY"),
-        user_gate=_env("LARK_USER_GATE", "").lower() in ("1", "true", "yes", "on"),
+        user_gate=_env("LARK_USER_GATE", "").lower() in ("1", "true", "yes", "on", "permission"),
+        user_gate_mode="permission" if _env("LARK_USER_GATE", "").lower() == "permission" else "identity",
+        provision_email_domains=tuple(
+            d.strip()
+            for d in _env("LARK_PROVISION_EMAIL_DOMAINS", "awing.vn").split(",")
+            if d.strip()
+        ),
         history_max_chars=int(_env("LARK_HISTORY_MAX_CHARS", "7000") or 7000),
         history_ttl_seconds=int(_env("LARK_HISTORY_TTL_SECONDS", "86400") or 86400),
         crm_app_id=crm_app_id,
@@ -141,6 +157,19 @@ def load_config() -> FrameConfig:
         crm_bot_open_id=_env("LARK_CRM_BOT_OPEN_ID") or None,
         crm_verification_token=_env("LARK_CRM_VERIFICATION_TOKEN"),
         crm_encrypt_key=_env("LARK_CRM_ENCRYPT_KEY"),
+        rich_replies=_flag("LARK_RICH_REPLIES"),
+        typing_reaction=_env("LARK_TYPING_REACTION", "").strip(),
+        friendly_errors=_flag("LARK_FRIENDLY_ERRORS"),
+        ops_alert_emails=_csv("LARK_OPS_ALERT_EMAILS"),
+        handoff=_flag("LARK_HANDOFF"),
+        crm_buttons=_flag("LARK_CRM_BUTTONS"),
+        access_request=_flag("LARK_ACCESS_REQUEST"),
+        crm_admin_emails=_csv("LARK_CRM_ADMIN_EMAILS"),
+        crm_staff_url=_env("LARK_CRM_STAFF_URL", "").strip(),
+        file_intake=_flag("LARK_FILE_INTAKE"),
+        file_intake_dir=_env("LARK_FILE_INTAKE_DIR", "/input") or "/input",
+        file_intake_max_bytes=int(_env("LARK_FILE_INTAKE_MAX_BYTES", str(20 * 1024 * 1024)) or 20 * 1024 * 1024),
+        awing_base_mcp_url=_env("AWING_BASE_MCP_URL", "").strip(),
     )
 
 
@@ -174,8 +203,7 @@ def main() -> None:
     state = FrameState(config)
     if state.crm_app:
         logger.info(
-            "CRM Lark bot enabled: second app wired 1:1 to MausBot "
-            "bot %s (no /crm prefix needed there)",
+            "CRM Lark bot enabled: second app wired 1:1 to MausBot bot %s",
             state.crm_app.fixed_bot,
         )
     if config.transport == "websocket":

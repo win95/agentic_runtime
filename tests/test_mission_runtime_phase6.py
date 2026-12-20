@@ -606,6 +606,37 @@ def test_card_mission_mismatch_refused(monkeypatch):
     assert "other_mission" in str(calls["sent"][0])
 
 
+def test_card_refused_click_does_not_consume_dedupe_key(monkeypatch):
+    """Click bị từ chối (mission mismatch) không tiêu dedupe key: sửa binding rồi bấm lại vẫn đi qua."""
+    from services.lark_frame.webhook import handle_card_action
+
+    state = _frame_state(monkeypatch)
+    calls = _stub_platform(monkeypatch, state)
+    binding = {"mission_id": "other_mission"}
+    monkeypatch.setattr(
+        state.seen,
+        "get_key",
+        lambda key: json.dumps({**binding, "source": "binding", "at": "2026-12-09"}),
+    )
+    payload = _card_payload(
+        {"action": "resolve", "chat_id": "oc_g", "incident_ref": "om_a"}
+    )
+    action = payload["action"]
+    key = state.seen_key(
+        state.default_app,
+        f"card:{payload['context']['open_message_id']}:{action['value']}",
+    )
+    handle_card_action(state, payload, key)
+    assert calls["enqueued"] == []
+    assert not state.seen.contains(key)
+    binding["mission_id"] = MISSION_ID
+    handle_card_action(state, payload, key)
+    assert len(calls["enqueued"]) == 1
+    # A real duplicate of the accepted click is still dropped.
+    handle_card_action(state, payload, key)
+    assert len(calls["enqueued"]) == 1
+
+
 def test_card_same_mission_binding_passes(monkeypatch):
     """Binding đúng mission của card -> enqueue bình thường."""
     from services.lark_frame.webhook import handle_card_action
@@ -671,3 +702,37 @@ def test_apply_todo_approval_empty_ids_refused():
     )
     assert result.get("errors"), "empty approval ids must be refused"
     assert "approval id" in result["errors"][0]
+
+
+def test_gate_refusal_text_is_rate_limited(monkeypatch):
+    """User bị gate chặn spam liên tục -> bot chỉ trả lời trong hạn mức refusal/giờ."""
+    from types import SimpleNamespace
+
+    from services.lark_frame.routing import NormalizedMessage, RouteDecision
+    from services.lark_frame.webhook import (
+        CRM_GATE_REFUSAL_TEXT,
+        FrameState,
+        dispatch_message_to_openmausbot,
+    )
+
+    state = _frame_state(monkeypatch)
+    state.config.user_gate = True
+    state.config.crm_app_id, state.config.crm_app_secret = "cli_crm", "s"
+    state = FrameState(state.config)
+    calls = _stub_platform(monkeypatch, state)
+    monkeypatch.setattr(
+        state.identity,
+        "resolve",
+        lambda *a, **k: SimpleNamespace(outcome="unknown", identity=None),
+    )
+    for i in range(state.rate_limiter.refusal_per_hour + 3):
+        msg = NormalizedMessage(
+            message_id=f"om_{i}", root_id="", chat_id="oc_dm", chat_type="p2p",
+            sender_type="user", sender_id={"open_id": "ou_x"}, text="hi",
+            mentions=[], msg_type="text",
+        )
+        assert dispatch_message_to_openmausbot(
+            state, msg, RouteDecision(action="route", reason="ok"), state.crm_app
+        ) == 200
+    refusals = [c for c in calls["sent"] if CRM_GATE_REFUSAL_TEXT in str(c)]
+    assert len(refusals) == state.rate_limiter.refusal_per_hour

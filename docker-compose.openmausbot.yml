@@ -138,6 +138,8 @@ services:
       - claude-home:/home/node/.claude
       # File bot tạo cho user ghi vào đây; file-link-mcp đọc để upload.
       - openmausbot-output:/home/node/output
+      # File người dùng gửi (đính kèm chat / thư mục Drive), bot chỉ đọc.
+      - openmausbot-input:/home/node/input:ro
     healthcheck:
       test:
         - CMD-SHELL
@@ -167,16 +169,28 @@ services:
       FILE_LINK_ALLOWED_EXTENSIONS: ${FILE_LINK_ALLOWED_EXTENSIONS:-}
       # Token bắt buộc: rỗng thì wrapper từ chối mọi upload (401).
       FILE_LINK_MCP_TOKEN: ${FILE_LINK_MCP_TOKEN:-}
-      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-}
-      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-}
-      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-}
-      MINIO_BUCKET: ${MINIO_BUCKET:-agentic-runtime}
-      MINIO_SECURE: ${MINIO_SECURE:-false}
+      # MinIO của chính stack này (service omb-minio bên dưới): upload qua
+      # mạng nội bộ; link tải ký theo địa chỉ người dùng mở được
+      # (OMB_MINIO_PUBLIC_ENDPOINT = IP LAN / tên miền của máy, cổng 9000).
+      MINIO_ENDPOINT: omb-minio:9000
+      MINIO_ACCESS_KEY: ${OMB_MINIO_ROOT_USER:?OMB_MINIO_ROOT_USER must be set in .env}
+      MINIO_SECRET_KEY: ${OMB_MINIO_ROOT_PASSWORD:?OMB_MINIO_ROOT_PASSWORD must be set in .env}
+      MINIO_BUCKET: ${OMB_MINIO_BUCKET:-openmausbot-files}
+      MINIO_SECURE: "false"
       MINIO_REGION: ${MINIO_REGION:-us-east-1}
       # Endpoint trong presigned URL phải với tới được từ trình duyệt user.
-      MINIO_PRESIGN_ENDPOINT: ${MINIO_PRESIGN_ENDPOINT:-}
-      MINIO_PRESIGN_SECURE: ${MINIO_PRESIGN_SECURE:-}
+      MINIO_PRESIGN_ENDPOINT: ${OMB_MINIO_PUBLIC_ENDPOINT:-127.0.0.1:9000}
+      MINIO_PRESIGN_SECURE: ${OMB_MINIO_PUBLIC_SECURE:-false}
       MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS: ${MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS:-86400}
+      # Lark Drive (thư mục Agent_CRM nhóm/cá nhân) + gửi file vào chat,
+      # bằng app CRM. Thiếu quyền Drive/IM thì tool tự lùi sang link MinIO.
+      LARK_CRM_APP_ID: ${LARK_CRM_APP_ID:-}
+      LARK_CRM_APP_SECRET_FILE: /run/secrets/lark_crm_app_secret
+      LARK_WEB_DOMAIN: ${LARK_WEB_DOMAIN:-}
+      FILE_LINK_DRIVE_ROOT: ${FILE_LINK_DRIVE_ROOT:-Agent_CRM}
+      FILE_LINK_INPUT_DIR: /input
+    secrets:
+      - lark_crm_app_secret
     env_file:
       - path: .env
         required: false
@@ -185,8 +199,36 @@ services:
       - "127.0.0.1:${FILE_LINK_MCP_PORT:-8005}:8005"
     volumes:
       - openmausbot-output:/output:ro
+      # File người dùng chia sẻ (Drive) được tải về đây cho bot đọc.
+      - openmausbot-input:/input
+    depends_on:
+      omb-minio:
+        condition: service_started
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8005/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Kho file cho link tải 24h của file-link-mcp. Tên service riêng
+  # (omb-minio) để không đụng service "minio" của docker-compose.yml.
+  # Cổng S3 mở ra LAN để người dùng Lark tải được link; console chỉ mở
+  # localhost. Đăng nhập riêng OMB_MINIO_ROOT_* (không dùng minioadmin).
+  omb-minio:
+    image: bitnamilegacy/minio:latest
+    environment:
+      MINIO_ROOT_USER: ${OMB_MINIO_ROOT_USER:?OMB_MINIO_ROOT_USER must be set in .env}
+      MINIO_ROOT_PASSWORD: ${OMB_MINIO_ROOT_PASSWORD:?OMB_MINIO_ROOT_PASSWORD must be set in .env}
+      MINIO_DEFAULT_BUCKETS: ${OMB_MINIO_BUCKET:-openmausbot-files}
+      MINIO_BROWSER: "on"
+    ports:
+      - "${OMB_MINIO_PORT:-9000}:9000"
+      - "127.0.0.1:${OMB_MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - omb-minio-data:/bitnami/minio/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -207,7 +249,7 @@ services:
       LARK_ALLOW_ALL: ${LARK_ALLOW_ALL:-}
       LARK_ALLOWLIST: ${LARK_ALLOWLIST:-}
       LARK_BOT_OPEN_ID: ${LARK_BOT_OPEN_ID:-}
-      # Bot Lark thứ hai nối thẳng Agent_CRM (không cần gõ /crm).
+      # Bot Lark thứ hai nối thẳng Agent_CRM.
       # Để trống cả hai = tắt, frame chạy một app như cũ. Secret đi
       # qua Docker secret lark_crm_app_secret, không để plain ở đây.
       # open_id khác nhau theo app: LARK_ALLOW_ALL áp cho cả hai app,
@@ -230,11 +272,24 @@ services:
       USER_SERVICE_URL: http://user-service:8001
       USER_SERVICE_API_KEY: ${USER_SERVICE_API_KEY:-}
       LARK_USER_GATE: ${LARK_USER_GATE:-}
+      LARK_PROVISION_EMAIL_DOMAINS: ${LARK_PROVISION_EMAIL_DOMAINS:-awing.vn}
       LARK_HISTORY_MAX_CHARS: ${LARK_HISTORY_MAX_CHARS:-7000}
       LARK_HISTORY_TTL_SECONDS: ${LARK_HISTORY_TTL_SECONDS:-86400}
-      # Rule routing: tin thường -> Lark_Assistant; /crm ... -> Agent_CRM.
-      # Có thể override bằng LARK_OPENMAUSBOT_ROUTES trong .env.
-      LARK_OPENMAUSBOT_ROUTES: '${LARK_OPENMAUSBOT_ROUTES:-{"default":"Lark_Assistant","routes":[{"prefix":"/crm","bot":"Agent_CRM","strip_prefix":true}]}}'
+      # Mỗi bot Lark nối 1:1 một bot MausBot: bot Lark mặc định -> Lark_Assistant,
+      # bot Lark CRM (LARK_CRM_APP_ID) -> Agent_CRM. Không còn routing /crm.
+      LARK_OPENMAUSBOT_ROUTES: '${LARK_OPENMAUSBOT_ROUTES:-{"default":"Lark_Assistant","routes":[]}}'
+      # Trải nghiệm người dùng — mọi cờ mặc định TẮT (services/lark_frame/README.md).
+      LARK_RICH_REPLIES: ${LARK_RICH_REPLIES:-}
+      LARK_TYPING_REACTION: ${LARK_TYPING_REACTION:-}
+      LARK_FRIENDLY_ERRORS: ${LARK_FRIENDLY_ERRORS:-}
+      LARK_OPS_ALERT_EMAILS: ${LARK_OPS_ALERT_EMAILS:-}
+      LARK_HANDOFF: ${LARK_HANDOFF:-}
+      LARK_CRM_BUTTONS: ${LARK_CRM_BUTTONS:-}
+      LARK_ACCESS_REQUEST: ${LARK_ACCESS_REQUEST:-}
+      LARK_CRM_ADMIN_EMAILS: ${LARK_CRM_ADMIN_EMAILS:-}
+      AWING_BASE_MCP_URL: ${AWING_BASE_MCP_URL:-}
+      # File/ảnh người dùng gửi 1-1 cho Agent_CRM -> /input (bot đọc ở /home/node/input).
+      LARK_FILE_INTAKE: ${LARK_FILE_INTAKE:-}
     secrets:
       - lark_app_secret
       - lark_crm_app_secret
@@ -248,6 +303,8 @@ services:
     volumes:
       - ./services/lark_frame:/app/services/lark_frame:ro
       - openmausbot-run:/run/openmausbot:ro
+      # File người dùng đính kèm trong chat với Agent_CRM (LARK_FILE_INTAKE).
+      - openmausbot-input:/input
     # Nguyên tắc tran 2026-12-16: service ngoài chết thì lõi vẫn chạy,
     # chỉ rỗng dữ liệu — frame không chờ dependency healthy mới start;
     # danh tính/lịch sử degrade rỗng, tin đầu có thể down-text tới
@@ -268,12 +325,51 @@ services:
       retries: 10
     restart: unless-stopped
 
+  # Nhắc việc CRM qua Lark (nhắc sáng, trước/sau lịch hẹn, báo cáo tuần).
+  # Chỉ chạy khi bật profile: docker compose --profile crm-notifier up -d crm-notifier
+  # và CRM_NOTIFY_ENABLED=1. Mặc định dry-run: mọi tin gửi cho
+  # CRM_NOTIFY_ADMIN_EMAILS (services/crm_notifier/__main__.py).
+  crm-notifier:
+    profiles: ["crm-notifier"]
+    build:
+      context: .
+      dockerfile: services/lark_frame/Dockerfile
+    command: ["python", "-m", "services.crm_notifier"]
+    environment:
+      LARK_CRM_APP_ID: ${LARK_CRM_APP_ID:-}
+      LARK_CRM_APP_SECRET_FILE: /run/secrets/lark_crm_app_secret
+      LARK_CRM_BOT_NAME: ${LARK_CRM_BOT_NAME:-Agent_CRM}
+      LARK_MISSION_ID: ${LARK_MISSION_ID:-}
+      REDIS_URL: redis://lark-redis:6379/2
+      AWING_BASE_MCP_URL: ${AWING_BASE_MCP_URL:-}
+      # Người nhận / admin lấy từ quyền crm_notify / crm_admin của user-service
+      # khi CRM_NOTIFY_RECIPIENTS / CRM_NOTIFY_ADMIN_EMAILS để trống.
+      USER_SERVICE_URL: http://user-service:8001
+      USER_SERVICE_API_KEY: ${USER_SERVICE_API_KEY:-}
+      CRM_NOTIFY_ENABLED: ${CRM_NOTIFY_ENABLED:-}
+      CRM_NOTIFY_DRY_RUN: ${CRM_NOTIFY_DRY_RUN:-1}
+      CRM_NOTIFY_RECIPIENTS: ${CRM_NOTIFY_RECIPIENTS:-}
+      CRM_NOTIFY_ADMIN_EMAILS: ${CRM_NOTIFY_ADMIN_EMAILS:-}
+      CRM_NOTIFY_JOBS: ${CRM_NOTIFY_JOBS:-morning,meeting,followup,weekly}
+      CRM_MORNING_AT: ${CRM_MORNING_AT:-08:30}
+      CRM_WEEKLY_AT: ${CRM_WEEKLY_AT:-08:00}
+      CRM_STALE_DAYS: ${CRM_STALE_DAYS:-14}
+      CRM_STALE_MAX: ${CRM_STALE_MAX:-10}
+    secrets:
+      - lark_crm_app_secret
+    depends_on:
+      lark-redis:
+        condition: service_started
+    restart: unless-stopped
+
 volumes:
   lark-redis-data:
   user-postgres-data:
   openmausbot-data:
   openmausbot-run:
   # File bot tạo cho user; sau này frame gửi file thật cũng dùng volume này.
+  omb-minio-data:
+  openmausbot-input:
   openmausbot-output:
   # Chứa bản copy của ~/.claude từ host (credentials + settings).
   # Lần đầu trên máy mới:

@@ -202,6 +202,14 @@ def _build_channel(state: FrameState, app: LarkApp) -> FeishuChannel:
             # No message_id / chat_id — visible, not a silent drop.
             state.log_event(decision="drop", reason="unnormalized", app=app.name)
             return
+        # File / image messages keep Lark's own content JSON (file_key,
+        # file_name, image_key) so the frame can download the attachment.
+        raw_msg = getattr(msg, "raw", None)
+        raw_content = raw_msg.get("content") if isinstance(raw_msg, dict) else None
+        if normalized.msg_type in ("file", "image") and raw_content:
+            content_json = raw_content if isinstance(raw_content, str) else json.dumps(raw_content)
+        else:
+            content_json = json.dumps({"text": normalized.text}, ensure_ascii=False)
         # The message path is sync (urllib) — run it off the loop.
         await asyncio.to_thread(handle_message_event, state, {
             "message": {
@@ -212,7 +220,7 @@ def _build_channel(state: FrameState, app: LarkApp) -> FeishuChannel:
                 "chat_id": normalized.chat_id,
                 "chat_type": normalized.chat_type,
                 "message_type": normalized.msg_type,
-                "content": json.dumps({"text": normalized.text}, ensure_ascii=False),
+                "content": content_json,
                 "mentions": [
                     {"id": {"open_id": m}} for m in normalized.mentions
                 ],

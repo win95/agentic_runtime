@@ -90,6 +90,16 @@ async function main() {
     }
   }
 
+  // CRM replies (reports, schedules, write previews) need room; other
+  // bots stay short. Matches the frame's CRM bot names.
+  const crmNames = new Set(['Agent_CRM', 'Agent CRM', process.env.LARK_CRM_BOT_NAME || 'Agent_CRM']);
+  const promptFor = (bot) => crmNames.has(bot.name)
+    ? 'Bạn nhận một tin nhắn từ Lark gửi Agent_CRM. Trả lời bằng tiếng Việt, ' +
+      'chỉ gửi nội dung tin nhắn cho người dùng, không kể lại quá trình gọi tool. ' +
+      'Báo cáo, danh sách, lịch và bản xem trước khi ghi thì trình bày đủ theo hướng dẫn của bạn.'
+    : 'Bạn nhận một tin nhắn từ Lark. Trả lời ngắn gọn bằng tiếng Việt, ' +
+      'chỉ gửi nội dung tin nhắn cho người dùng, không thêm tiêu đề hay giải thích.';
+
   const routes = {};
   for (const bot of selected) {
     const created = await jsonApi('/api/webhooks', {
@@ -97,9 +107,7 @@ async function main() {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         name: `lark-frame-forward-${slug(bot.name)}`,
-        prompt:
-          'Bạn nhận một tin nhắn từ Lark. Trả lời ngắn gọn bằng tiếng Việt, ' +
-          'chỉ gửi nội dung tin nhắn cho người dùng, không thêm tiêu đề hay giải thích.',
+        prompt: promptFor(bot),
         botId: bot.id,
         runOn: 'maus',
         delivery: 'run',

@@ -34,6 +34,8 @@ class UserRead(BaseModel):
     created_at: datetime | None = None
     display_name: str | None = None
     contact_email: str | None = None
+    # Bot permissions (user_permissions); filled by the identity lookup.
+    permissions: list[str] = Field(default_factory=list)
 
 
 class UserProfileUpdate(BaseModel):

@@ -68,3 +68,30 @@ per-user cost caps, CORS. Each is a small follow-up on top of this
 base, not a redesign. (Rate limiting on login/register is IN the
 base since 2026-11-16: 5/min per email+IP on login, 5/min per IP on
 register — see `services/user_service/rate_limit.py`.)
+
+
+## Bot permissions (migration 0005)
+
+`user_permissions` is the one place that says who may do what with the Lark bots.
+lark-frame and crm-notifier read it (cached 5 min); their env lists
+(`LARK_CRM_ADMIN_EMAILS`, `LARK_OPS_ALERT_EMAILS`, `CRM_NOTIFY_*`) remain a fallback
+when this service is down.
+
+| Permission | Meaning |
+| --- | --- |
+| `crm_admin` | Gets "request access" cards for Agent_CRM; CRM bot admin |
+| `ops_alert` | Gets bot incident alerts (`LARK_FRIENDLY_ERRORS`) |
+| `crm_notify` | Gets crm-notifier reminders when `CRM_NOTIFY_RECIPIENTS` is empty |
+| `crm_access` | May use Agent_CRM when `LARK_USER_GATE=permission` |
+
+Manage (inside the container):
+
+```bash
+docker exec agentic_runtime-user-service-1 python -m services.user_service.manage list
+docker exec agentic_runtime-user-service-1 python -m services.user_service.manage grant a@awing.vn crm_admin ops_alert
+docker exec agentic_runtime-user-service-1 python -m services.user_service.manage revoke a@awing.vn ops_alert
+```
+
+API (service key): `GET /admin/permissions`, `GET /admin/permissions/{p}`,
+`PUT|DELETE /admin/permissions/{p}/{email}`. `GET /admin/users/by-identity` returns
+`permissions`, and the bot sees them in its "Người dùng hiện tại" line.

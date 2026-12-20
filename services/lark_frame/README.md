@@ -91,16 +91,37 @@ the bot's output. `PLATFORM_BASE_URL` / `PLATFORM_API_KEY` are then unused.
 | `OPENMAUSBOT_API_BASE` | no | OpenMausBot UI/API base, default `http://openmausbot:8799`. |
 | `OPENMAUSBOT_API_TOKEN` | no | Bearer token file for reading run results, default `/run/openmausbot/api-token`. |
 | `OPENMAUSBOT_REPLY_TIMEOUT` | no | Max seconds to wait for a bot answer, default `180`. |
-| `LARK_OPENMAUSBOT_ROUTES` | no | JSON routing rules, e.g. `{"default":"Lark_Assistant","routes":[{"prefix":"/crm","bot":"Agent_CRM","strip_prefix":true}]}`. Rules may match `prefix` (word boundary, leading @mention tolerated), `chat_id` or `sender`; first match wins. Exact `/crm` replies with usage guidance. |
+| `LARK_OPENMAUSBOT_ROUTES` | no | JSON routing rules for the default Lark bot, default `{"default":"Lark_Assistant","routes":[]}` (no `/crm` prefix: each Lark bot maps 1:1 to one MausBot bot). Optional rules may match `chat_id` or `sender` (or a `prefix`); first match wins. |
 | `USER_SERVICE_URL` / `USER_SERVICE_API_KEY` | no | Identity enrichment via user_service by-identity (union first, then open_id). Empty or unreachable = empty identity, forwarding continues (fail-open). |
 | `LARK_USER_GATE` | no | Default off (open). `1` blocks verified unknown/disabled users from `Agent_CRM` only; outages still fail open. Blocked messages are not dedupe-marked. |
+| `LARK_PROVISION_EMAIL_DOMAINS` | no | Default `awing.vn`. An unknown sender whose Lark contact email ends with one of these (comma-separated) domains is created in user_service and linked by `union:<union_id>`, so both bots see their name/email from the first message. Empty = off. Ignored while `LARK_USER_GATE` is on. |
 | `LARK_HISTORY_MAX_CHARS` / `LARK_HISTORY_TTL_SECONDS` | no | Per bot+session history in Redis, char cap only (default 7000), sliding TTL (default 86400). `bắt đầu lại` / `/reset` clears one bot's history. |
 | (file links) | no | `Agent_CRM` instruction tells the bot to write user files to `/home/node/output/`, call the `file-link-mcp` tool `upload_file_for_download`, and include the presigned download link (24h) in the reply. Interim until real Lark file send; see deploy doc section 8. |
-| `LARK_CRM_APP_ID` / `LARK_CRM_APP_SECRET` | no | Second Lark Custom App wired 1:1 to the CRM MausBot bot — users pick that bot in the Lark chat list, no `/crm` prefix. Both or neither; partial config disables it with a log error. Empty = single-app behaviour. See deploy doc section 9. |
+| `LARK_CRM_APP_ID` / `LARK_CRM_APP_SECRET` | no | Second Lark Custom App wired 1:1 to the CRM MausBot bot — users pick that bot in the Lark chat list. Both or neither; partial config disables it with a log error. Empty = single-app behaviour. See deploy doc section 9. |
 | `LARK_CRM_BOT_NAME` | no | MausBot bot the CRM app forwards to, default `Agent_CRM`. |
 | `LARK_CRM_ALLOWLIST` | conditional | Sender `open_id`s for the CRM app (they differ per Lark app). Required when `LARK_ALLOW_ALL` is off; `LARK_ALLOW_ALL` covers both apps. |
 | `LARK_CRM_BOT_OPEN_ID` | no | CRM bot's own open_id override for @bot detection; unset = fetched at startup. |
 | `LARK_CRM_VERIFICATION_TOKEN` / `LARK_CRM_ENCRYPT_KEY` | webhook | The CRM app's own webhook verification values. Keep the token distinct from the default app's — it selects the app for card callbacks. |
+
+`LARK_USER_GATE=permission` blocks Agent_CRM users who lack the `crm_access` (or `crm_admin`) permission in user_service; `1` keeps the identity-only gate. CRM admins and ops-alert recipients = the env lists plus user_service permissions `crm_admin` / `ops_alert` (see services/user_service/README.md).
+
+user_service is optional. When it is not configured, down, or has no record for the sender, the identity line ("Người dùng hiện tại: name (email)") is built from the Lark contact directory instead, for every sender. Only `LARK_USER_GATE=1` makes user_service decide who may talk to Agent_CRM.
+
+### UX features (all default off)
+
+| Var | Effect |
+| --- | --- |
+| `LARK_RICH_REPLIES=1` | Markdown answers go out as Card 2.0: bold/lists render, GFM tables become card tables, long answers split over several cards. Off: plain text, split at ~3800 chars (never cut). |
+| `LARK_TYPING_REACTION=OnIt` | Emoji on the user's message while the bot works, removed when it answers. Needs the reaction scope on each app. |
+| `LARK_FRIENDLY_ERRORS=1` + `LARK_OPS_ALERT_EMAILS` | Runtime failures ("This run didn't finish…", no output, deliver error, awing-base down) become one Vietnamese line for the user and a DM to the admins (one per kind per 15 min). |
+| `LARK_HANDOFF=1` | Lark_Assistant answers `[[CHUYEN_CRM]]` for CRM questions; the frame asks Agent_CRM and replies in the same chat ("Agent_CRM trả lời:"). Needs the matching Lark_Assistant soul. |
+| `LARK_CRM_BUTTONS=1` | `[[NUT: A \| B]]` at the end of an answer -> one-tap buttons; the first tap wins, the card shows "Đã chọn: X", the bot receives `[Bấm nút] X`. Needs card callbacks on the CRM app. |
+| `LARK_ACCESS_REQUEST=1` + `LARK_CRM_ADMIN_EMAILS` (+ `LARK_CRM_STAFF_URL`) | `[[XIN_QUYEN]]` -> "Gửi yêu cầu cấp quyền"; admins get the requester's name/email with "Mở bảng Staff" (link), "Đã thêm xong" and "Từ chối". The admin adds the Staff row on Lark Base (no write tool), then "Đã thêm xong" tells the requester. |
+| `AWING_BASE_MCP_URL` | Also adds `awing_base` (true/false, checked once a minute) to `/healthz`. |
+
+Without a flag the directive is removed and replaced by text, so a soul that emits it never leaks `[[…]]`. Bot open_ids that fail at startup are retried every 60 s (no more loose mode until restart).
+
+Proactive reminders live in `services/crm_notifier` (own compose profile `crm-notifier`, `CRM_NOTIFY_ENABLED=1`, dry-run by default).
 
 With the manifest form, the frame selects a bot by name and posts to that
 bot's webhook. Bot names must match `name` in OpenMausBot's `/data/bots.json`;

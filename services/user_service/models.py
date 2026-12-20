@@ -77,3 +77,26 @@ class TasklistMembership(Base):
             "ix_tasklist_memberships_member_open_id", "member_open_id"
         ),
     )
+
+
+# What a user may do with the bots (migration 0005). One row per grant.
+# The bots read these lists instead of per-service env vars.
+PERMISSIONS = {
+    "crm_admin": "Duyệt yêu cầu dùng Agent_CRM, quản trị bot CRM",
+    "ops_alert": "Nhận cảnh báo sự cố của bot",
+    "crm_notify": "Nhận tin nhắc việc CRM (crm-notifier)",
+    "crm_access": "Được dùng Agent_CRM khi bật LARK_USER_GATE=permission",
+}
+
+
+class UserPermission(Base):
+    __tablename__ = "user_permissions"
+
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    permission: Mapped[str] = mapped_column(String(64), primary_key=True)
+    granted_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow)
+
+    __table_args__ = (Index("ix_user_permissions_permission", "permission"),)

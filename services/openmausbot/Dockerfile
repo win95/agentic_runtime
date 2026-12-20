@@ -16,6 +16,9 @@ RUN apt-get update \
 
 COPY services/openmausbot/entrypoint.sh /usr/local/bin/openmausbot-entrypoint.sh
 RUN chmod 0755 /usr/local/bin/openmausbot-entrypoint.sh
+# Bot tasks run as node (uid 1000) and write user files here for
+# file-link-mcp; a fresh named volume copies this ownership.
+RUN mkdir -p /home/node/output && chown node:node /home/node/output
 
 EXPOSE 8799 8800
 

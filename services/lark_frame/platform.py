@@ -359,3 +359,256 @@ def fetch_bot_open_id(app_id: str, app_secret: str) -> str | None:
     bot = data.get("bot") or data
     open_id = bot.get("open_id") or bot.get("openid") or ""
     return open_id or None
+
+
+# ---------------------------------------------------------------- rich messages
+# Cards, card updates, reactions and sends addressed by email. Every call
+# is best-effort: failures are logged and returned as None/False, never
+# raised, so a Lark hiccup cannot break the frame.
+
+
+def _request_json(
+    method: str, url: str, payload: dict | None, headers: dict, timeout: float
+) -> tuple[int, dict]:
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    hdrs = dict(headers)
+    if data is not None:
+        hdrs["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8")
+            return resp.status, (json.loads(raw) if raw.strip() else {})
+    except urllib.error.HTTPError as exc:
+        try:
+            body = json.loads(exc.read().decode("utf-8"))
+        except Exception:  # noqa: BLE001 — body is not JSON
+            body = {"detail": exc.reason}
+        raise PlatformError(f"{url} -> HTTP {exc.code}: {body}") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise PlatformError(f"{url} -> {exc}") from exc
+
+
+def _lark_call(
+    app_id: str, app_secret: str, method: str, path: str, payload: dict | None, what: str
+) -> dict | None:
+    """Service call: one tenant-token Lark API call -> its ``data`` or None."""
+    token = _tenant_access_token(app_id, app_secret)
+    if token is None:
+        return None
+    try:
+        status, body = _request_json(
+            method,
+            f"{LARK_DOMAIN}{path}",
+            payload,
+            {"Authorization": f"Bearer {token}"},
+            _TIMEOUT_SECONDS,
+        )
+    except PlatformError as exc:
+        logger.warning("Lark %s failed: %s", what, exc)
+        return None
+    if status != 200 or body.get("code") != 0:
+        logger.warning("Lark %s failed: HTTP %s code=%s msg=%s", what, status, body.get("code"), str(body.get("msg"))[:120])
+        return None
+    return body.get("data") or {}
+
+
+def send_message(
+    app_id: str,
+    app_secret: str,
+    *,
+    receive_id: str,
+    receive_id_type: str,
+    msg_type: str,
+    content: dict,
+) -> dict | None:
+    """POST im/v1/messages -> message data (message_id, chat_id) or None."""
+    return _lark_call(
+        app_id,
+        app_secret,
+        "POST",
+        f"/open-apis/im/v1/messages?receive_id_type={receive_id_type}",
+        {
+            "receive_id": receive_id,
+            "msg_type": msg_type,
+            "content": json.dumps(content, ensure_ascii=False),
+        },
+        "send",
+    )
+
+
+def reply_message(
+    app_id: str,
+    app_secret: str,
+    *,
+    message_id: str,
+    msg_type: str,
+    content: dict,
+    reply_in_thread: bool = True,
+) -> dict | None:
+    """POST im/v1/messages/:id/reply -> message data or None."""
+    if not message_id:
+        return None
+    return _lark_call(
+        app_id,
+        app_secret,
+        "POST",
+        f"/open-apis/im/v1/messages/{message_id}/reply",
+        {
+            "msg_type": msg_type,
+            "content": json.dumps(content, ensure_ascii=False),
+            "reply_in_thread": bool(reply_in_thread),
+        },
+        "reply",
+    )
+
+
+def send_or_reply_card(
+    app_id: str,
+    app_secret: str,
+    *,
+    chat_id: str,
+    card: dict,
+    message_id: str | None = None,
+) -> str | None:
+    """Reply with a card in the asker's thread, else post it; -> message_id."""
+    data = None
+    if message_id:
+        data = reply_message(
+            app_id, app_secret, message_id=message_id, msg_type="interactive", content=card
+        )
+    if data is None and chat_id:
+        data = send_message(
+            app_id,
+            app_secret,
+            receive_id=chat_id,
+            receive_id_type="chat_id",
+            msg_type="interactive",
+            content=card,
+        )
+    return (data or {}).get("message_id") if data is not None else None
+
+
+def send_card_to_email(
+    app_id: str, app_secret: str, *, email: str, card: dict
+) -> dict | None:
+    """DM a card to a user by email -> {message_id, chat_id} or None."""
+    return send_message(
+        app_id,
+        app_secret,
+        receive_id=email,
+        receive_id_type="email",
+        msg_type="interactive",
+        content=card,
+    )
+
+
+def send_text_to_email(app_id: str, app_secret: str, *, email: str, text: str) -> dict | None:
+    """DM a plain text to a user by email -> message data or None."""
+    return send_message(
+        app_id,
+        app_secret,
+        receive_id=email,
+        receive_id_type="email",
+        msg_type="text",
+        content={"text": text},
+    )
+
+
+def patch_card(app_id: str, app_secret: str, *, message_id: str, card: dict) -> bool:
+    """PATCH im/v1/messages/:id with a new card (card needs update_multi)."""
+    if not message_id:
+        return False
+    return (
+        _lark_call(
+            app_id,
+            app_secret,
+            "PATCH",
+            f"/open-apis/im/v1/messages/{message_id}",
+            {"content": json.dumps(card, ensure_ascii=False)},
+            "card update",
+        )
+        is not None
+    )
+
+
+def add_reaction(app_id: str, app_secret: str, *, message_id: str, emoji_type: str) -> str | None:
+    """Add an emoji reaction to a message -> reaction_id or None."""
+    if not message_id or not emoji_type:
+        return None
+    data = _lark_call(
+        app_id,
+        app_secret,
+        "POST",
+        f"/open-apis/im/v1/messages/{message_id}/reactions",
+        {"reaction_type": {"emoji_type": emoji_type}},
+        "reaction add",
+    )
+    return (data or {}).get("reaction_id") if data is not None else None
+
+
+def delete_reaction(app_id: str, app_secret: str, *, message_id: str, reaction_id: str) -> bool:
+    """Remove one reaction this app added."""
+    if not message_id or not reaction_id:
+        return False
+    return (
+        _lark_call(
+            app_id,
+            app_secret,
+            "DELETE",
+            f"/open-apis/im/v1/messages/{message_id}/reactions/{reaction_id}",
+            None,
+            "reaction delete",
+        )
+        is not None
+    )
+
+
+def open_id_for_email(app_id: str, app_secret: str, *, email: str) -> str | None:
+    """This app's open_id for a user email (contact batch_get_id) or None."""
+    if not email:
+        return None
+    data = _lark_call(
+        app_id,
+        app_secret,
+        "POST",
+        "/open-apis/contact/v3/users/batch_get_id?user_id_type=open_id",
+        {"emails": [email]},
+        "open_id lookup",
+    )
+    for user in (data or {}).get("user_list") or []:
+        if (user.get("email") or "").lower() == email.lower() and user.get("user_id"):
+            return user["user_id"]
+    return None
+
+
+def download_message_resource(
+    app_id: str, app_secret: str, *, message_id: str, key: str, kind: str, max_bytes: int
+) -> bytes:
+    """GET im/v1/messages/:id/resources/:key?type=file|image -> bytes.
+
+    Raises PlatformError (scope missing, too large, network)."""
+    token = _tenant_access_token(app_id, app_secret)
+    if token is None:
+        raise PlatformError("no tenant token")
+    req = urllib.request.Request(
+        f"{LARK_DOMAIN}/open-apis/im/v1/messages/{message_id}/resources/{key}?type={kind}",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            if (resp.headers.get("Content-Type") or "").startswith("application/json"):
+                body = json.loads(resp.read().decode("utf-8") or "{}")
+                raise PlatformError(f"resource download: code={body.get('code')} {str(body.get('msg'))[:120]}")
+            data = resp.read(max_bytes + 1)
+    except urllib.error.HTTPError as exc:
+        try:
+            body = json.loads(exc.read().decode("utf-8"))
+        except Exception:  # noqa: BLE001
+            body = {}
+        raise PlatformError(f"resource download: HTTP {exc.code} code={body.get('code')} {str(body.get('msg'))[:120]}") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise PlatformError(f"resource download: {exc}") from exc
+    if len(data) > max_bytes:
+        raise PlatformError(f"file lớn hơn {max_bytes // (1024 * 1024)}MB")
+    return data

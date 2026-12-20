@@ -27,6 +27,7 @@ CRM_BOT_NAMES = frozenset({"Agent_CRM", "Agent CRM"})
 IDENTITY_CACHE_SECONDS = 3600.0
 IDENTITY_NEGATIVE_CACHE_SECONDS = 60.0
 IDENTITY_ERROR_CACHE_SECONDS = 10.0
+PERMISSION_CACHE_SECONDS = 300.0
 
 
 @dataclass
@@ -115,10 +116,75 @@ class IdentityResolver:
             "email": str(data.get("contact_email") or data.get("email") or ""),
             "role": str(data.get("role") or ""),
             "is_active": data.get("is_active", True),
+            "permissions": [str(p) for p in data.get("permissions") or []],
         }
         if identity["is_active"] is False:
             return IdentityResult("disabled", identity)
         return IdentityResult("resolved", identity)
+
+    def provision(
+        self,
+        *,
+        union_id: str = "",
+        open_id: str = "",
+        email: str = "",
+        display_name: str = "",
+        app_name: str = "",
+    ) -> IdentityResult:
+        """Service call: create (or link) the user for a Lark sender.
+
+        Used when a sender is unknown: email comes from the Lark contact
+        directory. union_id is linked when present (same across Lark
+        apps), else this app's open_id. Never raises; failures return an
+        error outcome and the message carries on without identity.
+        """
+        if not self.base_url or not self.api_key or not email:
+            return IdentityResult("skipped")
+        external_id = f"union:{union_id}" if union_id else open_id
+        if not external_id:
+            return IdentityResult("skipped")
+        try:
+            user = self._post(
+                "/admin/users",
+                {"email": email, "provider": "lark", "external_id": external_id},
+                method="POST",
+            )
+            if display_name or email:
+                user = self._post(
+                    f"/admin/users/{urllib.parse.quote(str(user['id']))}/profile",
+                    {"display_name": display_name or None, "contact_email": email},
+                    method="PATCH",
+                ) or user
+        except urllib.error.HTTPError as exc:
+            return IdentityResult("disabled" if exc.code == 403 else "error")
+        except Exception:  # noqa: BLE001 — fail-open
+            return IdentityResult("error")
+        identity = {
+            "user_id": str(user.get("id") or ""),
+            "display_name": str(user.get("display_name") or display_name or ""),
+            "email": str(user.get("contact_email") or user.get("email") or email),
+            "role": str(user.get("role") or ""),
+            "is_active": user.get("is_active", True),
+        }
+        result = IdentityResult(
+            "disabled" if identity["is_active"] is False else "resolved", identity
+        )
+        # Drop cached "unknown" answers so the next lookup sees the user.
+        with self._lock:
+            for key in [k for k in self._cache if k.startswith(f"{app_name}|")]:
+                if (union_id and f"union:{union_id}" in key) or (open_id and open_id in key):
+                    self._cache.pop(key, None)
+        return result
+
+    def _post(self, path: str, body: dict, *, method: str) -> dict:
+        request = urllib.request.Request(
+            f"{self.base_url}{path}",
+            data=json.dumps(body).encode("utf-8"),
+            method=method,
+            headers={"X-Service-Key": self.api_key, "Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            return json.loads(response.read().decode("utf-8") or "{}")
 
 
 def identity_block(identity: dict | None) -> str:
@@ -136,6 +202,9 @@ def identity_block(identity: dict | None) -> str:
         parts.append(f"({email})")
     if role:
         parts.append(f"vai trò {role}")
+    perms = [p for p in identity.get("permissions") or [] if p]
+    if perms:
+        parts.append(f"quyền bot: {', '.join(perms)}")
     return " ".join(parts) + "."
 
 
@@ -247,3 +316,58 @@ class HistoryStore:
             self._redis.delete(self._key(bot, session_id))
         except Exception:  # noqa: BLE001 — fail-open
             pass
+
+
+class PermissionDirectory:
+    """Service call: who holds each bot permission, from user_service.
+
+    Cached PERMISSION_CACHE_SECONDS; on any failure the last good answer
+    is kept (or empty), so callers fall back to their env lists.
+    """
+
+    def __init__(self, base_url: str = "", api_key: str = "", timeout: float = 3.0):
+        self.base_url = (base_url or "").rstrip("/")
+        self.api_key = api_key or ""
+        self.timeout = timeout
+        self._data: dict[str, list[str]] = {}
+        self._at = 0.0
+        self._lock = threading.Lock()
+
+    def emails(self, permission: str) -> list[str]:
+        if not self.base_url or not self.api_key:
+            return []
+        now = time.time()
+        with self._lock:
+            fresh = now - self._at < PERMISSION_CACHE_SECONDS
+            if fresh:
+                return list(self._data.get(permission, []))
+        try:
+            request = urllib.request.Request(
+                f"{self.base_url}/admin/permissions",
+                headers={"X-Service-Key": self.api_key},
+            )
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                body = json.loads(response.read().decode("utf-8"))
+            data = {
+                p.get("name"): [u.get("email", "").lower() for u in p.get("users") or [] if u.get("email")]
+                for p in body.get("permissions") or []
+            }
+            with self._lock:
+                self._data, self._at = data, now
+        except Exception as exc:  # noqa: BLE001 — keep last answer / env fallback
+            logger.warning("PermissionDirectory: user_service unreachable (%s)", str(exc)[:120])
+            with self._lock:
+                self._at = now - PERMISSION_CACHE_SECONDS + IDENTITY_ERROR_CACHE_SECONDS
+        with self._lock:
+            return list(self._data.get(permission, []))
+
+
+def merge_emails(*groups) -> tuple:
+    """Router call: unique lowercase emails, env lists first."""
+    seen: list[str] = []
+    for group in groups:
+        for email in group or ():
+            e = (email or "").strip().lower()
+            if e and e not in seen:
+                seen.append(e)
+    return tuple(seen)

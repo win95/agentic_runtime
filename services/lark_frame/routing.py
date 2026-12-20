@@ -71,6 +71,14 @@ class NormalizedMessage:
     # this one replies to, thread_id the topic/thread id (omt_...).
     parent_id: str | None = None
     thread_id: str | None = None
+    # Text forms of the message's mentions as they can appear in `text`:
+    # the placeholder key ("@_user_1") and "@<display name>" (names may
+    # contain spaces, e.g. "@AAMP CLI").
+    mention_tokens: list = field(default_factory=list)
+    # token -> open_id of the mentioned user/bot, to strip only the bot's own.
+    mention_owner: dict = field(default_factory=dict)
+    # File / image sent in the chat: {"kind": "file"|"image", "key", "name"}.
+    attachment: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -278,6 +286,16 @@ class SeenSet:
             self._memory[key] = time.time() + self.ttl_seconds
             return True
 
+    def unmark(self, key: str) -> None:
+        """Service call: forget one mark (a failed action may be retried)."""
+        if self._redis is not None:
+            try:
+                self._redis.delete(f"lark:seen:{key}")
+            except Exception:  # noqa: BLE001 — memory below still cleared
+                pass
+        with self._lock:
+            self._memory.pop(key, None)
+
     def mark(self, key: str) -> None:
         if self._redis is not None:
             try:
@@ -303,9 +321,18 @@ def route_message(
     mission_id: str | None = None,
     allow_all: bool = False,
     namespace: str = "",
+    allow_files: bool = False,
 ) -> RouteDecision:
     """Decide what the frame does with one inbound message."""
-    if msg.msg_type != "text":
+    # Files / images only in 1-1 chats (they cannot @-mention the bot) and
+    # only where the app accepts them (LARK_FILE_INTAKE, CRM bot).
+    is_file = (
+        allow_files
+        and msg.msg_type in ("file", "image")
+        and bool(msg.attachment)
+        and msg.chat_type == "p2p"
+    )
+    if msg.msg_type != "text" and not is_file:
         return RouteDecision("drop", "not_text", message=msg)
     if msg.sender_type == "app":
         return RouteDecision("drop", "own_message", message=msg)
