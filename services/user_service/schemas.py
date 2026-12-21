@@ -100,4 +100,36 @@ class TasklistMembershipSyncRead(BaseModel):
     member_count: int
 
 
+class CrmStaffItem(BaseModel):
+    """One Staff row as crm_lookup(kind=staff) returns it."""
+
+    record_id: str = Field(max_length=64)
+    email: str = Field(default="", max_length=255)
+    open_id: str = Field(default="", max_length=255)
+    name: str = Field(default="", max_length=255)
+    lark_name: str = Field(default="", max_length=255)
+    dept: str = Field(default="", max_length=64)
+    phong: str = Field(default="", max_length=255)
+    is_leader: bool = False
+    leader_open_ids: list[str] = Field(default_factory=list, max_length=50)
+
+
+class CrmStaffSync(BaseModel):
+    """Replace the whole Staff snapshot (at most 5,000 rows)."""
+
+    items: list[CrmStaffItem] = Field(default_factory=list, max_length=5000)
+
+
+class CrmPersonRef(BaseModel):
+    email: str = Field(default="", max_length=255)
+    open_id: str = Field(default="", max_length=255)
+
+
+class CrmAuthzCheck(BaseModel):
+    action: str = Field(max_length=32)
+    requester: CrmPersonRef
+    owner: CrmPersonRef | None = None
+    dept: str | None = Field(default=None, max_length=64)
+
+
 UserProfileRead.model_rebuild()

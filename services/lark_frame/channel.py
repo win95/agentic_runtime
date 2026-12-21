@@ -325,6 +325,8 @@ async def run_channel(state: FrameState) -> None:
     else:
         apps = state.apps
     state.ensure_all_bot_open_ids()
+    if state.crm_app:
+        state.staff.start()  # feed the CRM authorization center (user-service)
     threads = [
         threading.Thread(
             target=_serve_app,

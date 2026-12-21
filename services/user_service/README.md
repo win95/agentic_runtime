@@ -83,10 +83,29 @@ when this service is down.
 | `ops_alert` | Gets bot incident alerts (`LARK_FRIENDLY_ERRORS`) |
 | `crm_notify` | Gets crm-notifier reminders when `CRM_NOTIFY_RECIPIENTS` is empty |
 
-Who may use Agent_CRM is **not** a permission here: with `LARK_USER_GATE=staff`
-lark-frame lets in exactly the people in the CRM **Staff** table on Lark Base
-(read through awing-base). The former `crm_access` permission was removed
+Who may use Agent_CRM is **not** a permission here: it is the CRM **Staff** table
+(see "CRM authorization" below). The former `crm_access` permission was removed
 (migration 0006 deletes any leftover rows).
+
+## CRM authorization (migration 0007)
+
+This service is the one place that decides who may use Agent_CRM and whose CRM
+data a person may see or edit. The rules live in `crm_authz.py` only.
+
+- **Source:** the Staff table on Lark Base. lark-frame reads it through awing-base
+  (`crm_lookup(kind=staff)`) at start and every 10 minutes, and replaces the copy
+  here with `PUT /admin/crm/staff` (tables `crm_staff`, `crm_staff_leaders`).
+  An empty list is refused (409) while rows are stored.
+- **Rules** (`POST /authz/crm/check`, `action`):
+  - `use_bot`: the person is in Staff.
+  - `access_person`: own data; or the requester is a BU Leader and the owner is in
+    the same `Dept` or lists that leader in `CRM · Leader BU`.
+  - `dept_summary`: a BU Leader, for their own `Dept`.
+  `reason` is a Vietnamese sentence the bot shows as is.
+- **Callers:** lark-frame (`GET /authz/crm/subject`, door gate
+  `LARK_USER_GATE=staff`, "Đã thêm xong") lets people through when this service
+  does not answer. awing-base (`AWING_USER_SERVICE_URL` / `AWING_USER_SERVICE_API_KEY`)
+  then allows only the requester's own data.
 
 Manage (inside the container):
 
@@ -94,6 +113,8 @@ Manage (inside the container):
 docker exec agentic_runtime-user-service-1 python -m services.user_service.manage list
 docker exec agentic_runtime-user-service-1 python -m services.user_service.manage grant a@awing.vn crm_admin ops_alert
 docker exec agentic_runtime-user-service-1 python -m services.user_service.manage revoke a@awing.vn ops_alert
+docker exec agentic_runtime-user-service-1 python -m services.user_service.manage staff
+docker exec agentic_runtime-user-service-1 python -m services.user_service.manage check leader@awing.vn member@awing.vn
 ```
 
 API (service key): `GET /admin/permissions`, `GET /admin/permissions/{p}`,

@@ -149,8 +149,9 @@ def handle_access_answer(state, app, *, action: str, value: dict, card_message_i
         platform_io.send_text_to_email(app.app_id, app.app_secret, email=email, text=ACCESS_DENIED_TEXT)
         state.log_event(decision="crm_access_denied", app=app.name)
         return
-    staff = getattr(state, "staff", None)
-    if staff is not None and staff.refresh() and not staff.is_member(email=email):
+    # Pull Staff into user-service now, then ask it (not the cached answer).
+    staff, authz = getattr(state, "staff", None), getattr(state, "crm_authz", None)
+    if staff is not None and authz is not None and staff.sync_now() and authz.in_staff(email=email, fresh=True) is False:
         # Not in Staff yet: tell the admin, keep the buttons, allow a re-tap.
         state.seen.unmark(state.seen_key(app, f"crm_access_answer:{card_message_id}"))
         _note_keep_buttons(state, app, card_message_id, ACCESS_NOT_IN_STAFF_NOTE.format(email=email))

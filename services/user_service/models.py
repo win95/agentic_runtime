@@ -100,3 +100,38 @@ class UserPermission(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow)
 
     __table_args__ = (Index("ix_user_permissions_permission", "permission"),)
+
+
+class CrmStaff(Base):
+    """One active row of the CRM Staff table on Lark Base (migration 0007).
+
+    A snapshot synced by lark-frame (PUT /admin/crm/staff); the rules that
+    read it live in crm_authz.py.
+    """
+
+    __tablename__ = "crm_staff"
+
+    # Lark Base record id of the Staff row.
+    record_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    email: Mapped[str] = mapped_column(String(255), nullable=False, default="", index=True)
+    # The "Nhân viên" Lark account, open_id as the CRM app sees it.
+    open_id: Mapped[str] = mapped_column(String(255), nullable=False, default="", index=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    lark_name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    dept: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    phong: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    is_bu_leader: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    synced_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow)
+
+
+class CrmStaffLeader(Base):
+    """One "CRM · Leader BU" entry of a Staff row: that row's leader."""
+
+    __tablename__ = "crm_staff_leaders"
+
+    record_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("crm_staff.record_id", ondelete="CASCADE"), primary_key=True
+    )
+    leader_open_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+
+    __table_args__ = (Index("ix_crm_staff_leaders_leader_open_id", "leader_open_id"),)

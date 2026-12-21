@@ -28,7 +28,8 @@ from services.lark_frame.mausbot_context import (
     IdentityResolver,
     IdentityResult,
     PermissionDirectory,
-    StaffDirectory,
+    CrmAuthz,
+    StaffSync,
     identity_block,
     merge_emails,
 )
@@ -301,7 +302,12 @@ class FrameState:
         self.permissions = PermissionDirectory(
             config.user_service_url, config.user_service_api_key
         )
-        self.staff = StaffDirectory(config.awing_base_mcp_url)
+        # user-service is the CRM authorization center: StaffSync feeds it the
+        # Staff table, CrmAuthz asks it who is in.
+        self.staff = StaffSync(
+            config.awing_base_mcp_url, config.user_service_url, config.user_service_api_key
+        )
+        self.crm_authz = CrmAuthz(config.user_service_url, config.user_service_api_key)
         self.history = HistoryStore(
             config.redis_url,
             max_chars=config.history_max_chars,
@@ -1003,16 +1009,16 @@ def _gate_blocks(
     """Router call: gate on + CRM bot, and the sender may not use it.
 
     identity mode: verified unknown/disabled in user_service.
-    staff mode: neither the sender's email nor Lark account is in the CRM
-    Staff table (an unreadable table lets everyone through)."""
+    staff mode: user-service (authorization center, fed from the CRM Staff
+    table) says the sender is not in Staff; no answer lets everyone through."""
     cfg = state.config
     if not cfg.user_gate or not _is_crm_bot(state, bot):
         return False
     if cfg.user_gate_mode == "staff":
         email = str((identity or {}).get("email") or "")
-        member = state.staff.is_member(email=email, open_id=open_id)
+        member = state.crm_authz.in_staff(email=email, open_id=open_id)
         if member is None:
-            state.log_event(decision="staff_directory_unavailable", bot=bot)
+            state.log_event(decision="crm_authz_unavailable", bot=bot)
             return False
         return not member
     return outcome in ("unknown", "disabled")
@@ -2127,6 +2133,8 @@ def run_webhook(state: FrameState) -> None:
             "webhook mode — without them event verification is fail-open"
         )
     state.ensure_all_bot_open_ids()
+    if state.crm_app:
+        state.staff.start()  # feed the CRM authorization center (user-service)
     if state.crm_app and not (
         state.crm_app.encrypt_key and state.crm_app.verification_token
     ):
