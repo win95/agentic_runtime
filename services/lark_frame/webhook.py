@@ -28,6 +28,7 @@ from services.lark_frame.mausbot_context import (
     IdentityResolver,
     IdentityResult,
     PermissionDirectory,
+    StaffDirectory,
     identity_block,
     merge_emails,
 )
@@ -61,6 +62,9 @@ OPENMAUSBOT_DOWN_TEXT = (
 CRM_GATE_REFUSAL_TEXT = (
     "Bạn chưa có quyền dùng Agent_CRM. Liên hệ admin để được cấp "
     "tài khoản rồi thử lại nhé."
+)
+CRM_STAFF_GATE_REFUSAL_TEXT = (
+    "Bạn chưa có tên trong bảng Staff của CRM nên chưa dùng được Agent_CRM."
 )
 CRM_APP_GUIDANCE_TEXT = (
     "Bạn nhắn nội dung cần tra cứu CRM nhé, "
@@ -146,12 +150,13 @@ class FrameConfig:
     # Gate flag (env LARK_USER_GATE, default off): when on, verified
     # unknown/disabled users are blocked from the CRM bot only.
     user_gate: bool = False
-    # "identity" (default): block verified unknown/disabled users.
-    # "permission" (LARK_USER_GATE=permission): also require crm_access.
+    # "identity" (LARK_USER_GATE=1): block verified unknown/disabled users.
+    # "staff" (LARK_USER_GATE=staff): only people in the CRM Staff table
+    # (email or Lark account), read via AWING_BASE_MCP_URL.
     user_gate_mode: str = "identity"
     # Auto-create unknown senders in user_service from their Lark contact
     # email when it ends with one of these domains. Empty = off. Ignored
-    # while user_gate is on (then admins curate users).
+    # while the identity gate is on (then admins curate users).
     provision_email_domains: tuple = ("awing.vn",)
     # Conversation history: char cap only (no turn cap), sliding TTL.
     history_max_chars: int = 7000
@@ -296,6 +301,7 @@ class FrameState:
         self.permissions = PermissionDirectory(
             config.user_service_url, config.user_service_api_key
         )
+        self.staff = StaffDirectory(config.awing_base_mcp_url)
         self.history = HistoryStore(
             config.redis_url,
             max_chars=config.history_max_chars,
@@ -991,18 +997,41 @@ def _is_crm_bot(state: FrameState, bot: str) -> bool:
     return bot in CRM_BOT_NAMES or bot == state.config.crm_bot_name
 
 
-def _gate_blocks(state: FrameState, bot: str, outcome: str, identity: dict | None = None) -> bool:
-    """Router call: gate on + CRM bot + verified unknown/disabled; in
-    permission mode also a resolved user without crm_access (or crm_admin)."""
+def _gate_blocks(
+    state: FrameState, bot: str, outcome: str, identity: dict | None = None, open_id: str = ""
+) -> bool:
+    """Router call: gate on + CRM bot, and the sender may not use it.
+
+    identity mode: verified unknown/disabled in user_service.
+    staff mode: neither the sender's email nor Lark account is in the CRM
+    Staff table (an unreadable table lets everyone through)."""
     cfg = state.config
     if not cfg.user_gate or not _is_crm_bot(state, bot):
         return False
-    if outcome in ("unknown", "disabled"):
-        return True
-    if cfg.user_gate_mode == "permission" and outcome == "resolved":
-        perms = set((identity or {}).get("permissions") or [])
-        return not perms & {"crm_access", "crm_admin"}
-    return False
+    if cfg.user_gate_mode == "staff":
+        email = str((identity or {}).get("email") or "")
+        member = state.staff.is_member(email=email, open_id=open_id)
+        if member is None:
+            state.log_event(decision="staff_directory_unavailable", bot=bot)
+            return False
+        return not member
+    return outcome in ("unknown", "disabled")
+
+
+def _send_gate_refusal(state: FrameState, app, *, chat_id: str, message_id: str) -> None:
+    """Service call: tell a blocked sender why; staff mode offers the request button."""
+    if state.config.user_gate_mode == "staff":
+        reply_delivery.deliver_reply(
+            state,
+            app,
+            chat_id=chat_id,
+            message_id=message_id,
+            output=f"{CRM_STAFF_GATE_REFUSAL_TEXT}\n\n[[XIN_QUYEN]]",
+        )
+        return
+    platform_io.send_or_reply_text(
+        app.app_id, app.app_secret, chat_id=chat_id, message_id=message_id, text=CRM_GATE_REFUSAL_TEXT
+    )
 
 
 def _assistant_guidance(state: FrameState) -> str:
@@ -1057,7 +1086,10 @@ def _provision_identity(state, union_id, open_id, event_id, app):
     """Service call: create an unknown sender from their Lark contact; or None."""
     cfg = state.config
     domains = tuple(d.lower().lstrip("@") for d in cfg.provision_email_domains or () if d)
-    if cfg.user_gate or not domains or not open_id:
+    # The identity gate lets admins curate accounts; the staff gate does not
+    # look at accounts, so creating them stays on.
+    identity_gate = cfg.user_gate and cfg.user_gate_mode != "staff"
+    if identity_gate or not domains or not open_id:
         return None
     profile = state.sender_profile(open_id, app)
     email = str(profile.get("email") or "").strip().lower()
@@ -1237,19 +1269,13 @@ def dispatch_message_to_openmausbot(
     result = _resolve_identity(
         state, union_id, sender_open_id, bot, msg.message_id, app
     )
-    if _gate_blocks(state, bot, result.outcome, result.identity):
+    if _gate_blocks(state, bot, result.outcome, result.identity, sender_open_id):
         # Not marked seen: after being granted access the same
         # message can be sent again and will pass. The refusal text
         # shares the hourly refusal budget so a blocked sender
         # spamming cannot make the bot spam back.
         if state.rate_limiter.allow_refusal(state.rate_key(app, sender_open_id)):
-            platform_io.send_or_reply_text(
-                app.app_id,
-                app.app_secret,
-                chat_id=msg.chat_id,
-                message_id=msg.message_id,
-                text=CRM_GATE_REFUSAL_TEXT,
-            )
+            _send_gate_refusal(state, app, chat_id=msg.chat_id, message_id=msg.message_id)
         state.log_event(
             event_id=msg.message_id,
             decision="user_blocked",
@@ -1555,16 +1581,14 @@ def handle_card_action(
         result = _resolve_identity(
             state, union_id, open_id, bot, open_message_id, app
         )
-        if _gate_blocks(state, bot, result.outcome, result.identity):
+        # The access request / answer buttons are how a blocked person gets
+        # in (and the answer checks the tapper is an admin), so they pass.
+        if action_name not in crm_actions.ACCESS_ACTIONS and _gate_blocks(
+            state, bot, result.outcome, result.identity, open_id
+        ):
             # Before dedupe-mark: re-click works once access is granted.
             if state.rate_limiter.allow_refusal(state.rate_key(app, open_id)):
-                platform_io.send_or_reply_text(
-                    app.app_id,
-                    app.app_secret,
-                    chat_id=chat_id,
-                    message_id=open_message_id,
-                    text=CRM_GATE_REFUSAL_TEXT,
-                )
+                _send_gate_refusal(state, app, chat_id=chat_id, message_id=open_message_id)
             state.log_event(
                 event_id=open_message_id,
                 decision="user_blocked",

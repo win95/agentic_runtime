@@ -80,12 +80,12 @@ class TasklistMembership(Base):
 
 
 # What a user may do with the bots (migration 0005). One row per grant.
-# The bots read these lists instead of per-service env vars.
+# The bots read these lists instead of per-service env vars. Who may use
+# Agent_CRM at all is the CRM Staff table (LARK_USER_GATE=staff), not here.
 PERMISSIONS = {
     "crm_admin": "Duyệt yêu cầu dùng Agent_CRM, quản trị bot CRM",
     "ops_alert": "Nhận cảnh báo sự cố của bot",
     "crm_notify": "Nhận tin nhắc việc CRM (crm-notifier)",
-    "crm_access": "Được dùng Agent_CRM khi bật LARK_USER_GATE=permission",
 }
 
 

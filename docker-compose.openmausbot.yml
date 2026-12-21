@@ -241,6 +241,9 @@ services:
 
   # Ingress duy nhất cho app Lark. Không enqueue vào platform /executions.
   lark-frame:
+    # awing-base chạy trên máy chủ: đọc bảng Staff (LARK_USER_GATE=staff).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     build:
       context: .
       dockerfile: services/lark_frame/Dockerfile
@@ -276,6 +279,7 @@ services:
       # Danh tính enrich-only fail-open; gate tắt mặc định.
       USER_SERVICE_URL: http://user-service:8001
       USER_SERVICE_API_KEY: ${USER_SERVICE_API_KEY:-}
+      # staff = chỉ người có trong bảng Staff CRM; 1 = chỉ tài khoản user-service.
       LARK_USER_GATE: ${LARK_USER_GATE:-}
       LARK_PROVISION_EMAIL_DOMAINS: ${LARK_PROVISION_EMAIL_DOMAINS:-awing.vn}
       LARK_HISTORY_MAX_CHARS: ${LARK_HISTORY_MAX_CHARS:-7000}
@@ -292,7 +296,7 @@ services:
       LARK_CRM_BUTTONS: ${LARK_CRM_BUTTONS:-}
       LARK_ACCESS_REQUEST: ${LARK_ACCESS_REQUEST:-}
       LARK_CRM_ADMIN_EMAILS: ${LARK_CRM_ADMIN_EMAILS:-}
-      AWING_BASE_MCP_URL: ${AWING_BASE_MCP_URL:-}
+      AWING_BASE_MCP_URL: ${AWING_BASE_MCP_URL:-http://host.docker.internal:8008/mcp}
       # File/ảnh người dùng gửi 1-1 cho Agent_CRM -> /input (bot đọc ở /home/node/input).
       LARK_FILE_INTAKE: ${LARK_FILE_INTAKE:-}
     secrets:
@@ -336,6 +340,8 @@ services:
   # CRM_NOTIFY_ADMIN_EMAILS (services/crm_notifier/__main__.py).
   crm-notifier:
     profiles: ["crm-notifier"]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     build:
       context: .
       dockerfile: services/lark_frame/Dockerfile
@@ -346,7 +352,7 @@ services:
       LARK_CRM_BOT_NAME: ${LARK_CRM_BOT_NAME:-Agent_CRM}
       LARK_MISSION_ID: ${LARK_MISSION_ID:-}
       REDIS_URL: redis://lark-redis:6379/2
-      AWING_BASE_MCP_URL: ${AWING_BASE_MCP_URL:-}
+      AWING_BASE_MCP_URL: ${AWING_BASE_MCP_URL:-http://host.docker.internal:8008/mcp}
       # Người nhận / admin lấy từ quyền crm_notify / crm_admin của user-service
       # khi CRM_NOTIFY_RECIPIENTS / CRM_NOTIFY_ADMIN_EMAILS để trống.
       USER_SERVICE_URL: http://user-service:8001

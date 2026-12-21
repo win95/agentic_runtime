@@ -4,7 +4,8 @@
     python -m services.user_service.manage grant <email> <permission> [...]
     python -m services.user_service.manage revoke <email> <permission> [...]
 
-Permissions: crm_admin, ops_alert, crm_notify, crm_access.
+Permissions: crm_admin, ops_alert, crm_notify. (Who may use Agent_CRM is the
+CRM Staff table, not a permission here.)
 """
 
 from __future__ import annotations

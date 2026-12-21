@@ -9,7 +9,9 @@
   "Đã thêm xong" and "Từ chối".
 - ``crm_access_grant`` / ``crm_access_deny``: the admin's answer after adding
   the row on Lark Base (no write tool: Staff rows are added by people). The
-  frame checks the tapper is a configured admin and tells the requester.
+  frame checks the tapper is a configured admin. On grant it re-reads the
+  Staff table (when AWING_BASE_MCP_URL is set): only a person now in Staff
+  is told they are in; otherwise the admin is told and the buttons stay.
 """
 
 from __future__ import annotations
@@ -21,7 +23,8 @@ from services.lark_frame import platform as platform_io
 
 logger = logging.getLogger(__name__)
 
-FRAME_ACTIONS = frozenset({"crm_choice", "crm_access_request", "crm_access_grant", "crm_access_deny"})
+ACCESS_ACTIONS = frozenset({"crm_access_request", "crm_access_grant", "crm_access_deny"})
+FRAME_ACTIONS = frozenset({"crm_choice"}) | ACCESS_ACTIONS
 
 ACCESS_SENT_NOTE = "✅ Đã gửi yêu cầu tới admin CRM. Bạn sẽ nhận tin khi được duyệt."
 ACCESS_ALREADY_NOTE = "Yêu cầu của bạn vừa được gửi, admin đang xem."
@@ -31,6 +34,10 @@ ACCESS_GRANTED_TEXT = (
     "của Agent_CRM: xem và đặt lịch hẹn, xem deal của mình."
 )
 ACCESS_DENIED_TEXT = "Yêu cầu dùng Agent_CRM của bạn chưa được duyệt. Bạn liên hệ quản lý để biết thêm."
+ACCESS_NOT_IN_STAFF_NOTE = (
+    "⚠️ Chưa thấy **{email}** trong bảng Staff. Cần một dòng Staff đang hoạt động có "
+    "đúng Email này (hoặc đúng tài khoản ở cột Nhân viên). Thêm xong bấm lại **Đã thêm xong**."
+)
 
 
 def _patch(state, app, message_id: str, note: str) -> None:
@@ -38,6 +45,20 @@ def _patch(state, app, message_id: str, note: str) -> None:
     if doc is None:
         return
     new = lark_cards.without_buttons(doc, note)
+    if platform_io.patch_card(app.app_id, app.app_secret, message_id=message_id, card=new):
+        state.cards.put(message_id, new)
+
+
+def _note_keep_buttons(state, app, message_id: str, note: str) -> None:
+    """Service call: put a note above the card's buttons (replacing an older note)."""
+    doc = state.cards.get(message_id)
+    if doc is None:
+        return
+    elements = list((doc.get("body") or {}).get("elements") or [])
+    elements = [el for el in elements if el.get("element_id") != "staff_note"]
+    at = next((i for i, el in enumerate(elements) if el.get("tag") == "column_set"), len(elements))
+    elements.insert(at, {**lark_cards._md_element(note), "element_id": "staff_note"})
+    new = {**doc, "body": {**(doc.get("body") or {}), "elements": elements}}
     if platform_io.patch_card(app.app_id, app.app_secret, message_id=message_id, card=new):
         state.cards.put(message_id, new)
 
@@ -127,6 +148,13 @@ def handle_access_answer(state, app, *, action: str, value: dict, card_message_i
         _patch(state, app, card_message_id, f"❌ Đã từ chối yêu cầu của {name or email}.")
         platform_io.send_text_to_email(app.app_id, app.app_secret, email=email, text=ACCESS_DENIED_TEXT)
         state.log_event(decision="crm_access_denied", app=app.name)
+        return
+    staff = getattr(state, "staff", None)
+    if staff is not None and staff.refresh() and not staff.is_member(email=email):
+        # Not in Staff yet: tell the admin, keep the buttons, allow a re-tap.
+        state.seen.unmark(state.seen_key(app, f"crm_access_answer:{card_message_id}"))
+        _note_keep_buttons(state, app, card_message_id, ACCESS_NOT_IN_STAFF_NOTE.format(email=email))
+        state.log_event(decision="crm_access_not_in_staff", app=app.name)
         return
     _patch(state, app, card_message_id, f"✅ Đã báo {name or email} là đã được thêm vào Staff.")
     platform_io.send_text_to_email(app.app_id, app.app_secret, email=email, text=ACCESS_GRANTED_TEXT)

@@ -141,8 +141,10 @@ def load_config() -> FrameConfig:
         openmausbot_routes=openmausbot_routes,
         user_service_url=_env("USER_SERVICE_URL"),
         user_service_api_key=_env("USER_SERVICE_API_KEY"),
-        user_gate=_env("LARK_USER_GATE", "").lower() in ("1", "true", "yes", "on", "permission"),
-        user_gate_mode="permission" if _env("LARK_USER_GATE", "").lower() == "permission" else "identity",
+        # 1/on = identity gate; staff = CRM Staff table. "permission" (the
+        # removed crm_access mode) now means staff, so a gate never turns off.
+        user_gate=_env("LARK_USER_GATE", "").lower() in ("1", "true", "yes", "on", "staff", "permission"),
+        user_gate_mode="staff" if _env("LARK_USER_GATE", "").lower() in ("staff", "permission") else "identity",
         provision_email_domains=tuple(
             d.strip()
             for d in _env("LARK_PROVISION_EMAIL_DOMAINS", "awing.vn").split(",")

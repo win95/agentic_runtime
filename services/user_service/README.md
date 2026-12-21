@@ -82,7 +82,11 @@ when this service is down.
 | `crm_admin` | Gets "request access" cards for Agent_CRM; CRM bot admin |
 | `ops_alert` | Gets bot incident alerts (`LARK_FRIENDLY_ERRORS`) |
 | `crm_notify` | Gets crm-notifier reminders when `CRM_NOTIFY_RECIPIENTS` is empty |
-| `crm_access` | May use Agent_CRM when `LARK_USER_GATE=permission` |
+
+Who may use Agent_CRM is **not** a permission here: with `LARK_USER_GATE=staff`
+lark-frame lets in exactly the people in the CRM **Staff** table on Lark Base
+(read through awing-base). The former `crm_access` permission was removed
+(migration 0006 deletes any leftover rows).
 
 Manage (inside the container):
 

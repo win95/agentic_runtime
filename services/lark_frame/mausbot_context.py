@@ -362,6 +362,70 @@ class PermissionDirectory:
             return list(self._data.get(permission, []))
 
 
+STAFF_CACHE_SECONDS = 600.0
+STAFF_ERROR_RETRY_SECONDS = 60.0
+
+
+class StaffDirectory:
+    """Service call: who may use Agent_CRM = active rows of the CRM Staff table.
+
+    Read in one ``crm_lookup(kind=staff)`` call on the awing-base MCP and
+    cached STAFF_CACHE_SECONDS. ``is_member`` answers None when the table
+    cannot be read (no URL, awing-base down): callers let the user through,
+    since without awing-base the bot cannot read CRM data anyway.
+    """
+
+    def __init__(self, mcp_url: str = "", client_factory=None):
+        self.mcp_url = mcp_url or ""
+        self._factory = client_factory
+        self._emails: set[str] = set()
+        self._open_ids: set[str] = set()
+        self._loaded = False
+        self._at = 0.0
+        self._lock = threading.Lock()
+
+    def _client(self):
+        if self._factory:
+            return self._factory()
+        from services.lark_frame.mcp_client import McpClient
+
+        return McpClient(self.mcp_url, timeout=30.0)
+
+    def refresh(self) -> bool:
+        """Service call: reload the Staff table now. -> loaded?"""
+        if not self.mcp_url and not self._factory:
+            return False
+        now = time.time()
+        try:
+            data = self._client().data("crm_lookup", {"kind": "staff"})
+            items = data.get("items") or []
+            emails = {str(i.get("email") or "").strip().lower() for i in items}
+            open_ids = {str(i.get("open_id") or "").strip() for i in items}
+            with self._lock:
+                self._emails = {e for e in emails if e}
+                self._open_ids = {o for o in open_ids if o}
+                self._loaded, self._at = True, now
+            return True
+        except Exception as exc:  # noqa: BLE001 — fail-open, keep last answer
+            logger.warning("StaffDirectory: awing-base unreachable (%s)", str(exc)[:160])
+            with self._lock:
+                # Retry soon, not on every message.
+                self._at = now - STAFF_CACHE_SECONDS + STAFF_ERROR_RETRY_SECONDS
+            return False
+
+    def is_member(self, email: str = "", open_id: str = "") -> bool | None:
+        """Service call: True/False, or None when Staff cannot be read."""
+        with self._lock:
+            stale = time.time() - self._at >= STAFF_CACHE_SECONDS
+        if stale:
+            self.refresh()
+        with self._lock:
+            if not self._loaded:
+                return None
+            e = (email or "").strip().lower()
+            return bool((e and e in self._emails) or (open_id and open_id in self._open_ids))
+
+
 def merge_emails(*groups) -> tuple:
     """Router call: unique lowercase emails, env lists first."""
     seen: list[str] = []
