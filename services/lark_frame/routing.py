@@ -79,6 +79,9 @@ class NormalizedMessage:
     mention_owner: dict = field(default_factory=dict)
     # File / image sent in the chat: {"kind": "file"|"image", "key", "name"}.
     attachment: dict = field(default_factory=dict)
+    # open_id -> display name of each mention; open_ids Lark flags as bots.
+    mention_names: dict = field(default_factory=dict)
+    mention_bots: list = field(default_factory=list)
 
 
 @dataclass
@@ -322,6 +325,7 @@ def route_message(
     allow_all: bool = False,
     namespace: str = "",
     allow_files: bool = False,
+    accept_bots: bool = False,
 ) -> RouteDecision:
     """Decide what the frame does with one inbound message."""
     # Files / images only in 1-1 chats (they cannot @-mention the bot) and
@@ -335,7 +339,24 @@ def route_message(
     if msg.msg_type != "text" and not is_file:
         return RouteDecision("drop", "not_text", message=msg)
     if msg.sender_type == "app":
-        return RouteDecision("drop", "own_message", message=msg)
+        # LARK_BOT_DIALOG: another bot @-mentioning this one in a group is a
+        # dialog turn (the caller checks it belongs to a human's chain).
+        if not (
+            accept_bots
+            and msg.chat_type in ("group", "topic")
+            and bot_open_id
+            and bot_open_id in (msg.mentions or [])
+            and (msg.sender_id or {}).get("open_id") != bot_open_id
+        ):
+            return RouteDecision("drop", "own_message", message=msg)
+        return RouteDecision(
+            "route",
+            "peer_bot",
+            session_id=session_id_for(
+                msg.chat_id, f"dialog:{msg.root_id or msg.message_id}", mission_id, namespace
+            ),
+            message=msg,
+        )
     open_id = (msg.sender_id or {}).get("open_id") or ""
     if not open_id:
         return RouteDecision("drop", "no_sender_open_id", message=msg)

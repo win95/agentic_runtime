@@ -338,9 +338,14 @@ def fetch_lark_contact(app_id: str, app_secret: str, *, open_id: str) -> dict:
 
 def fetch_bot_open_id(app_id: str, app_secret: str) -> str | None:
     """The bot's own open_id, via GET /open-apis/bot/v3/info."""
+    return fetch_bot_info(app_id, app_secret).get("open_id") or None
+
+
+def fetch_bot_info(app_id: str, app_secret: str) -> dict:
+    """{"open_id", "app_name"} of the app's bot ({} on failure)."""
     token = _tenant_access_token(app_id, app_secret)
     if token is None:
-        return None
+        return {}
     try:
         status, body = _get_json(
             f"{LARK_DOMAIN}/open-apis/bot/v3/info",
@@ -349,16 +354,18 @@ def fetch_bot_open_id(app_id: str, app_secret: str) -> str | None:
         )
     except PlatformError as exc:
         logger.warning("Lark bot info fetch failed: %s", exc)
-        return None
+        return {}
     if status != 200 or body.get("code") != 0:
         logger.warning(
             "Lark bot info failed: HTTP %s code=%s", status, body.get("code")
         )
-        return None
+        return {}
     data = body.get("data") or {}
-    bot = data.get("bot") or data
-    open_id = bot.get("open_id") or bot.get("openid") or ""
-    return open_id or None
+    bot = body.get("bot") or data.get("bot") or data
+    return {
+        "open_id": bot.get("open_id") or bot.get("openid") or "",
+        "app_name": bot.get("app_name") or "",
+    }
 
 
 # ---------------------------------------------------------------- rich messages

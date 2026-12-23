@@ -30,7 +30,7 @@ TABLE_PAGE_SIZE = 10
 MAX_TABLE_ROWS = 100
 MAX_BUTTONS = 6
 
-_DIRECTIVE = re.compile(r"\[\[\s*(NUT|XIN_QUYEN|CHUYEN_CRM)\s*(?::([^\]]*))?\]\]", re.IGNORECASE)
+_DIRECTIVE = re.compile(r"\[\[\s*(NUT|XIN_QUYEN|CHUYEN_CRM|HOI_BOT)\s*(?::([^\]]*))?\]\]", re.IGNORECASE)
 _TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
 _HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.*)$")
 _DANGER = ("huỷ", "hủy", "không", "từ chối", "cancel")
@@ -45,6 +45,8 @@ class Directives:
     buttons: list[str] = field(default_factory=list)
     access_request: bool = False
     handoff: bool = False
+    # [[HOI_BOT: …]] (LARK_BOT_DIALOG): request for the other bot in the group.
+    ask_bot: str = ""
 
 
 def parse_directives(output: str) -> Directives:
@@ -61,6 +63,8 @@ def parse_directives(output: str) -> Directives:
             found.access_request = True
         elif kind == "CHUYEN_CRM":
             found.handoff = True
+        elif kind == "HOI_BOT" and (arg or "").strip() and not found.ask_bot:
+            found.ask_bot = arg.strip()[:1500]
     found.buttons = found.buttons[:MAX_BUTTONS]
     found.text = re.sub(r"\n{3,}", "\n\n", _DIRECTIVE.sub("", output or "")).strip()
     return found

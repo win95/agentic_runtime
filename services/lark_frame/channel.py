@@ -158,7 +158,14 @@ def normalize_channel_message(msg) -> NormalizedMessage | None:
     for m in getattr(msg, "mentions", None) or []:
         open_id = getattr(m, "open_id", "") or ""
         if open_id:
-            mentions.append(open_id)
+            mentions.append(
+                {
+                    "id": {"open_id": open_id},
+                    "key": getattr(m, "key", "") or "",
+                    "name": getattr(m, "name", "") or "",
+                    "is_bot": bool(getattr(m, "is_bot", False)),
+                }
+            )
     # The SDK normalizes content into content_text; raw_content_type
     # carries the original Lark msg_type ("text", "image", ...).
     msg_type = getattr(msg, "raw_content_type", "") or "text"
@@ -180,7 +187,11 @@ def normalize_channel_message(msg) -> NormalizedMessage | None:
         sender_type="app" if getattr(sender, "is_bot", False) else "user",
         sender_id=sender_id,
         text=getattr(msg, "content_text", "") or "",
-        mentions=mentions,
+        mentions=[m["id"]["open_id"] for m in mentions],
+        mention_names={m["id"]["open_id"]: m["name"] for m in mentions if m["name"]},
+        mention_bots=[m["id"]["open_id"] for m in mentions if m["is_bot"]],
+        mention_tokens=[t for m in mentions for t in (m["key"], f"@{m['name']}") if t and t != "@"],
+        mention_owner={t: m["id"]["open_id"] for m in mentions for t in (m["key"], f"@{m['name']}") if t and t != "@"},
         msg_type=msg_type,
         parent_id=parent_id,
         thread_id=thread_id,
@@ -221,8 +232,16 @@ def _build_channel(state: FrameState, app: LarkApp) -> FeishuChannel:
                 "chat_type": normalized.chat_type,
                 "message_type": normalized.msg_type,
                 "content": content_json,
+                # Full mentions (key, name, bot flag): names strip "@AAMP
+                # CLI"-style tokens and identify the other bot (LARK_BOT_DIALOG).
                 "mentions": [
-                    {"id": {"open_id": m}} for m in normalized.mentions
+                    {
+                        "id": {"open_id": m},
+                        "key": next((t for t, o in normalized.mention_owner.items() if o == m and t.startswith("@_")), ""),
+                        "name": normalized.mention_names.get(m, ""),
+                        "is_bot": m in normalized.mention_bots,
+                    }
+                    for m in normalized.mentions
                 ],
             },
             "sender": {
