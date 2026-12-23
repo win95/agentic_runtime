@@ -5,11 +5,18 @@ dispatch execution, **LangGraph** điều phối Mission, **Deep Agents** thực
 tự hành, **Capability Graphs / Tools** cung cấp năng lực nghiệp vụ,
 **LangSmith** quan sát toàn bộ quá trình.
 
-> Đây là **MVP chạy được thật** (v0.1.0): LLM chạy theo provider của
-> từng agent — `agent_lark_me` và `agent_lark_worker` chạy Claude trực
-> tiếp qua Anthropic API, các agent còn lại chạy qua provider global
-> (mặc định proxy LiteLLM chuẩn OpenAI, cấu hình bằng env); embedding
-> chạy qua provider global. Report lưu vào MinIO.
+> Đây là **MVP chạy được thật** (v0.1.0): LLM chạy theo provider khai
+> trong YAML của từng agent — `provider: anthropic` chạy Claude trực
+> tiếp qua Anthropic API, còn lại chạy qua provider global (mặc định
+> proxy LiteLLM chuẩn OpenAI, cấu hình bằng env); embedding chạy qua
+> provider global. Report lưu vào MinIO.
+>
+> **Trạng thái 2026-12-23:** runtime hiện **không có agent / mission
+> nào** — mọi agent, mission, seed YAML và skill riêng của chúng đã
+> gỡ (xem §12). Tạo agent mới bằng `make new-agent NAME=<tên>` rồi
+> `make seed-agent AGENT=<agent_id> MISSION=<mission_id>`. Các ví dụ
+> `fault_analysis` / O21 bên dưới chỉ minh họa luồng chạy; mission đó
+> không còn trong repo.
 > RAG (documents, Qdrant, Neo4j ontology) chạy trong **`services/rag_mcp_server`**
 > (:8002 REST + MCP); platform gọi qua `RAG_MCP_SERVER_URL`. Xem mục
 > [Stub & giới hạn](#10-stub--giới-hạn) để biết phần nào vẫn là stub.
@@ -22,7 +29,7 @@ tự hành, **Capability Graphs / Tools** cung cấp năng lực nghiệp vụ,
 | 2 | **Execution Dispatcher — Celery + Redis** (`app/worker/`) | Nhận yêu cầu chạy Mission, đưa vào queue, worker chạy LangGraph. Tách vòng đời HTTP khỏi vòng đời Agent. |
 | 3 | **Agent Runtime — LangGraph** (`runtime/mission_graph.py`) | Một Mission Graph cho mỗi nhóm workflow: understand → router → capability / deep agent → validate → END. Hỗ trợ checkpoint Postgres (tùy chọn). Với mission thí điểm có skill map, bước Deep Agent được thay bằng **flow subgraph** biên dịch từ map (xem mục 2): một agent riêng cho mỗi flow, router chọn flow. |
 | 4 | **Autonomous Agent — Deep Agents** (`runtime/deep_agent.py`) | Lập kế hoạch, phân rã công việc, dùng subagents và tools. Nằm **bên trong** Mission Graph (Deep Agents build trên LangGraph, trả về compiled graph). Với mission có skill map, agent chạy dưới dạng flow subgraph (mỗi flow một agent chỉ có tool của flow đó); với mission chưa lên subgraph, một agent tự do chạy với map làm plan prose (tư vấn, không có gate — plan gate đã xóa 2026-11-16). |
-| 5 | **Capability & Tool Layer** (`runtime/capabilities/`, `runtime/tools/`) | Capability = LangGraph subgraph tái sử dụng (vd: `fault_analysis`). Tool = hành động nhỏ Agent có thể gọi. Quyền thực tế kiểm tra ở runtime theo mission/tenant/execution. |
+| 5 | **Capability & Tool Layer** (`runtime/capabilities/`, `runtime/tools/`) | Capability = LangGraph subgraph tái sử dụng (hiện chưa đăng ký capability graph nào). Tool = hành động nhỏ Agent có thể gọi: built-in còn `minio_upload_file`, `tavily_search`, `tavily_extract`; phần còn lại đến từ MCP server (Lark MCP, awing-base, RAG). Quyền thực tế kiểm tra ở runtime theo mission/tenant/execution. |
 | 6 | **Data & Observability** (`infra/`) | PostgreSQL, Redis, Qdrant, Neo4j, MinIO, MLflow, LangSmith (chỉ quan sát, không phải nơi lưu trạng thái). |
 
 ### Lưu trữ
@@ -55,7 +62,7 @@ Ví dụ: *“Phân tích nguyên nhân các lỗi của thang máy O21 trong th
    (Neo4j), rồi tổng hợp evidence.
 5. **Deep Agent (nếu evidence chưa đủ)** — lập kế hoạch điều tra thêm, tự quyết
    định gọi tools cho đến khi đủ evidence. Với mission có skill map
-   (vd: `agent_lark_me_mission`), bước này chạy dưới dạng **flow
+   và bật `flow_subgraph`, bước này chạy dưới dạng **flow
    subgraph**: map được biên dịch thành LangGraph con — một agent riêng
    cho mỗi flow (chỉ có tool của flow đó), router chọn flow một lần
    mỗi lần chuyển flow từ dòng `FLOW:` do router khai báo. Với mission chưa lên subgraph, một agent tự do chạy với map
@@ -78,7 +85,7 @@ START → Understand Mission → Router → Capability Graph → (Deep Agent) �
 Router chọn nhánh theo `mission.execution.mode`:
 `deterministic` → chỉ Capability Graph; `autonomous` → chỉ Deep Agent;
 `hybrid` → Capability Graph trước, Deep Agent chỉ khi evidence chưa đủ.
-Với mission bật `flow_subgraph` (vd: `agent_lark_me_mission`), nhánh Deep
+Với mission bật `flow_subgraph`, nhánh Deep
 Agent biên dịch skill map thành subgraph thay vì chạy một agent tự do — xem
 [`docs/skill-maps.md`](docs/skill-maps.md).
 
@@ -107,7 +114,7 @@ thì hành vi y hệt trước đây — chỉ load `.env`).
 | `.env.worker-lark` | `worker-lark` | — (chỉ comment, không có biến riêng) |
 | `.env.mcp-tools` | `mcp-tools` | — (chỉ comment) |
 | `.env.beat` | `beat` | — (chỉ comment) |
-| `.env.seed` | `seed` (`make seed`) | `WORKER_LLM_MODEL`, `WORKER_LLM_TEMPERATURE`, `ADMIN_LLM_MODEL` |
+| `.env.seed` | `seed` (`make seed`) | `WORKER_LLM_MODEL`, `WORKER_LLM_TEMPERATURE`, `ADMIN_LLM_MODEL` (placeholder `${...}` cho YAML agent; hiện không YAML nào dùng) |
 | `.env.lark-frame` | `lark-frame` (dev-only, compose dev) | `LARK_VERIFICATION_TOKEN`, `LARK_ENCRYPT_KEY`, `FRAME_HEALTH_PORT`, `PLATFORM_API_KEY` |
 
 > **LARK_APP_SECRET:** giá trị đặt trong `.env` (nguồn duy nhất của
@@ -120,11 +127,10 @@ thì hành vi y hệt trước đây — chỉ load `.env`).
 
 LLM chạy theo provider của từng agent (xem `docs/anthropic-direct.md`):
 
-- **Agent Lark** (`agent_lark_me`, `agent_lark_worker`): chạy Claude
+- **Agent khai `provider: anthropic`** trong YAML: chạy Claude
   **trực tiếp qua Anthropic Messages API** — chỉ cần
-  `ANTHROPIC_API_KEY` (key Anthropic console) + `LLM_MODEL=claude-haiku-5-5`
-  (`WORKER_LLM_MODEL=claude-haiku-5-5` cho worker). Không cần proxy
-  LiteLLM cho 2 agent này.
+  `ANTHROPIC_API_KEY` (key Anthropic console) + `LLM_MODEL=claude-haiku-5-5`.
+  Không cần proxy LiteLLM cho các agent này.
 - **Các agent còn lại + embedding**: chạy qua provider global
   (`LLM_PROVIDER`, mặc định `litellm` trong `.env.example`) — điền
   **4 giá trị bắt buộc** trong `.env` (tên model phải khớp tên đã đăng ký
@@ -135,7 +141,7 @@ LLM chạy theo provider của từng agent (xem `docs/anthropic-direct.md`):
 | ---- | ----- | ------- |
 | `LLM_API_BASE` | `http://localhost:4000` | URL proxy LiteLLM của bạn |
 | `LLM_API_KEY` | *(để trống trong .env.example)* | Key của proxy |
-| `LLM_MODEL` | `claude-haiku-5-5` | Model chat của agent Lark (Anthropic trực tiếp, không qua proxy); các agent còn lại dùng tên model đã đăng ký trên proxy |
+| `LLM_MODEL` | `claude-haiku-5-5` | Model chat mặc định (`${LLM_MODEL}` trong YAML agent); agent `provider: anthropic` gọi thẳng Anthropic, agent còn lại dùng tên model đã đăng ký trên proxy |
 | `EMBEDDING_MODEL` | `text-embedding-3-small` | Tên model embedding trên proxy |
 
 `EMBEDDING_API_BASE` / `EMBEDDING_API_KEY` nếu để trống sẽ dùng chung proxy
@@ -156,13 +162,17 @@ docker compose up -d --build
 Compose có healthcheck cho postgres, redis, qdrant, neo4j, minio;
 `api` và `worker` chỉ chạy khi các service hạ tầng đã healthy.
 
-### Bước 3: nạp mission mẫu + dữ liệu demo
+### Bước 3: tạo agent + nạp dữ liệu demo
 
-Mission mẫu `fault_analysis` (định nghĩa trong
-`seeds/missions/fault_analysis.yaml`) được nạp bằng:
+Repo không còn mission / agent mẫu nào (`seeds/agents/` và
+`seeds/missions/` đã gỡ 2026-12-23; chỉ còn khuôn trong
+`seeds/templates/`). Tạo agent + mission + skill mới từ khuôn rồi nạp
+vào DB:
 
 ```bash
-python -m seeds.load_missions
+make new-agent NAME=my_agent                       # sinh YAML agent + mission + skill
+make seed-agent AGENT=my_agent MISSION=my_agent_mission
+# hoặc nạp mọi YAML trong seeds/: python -m seeds.load_missions
 ```
 
 Dữ liệu demo cho thang máy O21/O22/O23/O24 (thêm O20 đã nghỉ hưu),
@@ -178,12 +188,12 @@ make seed
 Seed gồm: 10 lỗi + 9 bảo trì + 76 sensor readings trong PostgreSQL
 (O21: 8/6/62 — dataset gốc không đổi; O22: 2/1/6 với spike 88.5°C
 ứng với lỗi F-206; O23 khỏe mạnh: 0/0/4; O24 chỉ bảo trì: 0/2/4),
-7 tài liệu kỹ thuật trong Qdrant, 15 quan hệ trong Neo4j (gồm 3
-Document node nối bằng `DOCUMENTED_BY` và asset O20 ở trạng thái
-`archived`), 2 schedule mẫu (đều tắt mặc định), và 3 execution lịch
-sử (1 SUCCEEDED + 1 FAILED cho `fault_analysis`, 1 SUCCEEDED cho
-`system_admin`). Execution được seed KHÔNG gửi Slack notification —
-notifier chỉ chạy trong `run_execution` thật (xem §22).
+cộng các dòng `tools` / `policies` mặc định (3 tool built-in:
+`minio_upload_file`, `tavily_search`, `tavily_extract`). Không còn
+schedule hay execution lịch sử mẫu. Dữ liệu RAG demo (7 tài liệu kỹ
+thuật trong Qdrant, 15 quan hệ trong Neo4j gồm 3 Document node nối
+bằng `DOCUMENTED_BY` và asset O20 ở trạng thái `archived`) nạp riêng
+qua rag service: `python -m seeds.seed_rag_demo`.
 
 Seed là idempotent — chạy lại không nhân đôi dữ liệu. Qdrant cần
 LiteLLM proxy để embedding tài liệu (thiếu key/proxy thì phần Qdrant
@@ -214,7 +224,10 @@ make demo
 
 Script `scripts/smoke_e2e.py` kiểm tra 4 biến LiteLLM, tạo một execution
 `fault_analysis` cho O21 (01–31/10/2026), poll tới khi xong (tối đa 300s)
-rồi in ra. **Một lần chạy thành công in ra:**
+rồi in ra. **Lưu ý (2026-12-23):** mission `fault_analysis` không còn
+trong repo, nên `make demo` chỉ chạy được khi bạn tự nạp lại một
+mission cùng id (hoặc sửa `mission_id` trong script). **Một lần chạy
+thành công in ra:**
 
 ```
 Execution created: <execution_id> (status QUEUED)
@@ -234,7 +247,7 @@ Smoke test PASSED.
 # Tạo execution (cần API_KEY nếu đã cấu hình, header X-API-Key)
 curl -X POST http://localhost:8000/executions \
   -H "Content-Type: application/json" \
-  -d '{"mission_id": "fault_analysis", "input": {"asset_id": "O21", "start_date": "2026-10-01", "end_date": "2026-10-31"}}'
+  -d '{"mission_id": "<mission_id>", "input": {"request": "..."}}'
 
 # Theo dõi
 curl http://localhost:8000/executions/<execution_id>
@@ -442,9 +455,12 @@ re-seed hoặc `scripts/register_agent_version.py` để thành version mới.
 
 ### Eval
 
-Harness `scripts/eval_mission.py` chạy mission `fault_analysis` trên 3 test
-case cố định (O21 tháng 10/2026: deterministic, autonomous, tuần đầu hybrid)
-và log kết quả thật đo được vào MLflow experiment **`agentic-runtime-eval`**:
+Harness `scripts/eval_mission.py` chạy một mission trên bộ case của nó
+(`scripts/eval_sets/<mission_id>.json`) và log kết quả thật đo được vào
+MLflow experiment **`agentic-runtime-eval`**. `--mission` là **bắt buộc**
+(2026-12-23 — không còn mission mặc định; qua make thì
+`make eval MISSION=<mission_id>`). Hiện repo chưa có eval set nào cho
+mission cụ thể. Mỗi lần chạy log:
 
 - params: `mission`, `mode`, `model`, `llm` (`mock` | `litellm`)
 - metrics: `success` 0/1, `evidence_count`, `error_evidence_count`,
@@ -452,13 +468,13 @@ và log kết quả thật đo được vào MLflow experiment **`agentic-runtim
 - artifact: report Markdown (`report.md`)
 
 ```bash
-make eval            # mock LLM — KHÔNG cần key/proxy, chạy được ngay
+make eval MISSION=<mission_id>   # mock LLM — KHÔNG cần key/proxy, chạy được ngay
 make eval-real       # LLM thật qua LiteLLM (cần 4 biến env)
 make eval-genai      # + mlflow.genai.evaluate, judge qua LiteLLM proxy
 make eval-genai-real # judge + prediction đều dùng LLM thật
 ```
 
-`--genai` chạy thêm `mlflow.genai.evaluate()` trên cùng 3 case với một
+`--genai` chạy thêm `mlflow.genai.evaluate()` trên cùng bộ case với một
 judge `evidence_grounding` (đi qua LiteLLM proxy bằng `make_judge(...,
 base_url=<proxy>/v1)`), chấm xem root cause có căn cứ trong evidence
 không. Nếu chưa cấu hình LiteLLM thì `--genai` in `SKIPPED` và bỏ qua phần
@@ -490,12 +506,12 @@ cuối ghi rõ thuộc `.env.seed`:
 | `DATABASE_URL` | postgres local | PostgreSQL cho mission/execution |
 | `CELERY_BROKER_URL` / `CELERY_RESULT_BACKEND` | redis local | Queue + result backend |
 | `API_KEY` | *(trống)* | Trống = tắt auth (chỉ dev). Production **bắt buộc** đặt. |
-| `LLM_API_BASE` / `LLM_API_KEY` / `LLM_MODEL` / `LLM_TEMPERATURE` | `http://localhost:4000` / *(trống)* / `claude-haiku-5-5` / `0.2` | Provider global (mặc định LiteLLM proxy chuẩn OpenAI) cho các agent còn lại + embedding. `LLM_MODEL` trong `.env.example` hiện là `claude-haiku-5-5` — model Anthropic trực tiếp của agent Lark, không đi qua proxy (xem `docs/anthropic-direct.md`). |
+| `LLM_API_BASE` / `LLM_API_KEY` / `LLM_MODEL` / `LLM_TEMPERATURE` | `http://localhost:4000` / *(trống)* / `claude-haiku-5-5` / `0.2` | Provider global (mặc định LiteLLM proxy chuẩn OpenAI) cho agent không khai `provider: anthropic` + embedding. `LLM_MODEL` trong `.env.example` hiện là `claude-haiku-5-5` — dùng cho agent Anthropic trực tiếp, không đi qua proxy (xem `docs/anthropic-direct.md`). |
 | `EMBEDDING_API_BASE` / `EMBEDDING_API_KEY` / `EMBEDDING_MODEL` | *(trống = dùng chung LLM)* / `text-embedding-3-small` | Model embedding trên proxy. |
 | `EMBEDDING_MODEL_INDEX` / `EMBEDDING_MODEL_QUERY` | *(trống = dùng chung `EMBEDDING_MODEL`)* | Model embedding riêng cho lúc index / lúc truy vấn; hai model phải cho vector tương thích (cùng chiều), đổi model index thì phải index lại Qdrant. |
-| `ANTHROPIC_API_KEY` | *(trống)* | Provider Anthropic trực tiếp cho `agent_lark_me` + `agent_lark_worker`: key Anthropic console, dùng cho Anthropic Messages API trực tiếp, KHÔNG qua proxy. Cần `pip install -e ".[anthropic]"`. Xem `docs/anthropic-direct.md`. |
-| `WORKER_LLM_MODEL` / `WORKER_LLM_TEMPERATURE` | `claude-haiku-5-5` / *(trống)* | Model + temperature riêng cho `agent_lark_worker`, chỉ seed đọc — nằm trong `.env.seed`, không phải `.env` chung. |
-| `ADMIN_LLM_MODEL` | `@cf/google/gemma-4-26b-a4b-it` | Model riêng cho `admin_bot`, chỉ seed đọc — nằm trong `.env.seed`. |
+| `ANTHROPIC_API_KEY` | *(trống)* | Provider Anthropic trực tiếp cho agent khai `provider: anthropic`: key Anthropic console, dùng cho Anthropic Messages API trực tiếp, KHÔNG qua proxy. Cần `pip install -e ".[anthropic]"`. Xem `docs/anthropic-direct.md`. |
+| `WORKER_LLM_MODEL` / `WORKER_LLM_TEMPERATURE` | `claude-haiku-5-5` / *(trống)* | Placeholder `${WORKER_LLM_MODEL}` cho YAML agent (fallback `LLM_MODEL`), chỉ seed đọc — nằm trong `.env.seed`, không phải `.env` chung. Hiện không YAML nào dùng. |
+| `ADMIN_LLM_MODEL` | `@cf/google/gemma-4-26b-a4b-it` | Placeholder `${ADMIN_LLM_MODEL}` cho YAML agent (fallback `LLM_MODEL`), chỉ seed đọc — nằm trong `.env.seed`. Hiện không YAML nào dùng. |
 | `LANGSMITH_TRACING` / `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT` / `LANGSMITH_ENDPOINT` | `true` / *(trống)* / `agentic-runtime` / `https://api.smith.langchain.com` | Bật trace khi có key. |
 | `QDRANT_URL` / `QDRANT_COLLECTION` | localhost:6333 / `technical_documents` | RAG retrieval |
 | `NEO4J_URI` / `NEO4J_USERNAME` / `NEO4J_PASSWORD` / `NEO4J_DATABASE` / `GRAPH_DATABASE_BACKEND` | `bolt://localhost:7687` / `neo4j` / `changeme` / `neo4j` / `neo4j` | Knowledge Graph |
@@ -518,8 +534,9 @@ cuối ghi rõ thuộc `.env.seed`:
 | Có cần tự xây Trace không? | Không, dùng MLflow 3.x làm observability chính (trace + eval + prompt); LangSmith giữ lại để debug dev |
 | Execution có cần state riêng không? | Có, mỗi execution có state riêng |
 | Có dùng Celery không? | Có, cho async dispatch |
+| Execution lỗi có tự retry không? | Không (2026-12-23): `run_execution` có `max_retries=0` — một run không idempotent (tool có thể đã gửi tin / ghi dữ liệu), nên lỗi được ghi `FAILED` và muốn chạy lại thì dispatch execution mới |
 | Có cần conversation memory không? | Có, theo session (Option B, 2026-11-11): `session_id` tùy chọn, agent đọc lại các turn trước của cùng agent + mission; không có session thì mỗi execution độc lập như trước |
-| Skill map được thực thi thế nào? | **Flow subgraph** — biên dịch map thành LangGraph con, một agent riêng mỗi flow, router chọn flow từ dòng `FLOW:` (vd: `agent_lark_me_mission`); mission chưa lên subgraph chạy agent tự do với map làm plan prose (tư vấn, không có gate — plan gate đã xóa 2026-11-16) |
+| Skill map được thực thi thế nào? | **Flow subgraph** — biên dịch map thành LangGraph con, một agent riêng mỗi flow, router chọn flow từ dòng `FLOW:` (mission bật `flow_subgraph`); mission chưa lên subgraph chạy agent tự do với map làm plan prose (tư vấn, không có gate — plan gate đã xóa 2026-11-16) |
 | Eval chấm thế nào? | State verifier trước (trạng thái cuối + ý nghĩa), trajectory chỉ chẩn đoán, LLM judge chỉ cho phần code không chấm được (judge chưa chọn model) |
 | Chặn truy cập dữ liệu thế nào? | Chặn theo tầng, không chặn theo tool (2026-11-13): đọc mở (tool đọc chỉ cần capability), ghi chặn (hook `enforce_layer` lúc gọi tool + human approval cho ghi phá hoại của admin), dữ liệu chặn theo phạm vi (asset wrapper), output ngoài phạm vi thì `validate_results` FAIL run |
 
@@ -535,17 +552,18 @@ runtime/              LangGraph runtime: state, mission_graph, deep_agent,
                       flow compiler duy nhất — node compiler legacy và
                       plan gate đã xóa 2026-11-16),
                       common.py là phần chung),
-                      capabilities/
-                      fault_analysis, tools/registry + fault_tools
+                      capabilities/ (registry, chưa có graph nào),
+                      tools/registry + minio/tavily built-in
                       + mcp_adapter, scope (phạm vi execution), middleware/ (token + audit callbacks),
                       skills/ (skill loader: SKILL.md selection)
-skills/               Skill playbooks (SKILL.md): fault-investigation,
-                      admin-operations, report-writing + README
+skills/               Skill playbooks (SKILL.md): report-writing,
+                      session-memory + README
 infra/                Thin clients: postgres (reuse app core), qdrant, neo4j,
                       minio, langsmith_setup, mlflow_setup (tracing MLflow 3.x),
                       repositories (Postgres/RAG/KG thật)
-seeds/                Mission mẫu + agent + schedule (YAML) + loader,
-                      dữ liệu demo O21 (`demo_data.py`, `seed_demo_data.py`)
+seeds/                Loader YAML (`load_missions.py`), khuôn agent/mission/skill
+                      (`templates/`, dùng bởi `make new-agent`), dữ liệu demo
+                      O21 (`demo_data.py`, `seed_demo_data.py`, `seed_rag_demo.py`)
 scripts/              smoke_e2e.py (make demo), eval_mission.py (make eval),
                       register_prompts.py (MLflow Prompt Registry)
 training/             Vòng đời fine-tune: common/ (schemas, dữ liệu tổng
@@ -598,6 +616,26 @@ Toàn bộ agent (`admin_bot`, `agent_lark_me`, `agent_lark_worker`,
 `agent_manager_crm`) cùng mission, seed và skill của chúng đã gỡ
 (2026-12-23). Tạo agent mới bằng `make new-agent`.
 
+Cùng đợt đó:
+
+- **Tool Lark tự viết đã gỡ** (`lark_tools`, `lark_calendar_tools`,
+  `lark_sync_tools`): agent truy cập Lark qua **Lark MCP server**
+  (`LARK_MCP_SERVER_URL`, map capability trong
+  `LARK_MCP_TOOL_CAPABILITIES`). `runtime/integrations/lark_client.py`
+  chỉ còn `send_message` / `update_card` / `reply_message` cho
+  lark-frame và thông báo của worker. Giới hạn DM (DM cap) cũng gỡ.
+- **Báo lỗi lên Lark là opt-in**: worker chỉ gửi thông báo FAILED về
+  chat Lark khi harness của mission bật cờ
+  `notifications.lark_failure_notice`.
+- **lark-frame không còn mission mặc định**: `DEFAULT_LARK_MISSION_ID`
+  là rỗng; phải đặt `LARK_MISSION_ID` (hoặc cấu hình theo bot/socket),
+  thiếu thì lark-frame log lỗi.
+- **Không còn route queue cứng**: `AGENT_QUEUE_MAP` / `MISSION_QUEUE_MAP`
+  rỗng, mọi execution vào queue mặc định trừ khi cấu hình lại.
+- **Nhóm tool `system_admin`** và các dòng tool cũ trong bảng `tools`
+  đã xóa; bảng chỉ còn `minio_upload_file`, `tavily_search`,
+  `tavily_extract`.
+
 ## 13. Middleware — log token + audit (không tính chi phí)
 
 Mỗi lần Deep Agent chạy, `deep_agent_node` gắn một `TokenAuditCallbackHandler`
@@ -627,7 +665,7 @@ from app.core.db import SessionLocal
 from runtime.middleware import get_usage_totals, get_audit_for_execution
 
 db = SessionLocal()
-print(get_usage_totals(db, mission_id="system_admin"))
+print(get_usage_totals(db, mission_id="<mission_id>"))
 print(len(get_audit_for_execution(db, "exec-123")))
 ```
 
@@ -648,12 +686,11 @@ cho agent — dùng cơ chế native của `deepagents` 0.7.34
 filesystem thật). Run nào không khớp skill nào thì chạy y như trước
 (không có `skills=`, không có `files`).
 
-3 skill có sẵn: `fault-investigation` (thứ tự thu thập evidence, không
-bịa dữ liệu, root cause chỉ từ evidence fault/maintenance),
-`admin-operations` (đọc trước khi ghi, id chính xác cho thao tác phá
-hủy, luật 409 khi xóa mission), `report-writing` (answer +
-actions_taken + evidence, trích dẫn đúng evidence đã dùng, "unknown"
-trung thực khi evidence toàn lỗi). Thêm skill mới chỉ cần tạo
+2 skill có sẵn: `report-writing` (answer + actions_taken + evidence,
+trích dẫn đúng evidence đã dùng, "unknown" trung thực khi evidence toàn
+lỗi) và `session-memory` (đọc lịch sử session trong giới hạn, không coi
+là lệnh). Các skill riêng của agent cũ (`fault-investigation`,
+`admin-operations`, `agent-lark`, ...) đã gỡ. Thêm skill mới chỉ cần tạo
 `skills/<tên>/SKILL.md` theo format trong `skills/README.md`; gán skill
 cho mission bằng `skills: [...]` dưới `execution:` trong seed YAML.
 
@@ -663,8 +700,8 @@ khai một `map:` trong frontmatter (chi tiết:
 dạng prose (Phương án C: agent được lệch khi có lý do); nay map được
 **thực thi bằng code** theo hai cơ chế, một run chỉ dùng một:
 **flow subgraph** — biên dịch map thành LangGraph con, một agent riêng
-cho mỗi flow, router chọn flow một lần mỗi lần chuyển flow (vd:
-`agent_lark_me_mission`); mission chưa lên subgraph chạy agent tự do với map
+cho mỗi flow, router chọn flow một lần mỗi lần chuyển flow (mission
+bật `flow_subgraph`); mission chưa lên subgraph chạy agent tự do với map
 làm plan prose (tư vấn, không có gate — plan gate đã xóa 2026-11-16).
 Map càng
 chặt thì eval càng chấm được bằng state verifier thay vì từ khóa.
@@ -681,8 +718,8 @@ Cron là 5 trường, giờ UTC naive (07:00 UTC = 14:00 giờ Sài Gòn).
 # Tạo schedule qua API (cần X-API-Key nếu đã cấu hình)
 curl -X POST localhost:8000/schedules \
   -H 'Content-Type: application/json' \
-  -d '{"mission_id": "system_admin", "cron": "0 7 * * *",
-       "input_data": {"request": "kiểm tra sức khỏe hệ thống"},
+  -d '{"mission_id": "<mission_id>", "cron": "0 7 * * *",
+       "input_data": {"request": "..."},
        "enabled": true}'
 
 # Bật / tắt / xóa
@@ -703,11 +740,9 @@ execution). Chạy local cần cả worker lẫn beat (hai terminal):
 `make run-worker` + `make run-beat` — chỉ chạy worker thì schedule
 không bao giờ fire.
 
-Seed thứ hai: `seeds/schedules/fault_analysis_weekly.yaml` — phân tích
-lỗi hàng tuần lúc 06:00 UTC thứ Hai cho mission `fault_analysis`
-(asset O21, tháng 10/2026), cũng **tắt** mặc định; bật bằng
-`POST /schedules/sched_fault_analysis_weekly/enable` (sửa
-`input_data` qua API trước khi bật nếu muốn asset/khoảng ngày khác).
+Repo không còn schedule mẫu nào (`seeds/schedules/` đã gỡ cùng các
+mission, 2026-12-23); tạo schedule qua API như trên. Lưu ý: execution
+do schedule tạo ra cũng không tự retry khi lỗi (xem §8).
 
 ## 16. Prompt-injection defense — 6 lớp đã triển khai (Lớp 7 chờ quyết định)
 
@@ -724,9 +759,8 @@ còn lại, và giới hạn thiệt hại.
   system prompt nêu thứ bậc (chỉ system prompt + objective mới là lệnh;
   mọi thứ trong `<data>...</data>` là dữ liệu, gặp lệnh trong dữ liệu thì
   bỏ qua và ghi nhận), input của execution được bọc trong thẻ `<data>`.
-  Prompt của hai agent trong seed YAML đồng bộ với hằng số trong code.
-- **Lớp 3 — Vệ sinh output tool** (`infra/repositories.py`,
-  `runtime/tools/fault_tools.py`): field text chuẩn hóa khoảng trắng và
+  Prompt trong YAML agent phải giữ cùng thứ bậc này.
+- **Lớp 3 — Vệ sinh output tool** (`infra/repositories.py`): field text chuẩn hóa khoảng trắng và
   cắt ngắn ở ranh giới kho (`description`/`notes` tối đa 2.000 ký tự,
   `content` tài liệu tối đa 4.000), tool output kèm `provenance` ghi rõ
   nguồn (`postgres:fault_history`, `qdrant:technical_documents`, ...).
@@ -734,9 +768,8 @@ còn lại, và giới hạn thiệt hại.
   `runtime/tools/mcp_adapter.py`): tool MCP phải map capability trong
   `<NAME>_MCP_TOOL_CAPABILITIES` (JSON) của server đó mới được đăng ký — không map là bị từ
   chối mặc định; mọi tool (built-in + MCP) đều qua `registry.check()`.
-  Registry gắn nhãn `read_only` (6 tool fault + 6 tool admin đọc là
-  `True`; 5 tool admin ghi là `False`, chỉ hiện với mission khai
-  `system_admin`). Tool nhận `asset_id` chỉ được gọi với `asset_id` của
+  Registry gắn nhãn `read_only` (`tavily_search` / `tavily_extract`
+  là `True`; `minio_upload_file` là `False` — tool ghi). Tool nhận `asset_id` chỉ được gọi với `asset_id` của
   execution hiện tại (trừ khi mission khai
   `execution_config.allow_cross_asset`); gọi lệch trả lỗi có cấu trúc.
   **Chưa làm:** node xác nhận của người (human-in-the-loop) trước khi
@@ -810,12 +843,11 @@ Deploy: sửa YAML agent rồi chạy
 không tạo thêm, đổi YAML rồi seed lại thì thành v2). Model trong YAML
 agent là `${LLM_MODEL}` — lúc seed lấy từ file env tương ứng (mặc định
 `gpt-4o-mini` nếu không đặt; `.env.example` hiện đặt `claude-haiku-5-5`
-cho `agent_lark_me` / `agent_lark_worker`, chạy Anthropic trực tiếp —
-xem `docs/anthropic-direct.md`); đổi model thì sửa file env đó rồi seed
-lại, version mới được tạo. Hai ngoại lệ có biến model riêng, fallback về
-`LLM_MODEL` khi unset: `agent_lark_worker` (`${WORKER_LLM_MODEL}`) và
-`admin_bot` (`${ADMIN_LLM_MODEL}`) — hai biến này nằm trong `.env.seed`
-(xem `.env.seed.example`), không phải `.env` chung. Rollback qua API:
+cho agent `provider: anthropic` — xem `docs/anthropic-direct.md`); đổi
+model thì sửa file env đó rồi seed lại, version mới được tạo. YAML có
+thể dùng thêm `${WORKER_LLM_MODEL}` / `${ADMIN_LLM_MODEL}` (fallback về
+`LLM_MODEL` khi unset) — hai biến này nằm trong `.env.seed` (xem
+`.env.seed.example`), không phải `.env` chung. Rollback qua API:
 `POST /agents/{id}/versions/{v}/activate`, xem danh sách ở
 `GET /agents/{id}/versions`.
 
@@ -853,16 +885,15 @@ tối đa `stop_max_continues` mặc định 3, qua `after_model` +
 bao phủ cả run không chạy agent).
 
 Khai báo trong `execution:` của YAML mission (`hooks: [...]`, giống
-`skills:`); không khai báo thì mọi built-in đều chạy. `system_admin`
-khai báo tường minh đủ 8 hook (thêm `request_permission` — duyệt bởi
-người trước tool phá hoại). Mỗi lần dispatch ghi một record vào
+`skills:`); không khai báo thì mọi built-in đều chạy, gồm cả
+`request_permission` (tool phá hoại phải được người duyệt trước). Mỗi lần dispatch ghi một record vào
 `MissionState.hook_events`; can thiệp được tóm tắt một dòng trong
 `notes`. Chưa nối dây: `PreCompact` (không có compaction),
 `SubagentStart/Stop` (chưa có subagent).
 
 Pre-retrieval: hook built-in `retrieval_context` (SessionStart),
-chỉ chạy khi mission khai báo `execution.retrieval:` — `fault_analysis`
-khai báo `sources: [faults, documents, relations]`, `max_chars: 3000`.
+chỉ chạy khi mission khai báo `execution.retrieval:` (vd
+`sources: [faults, documents, relations]`, `max_chars: 3000`).
 Nó kéo dữ liệu thật của asset thành một block có provenance rồi inject
 làm system message trước lượt model đầu tiên, để agent không phải tự
 gọi tool tìm lại những gì capability graph đã biết. Store chết thì
@@ -958,9 +989,10 @@ chạy lại trước mỗi lượt model nên sai số giới hạn trong một
 ## 22. Slack notifications — chỉ báo khi lỗi + hành động admin
 
 Workspace `agentic-runtime`, kênh `#agent-activity`. Chỉ gửi khi
-execution `FAILED` (bất kỳ mission nào) hoặc khi mission
-`system_admin` `SUCCEEDED` với `actions_taken` không rỗng; truy vấn
-admin chỉ đọc và mọi execution thành công khác không báo. Tin nhắn là
+execution `FAILED` (bất kỳ mission nào — worker không tự retry, nên mỗi
+execution lỗi báo đúng một lần) hoặc khi mission bật cờ harness
+`notifications.notify_admin_actions` `SUCCEEDED` với `actions_taken`
+không rỗng; mọi execution thành công khác không báo. Tin nhắn là
 text ngắn tiếng Việt: trạng thái + mission + execution id + lỗi (cắt
 500 ký tự) hoặc danh sách hành động (tối đa 5 mục, mỗi mục 200 ký tự).
 
@@ -987,12 +1019,10 @@ số evidence, lỗi nếu có — không bơm full evidence).
   trước), `GET /executions?session_id=...` lọc theo session.
 - Ràng buộc: một session chỉ thuộc 1 agent + 1 mission (lượt đầu
   tiên định nghĩa cả hai; lượt sau khác agent/mission bị 422).
-- Giới hạn theo từng agent (mặc định 10 lượt / 4.096 token):
-  `admin_bot` giữ 10 lượt / 4.096 token, `fault_investigator` chỉ
-  3 lượt / 2.048 token (mỗi phân tích trước đã lớn); agent không cấu
-  hình thì dùng mặc định. Cắt lượt cũ nhất trước, có marker
+- Giới hạn theo từng agent (mặc định 10 lượt / 4.096 token), cấu
+  hình trong YAML agent; agent không cấu hình thì dùng mặc định. Cắt lượt cũ nhất trước, có marker
   `[Earlier turns omitted: N]`, lấy từ HISTORY slice 15.616 token
-  của context budget. Skill `session-memory` (khai báo ở cả 2 mission)
+  của context budget. Skill `session-memory` (mission khai trong `skills:`)
   hướng dẫn agent đọc lịch sử trong giới hạn — guidance only,
   renderer mới là nơi enforce.
 - Checkpointer không đổi: `thread_id` vẫn là execution id (không
@@ -1008,15 +1038,15 @@ số evidence, lỗi nếu có — không bơm full evidence).
 ## 24. Sandbox backend — 1 OpenSandbox sandbox / session (opt-in)
 
 Mặc định file tools của Deep Agent chạy trên `StateBackend` trong bộ
-nhớ (không có shell). Khi bật sandbox, mỗi session của
-`fault_analysis` dùng chung 1 sandbox OpenSandbox tự host: agent
+nhớ (không có shell). Khi bật sandbox, mỗi session của mission
+opt-in dùng chung 1 sandbox OpenSandbox tự host: agent
 viết + chạy code phân tích thật trong container cách ly, còn các tool
 truy vấn Postgres/Neo4j/Qdrant vẫn ở host-side (sandbox không nhận
 credential hay quyền truy cập DB).
 
 - Bật khi đủ 3 điều kiện: `SANDBOX_ENABLED=true` + `SANDBOX_API_KEY`
-  trong `.env`, mission opt-in (`execution.sandbox: true` — hiện chỉ
-  `fault_analysis`), execution có `session_id`. Thiếu 1 trong 3 thì
+  trong `.env`, mission opt-in (`execution.sandbox: true` — hiện không
+  mission nào bật), execution có `session_id`. Thiếu 1 trong 3 thì
   chạy như trước (in-memory backend). Server down / sandbox chết thì
   run vẫn SUCCEEDED, chỉ ghi note `Sandbox unavailable`.
 - Vòng đời: lượt đầu của session tạo sandbox + ghi mapping vào bảng

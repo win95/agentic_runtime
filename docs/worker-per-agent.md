@@ -2,7 +2,7 @@
 
 Trước đây mọi execution chạy chung một worker pool, một queue `celery`,
 một registry tool global, một harness index toàn mission. Lỗi của agent
-này hiện trong log của agent khác: ví dụ `agent_lark_me` không dùng MCP
+này hiện trong log của agent khác: ví dụ một agent không dùng MCP
 nhưng mỗi run vẫn gọi `load_mcp_tools()` tới mock server `:8082` và log
 warning khi server đó chết; một mission lỗi harness thì flood log của
 mọi mission khác mỗi lần index refresh (30s).
@@ -16,19 +16,23 @@ theo từng agent. Tách dần từng agent một, không tách hết cùng lúc
 
 | Mission | Queue | Worker |
 |---|---|---|
-| `agent_lark_me_mission` | `lark` | `worker-lark` |
-| Mọi mission khác (mặc định) | `celery` | `worker` |
+| Mọi mission (mặc định) | `celery` | `worker` |
 
-Routing ở một chỗ duy nhất: `MISSION_QUEUE_MAP` trong
-`app/services/execution_service.py`, hàm `queue_for_mission(mission_id)`.
-Mission không có trong map → queue `celery`. Cả `POST /executions` và
+Hiện cả `MISSION_QUEUE_MAP` lẫn `AGENT_QUEUE_MAP` đều rỗng (`{}`) — các
+agent từng route sang queue `lark` đã gỡ 2026-12-23, nên `worker-lark`
+(`-Q lark`) vẫn có trong compose nhưng không nhận execution nào cho tới
+khi map có entry.
+
+Routing ở một chỗ duy nhất: `MISSION_QUEUE_MAP` / `AGENT_QUEUE_MAP`
+trong `app/services/execution_service.py`, hàm
+`queue_for_mission(mission_id, agent_id)` (mission override trước, rồi
+agent). Không có trong map nào → queue `celery`. Cả `POST /executions` và
 resume lẫn schedule (beat → `create_execution` → `dispatch_execution`)
 đều đi qua đó.
 
 `worker-lark` (`docker-compose.yml`): cùng build `.` và env như worker
-chung, **trừ** `HOTEL_MCP_SERVER_URL`, **cộng** `LARK_APP_ID` /
-`LARK_APP_SECRET` (worker chạy Lark tools + failure notifier nên bắt
-buộc phải có; `LARK_APP_ID` fail-fast `${...:?}`, còn secret là Docker
+chung, **cộng** `LARK_APP_ID` / `LARK_APP_SECRET` (worker gửi/cập nhật
+tin Lark qua `lark_client` + failure notifier opt-in nên bắt buộc phải có; `LARK_APP_ID` fail-fast `${...:?}`, còn secret là Docker
 secret `lark_app_secret` đọc qua `LARK_APP_SECRET_FILE` — compose không
 interpolate giá trị, xem `runtime/env_secrets.py`) và `LARK_MCP_SERVER_URL` (P1:
 trỏ tới service `mcp-tools` — tool READ của agent đi qua MCP; vận
@@ -45,14 +49,14 @@ không có biến riêng). Map `LARK_MCP_TOOL_CAPABILITIES` (live default
 trong `.env.example`) nằm ở file chung `.env` và phải có trong `.env`
 thật, nếu không adapter từ chối hết tool MCP và agent
 mất tool đọc. URL thì worker-lark set tường minh trong compose nên
-thắng giá trị `.env`. Còn `HOTEL_MCP_*` thì vô hại với worker-lark, vì gate chặn
-(mission lark không match capability hotel). Đừng cố chặn ở tầng env_file.
+thắng giá trị `.env`. Đừng cố lọc biến theo worker ở tầng env_file —
+gate capability của mission mới là chỗ chặn tool.
 
 Kiểm tra lệch cấu hình lúc khởi động: API (lifespan) và mỗi Celery
 worker (`worker_init`) so map `*_MCP_TOOL_CAPABILITIES` với tool mà skill
 map / mission seed dùng (`runtime/tools/mcp_config_check.py`) và log MỘT
 warning: tool thiếu (node nào bị drop), capability không còn tool nào
-(vd thiếu 2 entry `bitable_*` → `lark_base` của `agent_lark_me_mission`).
+(vd thiếu 2 entry `bitable_*` → capability `lark_base` của một mission).
 Chỉ đọc config, không gọi MCP. Mặc định chỉ cảnh báo;
 `CONFIG_DRIFT_STRICT=true` thì fail startup. Sửa `.env` (hay
 `.env.<service>` của service đó) xong phải
@@ -77,7 +81,7 @@ qua rag service.
 
 ## Thêm agent tiếp theo thì làm gì
 
-1. Thêm mission vào `MISSION_QUEUE_MAP` (kèm test map → queue đúng).
+1. Thêm mission vào `MISSION_QUEUE_MAP` (hoặc agent vào `AGENT_QUEUE_MAP`).
 2. Thêm service compose mới (copy `worker-lark`, đổi tên service, `-Q <queue>`,
    env riêng của agent đó). Worker mới tự load harness của mission nó
    qua `load_mission_harness`, không cần cấu hình lọc gì thêm.
@@ -108,10 +112,11 @@ docker compose stop worker-lark
 docker compose start worker-lark
 ```
 
-Kiểm tra routing đúng: dừng `worker-lark` rồi DM bot "ping" — execution
-nằm ở `QUEUED` (xem `GET /executions?status=QUEUED`), không trả lời;
-`start worker-lark` → run kẹt chạy tiếp. Hotel run vẫn phải xuất hiện
-trong log worker chung, không phải worker-lark.
+Kiểm tra routing đúng (khi đã có mission map sang `lark`): dừng
+`worker-lark` rồi DM bot "ping" — execution nằm ở `QUEUED` (xem
+`GET /executions?status=QUEUED`), không trả lời; `start worker-lark` →
+run kẹt chạy tiếp. Run của mission không có trong map vẫn phải xuất
+hiện trong log worker chung, không phải worker-lark.
 
 ## Rủi ro đã biết
 

@@ -4,6 +4,8 @@ Ngày: 2026-12-08. Người viết: Dev_Agentic.
 Trạng thái: định nghĩa làm việc, viết theo yêu cầu của tran ("định nghĩa lại cách bạn hiểu mission runtime rồi ghi vào dự án").
 Nguồn: phân tích ở `~/workspace/goals/agentic-runtime-base-project/files/vong-lap-harness/phan-tich-mission-runtime-2026-12-08.md` (chỉ nghiên cứu, không sửa code). Khái niệm `mission_runtime` hiện **không tồn tại trong code** (grep toàn repo = 0 kết quả) — tài liệu này định nghĩa nó trước khi triển khai.
 
+> **Cập nhật 2026-12-23:** mọi agent/mission nhắc tên trong tài liệu này (`agent_lark_me`, `agent_lark_me_mission`, `agent_lark_worker`, `system_admin`, `hotel_reception`, `fault_analysis`, …) đã bị gỡ khỏi repo cùng seed của chúng; phần nhật ký triển khai bên dưới giữ nguyên làm lịch sử thiết kế. Khác biệt so với hành vi hiện tại: các tool Lark tự viết (`lark_reply_message`, `lark_send_*`, …) đã gỡ — agent truy cập Lark qua Lark MCP server; lark-frame không còn mission mặc định (`LARK_MISSION_ID` bắt buộc); Lark failure notice chỉ gửi khi harness bật `notifications.lark_failure_notice`; `run_execution` không tự retry (`max_retries=0`), lỗi thì ghi `FAILED`.
+
 ## Định nghĩa
 
 **Mission runtime là một instance đã resolve của một mission cho một phiên làm việc — đơn vị mà agent thực sự làm việc dưới nó.**

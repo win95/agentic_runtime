@@ -51,7 +51,7 @@ through to the API-key path.
 
 ## Lark sync — one user across Lark apps (union_id)
 
-The agent (`agent_lark_me`) reaches users through Lark, not through
+The Lark-facing agent (whichever mission lark-frame routes to) reaches users through Lark, not through
 password login. On every routed Lark message the frame resolves the
 sender lazily: `POST /lark/users/sync` on the platform (service API
 key) → `GET /admin/users/by-identity` here, or `POST /admin/users`

@@ -149,9 +149,9 @@ agent-check:
 	$(PYTHON) scripts/manual/agent_check.py --mcp-url lark=$(AGENT_CHECK_LARK_MCP_URL) $(if $(MISSIONS),--missions $(MISSIONS)) $(if $(TRACKING_URI),--tracking-uri $(TRACKING_URI))
 
 # Rebuild the MLflow trace report for one agent's sessions (read-only;
-# needs the MLflow server only). Default agent_lark_me / session prefix
-# lark-; AGENT=<id> SESSION_PREFIX=<prefix> for another agent. Outputs
-# under reports/ (git-ignored).
+# needs the MLflow server only). AGENT=<id> picks one agent (unset =
+# all agents); SESSION_PREFIX=<prefix> overrides the default prefix lark-.
+# Outputs under reports/ (git-ignored).
 mlflow-report:
 	$(PYTHON) scripts/manual/mlflow_report.py $(if $(AGENT),--agent $(AGENT)) $(if $(SESSION_PREFIX),--session-prefix $(SESSION_PREFIX))
 

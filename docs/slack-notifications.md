@@ -2,9 +2,11 @@
 
 Workspace: **agentic-runtime** (`https://agentic-runtime.slack.com/`),
 kênh: **#agent-activity**. Phạm vi do tran chốt ngày 2026-11-11: chỉ
-báo khi execution **FAILED** hoặc khi mission `system_admin` (agent
-`admin_bot`) thực sự làm gì đó (output có `actions_taken` không rỗng).
-Không báo mọi execution.
+báo khi execution **FAILED** hoặc khi một mission bật
+`harness.notifications.notify_admin_actions: true` thực sự làm gì đó
+(output có `actions_taken` không rỗng). Không báo mọi execution.
+(Mission `system_admin` / agent `admin_bot` từng là mission duy nhất
+bật cờ này — đã gỡ 2026-12-23.)
 
 ## 1. Tạo Incoming Webhook cho #agent-activity (tran làm một lần)
 
@@ -48,9 +50,9 @@ no-op sạch, execution chạy bình thường.
 | Trường hợp | Báo? |
 |---|---|
 | Execution `FAILED` (bất kỳ mission nào; worker không tự retry) | ✅ Có |
-| `system_admin` `SUCCEEDED` và `actions_taken` không rỗng | ✅ Có |
-| `system_admin` `SUCCEEDED` nhưng chỉ đọc (`actions_taken` rỗng / thiếu) | ❌ Không |
-| `fault_analysis` (hay mission khác) `SUCCEEDED` | ❌ Không |
+| Mission bật `notify_admin_actions`, `SUCCEEDED` và `actions_taken` không rỗng | ✅ Có |
+| Mission bật `notify_admin_actions`, `SUCCEEDED` nhưng chỉ đọc (`actions_taken` rỗng / thiếu) | ❌ Không |
+| Mission khác `SUCCEEDED` | ❌ Không |
 | `CANCELLED` / execution không tìm thấy / đã xong rồi | ❌ Không |
 
 ## 4. Nội dung tin nhắn
@@ -71,7 +73,8 @@ Không gửi secret, input hay toàn bộ output — chỉ lỗi / tên hành đ
   `notify_execution()` (gộp 3 bước). Mọi hàm không bao giờ raise.
 - `app/worker/tasks.py` — `run_execution` gọi `notify_execution`
   best-effort **sau** `db.commit()` ở đường success, và sau khi persist
-  `FAILED` ở đường hết retry. Không gọi ở các early return
+  `FAILED` ở nhánh `except` (task `max_retries=0`, không tự retry nên
+  mỗi lỗi chỉ báo một lần). Không gọi ở các early return
   (not-found, cancelled, already-finished). Mỗi lần gọi bọc
   `try/except` chỉ log — thông báo lỗi không bao giờ làm hỏng hay
   chặn execution.
@@ -80,10 +83,10 @@ Không gửi secret, input hay toàn bộ output — chỉ lỗi / tên hành đ
 
 ## 6. Kiểm tra sau khi set webhook
 
-1. Dispatch một execution `system_admin` chỉ đọc (ví dụ
-   `get_executions`) → không có tin nhắn.
-2. Dispatch một execution `system_admin` có ghi (ví dụ tạo mission) →
-   có tin nhắn liệt kê hành động.
+1. Dispatch một execution chỉ đọc của mission bật
+   `notify_admin_actions` → không có tin nhắn.
+2. Dispatch một execution có ghi của mission đó (output có
+   `actions_taken`) → có tin nhắn liệt kê hành động.
 3. Gây một execution lỗi (mission không tồn tại / input sai) → có tin
    nhắn `FAILED` kèm lỗi.
 

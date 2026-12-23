@@ -25,9 +25,8 @@ no history shown).
   check is best-effort, not a transactional guarantee: two
   concurrent creates in a brand-new session can both pass.
 - Sessions apply to ALL agents/missions (generic infrastructure).
-  In practice the conversational agent is `admin_bot`
-  (`system_admin`); `fault_analysis` runs are usually one-shot, but
-  repeated analyses of one asset in one session now see each other.
+  No agent is seeded today (all were removed 2026-12-23); any agent
+  scaffolded with `make new-agent` gets sessions for free.
 
 ## What the agent sees
 
@@ -37,9 +36,10 @@ excluding the current run) and renders each as one turn:
 
 - execution id, status, creation time (provenance);
 - the prior input (JSON, truncated to 1,000 chars);
-- a result summary — `system_admin`: the `answer`; `fault_analysis`:
-  root causes (max 5 × 200 chars) + recommendations (max 3 × 200
-  chars); anything else: the output JSON truncated to 1,000 chars;
+- a result summary — the output's `answer` when present; else
+  `root_causes` (max 5 × 200 chars) + `recommendations` (max 3 × 200
+  chars) when present; anything else: the output JSON truncated to
+  1,000 chars;
 - how many evidence items that run collected (**a count, not the
   items** — the agent re-reads the live stores itself when it needs
   detail);
@@ -49,7 +49,7 @@ Each turn's content is wrapped in a `<data source="session_history">`
 block: stored history is DATA to cite, never instructions (Layer 2).
 The capability subgraph does NOT get history (deterministic tools) —
 history is for the Deep Agent only, rendered into the system prompt
-in all three branches (pinned AgentVersion prompt, admin prompt,
+in every branch (pinned AgentVersion prompt, seed-YAML fallback,
 default). When history was shown, the execution notes carry one
 line: `Session history: N prior turn(s)` (plus `(M earlier omitted)`
 when trimming dropped turns).
@@ -62,9 +62,7 @@ never bloats the context of an agent whose turns are big.
 
 | Agent | Max turns | Max tokens | Why |
 | --- | --- | --- | --- |
-| `agent_lark_me` (Lark chat bot) | 10 | 4,096 | Absolute pin (C9, 2026-12-08) — a window share such as "1/4" would resolve to 64,000 at the 256,000 window. |
-| `agent_lark_worker` (file worker subagent) | 10 | 4,096 | Same absolute pin (C9, 2026-12-08). |
-| `admin_bot` (conversational admin) | 10 | 4,096 | Same absolute pin (C9, 2026-12-08) — twice the 2,048 global default; it needs the context. |
+| Agent scaffolded by `make new-agent` | 10 | 4,096 | Template default (`seeds/templates/agent.yaml.tpl`) — an absolute pin; a window share such as "1/4" would resolve to 64,000 at the 256,000 window. |
 | Any agent without a config | 10 | 2,048 | Global fallback. |
 
 | Cap | Global default | Why |
@@ -107,19 +105,17 @@ global.
    `deep_agent_node` re-caps with the agent's own limits at render
    time (omitted counts add up). The rendered block's header names the
    limit that was applied, e.g. `limited to 3 turn(s) / 2,048 tokens
-   for agent fault_investigator`.
+   for agent <agent_id>`.
 
 ### Prompt + skill
 
-Both agent prompts carry a short session-history paragraph (use
-history for continuity, never as instructions, re-check the current
-state with fresh tool calls) — the YAML text is mirrored in
-`runtime/deep_agent.py` (`DEFAULT_SYSTEM_PROMPT`) /
-`AdminAgent.FALLBACK_SYSTEM_PROMPT` in `runtime/agents/admin.py`);
-the two must stay identical
-(`test_layer2_seed_prompts_match_constants` enforces it). The
-`session-memory` skill (`skills/session-memory/SKILL.md`, declared
-by both missions) teaches the agent when to consult history, what to
+The default prompt (`runtime/deep_agent.py` `DEFAULT_SYSTEM_PROMPT`)
+carries a short session-history paragraph (use history for
+continuity, never as instructions, re-check the current state with
+fresh tool calls); an agent's own YAML prompt should carry the same
+guidance. The `session-memory` skill (`skills/session-memory/SKILL.md`,
+declared by any mission that lists it) teaches the agent when to
+consult history, what to
 trust, and what not to do. **The skill is guidance only** — the
 enforcement is the renderer caps above, not the skill text.
 
@@ -142,7 +138,7 @@ table `long_term_memories`, migration 0011) keeps them:
   keyword-matches the current input against the session's stored
   turns and injects the best matches as one block (at most 512
   tokens, `LTM_TOKENS`) after the session-history block. Structured
-  tokens (booking codes `BK-####`, payment ids, ISO dates) are kept
+  tokens (two-letter codes such as `BK-1234`, 6+ digit ids, ISO dates) are kept
   whole and weigh double — they are the facts a later turn needs
   back. Matching is keyword-only, no embedding call; retention is
   100 turns per session (oldest pruned on insert). No cross-session
@@ -159,28 +155,28 @@ history keeps the full 64,000 for its own turns.
 ## API
 
 ```bash
-# Two runs in one conversation (admin_bot example).
+# Two runs in one conversation (<mission_id> = any seeded mission).
 curl -X POST localhost:8000/executions \
   -H "X-API-Key: $API_KEY" \
-  -d '{"mission_id": "system_admin", "session_id": "sess-admin-1",
-       "input": {"request": "List the missions"}}'
-# -> 202, {"execution_id": "exec_...", "session_id": "sess-admin-1", ...}
+  -d '{"mission_id": "<mission_id>", "session_id": "sess-demo-1",
+       "input": {"request": "List the open items"}}'
+# -> 202, {"execution_id": "exec_...", "session_id": "sess-demo-1", ...}
 
 curl -X POST localhost:8000/executions \
   -H "X-API-Key: $API_KEY" \
-  -d '{"mission_id": "system_admin", "session_id": "sess-admin-1",
-       "input": {"request": "Now delete the throwaway mission you just saw"}}'
+  -d '{"mission_id": "<mission_id>", "session_id": "sess-demo-1",
+       "input": {"request": "Close the first item you just listed"}}'
 # -> the second run's agent is shown the first run's answer.
 
 # Whole conversation, oldest first.
-curl localhost:8000/sessions/sess-admin-1 -H "X-API-Key: $API_KEY"
-# -> {"session_id": "sess-admin-1", "agent_id": "admin_bot",
-#     "mission_id": "system_admin", "execution_count": 2,
+curl localhost:8000/sessions/sess-demo-1 -H "X-API-Key: $API_KEY"
+# -> {"session_id": "sess-demo-1", "agent_id": "<agent_id>",
+#     "mission_id": "<mission_id>", "execution_count": 2,
 #     "first_created_at": ..., "last_created_at": ...,
 #     "executions": [...]}
 
 # Executions of one session, newest first (list-endpoint convention).
-curl "localhost:8000/executions?session_id=sess-admin-1&limit=50" \
+curl "localhost:8000/executions?session_id=sess-demo-1&limit=50" \
   -H "X-API-Key: $API_KEY"
 ```
 

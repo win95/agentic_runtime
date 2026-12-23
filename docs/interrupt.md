@@ -61,12 +61,12 @@ checkpointer: pause/resume works, but only in the same process.
 - **Flow mode**: `flow_subgraph.enabled` missions cannot declare
   `interrupt_on` yet — the run fails fast with a clear error. The
   flow compiler needs its own checkpoint/resume plumbing (flow
-  subgraph thread + per-flow agent threads). Free-form agents
-  (admin_bot, fault escalation) work now.
+  subgraph thread + per-flow agent threads). Free-form agents (no
+  `flow_subgraph`) work now.
 - **Decisions**: approve/reject only. `edit` (change the tool args)
   and `respond` (answer instead of calling) are not wired yet.
-- **The permission flow stays**: `delete_mission` /
-  `cancel_execution` for admin_bot are still gated by the
+- **The permission flow stays**: tools whose registry entry declares
+  `destructive_target_args` are still gated by the
   `request_permission` hook + `GET/POST /permissions` (Option C).
   A mission may use either mechanism; they do not replace each other.
 - **Only resume via `POST /resume`**: re-dispatching an INTERRUPTED

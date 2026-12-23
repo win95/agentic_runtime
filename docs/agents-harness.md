@@ -7,9 +7,9 @@ Configure **`HARNESS_SOURCE`** (`db` | `seed`, default `db` in production).
 
 | Policy | Source of truth |
 |--------|-----------------|
-| RBAC (`user_runnable`) — admin path only | `user_runnable_mission_ids()` (TTL 30s): **`HARNESS_SOURCE=db`** parses every `missions.execution_config.harness` row (seed YAML when a row has no/invalid harness); **`seed`** reads all `seeds/missions/*.yaml`. A failed refresh keeps the last good grants, or grants NONE when there are none yet (never from seed files). Not on the execution hot path. |
+| RBAC (`user_runnable`) — admin path only | `user_runnable_mission_ids()` (TTL 30s): **`HARNESS_SOURCE=db`** parses every `missions.execution_config.harness` row (seed YAML when a row has no/invalid harness); **`seed`** reads all `seeds/missions/*.yaml` (the directory is empty until `make new-agent` scaffolds one). A failed refresh keeps the last good grants, or grants NONE when there are none yet (never from seed files). Not on the execution hot path. |
 | Per-execution deny / flow / budget / sandbox flags during a run | `load_mission_harness(mission_id)` — one load path, parsed once, cached per mission (see "Load path" below). The run's snapshot (`execution_config.harness`, same as DB after seed) is parsed instead when the execution carries it. |
-| No AgentVersion system prompt | The agent class's own fallback: `BaseAgent.fallback_system_prompt` reads the seed YAML; `AdminAgent` returns its own text (no `system_prompt_fallback` Literal anymore) |
+| No AgentVersion system prompt | The agent class's own fallback: `BaseAgent.fallback_system_prompt` reads the seed YAML (no `system_prompt_fallback` Literal anymore) |
 
 ## Load path
 
@@ -89,7 +89,7 @@ Docker images copy `seeds/` and `skills/` at build time — rebuild the image
 |-------|---------|
 | `version` | Harness schema version this code understands (default `1`; stamped into DB rows at seed; see "Harness version & compatibility") |
 | `security.user_runnable` | JWT `user` role may `POST /executions` for this mission |
-| `builtin_tools.deny` | Hide/deny deepagents built-ins (hotel) |
+| `builtin_tools.deny` | Hide/deny deepagents built-ins |
 | `builtin_tools.deny_message_template` | Hook message (`{tool_name}` placeholder only) when deny is true |
 | `flow_subgraph.enabled` | Use the structured flow router when skills are mapped |
 | `flow_subgraph.max_steps` | Max node executions per run (route calls + flow executions), default `12` — see "Flow subgraph limits" below |
@@ -102,6 +102,7 @@ Docker images copy `seeds/` and `skills/` at build time — rebuild the image
 | `router.history_turns` / `router.history_tokens` | Router-only session history: the last N turns (default 3), one compact line each (user message → status: answer), capped at this many tokens (default ~307 — 30% of `prompt_tokens`; both derive from the window ratio). The deep agent keeps its own history budget |
 | `loops[].preserve_input_keys` | Loop `input` keys whose stored Schedule value wins on re-seed (like `enabled`); the YAML value seeds a fresh row only |
 | `notifications.notify_admin_actions` | SUCCEEDED runs of this mission notify Slack when output has a non-empty `actions_taken` (admin actions; failures notify for every mission) |
+| `notifications.lark_failure_notice` | A FAILED run that came from a Lark chat (input has `chat_id`, not an active round) gets one short error reply in that chat (`runtime/integrations/lark_notify.py`); default off |
 | `context_budget.reclaim_retrieval_for_history` | Opt-in: move unused retrieval slice into history trim budget |
 | `output_files.required` | Opt-in: `stop_completion` nudges the agent to write top-level report files under `/output` in the live sandbox before stopping (same `list_directory` + run start mtime logic as file export) |
 | `output_artifacts.sink` | `none` (default) or `minio`: after the run, the worker uploads `output.files[]` to MinIO when the mission `output_schema` declares `files` (`minio` requires that field). `none` leaves inline content in the result row |
@@ -160,8 +161,7 @@ harness:
   tool_budget:
     max_calls:
       minio_upload_file: 5        # builtin write tool
-      lark_list_tasklists: 10     # MCP read tool (server lark)
-      lark_list_tasklist_tasks: 10 # MCP read tool (server lark)
+      <mcp_tool_name>: 10         # MCP tool (any configured server)
 ```
 
 Notes:
@@ -173,13 +173,10 @@ Notes:
 - Token charging is unchanged: every MCP result still counts toward
   `tool_budget.max_result_tokens` (`mcp_budget`) and is truncated or
   blocked pre-call when the shared pool is exhausted.
-- **Cap value decided for agent_lark_me (2026-12-08, tran: "đặt 10
-  hết"):** every MCP tool name in the capability maps is capped at 10
-  per run in `seeds/missions/agent_lark_me_mission.yaml`
-  (`tool_budget.max_calls`) — the 7 Lark reads, `search_worker_documents`
-  (worker_rag), and the 2 `documents` RAG tools (capped although
-  unreachable today). Until a mission sets one, MCP tools remain
-  uncapped in `max_calls` (current behaviour for other missions).
+- Until a mission sets a `max_calls` entry, its MCP tools are
+  uncapped (only the shared token pool applies). The earlier
+  "cap 10 on every MCP tool" decision (tran, 2026-12-08) lived in the
+  removed `agent_lark_me_mission` seed.
 - **Seed validation is STRICT:** `seeds/load_missions.py` fails the
   seed when a `max_calls` key names no tool — a misspelled key would
   otherwise silently cap nothing. A key is valid when it is a builtin
@@ -236,8 +233,7 @@ from its own deadline).
 
 Agent fallback prompt (no AgentVersion): the agent class declares it
 — `BaseAgent.fallback_system_prompt` reads the agent's seed YAML
-(`system_prompt`); `AdminAgent` returns its own text without a file.
-There is no `system_prompt_fallback` Literal anymore.
+(`system_prompt`). There is no `system_prompt_fallback` Literal anymore.
 
 ## Add a new agent (after)
 
@@ -260,7 +256,7 @@ edits across Python, YAML, env, and docs).
 
 | Concern | Location |
 |---------|----------|
-| Capability subgraph (`fault_analysis` only) | `runtime/mission_graph.py` |
-| Admin Slack notifications | `runtime/notifications/slack.py` |
-| Tool → capability registration (fault/admin/MCP) | `runtime/tools/*`, `<NAME>_MCP_TOOL_CAPABILITIES` |
+| Capability subgraphs (`register_capability`; none registered since `fault_analysis` was removed) | `runtime/agents/registry.py`, `runtime/mission_graph.py` |
+| Slack message text (opt-in per mission via `harness.notifications.notify_admin_actions`) | `runtime/notifications/slack.py` |
+| Tool → capability registration (builtin/MCP) | `runtime/tools/*`, `<NAME>_MCP_TOOL_CAPABILITIES` |
 | Manual / eval script mission constants | `scripts/manual/*.py`, etc. |

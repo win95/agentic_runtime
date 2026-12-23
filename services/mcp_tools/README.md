@@ -39,8 +39,8 @@ package) — in `--token-mode tenant_access_token` the server silently
 drops it, and a server started with only that tool answers
 `tools/list` with `Method not found`. It is therefore NOT in the
 compose `-t` list and has no MCP mapping. In P1 the in-process
-`lark_list_tasks` wrapper was deleted: the remind/task flows read per
-tasklist instead (`lark_list_tasklists` → `lark_list_tasklist_tasks`
+`lark_list_tasks` wrapper was deleted: a flow that needs tasks reads
+per tasklist instead (`lark_list_tasklists` → `lark_list_tasklist_tasks`
 per guid).
 
 ## Gating — who controls which tools
@@ -141,16 +141,18 @@ A plain `GET /mcp` answers `405 Method Not Allowed` immediately
   self-written tools only); a write's `read_only` /
   `requires_approval` come from its capability-map entry.
 - **Config drift check:** at startup the API and every Celery worker
-  compare `LARK_MCP_TOOL_CAPABILITIES` (and `HOTEL_MCP_TOOL_CAPABILITIES`)
+  compare the `*_MCP_TOOL_CAPABILITIES` maps (Lark, RAG, awing-base)
   with the tools the seeded skills/missions use
   (`runtime/tools/mcp_config_check.py`) and log ONE warning listing the
   missing tools, the skill nodes they break and the mission
   capabilities left with no tool, e.g.
-  `[worker] Config drift: 2 tool(s) not available (...): lark_list_base_tables (used by agent_lark_me_mission/agent-lark node base-query); ... | capabilities with no tool behind them: agent_lark_me_mission: lark_base. ...`.
+  `[worker] Config drift: 2 tool(s) not available (...): lark_list_base_tables (used by <mission_id>/<skill> node <node>); ... | capabilities with no tool behind them: <mission_id>: lark_base. ...`.
+  With no mission seeded (all removed 2026-12-23) there is nothing to
+  compare, so the check stays silent.
   Static (no MCP call). `CONFIG_DRIFT_STRICT=true` fails startup on
   drift; `CONFIG_DRIFT_CHECK=false` turns it off.
 - **Credentials:** the server uses the same `LARK_APP_ID` /
-  `LARK_APP_SECRET` as worker-lark. Rotate both places together;
+  `LARK_APP_SECRET` as worker-lark / lark-frame. Rotate both places together;
   a secret that only matches one side fails tenant-token auth.
 - **Server down:** the adapter logs a warning and the run proceeds
   without the MCP tools — the agent then has no read tools and the

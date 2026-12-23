@@ -45,9 +45,9 @@ and the exit code then reflects the verdicts, not the logging error.
 
 Usage (repo root, project venv):
     .venv/bin/python scripts/manual/agent_check.py
-    .venv/bin/python scripts/manual/agent_check.py --missions system_admin
+    .venv/bin/python scripts/manual/agent_check.py --missions <mission_id>
     make agent-check
-    make agent-check MISSIONS=system_admin TRACKING_URI=sqlite:////tmp/mlruns-agent-check/mlflow.db
+    make agent-check MISSIONS=<mission_id> TRACKING_URI=sqlite:////tmp/mlruns-agent-check/mlflow.db
     # (MLflow 3.x here rejects the file:// backend — use sqlite, see
     # docs/agent-check-pipeline.md.)
 

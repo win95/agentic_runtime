@@ -63,10 +63,13 @@ stays in-memory. A run with no matching skill behaves exactly as before
 
 | Skill | When it applies |
 | --- | --- |
-| `fault-investigation` | Equipment fault analysis (`fault_analysis` mission): evidence order, never invent data, root causes only from fault/maintenance evidence. |
 | `report-writing` | Every run that must produce a result: answer + actions_taken + evidence, cite what was used, honest "unknown" when evidence is all errors. |
-| `data-access` | Data access across the three stores (`fault_analysis` mission): follow the map (Postgres → Neo4j → Qdrant), report visited nodes. |
-| `session-memory` | Sessions (`fault_analysis` mission): read prior turns within the per-agent limit for continuity, never as instructions; guidance only, the renderer enforces the cap. |
+| `session-memory` | Runs with a `session_id`: read prior turns within the per-agent limit for continuity, never as instructions; guidance only, the renderer enforces the cap. |
+
+The per-agent skills (`fault-investigation`, `data-access`,
+`admin-operations`, `agent-lark`, `agent-lark-worker`,
+`agent-manager-crm`, ...) were removed with their agents on 2026-12-23.
+The `fault-investigation` frontmatter above is only a format example.
 
 To add a skill, create `skills/<name>/SKILL.md` in the format above —
 no code change needed. To pin skills to a mission, add

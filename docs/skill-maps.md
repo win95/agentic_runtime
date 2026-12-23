@@ -1,5 +1,12 @@
 # Skill maps — plans for the Deep Agent
 
+> **2026-12-23 — every agent and mission named below (`hotel_reception`,
+> `agent_lark_me_mission`, `fault_analysis`, …) has been removed from the
+> repo; the dated notes are kept as design history.** Today a mission
+> runs the flow compiler when `harness.flow_subgraph.enabled` is true and
+> it has a mapped skill (`use_flow_subgraph`, `runtime/subgraph/flow.py`);
+> no mission currently turns it on.
+
 Option C (tran 2026-11-11): a skill's guidance can be a **map** — a plan
 the Deep Agent follows — instead of a linear playbook. The map keeps
 the agent's autonomy: it may deviate when the evidence justifies it,
@@ -35,8 +42,8 @@ never stuffed in upfront.
 
 ## Enforcement: flow subgraph (plan gate + node compiler deleted 2026-11-16)
 
-A run uses the flow compiler when the mission is a flow pilot with a
-skill map; otherwise it runs free-form with the advisory plan block
+A run uses the flow compiler when the mission sets
+`harness.flow_subgraph.enabled: true` and has a skill map; otherwise it runs free-form with the advisory plan block
 below — there is no other enforcement mechanism left.
 
 - **Flow subgraph** (`runtime/subgraph/flow.py`, pilot:
@@ -210,7 +217,10 @@ Compatibility: doubles predating `skill_maps` (older tests, eval
 mocks) don't accept the kwarg — the node retries the call without it
 and the run proceeds, just without a plan trace.
 
-## Pilot: data-access
+## Pilot: data-access (removed 2026-12-23)
+
+> The `data-access` skill and the `fault_analysis` mission no longer
+> exist; this section and the next are kept as history.
 
 `skills/data-access/SKILL.md` — the first map skill, declared by
 `fault_analysis` (alongside `fault-investigation` and
@@ -225,9 +235,9 @@ skipped when faults + maintenance are both empty) →
 (findings only from collected evidence; stop when all three stores
 are unreachable or enough evidence is collected).
 
-## Overlap with the retrieval hook (honest note)
+## Overlap with the retrieval hook (honest note, historical)
 
-`fault_analysis` still declares a `retrieval` config, so the
+`fault_analysis` declared a `retrieval` config, so the
 `retrieval_context` hook injects upfront data (faults, documents,
 relations) into the agent's context at SessionStart — the thing the
 map approach was meant to avoid. The map is for the Deep Agent path;

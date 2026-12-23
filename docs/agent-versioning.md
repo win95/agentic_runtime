@@ -18,14 +18,14 @@ schema, implementation, timeout, retry, read_only) kèm SHA-256.
 
 ```bash
 # Sửa YAML agent rồi deploy thành version mới (và active luôn):
-python scripts/register_agent_version.py --agent-id admin_bot
+python scripts/register_agent_version.py --agent-id <agent_id>
 python scripts/register_agent_version.py --all
 
 # Tạo version nhưng chưa active:
-python scripts/register_agent_version.py --agent-id fault_investigator --no-activate
+python scripts/register_agent_version.py --agent-id <agent_id> --no-activate
 
 # Deploy kèm đăng ký prompt lên MLflow trước:
-python scripts/register_agent_version.py --agent-id admin_bot --register-prompt
+python scripts/register_agent_version.py --agent-id <agent_id> --register-prompt
 ```
 
 `make seed` / `python -m seeds.load_missions` cũng tạo version: lần
@@ -59,11 +59,11 @@ có version. Sau đó node làm như sau, theo thứ tự:
    `version.model` lấy từ đâu: YAML agent ghi `model: ${LLM_MODEL}`,
    lúc seed loader expand từ file env tương ứng (không đặt thì lấy
    `settings.llm_model`, mặc định `gpt-4o-mini`) rồi pin vào snapshot.
-   Hai agent có biến model riêng với cùng cơ chế fallback về
-   `LLM_MODEL` khi unset: `agent_lark_worker` (`${WORKER_LLM_MODEL}`)
-   và `admin_bot` (`${ADMIN_LLM_MODEL}`) — hai biến này nằm trong
-   `.env.seed`, không phải `.env` chung — đổi model riêng chỉ tạo
-   version mới cho agent đó, không động tới `agent_lark_me`.
+   Loader còn nhận hai placeholder model riêng `${WORKER_LLM_MODEL}`
+   và `${ADMIN_LLM_MODEL}` (nằm trong `.env.seed`, không phải `.env`
+   chung), cùng cơ chế fallback về `LLM_MODEL` khi unset — hiện không
+   agent nào dùng (các agent cũ đã gỡ 2026-12-23); một agent khai báo
+   chúng thì đổi model riêng chỉ tạo version mới cho agent đó.
    Đổi model = đổi biến tương ứng trong file env của nó (`.env` chung
    cho `LLM_MODEL`, `.env.seed` cho `WORKER_LLM_MODEL` /
    `ADMIN_LLM_MODEL`) rồi seed lại → version
