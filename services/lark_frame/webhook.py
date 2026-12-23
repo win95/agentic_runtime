@@ -90,6 +90,15 @@ CRM_FILE_LINK_GUIDANCE = (
     "họ (workspace_files action=list/fetch); file nằm dưới /home/node/input/."
 )
 RESET_KEYWORDS = frozenset({"bắt đầu lại", "/reset"})
+# "Góp ý: …" (conversation log on): stored as feedback on the bot answer
+# it replies to (else the sender's latest turn), not sent to the bot. The
+# colon is required so "góp ý giúp mình …" stays a normal question.
+FEEDBACK_PREFIX = re.compile(r"^\s*(?:góp\s*ý|gop\s*y|feedback)\s*[:：]\s*(.+)$", re.IGNORECASE | re.DOTALL)
+FEEDBACK_ACK_TEXT = "Cảm ơn bạn, mình đã ghi lại góp ý này để cải thiện câu trả lời."
+REACTION_EVENTS = {
+    "im.message.reaction.created_v1": "added",
+    "im.message.reaction.deleted_v1": "removed",
+}
 
 # Phase 6 (final, F6 hardening): the only card actions the bot knows.
 # Anything else is refused at the card path instead of enqueued as a
@@ -1463,6 +1472,26 @@ def dispatch_message_to_openmausbot(
     session_id = decision.session_id or session_id_for(
         msg.chat_id, sender_open_id, cfg.mission_id, app.namespace
     )
+    feedback = FEEDBACK_PREFIX.match(effective_text or "") if state.conversations.enabled else None
+    if feedback and not from_peer and not msg.attachment:
+        if not state.seen.mark_if_absent(state.seen_key(app, msg.message_id)):
+            state.log_event(event_id=msg.message_id, decision="drop", reason="duplicate")
+            return 200
+        state.conversations.feedback(
+            "comment",
+            value=feedback.group(1).strip(),
+            message_id=msg.parent_id or "",
+            bot=bot,
+            app=app.name,
+            chat_id=msg.chat_id,
+            user_open_id=sender_open_id,
+            user_email=(result.identity or {}).get("email") or "",
+        )
+        platform_io.send_or_reply_text(
+            app.app_id, app.app_secret, chat_id=msg.chat_id, message_id=msg.message_id, text=FEEDBACK_ACK_TEXT
+        )
+        state.log_event(event_id=msg.message_id, decision="feedback_comment", bot=bot, app=app.name)
+        return 200
     if msg.attachment:
         return _dispatch_attachment(state, msg, bot, result.identity, session_id, app)
     if _is_crm_bot(state, bot) and not effective_text:
@@ -1486,6 +1515,10 @@ def dispatch_message_to_openmausbot(
             return 200
         with state.history.lock(bot, session_id):
             state.history.clear(bot, session_id)
+        state.conversations.feedback(
+            "reset", bot=bot, app=app.name, chat_id=msg.chat_id,
+            user_open_id=sender_open_id, user_email=(result.identity or {}).get("email") or "",
+        )
         platform_io.send_or_reply_text(
             app.app_id,
             app.app_secret,
@@ -2031,6 +2064,10 @@ def _handle_frame_card_action(
             target = bot
         text = f"[Bấm nút] {choice}"
         extra = {"chat_type": "", "sender": {"open_id": open_id}, "target_bot": target, "via": "card_button"}
+        state.conversations.feedback(
+            "button", value=choice, message_id=card_message_id, bot=target, app=app.name,
+            chat_id=chat_id, user_open_id=open_id, user_email=(identity or {}).get("email") or "",
+        )
         state.log_event(decision="crm_choice", app=app.name, bot=target)
         if _is_crm_bot(state, target) and not app.fixed_bot:
             _forward_crm_handoff(
@@ -2052,6 +2089,60 @@ def _handle_frame_card_action(
         crm_actions.handle_access_answer(
             state, app, action=action_name, value=value, card_message_id=card_message_id, open_id=open_id
         )
+
+
+def handle_reaction_event(
+    state: FrameState,
+    app: LarkApp,
+    *,
+    message_id: str,
+    emoji_type: str,
+    open_id: str,
+    action: str,
+    operator_type: str = "user",
+) -> None:
+    """Router call: an emoji added/removed on a message -> feedback.
+
+    Only people count (the bot's own typing reaction is an app operator);
+    the conversation log keeps it only when the message is a logged bot
+    answer (bot_messages), so reactions elsewhere in a group are ignored.
+    """
+    log = state.conversations
+    if not log.enabled or not message_id or not emoji_type or not open_id:
+        return
+    if operator_type and operator_type != "user":
+        return
+    email = ""
+    if action == "added":
+        try:
+            email = state.sender_profile(open_id, app).get("email") or ""
+        except Exception:  # noqa: BLE001 — feedback without email is still feedback
+            email = ""
+    log.feedback(
+        "reaction",
+        value=emoji_type,
+        message_id=message_id,
+        app=app.name,
+        user_open_id=open_id,
+        user_email=email,
+        removed=action == "removed",
+    )
+    state.log_event(decision="feedback_reaction", app=app.name, emoji=emoji_type, action=action)
+
+
+def _reaction_from_webhook(body: dict) -> dict | None:
+    """Router call: webhook reaction event -> handle_reaction_event kwargs."""
+    action = REACTION_EVENTS.get((body.get("header") or {}).get("event_type") or "")
+    if action is None:
+        return None
+    event = body.get("event") or {}
+    return {
+        "message_id": str(event.get("message_id") or ""),
+        "emoji_type": str((event.get("reaction_type") or {}).get("emoji_type") or ""),
+        "open_id": str((event.get("user_id") or {}).get("open_id") or ""),
+        "operator_type": str(event.get("operator_type") or "user"),
+        "action": action,
+    }
 
 
 def dispatch_card_action(
@@ -2226,6 +2317,11 @@ def make_handler(state: FrameState):
                 return
             if path == "/lark/events":
                 if body.get("type") != "event_callback":
+                    self._send_json(200, {})
+                    return
+                reaction = _reaction_from_webhook(body)
+                if reaction is not None:
+                    handle_reaction_event(state, app, **reaction)
                     self._send_json(200, {})
                     return
                 if header.get("event_type") != "im.message.receive_v1":

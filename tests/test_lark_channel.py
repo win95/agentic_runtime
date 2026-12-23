@@ -82,6 +82,7 @@ def test_run_channel_wires_handlers_and_health(monkeypatch):
     assert set(channel.handlers) == {
         "message",
         "cardAction",
+        "reaction",
         "reconnecting",
         "reconnected",
         "error",

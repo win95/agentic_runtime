@@ -1,9 +1,16 @@
 """Durable log of every bot turn (question, answer, outcome) in Postgres.
 
 Raw material for later training/eval data: one row per turn in
-``conversation_turns`` and one row per Lark message the bot sent for that
-turn in ``bot_messages`` (so a later reaction or reply on that message can
-be tied back to the turn).
+``conversation_turns``, one row per Lark message the bot sent for that
+turn in ``bot_messages``, and user feedback in ``turn_feedback``:
+
+- ``reaction``: an emoji on a bot message (value = Lark emoji_type, e.g.
+  THUMBSUP); removing it sets ``removed_at``. Reactions on messages that
+  are not logged bot answers are ignored.
+- ``comment``: a "Góp ý: …" message (value = the text), tied to the bot
+  message it replies to, else to the sender's latest turn in that chat.
+- ``button``: a choice button tapped on a bot card (value = the label).
+- ``reset``: the user cleared the history (implicit "this went wrong").
 
 Writes never block or break a reply: ``record()`` only enqueues; one
 daemon thread writes, reconnects with backoff, drops a row after it fails
@@ -65,6 +72,43 @@ SCHEMA = (
     )
     """,
     "CREATE INDEX IF NOT EXISTS bot_messages_turn ON bot_messages (turn_id)",
+    """
+    CREATE TABLE IF NOT EXISTS turn_feedback (
+        id            bigserial PRIMARY KEY,
+        created_at    timestamptz NOT NULL DEFAULT now(),
+        turn_id       bigint REFERENCES conversation_turns(id) ON DELETE CASCADE,
+        kind          text NOT NULL,
+        value         text,
+        message_id    text,
+        bot           text,
+        app           text,
+        chat_id       text,
+        user_open_id  text,
+        user_email    text,
+        removed_at    timestamptz
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS turn_feedback_turn ON turn_feedback (turn_id)",
+    "CREATE INDEX IF NOT EXISTS turn_feedback_kind_created ON turn_feedback (kind, created_at)",
+)
+
+FEEDBACK_KINDS = ("reaction", "comment", "button", "reset")
+FEEDBACK_COLUMNS = (
+    "turn_id", "kind", "value", "message_id", "bot", "app", "chat_id",
+    "user_open_id", "user_email",
+)
+INSERT_FEEDBACK = (
+    f"INSERT INTO turn_feedback ({', '.join(FEEDBACK_COLUMNS)}) "
+    f"VALUES ({', '.join(['%s'] * len(FEEDBACK_COLUMNS))})"
+)
+TURN_OF_MESSAGE = "SELECT turn_id FROM bot_messages WHERE message_id = %s"
+LATEST_TURN = (
+    "SELECT id FROM conversation_turns WHERE bot = %s AND chat_id = %s "
+    "AND user_open_id = %s ORDER BY id DESC LIMIT 1"
+)
+REMOVE_REACTION = (
+    "UPDATE turn_feedback SET removed_at = now() WHERE kind = 'reaction' "
+    "AND message_id = %s AND user_open_id = %s AND value = %s AND removed_at IS NULL"
 )
 
 COLUMNS = (
@@ -83,6 +127,7 @@ INSERT_MESSAGE = (
     "ON CONFLICT (message_id) DO NOTHING"
 )
 DELETE_OLD = "DELETE FROM conversation_turns WHERE created_at < now() - make_interval(days => %s)"
+DELETE_OLD_FEEDBACK = "DELETE FROM turn_feedback WHERE created_at < now() - make_interval(days => %s)"
 
 
 def _clip(value, limit: int = TEXT_MAX):
@@ -130,7 +175,7 @@ class ConversationLog:
         if not self.enabled:
             return
         try:
-            self._queue.put_nowait(turn_row(**fields))
+            self._queue.put_nowait(("turn", turn_row(**fields)))
         except queue.Full:
             self._dropped += 1
             if self._dropped == 1 or self._dropped % 100 == 0:
@@ -138,6 +183,40 @@ class ConversationLog:
             return
         except Exception as exc:  # noqa: BLE001 — logging must not break a reply
             logger.warning("conversation log: bad turn skipped: %s", exc)
+            return
+        self._ensure_thread()
+
+    def feedback(
+        self,
+        kind: str,
+        *,
+        value: str = "",
+        message_id: str = "",
+        bot: str = "",
+        app: str = "",
+        chat_id: str = "",
+        user_open_id: str = "",
+        user_email: str = "",
+        removed: bool = False,
+    ) -> None:
+        """Router call: queue one feedback signal; never raises, never blocks."""
+        if not self.enabled or kind not in FEEDBACK_KINDS:
+            return
+        item = {
+            "kind": kind,
+            "value": _clip(value, 4000) or None,
+            "message_id": message_id or None,
+            "bot": bot or None,
+            "app": app or None,
+            "chat_id": chat_id or None,
+            "user_open_id": user_open_id or None,
+            "user_email": user_email or None,
+            "removed": bool(removed),
+        }
+        try:
+            self._queue.put_nowait(("feedback", item))
+        except queue.Full:
+            self._dropped += 1
             return
         self._ensure_thread()
 
@@ -153,18 +232,21 @@ class ConversationLog:
     def _run(self) -> None:
         backoff = 1.0
         while True:
-            row = self._queue.get()
+            kind, item = self._queue.get()
             for attempt in (1, 2):
                 try:
                     conn = self._connection()
-                    self._write(conn, row)
+                    if kind == "turn":
+                        self._write(conn, item)
+                    else:
+                        self._write_feedback(conn, item)
                     self._maybe_purge(conn)
                     backoff = 1.0
                     break
                 except Exception as exc:  # noqa: BLE001 — keep the thread alive
                     self._close()
                     if attempt == 2:
-                        logger.warning("conversation log: turn dropped after retry: %s", exc)
+                        logger.warning("conversation log: %s dropped after retry: %s", kind, exc)
                     else:
                         time.sleep(backoff)
                         backoff = min(backoff * 2, 30.0)
@@ -196,6 +278,30 @@ class ConversationLog:
                 cur.execute(INSERT_MESSAGE, (mid, turn_id))
         conn.commit()
 
+    def _write_feedback(self, conn, fb: dict) -> None:
+        with conn.cursor() as cur:
+            if fb["removed"]:
+                cur.execute(REMOVE_REACTION, (fb["message_id"], fb["user_open_id"], fb["value"]))
+                conn.commit()
+                return
+            turn_id = None
+            if fb["message_id"]:
+                cur.execute(TURN_OF_MESSAGE, (fb["message_id"],))
+                found = cur.fetchone()
+                turn_id = found[0] if found else None
+            if turn_id is None and fb["kind"] in ("reaction", "button"):
+                conn.rollback()  # not on a logged bot answer: not feedback
+                return
+            if turn_id is None and fb["bot"] and fb["chat_id"] and fb["user_open_id"]:
+                cur.execute(LATEST_TURN, (fb["bot"], fb["chat_id"], fb["user_open_id"]))
+                found = cur.fetchone()
+                turn_id = found[0] if found else None
+            if turn_id is None and fb["kind"] == "reset":
+                conn.rollback()
+                return
+            cur.execute(INSERT_FEEDBACK, [turn_id] + [fb[c] for c in FEEDBACK_COLUMNS[1:]])
+        conn.commit()
+
     def _maybe_purge(self, conn) -> None:
         if not self.retention_days:
             return
@@ -206,6 +312,8 @@ class ConversationLog:
         with conn.cursor() as cur:
             cur.execute(DELETE_OLD, (self.retention_days,))
             removed = cur.rowcount
+            # Comments with no turn are not removed by the cascade.
+            cur.execute(DELETE_OLD_FEEDBACK, (self.retention_days,))
         conn.commit()
         if removed:
             logger.info("conversation log: removed %d turns older than %d days", removed, self.retention_days)

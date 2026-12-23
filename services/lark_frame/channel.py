@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlparse
 # the already-running loop, and start() then dies with
 # "This event loop is already running" (seen live 2026-11-26).
 from lark_oapi.channel import FeishuChannel  # noqa: E402
+from lark_oapi.channel.config import InboundConfig  # noqa: E402
 
 from services.lark_frame.routing import (
     NormalizedMessage,
@@ -26,6 +27,7 @@ from services.lark_frame.webhook import (
     LarkApp,
     dispatch_card_action,
     handle_message_event,
+    handle_reaction_event,
     start_health_server,
 )
 
@@ -204,6 +206,12 @@ def _build_channel(state: FrameState, app: LarkApp) -> FeishuChannel:
         app_id=app.app_id,
         app_secret=app.app_secret,
         domain="https://open.larksuite.com",
+        # "own" (the SDK default) only passes reactions on messages the SDK
+        # itself sent; the frame sends over HTTP, so take all and let the
+        # conversation log keep only those on logged bot answers.
+        inbound=InboundConfig(
+            reaction_notifications="all" if state.conversations.enabled else "off"
+        ),
     )
 
     async def on_message(msg) -> None:
@@ -277,6 +285,21 @@ def _build_channel(state: FrameState, app: LarkApp) -> FeishuChannel:
         }
         await asyncio.to_thread(dispatch_card_action, state, payload, app)
 
+    async def on_reaction(event) -> None:
+        app.connected = True
+        raw_event = (getattr(event, "raw", None) or {}).get("event") or {}
+        operator = getattr(event, "operator", None)
+        await asyncio.to_thread(
+            handle_reaction_event,
+            state,
+            app,
+            message_id=getattr(event, "message_id", "") or "",
+            emoji_type=getattr(event, "emoji_type", "") or "",
+            open_id=getattr(operator, "open_id", "") or "",
+            action=getattr(event, "action", "") or "",
+            operator_type=str(raw_event.get("operator_type") or "user"),
+        )
+
     async def on_reconnecting() -> None:
         app.connected = False
         logger.warning("Lark WS channel reconnecting (app=%s)...", app.name)
@@ -291,6 +314,7 @@ def _build_channel(state: FrameState, app: LarkApp) -> FeishuChannel:
 
     channel.on("message", on_message)
     channel.on("cardAction", on_card_action)
+    channel.on("reaction", on_reaction)
     channel.on("reconnecting", on_reconnecting)
     channel.on("reconnected", on_reconnected)
     channel.on("error", on_error)
