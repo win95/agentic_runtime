@@ -18,19 +18,13 @@ import pytest
 
 from app.services import execution_service
 from runtime.harness.registry import (
-    load_mission_harness,
     reset_harness_cache_for_tests,
     reset_mission_harness_cache_for_tests,
 )
 from runtime.mission_graph import run_mission
 from runtime.tools import mcp_adapter
-from seeds import load_missions
 
 # --- 1. Queue routing ------------------------------------------------
-
-
-def test_queue_for_mission_lark():
-    assert execution_service.queue_for_mission("agent_lark_me_mission") == "lark"
 
 
 def test_queue_for_mission_other_missions_use_default():
@@ -61,13 +55,6 @@ def _fake_run_execution(monkeypatch):
     return fake
 
 
-def test_dispatch_execution_routes_lark_to_lark_queue(_fake_run_execution):
-    execution_service.dispatch_execution("exec_1", "agent_lark_me_mission")
-    assert _fake_run_execution.calls == [
-        {"args": ["exec_1"], "kwargs": None, "queue": "lark"}
-    ]
-
-
 def test_dispatch_execution_defaults_to_celery(_fake_run_execution):
     execution_service.dispatch_execution("exec_1", "other_mission")
     execution_service.dispatch_execution("exec_2")
@@ -82,46 +69,6 @@ def test_dispatch_execution_defaults_to_celery(_fake_run_execution):
         ["exec_2"],
         ["exec_3"],
     ]
-
-
-def test_dispatch_resume_routes_lark_to_lark_queue(_fake_run_execution):
-    execution_service.dispatch_resume("exec_1", "approve", "agent_lark_me_mission")
-    execution_service.dispatch_resume("exec_2", "reject", "other_mission")
-    assert _fake_run_execution.calls == [
-        {
-            "args": ["exec_1"],
-            "kwargs": {"resume_decision": "approve"},
-            "queue": "lark",
-        },
-        {
-            "args": ["exec_2"],
-            "kwargs": {"resume_decision": "reject"},
-            "queue": "celery",
-        },
-    ]
-
-
-def test_create_execution_dispatches_with_mission_id(db_session, monkeypatch):
-    failures = load_missions.main(
-        agent="agent_lark_me", mission="agent_lark_me_mission"
-    )
-    assert failures == []
-    calls: list[tuple[str, str | None]] = []
-    monkeypatch.setattr(
-        execution_service,
-        "dispatch_execution",
-        lambda execution_id, mission_id=None, agent_id=None: calls.append(
-            (execution_id, mission_id)
-        ),
-    )
-    execution, problems = execution_service.create_execution(
-        db_session,
-        "agent_lark_me_mission",
-        {"message": "ping", "chat_id": "oc_x"},
-    )
-    assert problems == []
-    assert execution is not None
-    assert calls == [(execution.id, "agent_lark_me_mission")]
 
 
 # --- 2. MCP gate ------------------------------------------------------
@@ -275,14 +222,3 @@ def test_harness_mission_allowlist_setting_removed():
     assert not hasattr(settings, "harness_mission_allowlist")
 
 
-def test_load_mission_harness_seed_mode_loads_only_that_mission(monkeypatch):
-    from app.config import settings
-
-    monkeypatch.setattr(settings, "harness_source", "seed")
-    reset_mission_harness_cache_for_tests()
-    try:
-        lark = load_mission_harness("agent_lark_me_mission")
-        assert lark.flow_subgraph.enabled is True
-        assert lark.notifications.lark_failure_notice is True
-    finally:
-        reset_mission_harness_cache_for_tests()

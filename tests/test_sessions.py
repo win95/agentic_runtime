@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 import seeds.load_missions as load_missions
 from app import models
-from app.services import execution_service, mission_service, session_service
+from app.services import execution_service, session_service
 
 # The fault_analysis / fault_investigator seeds were removed (PR #20);
 # the seeded missions are system_admin (admin_bot) and
@@ -41,24 +41,6 @@ def _post_execution(client, mission_id, input_data, session_id=None):
 
 
 # --- API: id generation / validation ---
-def test_create_auto_generates_session_id(client, monkeypatch):
-    _seed()
-    _mock_dispatch(monkeypatch)
-    response = _post_execution(client, "system_admin", ADMIN_INPUT)
-    assert response.status_code == 202
-    body = response.json()
-    assert body["session_id"].startswith("sess_")
-    assert len(body["session_id"]) == len("sess_") + 12
-
-
-def test_create_client_supplied_session_id_accepted(client, monkeypatch):
-    _seed()
-    _mock_dispatch(monkeypatch)
-    response = _post_execution(
-        client, "system_admin", ADMIN_INPUT, session_id="sess-client-1"
-    )
-    assert response.status_code == 202
-    assert response.json()["session_id"] == "sess-client-1"
 
 
 def test_create_invalid_session_id_422(client, monkeypatch):
@@ -71,79 +53,15 @@ def test_create_invalid_session_id_422(client, monkeypatch):
     # test_create_invalid_session_id_service_level below.
 
 
-def test_create_invalid_session_id_service_level(db_session):
-    _seed()
-    mission = mission_service.get_mission(db_session, "system_admin")
-    assert mission is not None
-    execution, problems = execution_service.create_execution(
-        db_session, "system_admin", dict(ADMIN_INPUT), session_id="bad id!"
-    )
-    assert execution is None
-    assert problems == ["field 'session_id' must match ^[A-Za-z0-9_-]{1,64}$"]
-
-
 # --- API: binding ---
-def test_same_session_different_agent_or_mission_422(client, monkeypatch):
-    _seed()
-    _mock_dispatch(monkeypatch)
-    first = _post_execution(
-        client, "system_admin", ADMIN_INPUT, session_id="sess-bind-1"
-    )
-    assert first.status_code == 202
-    # Same session, different mission (and agent): rejected.
-    response = _post_execution(
-        client, "agent_lark_me_mission", LARK_INPUT, session_id="sess-bind-1"
-    )
-    assert response.status_code == 422
-    assert "session 'sess-bind-1' belongs to mission 'system_admin'" in response.text
-    # Same session, same mission: accepted.
-    second = _post_execution(
-        client, "system_admin", ADMIN_INPUT, session_id="sess-bind-1"
-    )
-    assert second.status_code == 202
 
 
 # --- API: session grouping + GET /sessions ---
-def test_get_session_summary_and_executions(client, monkeypatch):
-    _seed()
-    _mock_dispatch(monkeypatch)
-    for _ in range(2):
-        assert (
-            _post_execution(
-                client, "system_admin", ADMIN_INPUT, session_id="sess-group-1"
-            ).status_code
-            == 202
-        )
-    response = client.get("/sessions/sess-group-1")
-    assert response.status_code == 200
-    body = response.json()
-    assert body["session_id"] == "sess-group-1"
-    assert body["agent_id"] == "admin_bot"
-    assert body["mission_id"] == "system_admin"
-    assert body["execution_count"] == 2
-    assert len(body["executions"]) == 2
-    # Oldest first (conversation order).
-    created = [e["created_at"] for e in body["executions"]]
-    assert created == sorted(created)
-    assert all(e["session_id"] == "sess-group-1" for e in body["executions"])
 
 
 def test_get_session_unknown_404_and_malformed_422(client):
     assert client.get("/sessions/sess-no-such").status_code == 404
     assert client.get("/sessions/bad%20id!").status_code == 422
-
-
-def test_list_executions_session_filter(client, monkeypatch):
-    _seed()
-    _mock_dispatch(monkeypatch)
-    _post_execution(client, "system_admin", ADMIN_INPUT, session_id="sess-f-1")
-    _post_execution(client, "system_admin", ADMIN_INPUT, session_id="sess-f-2")
-    _post_execution(client, "system_admin", ADMIN_INPUT, session_id="sess-f-1")
-    response = client.get("/executions?session_id=sess-f-1")
-    assert response.status_code == 200
-    ids = [e["session_id"] for e in response.json()]
-    assert ids == ["sess-f-1", "sess-f-1"]
-    assert client.get("/executions?session_id=sess-nope").json() == []
 
 
 # --- Service: history loading ---
@@ -223,17 +141,6 @@ def test_load_session_history_empty_session(db_session):
 # --- Per-agent limits (docs/sessions.md) ---
 
 
-def test_seed_agent_session_history_and_prompt():
-    base = load_missions.BASE / "agents"
-    for lark_agent in ("agent_lark_me", "agent_lark_worker"):
-        lark = load_missions.load_agent_file(base / f"{lark_agent}.yaml")
-        assert lark["session_history"] == {"max_turns": 10, "max_tokens": 4096}
-    admin = load_missions.load_agent_file(base / "admin_bot.yaml")
-    assert admin["session_history"] == {"max_turns": 10, "max_tokens": 4096}
-    assert "Session history:" in admin["system_prompt"]
-    assert "Do not repeat completed work without need" in admin["system_prompt"]
-
-
 def _short_turns(count):
     return [
         {"execution_id": f"exec-{i}", "status": "SUCCEEDED", "created_at": None,
@@ -304,33 +211,3 @@ def test_load_session_history_uses_agent_limits(db_session):
     assert history_explicit["omitted"] == 3
 
 
-def test_version_snapshot_carries_session_limits(db_session):
-    _seed()
-    from app.services import agent_version_service
-
-    lark_version, created = agent_version_service.create_version(
-        db_session, "agent_lark_me", source="test"
-    )
-    assert created is False  # seed already snapshotted the same config
-    assert lark_version.session_history == {"max_turns": 10, "max_tokens": 4096}
-    admin_version, _ = agent_version_service.create_version(
-        db_session, "admin_bot", source="test"
-    )
-    assert admin_version.session_history == {"max_turns": 10, "max_tokens": 4096}
-    # Changing the limits on the live row creates a new version on
-    # re-seed (limits are part of the snapshot equality check).
-    agent = db_session.get(models.Agent, "agent_lark_me")
-    agent.session_history = {"max_turns": 5, "max_tokens": 3000}
-    db_session.commit()
-    new_version, created = agent_version_service.ensure_version_for_agent(
-        db_session, "agent_lark_me", source="test"
-    )
-    assert created is True
-    assert new_version.version == lark_version.version + 1
-    assert new_version.session_history == {"max_turns": 5, "max_tokens": 3000}
-    # Re-seeding the unchanged config creates nothing.
-    same_version, created = agent_version_service.ensure_version_for_agent(
-        db_session, "agent_lark_me", source="test"
-    )
-    assert created is False
-    assert same_version.version == new_version.version

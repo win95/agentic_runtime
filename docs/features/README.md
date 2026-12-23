@@ -11,7 +11,6 @@ tắt vào đây rồi xóa. Bản gốc vẫn đọc được bằng
 
 | Tính năng | File | Doc chi tiết |
 |---|---|---|
-| Agent Lark (`agent_lark_me`) | [lark-agent.md](lark-agent.md) | `services/lark_frame/README.md`, `skills/agent-lark/SKILL.md` |
 | Tích hợp MCP (Lark MCP chính thức) | [mcp-integration.md](mcp-integration.md) | `services/mcp_tools/README.md` |
 | Lịch Lark (free/busy) | [lark-calendar.md](lark-calendar.md) | `runtime/tools/lark_calendar_tools.py` |
 | Audit & observability (MLflow) | [observability-audit.md](observability-audit.md) | `docs/agent-check-pipeline.md` |

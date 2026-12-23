@@ -1144,7 +1144,6 @@ async def deep_agent_node(state: MissionState) -> dict:
         # outcome only; the active todo list is loaded separately and
         # already excludes them (F11).
         from runtime.mission_runtime import (
-            render_base_config_block,
             render_work_state_block,
             work_state_last_updated,
         )
@@ -1163,13 +1162,6 @@ async def deep_agent_node(state: MissionState) -> dict:
         if _work_state_block:
             history_block = (
                 f"{history_block}\n\n{_work_state_block}" if history_block else _work_state_block
-            )
-        _base_config_block = render_base_config_block(mission)
-        if _base_config_block:
-            history_block = (
-                f"{history_block}\n\n{_base_config_block}"
-                if history_block
-                else _base_config_block
             )
         # Re-dispatch context (tran 2026-12-10, D/E): the earlier worker
         # turn's reply + files + code-computed coverage, from session

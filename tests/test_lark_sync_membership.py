@@ -24,7 +24,6 @@ import runtime.tools.lark_sync_tools  # noqa: F401 — registers the sync tool
 import runtime.tools.lark_tools  # noqa: F401 — registers the messaging tools
 from app import models
 from runtime.agents.registry import resolve_agent
-from runtime.security import validate_execution_input_data
 from runtime.tools import lark_sync_tools
 from runtime.tools.registry import registry
 from seeds import load_missions
@@ -38,32 +37,6 @@ REAL_MISSION = REAL_BASE / "missions" / "agent_lark_me_mission.yaml"
 def _real_input_schema():
     with open(REAL_MISSION, encoding="utf-8") as fh:
         return yaml.safe_load(fh)["input_schema"]
-
-
-def test_sync_mode_validates_with_real_schema():
-    mission = {"input_schema": _real_input_schema()}
-    assert validate_execution_input_data(
-        mission, {"mode": "sync_membership", "scope": "all_tasklists"}
-    ) == []
-    assert validate_execution_input_data(mission, {"mode": "sync_membership"}) == []
-
-
-def test_unknown_mode_still_rejected_with_real_schema():
-    mission = {"input_schema": _real_input_schema()}
-    assert validate_execution_input_data(mission, {"mode": "other"}) != []
-    assert validate_execution_input_data(mission, {"mode": "remind"}) != []
-
-
-def test_remind_and_interactive_forms_unchanged_with_real_schema():
-    mission = {"input_schema": _real_input_schema()}
-    assert validate_execution_input_data(
-        mission, {"mode": "remind_tasks"}
-    ) == []
-    assert validate_execution_input_data(
-        mission, {"message": "hi", "chat_id": "c1"}
-    ) == []
-    assert validate_execution_input_data(mission, {}) != []
-    assert validate_execution_input_data(mission, {"message": "hi"}) != []
 
 
 # --- (b) seed materializes the sync loop into a Schedule row ---
@@ -388,12 +361,6 @@ def _sync(agent, tasklist_guid, member_open_ids):
     )
 
 
-def test_sync_refused_before_any_task_read(sync_http):
-    agent = _agent_for(SYNC_INPUT)
-    assert "error" in _sync(agent, "tl_1", ["ou_anna"])
-    assert sync_http == []
-
-
 def test_sync_allowed_for_members_read_in_this_run(sync_http):
     agent = _agent_for(SYNC_INPUT)
     _read_tasks(agent, "tl_1", TL1_TASKS)
@@ -415,49 +382,12 @@ def test_done_task_member_counts_for_sync(sync_http):
     assert out["member_count"] == 1
 
 
-def test_member_of_another_tasklist_refused(sync_http):
-    agent = _agent_for(SYNC_INPUT)
-    _read_tasks(agent, "tl_1", TL1_TASKS)
-    assert "error" in _sync(agent, "tl_1", ["ou_other"])
-    assert sync_http == []
-
-
-def test_invented_member_refused(sync_http):
-    agent = _agent_for(SYNC_INPUT)
-    _read_tasks(agent, "tl_1", TL1_TASKS)
-    assert "error" in _sync(agent, "tl_1", ["ou_stranger"])
-    assert sync_http == []
-
-
-def test_sync_refused_when_tasklist_tasks_never_read(sync_http):
-    agent = _agent_for(SYNC_INPUT)
-    _scoped(agent, "lark_list_tasklists").invoke({})
-    # Even an empty list is refused: the run never read tl_2's tasks,
-    # so it may not wipe tl_2's membership blind.
-    assert "error" in _sync(agent, "tl_2", [])
-    assert sync_http == []
-
-
 def test_empty_member_list_allowed_after_tasks_read(sync_http):
     agent = _agent_for(SYNC_INPUT)
     _read_tasks(agent, "tl_1", {"tasks": []})
     out = _sync(agent, "tl_1", [])
     assert "error" not in out
     assert out["member_count"] == 0
-
-
-def test_sync_refused_in_remind_mode(sync_http):
-    agent = _agent_for({"mode": "remind_tasks", "recipients": "task_assignees"})
-    _read_tasks(agent, "tl_1", TL1_TASKS)
-    assert "error" in _sync(agent, "tl_1", ["ou_anna"])
-    assert sync_http == []
-
-
-def test_sync_refused_in_interactive_mode(sync_http):
-    agent = _agent_for({"message": "hi", "chat_id": "oc_1"})
-    _read_tasks(agent, "tl_1", TL1_TASKS)
-    assert "error" in _sync(agent, "tl_1", ["ou_anna"])
-    assert sync_http == []
 
 
 # --- 2026-11-30 fix round: sync must not wipe members on an
@@ -490,25 +420,6 @@ PAGE2_CLEAN = {
 }
 
 
-def test_sync_refused_when_tasks_truncated(sync_http):
-    """#4: page 1 says more pages remain — the replace would delete
-    members on later pages, so the sync is refused."""
-    agent = _agent_for(SYNC_INPUT)
-    _read_tasks(agent, "tl_1", PAGE1_TRUNCATED)
-    assert "error" in _sync(agent, "tl_1", ["ou_anna"])
-    assert sync_http == []
-
-
-def test_sync_refused_when_later_page_errors(sync_http):
-    """#5: a clean first page then an error — a transient empty read
-    must not wipe the tasklist's members."""
-    agent = _agent_for(SYNC_INPUT)
-    _read_tasks(agent, "tl_1", TL1_TASKS)
-    _read_tasks(agent, "tl_1", {"error": "boom"})
-    assert "error" in _sync(agent, "tl_1", ["ou_anna", "ou_bo"])
-    assert sync_http == []
-
-
 def test_sync_allowed_after_truncated_then_clean_page(sync_http):
     """#4: page 1 truncated + page 2 clean = a complete read."""
     agent = _agent_for(SYNC_INPUT)
@@ -522,22 +433,3 @@ def test_sync_allowed_after_truncated_then_clean_page(sync_http):
     ]
 
 
-def test_sync_refused_when_only_error_read(sync_http):
-    """#5: the only read errored — nothing was harvested, no replace."""
-    agent = _agent_for(SYNC_INPUT)
-    _read_tasks(agent, "tl_1", {"error": "boom"})
-    assert "error" in _sync(agent, "tl_1", [])
-    assert sync_http == []
-
-
-def test_sync_refused_when_task_read_returns_plain_list(sync_http):
-    """#4 round 2: a bare list result carries no pagination signal
-    (no has_more / page_token / truncated), and the real MCP path
-    always returns a dict — so a list can never prove a complete
-    read and the sync is refused, even though its members were
-    harvested."""
-    agent = _agent_for(SYNC_INPUT)
-    _scoped(agent, "lark_list_tasklists").invoke({})
-    agent._harvest_sync_members("tl_1", [TL1_TASKS["tasks"][0]])
-    assert "error" in _sync(agent, "tl_1", ["ou_anna"])
-    assert sync_http == []

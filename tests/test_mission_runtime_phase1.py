@@ -27,21 +27,18 @@ import runtime.tools.lark_calendar_tools  # noqa: F401 — registers calendar to
 import runtime.tools.lark_sync_tools  # noqa: F401 — registers the sync tool
 import runtime.tools.lark_tools  # noqa: F401 — registers the messaging tools
 from runtime.harness.schema import RouterHarness
-from runtime.mission_runtime import MissionRuntime, resolve_mission_runtime
-from runtime.router import RouterDeps, build_router_graph, initial_state
+from runtime.router import build_router_graph, initial_state
 from runtime.router.metrics import (
     record_router_call,
     reset_router_metrics,
     router_metrics_snapshot,
 )
-from runtime.router.mission_binding import get_binding, set_binding
+from runtime.router.mission_binding import get_binding
 from runtime.router.mission_catalog import (
     build_mission_catalog,
     check_mission_catalog_drift,
     mission_entry,
 )
-from runtime.router.resolve_mission import RULES_DETERMINED_CONFIDENCE, resolve_mission_by_rules
-from runtime.router.task_gate import check_task_confirmation
 
 MISSION_YAML = pathlib.Path("seeds/missions/agent_lark_me_mission.yaml")
 MISSION_ID = "agent_lark_me_mission"
@@ -188,40 +185,6 @@ def _run_graph(state, deps):
 # --- tiền đề: resolve_mission_runtime (§C9) ---
 
 
-def test_resolve_mission_runtime_shape():
-    runtime = resolve_mission_runtime(
-        MISSION_ID,
-        "lark-abc123",
-        {"message": "xem task"},
-        mission=_mission_dict(),
-        source="mode",
-    )
-    assert isinstance(runtime, MissionRuntime)
-    assert runtime.mission_id == MISSION_ID
-    assert runtime.session_id == "lark-abc123"
-    assert runtime.thread_id == "lark-abc123:agent_lark_me_mission"
-    # 9-key snapshot via mission_to_dict shape.
-    assert set(runtime.mission) == {
-        "mission_id",
-        "name",
-        "version",
-        "objective",
-        "input_schema",
-        "output_schema",
-        "execution",
-        "capabilities",
-        "agent_id",
-    }
-    assert runtime.todos == []  # placeholder — pha 3 fills this
-    assert runtime.source == "mode"
-    data = runtime.to_dict()
-    again = MissionRuntime.from_dict(data)
-    assert again.mission_id == runtime.mission_id
-    assert again.thread_id == runtime.thread_id
-    assert again.source == "mode"
-    assert again.todos == []
-
-
 # --- tiền đề: catalog DB-driven + drift check (D9) ---
 
 
@@ -278,160 +241,10 @@ def test_binding_corrupt_value_is_ignored():
 # --- pha 1: resolve bằng rules (§C12, D3) ---
 
 
-def test_resolve_by_mode_no_model_call(monkeypatch):
-    """Loop mode resolves by rules — the model is never called."""
-    calls: list = []
-    invoker = _decision_invoker(
-        _decision_message(decision="execute"),
-        calls,
-    )
-    redis = FakeRedis()
-    created: list = []
-    monkeypatch.setattr(
-        "app.services.execution_service.create_execution",
-        lambda db, mid, merged, **kw: (created.append(merged), (_FakeExecution(), []))[1],
-    )
-    deps = RouterDeps(db=None, redis_client=redis, invoke_model=invoker)
-    final = _run_graph(_state(mode="remind_tasks"), deps)
-    assert calls == []  # rules only — no decision call, no classify call
-    assert final["decision"] == "execute"
-    assert final["mission_resolved"] is True
-    assert final["mission_source"] == "mode"
-    assert final["mission_confidence"] == RULES_DETERMINED_CONFIDENCE == 1.0
-    assert final["execution_id"] == "exec-1"
-    assert len(created) == 1
-    # First successful resolve caches the binding.
-    assert get_binding("lark-abc123", client=redis)["mission_id"] == MISSION_ID
-
-
-def test_resolve_by_binding_no_second_model_call(monkeypatch):
-    redis = FakeRedis()
-    set_binding("lark-abc123", MISSION_ID, "binding", client=redis)
-    calls: list = []
-    invoker = _decision_invoker(
-        _decision_message(decision="execute", flow_id="task-query"),
-        calls,
-    )
-    monkeypatch.setattr(
-        "app.services.execution_service.create_execution",
-        lambda db, mid, merged, **kw: (_FakeExecution(), []),
-    )
-    deps = RouterDeps(db=None, redis_client=redis, invoke_model=invoker)
-    final = _run_graph(_state(), deps)
-    assert calls == ["select_decision"]  # decision only — no classify call
-    assert final["decision"] == "execute"
-    assert final["mission_source"] == "binding"
-    assert final["execution_id"] == "exec-1"
-
-
-def test_resolve_by_card_action_no_model_call(monkeypatch):
-    calls: list = []
-    invoker = _decision_invoker(
-        _decision_message(decision="execute"),
-        calls,
-    )
-    monkeypatch.setattr(
-        "app.services.execution_service.create_execution",
-        lambda db, mid, merged, **kw: (_FakeExecution(), []),
-    )
-    deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=invoker)
-    state = _state(card_action={"mission_id": MISSION_ID, "action": "resolve"})
-    assert resolve_mission_by_rules(state, deps) == {
-        "mission_id": MISSION_ID,
-        "source": "card",
-    }
-    final = _run_graph(state, deps)
-    assert calls == ["select_decision"]  # no classify call
-    assert final["mission_source"] == "card"
-
-
 # --- pha 1 + F2 rework (pha 2): resolve CHỈ BẰNG rules ---
 
 
-def test_resolve_no_rule_clarifies_with_decision_call_only(monkeypatch):
-    """F2: no rule matches (no mode/binding/card/flush) → clarify.
-
-    Replaces the old low-confidence classify test: there is no
-    classify call anymore, so "undetermined" means no rule hit. The
-    turn clarifies with one model call total (understand's decision)
-    and no execution is created.
-
-    2026-12-09 (F7 mới, single-mission rule): the graph's RouterState
-    has no ``mission_catalog`` key, so a 2-mission catalog cannot be
-    carried through ``ainvoke`` — instead the catalog SOURCE is
-    stubbed to 2 missions, so the single-mission rule does not fire
-    and this test keeps checking the "no rule → clarify" path, which
-    now only applies when more than one mission exists.
-    """
-    calls: list = []
-    created: list = []
-    invoker = _decision_invoker(
-        _decision_message(decision="execute", flow_id="task-query"),
-        calls,
-    )
-    monkeypatch.setattr(
-        "runtime.router.resolve_mission._single_mission_catalog",
-        lambda state: _two_mission_catalog(),
-    )
-    monkeypatch.setattr(
-        "app.services.execution_service.create_execution",
-        lambda db, mid, merged, **kw: (created.append(merged), (_FakeExecution(), []))[1],
-    )
-    deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=invoker)
-    final = _run_graph(_state(), deps)
-    assert calls == ["select_decision"]  # no mission model call exists
-    assert final["decision"] == "clarify"
-    assert final["mission_resolved"] is False
-    assert final["reply"]  # the clarify question names the missions
-    assert created == []  # no execution created
-    assert final.get("execution_id") is None
-
-
-def test_resolve_binding_for_other_mission_is_ignored_then_clarifies(monkeypatch):
-    """F2/F7: a binding for ANOTHER mission is ignored (phase 1 cannot
-    switch the run mid-graph) — and with no other rule, the turn
-    clarifies instead of executing under the wrong mission.
-
-    Replaces the old confident-other-mission classify test.
-    """
-    redis = FakeRedis()
-    set_binding("lark-abc123", "other_mission", "binding", client=redis)
-    calls: list = []
-    created: list = []
-    invoker = _decision_invoker(
-        _decision_message(decision="execute", flow_id="task-query"),
-        calls,
-    )
-    monkeypatch.setattr(
-        "app.services.execution_service.create_execution",
-        lambda db, mid, merged, **kw: (created.append(merged), (_FakeExecution(), []))[1],
-    )
-    deps = RouterDeps(db=None, redis_client=redis, invoke_model=invoker)
-    final = _run_graph(_state(), deps)
-    assert final["decision"] == "clarify"
-    assert final["mission_resolved"] is False
-    assert final["fallback"] == "mission_undetermined"
-    assert created == []
-    assert final.get("execution_id") is None
-
-
 # --- D2: greeting never reaches resolve_mission ---
-
-
-def test_greeting_never_reaches_resolve():
-    """A bare greeting is fast_answer from the rules layer — no model
-    call at all, so resolve_mission never runs."""
-    calls: list = []
-
-    def boom(messages, tool_spec, timeout):
-        calls.append((tool_spec or {}).get("function", {}).get("name"))
-        raise AssertionError("model must not be called for a bare greeting")
-
-    deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=boom)
-    final = _run_graph(_state(message_text="chào bot"), deps)
-    assert final["decision"] == "fast_answer"
-    assert calls == []
-    assert final.get("execution_id") is None
 
 
 # --- D1: two-tier fail-open in understand ---
@@ -440,105 +253,7 @@ def test_greeting_never_reaches_resolve():
 # --- E5: task-confirmation gate ---
 
 
-def test_e5_passes_for_complete_interactive_input():
-    state = _state()
-    state["catalog"] = {
-        "flows": [
-            {"id": "task-query", "skill": "agent-lark", "executable": True}
-        ]
-    }
-    state["flow_id"] = "task-query"
-    assert (
-        check_task_confirmation(
-            state, {"message": "xem task", "chat_id": "oc_test"}
-        )
-        is None
-    )
-
-
-def test_e5_non_executable_flow_clarifies():
-    state = _state()
-    state["catalog"] = {
-        "flows": [
-            {"id": "other-flow", "skill": "other-skill", "executable": False}
-        ]
-    }
-    state["flow_id"] = "other-flow"
-    blocked = check_task_confirmation(
-        state, {"message": "xem task", "chat_id": "oc_test"}
-    )
-    assert blocked is not None
-    assert blocked["decision"] == "clarify"
-    assert blocked["gate_blocked"] == "flow_not_executable:other-flow"
-
-
-def test_e5_missing_required_fields_clarifies():
-    state = _state()
-    state["catalog"] = {
-        "flows": [
-            {"id": "task-query", "skill": "agent-lark", "executable": True}
-        ]
-    }
-    state["flow_id"] = "task-query"
-    blocked = check_task_confirmation(state, {})
-    assert blocked is not None
-    assert blocked["decision"] == "clarify"
-    assert blocked["gate_blocked"] == "missing_required_input_fields"
-    assert blocked["missing_info"]
-
-
-def test_e5_resume_gated_flow_without_prior_turns_clarifies():
-    state = _state()
-    state["catalog"] = {
-        "flows": [
-            {
-                "id": "alert-resolve",
-                "skill": "agent-lark",
-                "executable": True,
-                "resume_gated": True,
-            }
-        ]
-    }
-    state["flow_id"] = "alert-resolve"
-    state["history"] = {"turns": []}
-    blocked = check_task_confirmation(
-        state, {"message": "xong rồi", "chat_id": "oc_test"}, []
-    )
-    assert blocked is not None
-    assert blocked["decision"] == "clarify"
-    assert "resume_gated" in blocked["gate_blocked"]
-    # With a prior turn the same flow passes the gate.
-    state["history"] = {"turns": [{"input": "{}", "status": "succeeded"}]}
-    assert (
-        check_task_confirmation(
-            state, {"message": "xong rồi", "chat_id": "oc_test"}, []
-        )
-        is None
-    )
-
-
 # --- E4: fail-open is observable in the execute result ---
-
-
-def test_e4_execute_carries_fallback_and_errors(monkeypatch):
-    """Tier (b) fail-open execute: the final state carries fallback +
-    errors, so it looks different from normal traffic."""
-    redis = FakeRedis()
-    set_binding("lark-abc123", MISSION_ID, "binding", client=redis)
-
-    def boom(messages, tool_spec, timeout):
-        raise RuntimeError("429 quota")
-
-    monkeypatch.setattr(
-        "app.services.execution_service.create_execution",
-        lambda db, mid, merged, **kw: (_FakeExecution(), []),
-    )
-    deps = RouterDeps(db=None, redis_client=redis, invoke_model=boom)
-    final = _run_graph(_state(), deps)
-    assert final["decision"] == "execute"
-    assert final["fallback"] == "model_unavailable"
-    assert any("429 quota" in e for e in final.get("errors") or [])
-    assert final["execution_id"] == "exec-1"
 
 
 # --- E3: router measurement ---

@@ -408,7 +408,6 @@ def test_lazy_worker_no_declaration_is_not_a_failure(monkeypatch):
 # --- §C3 + §C4: flow subgraph — lazy resolve, prompt status, fail-fast ---
 
 from runtime.skills.map_plan import MapBranch, MapNode, SkillMap  # noqa: E402
-from runtime.subgraph.flow import derive_flows  # noqa: E402
 
 
 def _worker_map():
@@ -453,16 +452,3 @@ class _FakeProvider:
         return self.worker, None, None, self.note
 
 
-def test_only_the_file_flow_lists_task_in_real_map():
-    """Guard: the lazy rule keys on the map — only `file` may trigger
-    a worker build in production (same assertion as
-    test_lark_file_flow, restated here so this file stands alone)."""
-    from runtime.skills import load_skills
-
-    skill_map = {s.name: s for s in load_skills()}["agent-lark"].map
-    flows = {f.id: f for f in derive_flows(skill_map)}
-    assert "file" in flows
-    assert "task" in (flows["file"].tools or [])
-    for fid, flow in flows.items():
-        if fid != "file":
-            assert "task" not in (flow.tools or []), fid

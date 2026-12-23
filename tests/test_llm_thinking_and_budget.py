@@ -118,26 +118,6 @@ def test_prompt_plus_output_fit_the_window():
     assert cb.TOTAL_TRIM_TOKENS + cb.OUTPUT_RESERVE_TOKENS < cb.MAX_CONTEXT_TOKENS
 
 
-def test_agent_seed_pins_session_history_absolute():
-    from pathlib import Path
-
-    import yaml
-
-    data = yaml.safe_load(Path("seeds/agents/agent_lark_me.yaml").read_text(encoding="utf-8"))
-    hist = data["session_history"]
-    assert hist == {"max_turns": 10, "max_tokens": 4096}
-    assert isinstance(hist["max_tokens"], int)
-
-
-def test_lark_skill_flow_history_is_absolute_not_a_share():
-    import re
-    from pathlib import Path
-
-    text = Path("skills/agent-lark/SKILL.md").read_text(encoding="utf-8")
-    assert not re.search(r'history_tokens:\s*"\d+/\d+"', text)
-    assert "history_tokens: 1536" in text
-
-
 def test_thinking_kwarg_reaches_the_wire_body(monkeypatch):
     """The openai client puts extra_body into the JSON request body."""
     import httpx

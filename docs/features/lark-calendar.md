@@ -25,7 +25,7 @@ sau đó hỏi bot "Hôm nay tôi bận lúc nào?" và kiểm tra trace MLflow.
 SUCCEEDED (111,32s) — agent route đúng `calendar-query`, gọi
 `lark_calendar_freebusy`, ngày 03/12 không có khung bận (rảnh cả ngày).
 Driver test: `~/workspace/native-stack/run_calendar_query.py` (chạy tay,
-không commit — xem [lark-agent-setup.md](lark-agent-setup.md) §6).
+không commit).
 
 ## Quyết định chính
 - Model không tự tính khung giờ: `range` / `start`+`end` được diễn giải

@@ -49,20 +49,6 @@ def test_enforce_layer_denies_write_outside_allowed_tools():
     assert decision is not None and decision.action == "deny"
 
 
-def test_enforce_layer_allows_read_outside_allowed_tools():
-    assert builtin.enforce_layer(_hook_ctx("get_missions")) is None
-    assert builtin.enforce_layer(
-        _hook_ctx("get_executions", capabilities=["system_admin"])
-    ) is None
-
-
-def test_enforce_layer_allows_write_in_allowed_tools():
-    assert builtin.enforce_layer(
-        _hook_ctx("get_missions", capabilities=["system_admin"],
-                  allowed_tools=["get_missions"])
-    ) is None
-
-
 def test_enforce_layer_skips_builtin_tools():
     assert builtin.enforce_layer(_hook_ctx("read_file", {"path": "/x"})) is None
 

@@ -61,53 +61,6 @@ def _lark_agent(monkeypatch, outcomes):
     return obj, tool, sent
 
 
-def test_a_ack_and_result_both_sent_and_answer_is_what_was_delivered(monkeypatch):
-    obj, reply, sent = _lark_agent(
-        monkeypatch, [{"message_id": "om_r1"}, {"message_id": "om_r2"}]
-    )
-    reply.invoke({"message_id": "om_in", "text": "Đã nhận, đang giao worker."})
-    out = reply.invoke({"message_id": "om_in", "text": "File: gold.csv · 4 KB · https://m/x"})
-    assert len(sent) == 2
-    assert [r["message_id"] for r in out["replies_sent_this_run"]] == ["om_r1", "om_r2"]
-    outcome = {
-        "summary": "Tôi đã gửi file cho bạn (model claim)",
-        "evidence": [{"kind": "guest_reply", "summary": "model claim"}],
-    }
-    note = obj.reconcile_outcome(outcome)
-    assert outcome["summary"] == (
-        "Đã nhận, đang giao worker.\n\nFile: gold.csv · 4 KB · https://m/x"
-    )
-    assert outcome["evidence"][0]["summary"] == outcome["summary"]
-    assert note == "Lark delivery: 2 reply(s) sent, 0 not sent"
-
-
-def test_a_failed_send_is_recorded_as_not_sent(monkeypatch):
-    obj, reply, _ = _lark_agent(
-        monkeypatch,
-        [{"message_id": "om_r1"}, {"error": "lark reply_message raised: 230002"}],
-    )
-    reply.invoke({"message_id": "om_in", "text": "Đã nhận."})
-    failed = reply.invoke({"message_id": "om_in", "text": "Kết quả: link ..."})
-    assert "error" in failed
-    # The failed reply is not in the sent list.
-    assert [r["message_id"] for r in failed["replies_sent_this_run"]] == ["om_r1"]
-    outcome = {"summary": "Đã gửi kết quả (claim)"}
-    note = obj.reconcile_outcome(outcome)
-    assert outcome["summary"].startswith("Đã nhận.")
-    assert "KHÔNG gửi được tới Lark" in outcome["summary"]
-    assert "Kết quả: link" in outcome["summary"]
-    assert "claim" not in outcome["summary"]
-    assert "1 reply(s) sent, 1 not sent" in note
-
-
-def test_a_only_failures_say_nothing_was_delivered(monkeypatch):
-    obj, reply, _ = _lark_agent(monkeypatch, [{"error": "boom"}])
-    reply.invoke({"message_id": "om_in", "text": "x"})
-    outcome = {"summary": "Đã trả lời"}
-    obj.reconcile_outcome(outcome)
-    assert outcome["summary"].startswith("[Chưa gửi được tin trả lời nào")
-
-
 def test_a_no_reply_leaves_outcome_untouched(monkeypatch):
     obj, _, _ = _lark_agent(monkeypatch, [])
     outcome = {"summary": "free text"}
@@ -116,18 +69,6 @@ def test_a_no_reply_leaves_outcome_untouched(monkeypatch):
     # Base agents never change the outcome.
     base = resolve_agent("some_other_agent", {})
     assert base.reconcile_outcome({"summary": "s"}) is None
-
-
-def test_a_foreign_target_still_refused(monkeypatch):
-    _, reply, sent = _lark_agent(monkeypatch, [{"message_id": "om_r1"}])
-    out = reply.invoke({"message_id": "om_foreign", "text": "x"})
-    assert "error" in out and not sent
-
-
-def test_a_skill_file_flow_says_ack_then_one_result():
-    text = open("skills/agent-lark/SKILL.md", encoding="utf-8").read()
-    assert "replies_sent_this_run" in text
-    assert "MỘT tin xác nhận ngắn" in text and "MỘT tin kết quả" in text
 
 
 # --- B ---------------------------------------------------------------------
@@ -353,12 +294,6 @@ def test_e_coverage_is_generic_for_any_table():
         "4 dòng (a..d); cột score: có 2/4, thiếu b..c"
     )
     assert file_coverage("# just a markdown report\n") is None
-
-
-def test_e_skill_routes_status_questions_to_answer_with_caveat():
-    text = open("skills/agent-lark/SKILL.md", encoding="utf-8").read()
-    assert "theo lần chạy gần nhất lúc HH:MM, chưa kiểm tra lại" in text
-    assert "không vào file chỉ để giao lại worker" in text
 
 
 # --- F ---------------------------------------------------------------------

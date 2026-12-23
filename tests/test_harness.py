@@ -6,8 +6,6 @@ from pathlib import Path
 
 import pytest
 
-from runtime.agents.admin import AdminAgent
-from runtime.deep_agent import DEFAULT_SYSTEM_PROMPT
 from runtime.harness.loader import (
     parse_mission_harness,
 )
@@ -112,14 +110,6 @@ def test_deny_template_rejects_invalid_fields():
                 }
             }
         )
-
-
-def test_agent_seed_system_prompts_match_class_fallbacks():
-    """Agent fallback prompts live on agent classes + seed YAML (no harness Literal)."""
-    inv = load_missions.load_agent_file(BASE / "agents" / "fault_investigator.yaml")
-    assert inv["system_prompt"] == DEFAULT_SYSTEM_PROMPT
-    adm = load_missions.load_agent_file(BASE / "agents" / "admin_bot.yaml")
-    assert adm["system_prompt"] == AdminAgent.FALLBACK_SYSTEM_PROMPT
 
 
 def test_new_agent_skill_slug_uses_removesuffix(tmp_path):

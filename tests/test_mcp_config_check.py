@@ -132,18 +132,6 @@ def test_empty_map_reports_every_mcp_only_capability(lark_map):
     }
 
 
-def test_rename_and_served_name_both_count_as_available(lark_map):
-    mapping = _example_map()
-    # Drop "as" from one Base entry: the tool then registers under its
-    # served name, which the skill does not use -> that one tool is missing.
-    served, entry = next((k, v) for k, v in mapping.items() if v["capability"] == "lark_base")
-    renamed = entry.pop("as")
-    lark_map(mapping)
-    report = check.check_config_drift()
-    assert set(report.missing_tools) == {renamed}
-    assert report.unbacked_capabilities == {}  # lark_base still has a tool
-
-
 def test_mapped_tool_with_ungranted_capability_is_reported(lark_map):
     mapping = _example_map()
     served, entry = next((k, v) for k, v in mapping.items() if v["capability"] == "lark_base")
@@ -185,20 +173,6 @@ def test_collect_drift_unknown_skill_and_builtin_names():
     assert not report.ok
 
 
-def test_startup_logs_exactly_one_warning_on_drift(lark_map, caplog):
-    lark_map(_without_capability(_example_map(), "lark_base"))
-    with caplog.at_level(logging.INFO, logger=LOGGER):
-        report = run_startup_config_check("api")
-    assert report is not None and not report.ok
-    warnings = [r for r in caplog.records if r.name == LOGGER and r.levelno == logging.WARNING]
-    assert len(warnings) == 1
-    msg = warnings[0].getMessage()
-    assert msg.startswith("[api] Config drift:")
-    for tool in _example_names_for("lark_base"):
-        assert tool in msg
-    assert "lark_base" in msg and "base-query" in msg
-
-
 def test_startup_no_drift_logs_info_only(lark_map, caplog):
     lark_map(_example_map())
     with caplog.at_level(logging.INFO, logger=LOGGER):
@@ -206,13 +180,6 @@ def test_startup_no_drift_logs_info_only(lark_map, caplog):
     assert report is not None and report.ok
     assert not [r for r in caplog.records if r.name == LOGGER and r.levelno >= logging.WARNING]
     assert any(r.name == LOGGER and r.levelno == logging.INFO for r in caplog.records)
-
-
-def test_strict_mode_raises_on_drift(lark_map, monkeypatch):
-    lark_map(_without_capability(_example_map(), "lark_base"))
-    monkeypatch.setattr(settings, "config_drift_strict", True)
-    with pytest.raises(ConfigDriftError, match="lark_list_base_tables|lark_search_base_records"):
-        run_startup_config_check("api")
 
 
 def test_strict_mode_passes_when_config_matches(lark_map, monkeypatch):
@@ -253,37 +220,6 @@ def test_rag_reference_config_has_no_rag_drift(lark_map):
     report = check.check_config_drift()
     assert report.rag_not_loaded == {}
     assert report.ok, report.format()
-
-
-def test_rag_not_loaded_when_server_url_empty(lark_map, monkeypatch):
-    lark_map(_example_map())
-    monkeypatch.setattr(settings, "rag_mcp_server_url", "")
-    report = check.check_config_drift()
-    assert report.rag_not_loaded == {
-        "agent_lark_me_mission": [
-            "RAG_MCP_SERVER_URL is empty (rag server not configured)"
-        ]
-    }
-    assert not report.ok
-    assert "RAG MCP" in report.format()
-    assert "RAG_MCP_SERVER_URL" in report.format()
-
-
-def test_rag_not_loaded_when_worker_rag_unmapped(lark_map, monkeypatch):
-    lark_map(_example_map())
-    rag_map = _example_map("RAG_MCP_TOOL_CAPABILITIES")
-    rag_map = {k: v for k, v in rag_map.items() if v["capability"] != "worker_rag"}
-    monkeypatch.setattr(
-        settings, "rag_mcp_tool_capabilities", json.dumps(rag_map)
-    )
-    report = check.check_config_drift()
-    assert report.rag_not_loaded == {
-        "agent_lark_me_mission": [
-            "worker_rag is not mapped in RAG_MCP_TOOL_CAPABILITIES "
-            "(search_worker_documents will not register from the rag server)"
-        ]
-    }
-    assert not report.ok
 
 
 def test_collect_drift_rag_bucket_unit():

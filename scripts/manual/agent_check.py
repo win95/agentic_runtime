@@ -83,22 +83,8 @@ os.environ["HARNESS_SOURCE"] = "seed"
 EXPERIMENT = "agent-check"
 
 # Fixed probe cases — one per live mission.
-CASES: dict[str, dict] = {
-    "agent_lark_me_mission": {
-        "name": "lark_ping",
-        "input": {
-            "message": "ping",
-            "chat_id": "live-test-chat",
-            "chat_type": "p2p",
-            "sender_id": {"open_id": "ou_live_test"},
-            "message_id": "om_live_test",
-        },
-    },
-    "system_admin": {
-        "name": "admin_list_missions",
-        "input": {"request": "Liệt kê các mission hiện có trong hệ thống."},
-    },
-}
+# Add one entry per live mission: {mission_id: {"name": ..., "input": {...}}}.
+CASES: dict[str, dict] = {}
 
 # Known environmental limitations — LIMIT, not FAIL. Each substring is
 # the exact error text the tool raises (not a paraphrase):

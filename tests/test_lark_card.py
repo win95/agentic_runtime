@@ -75,31 +75,3 @@ def _agent():
     return agent
 
 
-def test_card_defaults_to_sender_and_refuses_others(monkeypatch):
-    seen = []
-    monkeypatch.setattr(
-        lark_client,
-        "send_message",
-        lambda **kw: seen.append(kw) or {"message_id": "om_c", "chat_id": "oc_dm"},
-    )
-    agent = _agent()
-    tool = agent.scope_tool(registry.get("lark_send_card").tool, "")
-    out = tool.invoke({"title": "T", "body": "B"})
-    assert out["message_id"] == "om_c"
-    assert seen[-1]["receive_id"] == "ou_me" and seen[-1]["receive_id_type"] == "open_id"
-    refused = tool.invoke({"title": "T", "body": "B", "receive_id": "ou_stranger"})
-    assert "refused" in refused.get("error", "")
-    refused_chat = tool.invoke(
-        {"title": "T", "body": "B", "receive_id": "oc_other", "receive_id_type": "chat_id"}
-    )
-    assert "refused" in refused_chat.get("error", "")
-    assert len(seen) == 1
-
-
-def test_card_without_known_sender_is_fail_closed(monkeypatch):
-    monkeypatch.setattr(lark_client, "send_message", lambda **kw: {"message_id": "x"})
-    agent = resolve_agent("agent_lark_me", {})
-    agent.execution_input = {"message": "m", "chat_id": "oc_home"}
-    tool = agent.scope_tool(registry.get("lark_send_card").tool, "")
-    out = tool.invoke({"title": "T", "body": "B"})
-    assert "refused" in out.get("error", "")

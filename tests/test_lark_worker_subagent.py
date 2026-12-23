@@ -348,22 +348,6 @@ def _rag_mission(objective="Trả lời tin nhắn Lark."):
     }
 
 
-def test_lark_me_yaml_declares_worker_retrieval():
-    import pathlib
-
-    import yaml
-
-    mission = yaml.safe_load(
-        pathlib.Path("seeds/missions/agent_lark_me_mission.yaml").read_text()
-    )
-    retrieval = (mission.get("execution") or {}).get("retrieval") or {}
-    assert retrieval == LARK_ME_RETRIEVAL
-    # The collection must match the worker config (QDRANT_WORKER_COLLECTION).
-    from app.config import settings
-
-    assert retrieval["collection"] == settings.qdrant_worker_collection
-
-
 def test_retrieval_hook_queries_worker_collection_by_message(monkeypatch):
     from runtime.hooks import builtin
     from runtime.hooks.events import HookContext

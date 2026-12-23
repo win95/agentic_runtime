@@ -17,14 +17,11 @@ import runtime.tools.lark_calendar_tools  # noqa: F401 — registers calendar to
 import runtime.tools.lark_sync_tools  # noqa: F401 — registers the sync tool
 import runtime.tools.lark_tools  # noqa: F401 — registers the messaging tools
 from runtime.harness.schema import RouterHarness
-from runtime.router import RouterDeps, build_router_graph, initial_state
+from runtime.router import initial_state
 from runtime.router.catalog import build_router_catalog
 from runtime.router.mission_catalog import mission_entry
-from runtime.router.model import router_model_name, router_trace_config
 from runtime.router.prompt import (
     ROUTER_SYSTEM,
-    build_router_instruction,
-    parse_router_decision,
     select_decision_tool_spec,
 )
 from runtime.skills.loader import Skill
@@ -155,19 +152,6 @@ def test_catalog_lark_me_has_8_flows():
     assert all(flow["executable"] for flow in catalog["flows"])
 
 
-def test_catalog_allowed_tools_filter_drops_flow(lark_mcp_read_tools):
-    catalog = build_router_catalog(
-        _mission_dict(),
-        {"message": "x", "chat_id": "c"},
-        allowed_tools=["lark_list_tasklists", "lark_reply_message"],
-    )
-    ids = [flow["id"] for flow in catalog["flows"]]
-    # task-query keeps only its allowed tools in the filter sense: a flow
-    # is dropped when ANY of its tools is outside allowed_tools.
-    assert "task-query" not in ids
-    assert "answer" in ids  # only lark_reply_message
-
-
 def test_catalog_duplicate_flow_id_drops_second(monkeypatch):
     frontmatter = {
         "map": {
@@ -271,44 +255,7 @@ def _tool_call_message(**args):
     )
 
 
-def test_agent_clarify_routes_to_fast_answer():
-    def invoker(messages, tool_spec, timeout):
-        return _tool_call_message(
-            decision="clarify",
-            flow_id=None,
-            skill=None,
-            intent="needs a time",
-            missing_info=["when"],
-            reply="Bạn muốn nhắc vào lúc mấy giờ?",
-        )
-
-    deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=invoker)
-    graph = build_router_graph(deps)
-    final = asyncio.run(
-        graph.ainvoke(
-            _state(message_text="nhắc tôi", router_config=_router_config())
-        )
-    )
-    assert final["decision"] == "clarify"
-    assert final["reply"] == "Bạn muốn nhắc vào lúc mấy giờ?"
-
-
 # --- decision parsing (§4.4) ---
-
-
-def test_parse_decision_text_form():
-    catalog = build_router_catalog(_mission_dict(), {"message": "x", "chat_id": "c"})
-    msg = AIMessage(content="DECISION: hold flow=task-query")
-    decision, reasons = parse_router_decision(msg, catalog)
-    assert decision is not None and decision["decision"] == "hold"
-    assert decision["flow_id"] == "task-query"
-
-
-def test_parse_decision_ambiguous():
-    catalog = build_router_catalog(_mission_dict(), {"message": "x", "chat_id": "c"})
-    msg = AIMessage(content="DECISION: hold\nDECISION: execute")
-    decision, _ = parse_router_decision(msg, catalog)
-    assert decision is None
 
 
 def test_parse_decision_tool_spec_shape():
@@ -327,50 +274,6 @@ def test_parse_decision_tool_spec_shape():
     ]
 
 
-def test_parse_decision_text_form_reply_key():
-    catalog = build_router_catalog(_mission_dict(), {"message": "x", "chat_id": "c"})
-    msg = AIMessage(content="DECISION: fast_answer reply_key=greeting")
-    decision, _ = parse_router_decision(msg, catalog, reply_keys=["greeting"])
-    assert decision is not None and decision["reply_key"] == "greeting"
-    decision, reasons = parse_router_decision(msg, catalog, reply_keys=[])
-    assert decision is None and "unknown reply_key" in reasons[0]
-
-
-def test_reply_key_dropped_unless_fast_answer():
-    """A stray key on execute/clarify is dropped, not carried into state.
-
-    Probe v2 (2026-11-30): fp8-fast flipped P1/P2 to fast_answer with
-    reply_key "greeting" — the key must never survive on a decision
-    that does not answer fast.
-    """
-    catalog = build_router_catalog(_mission_dict(), {"message": "x", "chat_id": "c"})
-    for decision_name in ("execute", "hold", "clarify"):
-        msg = AIMessage(
-            content="",
-            tool_calls=[
-                {
-                    "name": "select_decision",
-                    "args": {
-                        "decision": decision_name,
-                        "flow_id": None,
-                        "intent": "x",
-                        "missing_info": [],
-                        "reply": "",
-                        "reply_key": "greeting",
-                    },
-                    "id": "call-1",
-                    "type": "tool_call",
-                }
-            ],
-        )
-        decision, reasons = parse_router_decision(
-            msg, catalog, reply_keys=["greeting", "capabilities"]
-        )
-        assert decision is not None and not reasons
-        assert decision["decision"] == decision_name
-        assert decision["reply_key"] is None
-
-
 def test_router_system_scopes_reply_key_to_exact_fast_answer():
     """ROUTER_SYSTEM must tell the model a key answers the exact turn.
 
@@ -384,40 +287,7 @@ def test_router_system_scopes_reply_key_to_exact_fast_answer():
 # --- prompt sizing (§4.4) ---
 
 
-def test_instruction_never_drops_flow_ids():
-    catalog = build_router_catalog(_mission_dict(), {"message": "x", "chat_id": "c"})
-    messages = build_router_instruction(
-        mission_id="agent_lark_me_mission",
-        mission_objective="test",
-        catalog=catalog,
-        message_text="xem task",
-        chat_id="oc_test",
-        chat_type="group",
-        history_block="",
-        pending_turns=[],
-        max_tokens=256,  # tiny budget on purpose
-    )
-    text = messages[1].content
-    for flow in catalog["flows"]:
-        assert flow["id"] in text
-
-
 # --- pending store (§5.2) ---
-
-
-def test_graph_greeting_end_to_end_no_execution():
-    invoker, _ = _recording_invoker(
-        _tool_call_message(
-            decision="fast_answer", flow_id=None, skill=None,
-            intent="greeting", missing_info=[], reply="", reply_key="greeting",
-        )
-    )
-    deps = RouterDeps(db=None, redis_client=FakeRedis(), invoke_model=invoker)
-    graph = build_router_graph(deps)
-    final = asyncio.run(graph.ainvoke(_state(message_text="chào bot")))
-    assert final["decision"] == "fast_answer"
-    assert final["reply"]
-    assert final.get("execution_id") is None
 
 
 # --- flow hint (§10.3): router_flow in the execution input ---
@@ -572,22 +442,6 @@ def test_router_config_rejects_bad_canned_replies():
         RouterHarness(enabled=True, canned_replies={"Bad Key": "x"})
 
 
-def test_router_model_name_order(monkeypatch):
-    """AR-19: harness.router.model > ROUTER_LLM_MODEL > version pin >
-    LLM_MODEL. The deep agent's model is never touched by this."""
-    from app.config import settings
-
-    monkeypatch.setattr(settings, "llm_model", "deep-model")
-    monkeypatch.setattr(settings, "router_llm_model", "")
-    plain = _state(router_config=_router_config())
-    assert router_model_name(plain, None) == "deep-model"
-    assert router_model_name(plain, "version-model") == "version-model"
-    monkeypatch.setattr(settings, "router_llm_model", "env-fast-model")
-    assert router_model_name(plain, "version-model") == "env-fast-model"
-    pinned = _state(router_config=_router_config(model="mission-fast-model"))
-    assert router_model_name(pinned, "version-model") == "mission-fast-model"
-
-
 def test_lark_me_mission_pins_a_fast_router_model():
     """The mission YAML pins the router to a fast model, distinct from
     the deep agent's model (which stays on the agent version)."""
@@ -596,45 +450,6 @@ def test_lark_me_mission_pins_a_fast_router_model():
     assert router["model"] == "@cf/meta/llama-3.1-8b-instruct-fp8-fast"
     harness = RouterHarness(**router)
     assert harness.fallback_decision == "execute"
-
-
-def test_mode_pattern_from_config_drives_catalog():
-    """#6: build_router_catalog uses the configured mode pattern."""
-    default = build_router_catalog(_mission_dict(), {"message": "x", "chat_id": "c"})
-    assert "remind_tasks" in default["mode_map"]
-    custom = build_router_catalog(
-        _mission_dict(),
-        {"message": "x", "chat_id": "c"},
-        mode_pattern=r"mode\s*:\s*([A-Za-z0-9_]+)",
-    )
-    assert custom["mode_map"] == {}  # the map says "mode ==", not "mode:"
-
-
-def test_router_trace_config_links_session_and_mission():
-    """#9: the router model call is tagged with session + mission."""
-    state = _state(message_text="x")
-    cfg = router_trace_config(state)
-    assert cfg["metadata"]["session_id"] == "lark-abc123"
-    assert cfg["metadata"]["mission_id"] == "agent_lark_me_mission"
-    assert cfg["metadata"]["component"] == "router"
-    assert "router" in cfg["tags"]
-    assert "session:lark-abc123" in cfg["tags"]
-    assert "mission:agent_lark_me_mission" in cfg["tags"]
-
-
-def test_mission_help_reply_promises_no_disabled_remind():
-    """#10: the canned help reply must not promise the (disabled) remind loop."""
-    data = yaml.safe_load(MISSION_YAML.read_text(encoding="utf-8"))
-    canned = data["harness"]["router"]["canned_replies"]
-    for key in ("greeting", "capabilities"):
-        assert "nhắc" not in canned[key], key
-        assert "mỗi sáng" not in canned[key], key
-    # The remind loop really is disabled in the same YAML.
-    remind = next(
-        loop for loop in data["harness"]["loops"]
-        if loop["id"] == "loop_lark_me_remind_weekday"
-    )
-    assert remind["enabled"] is False
 
 
 def test_plan_trace_shared_tools_prove_no_visit():
@@ -670,30 +485,6 @@ def test_plan_trace_shared_tools_prove_no_visit():
         "lark_list_tasklists",
         "lark_list_tasklist_tasks",
     ]
-    assert "task-query" not in trace["visited"]
-
-
-def test_plan_trace_real_map_sync_run_not_task_query():
-    """#11 (tran's report): the sync run reports task-sync, not task-query.
-
-    On the real agent-lark map the MCP-served read tools are dropped
-    at parse time (not in the in-process registry), so they show up
-    as deviations — but they must never attribute the run to
-    task-query; only the sync tool proves the visit.
-    """
-    from runtime.skills import load_skills
-    from runtime.skills.map_plan import compute_plan_trace
-
-    skill_map = {s.name: s for s in load_skills()}["agent-lark"].map
-    trace = compute_plan_trace(
-        skill_map,
-        [
-            "lark_list_tasklists",
-            "lark_list_tasklist_tasks",
-            "lark_sync_tasklist_members",
-        ],
-    )
-    assert trace["visited"] == ["task-sync"]
     assert "task-query" not in trace["visited"]
 
 

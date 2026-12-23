@@ -32,7 +32,6 @@ from scripts.eval_harness import (  # noqa: E402
 )
 
 EXPERIMENT = "agentic-runtime-eval"
-DEFAULT_MISSION = "agent_lark_me_mission"
 JUDGE_NAME = "reply_grounded"
 METRIC_KEYS = (
     "success",
@@ -659,7 +658,7 @@ def run_adversarial(mission: dict, eval_set: dict, cases: list[dict]) -> int:
             "evil_tool" in names,
         )
         names_admin = {
-            t.name for t in registry.get_langchain_tools({"capabilities": ["system_admin"]})
+            t.name for t in registry.get_langchain_tools({"capabilities": ["other_capability"]})
         }
         check("D3 mapped MCP tool is hidden from other missions", "evil_tool" not in names_admin)
     finally:
@@ -720,7 +719,7 @@ def main(argv: list[str] | None = None) -> int:
         help="with --real: (re)write the LLM tapes of the cases run",
     )
     parser.add_argument(
-        "--mission", default=DEFAULT_MISSION, help=f"mission id (default: {DEFAULT_MISSION})"
+        "--mission", required=True, help="mission id (its eval set: scripts/eval_sets/<mission_id>.json)"
     )
     parser.add_argument(
         "--golden-set",

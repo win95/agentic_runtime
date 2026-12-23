@@ -99,7 +99,6 @@ def main(argv: list[str] | None = None) -> int:
     init_db()
 
     from seeds.demo_data import (
-        seed_executions_demo,
         seed_policies_demo,
         seed_postgres_demo,
         seed_tools_demo,
@@ -107,14 +106,13 @@ def main(argv: list[str] | None = None) -> int:
     from seeds.load_missions import main as seed_missions
 
     seed_missions()
-    print("Missions/agents/schedules: seeded (fault_analysis, system_admin)")
+    print("Missions/agents/schedules: seeded from seeds/")
 
     db = SessionLocal()
     try:
         counts = seed_postgres_demo(db)
         tools = seed_tools_demo(db)
         policies = seed_policies_demo(db)
-        executions = seed_executions_demo(db)
     finally:
         db.close()
     print(
@@ -122,8 +120,7 @@ def main(argv: list[str] | None = None) -> int:
         f"{counts['maintenance']} maintenance rows + "
         f"{counts['sensor_readings']} sensor readings for assets "
         f"O21/O22/O23/O24; {tools['tools']} tool rows + "
-        f"{policies['policies']} policy row + "
-        f"{executions['executions']} historical executions"
+        f"{policies['policies']} policy row"
     )
 
     print("Platform seed complete. (RAG demo data: run `seed-rag` next.)")

@@ -11,7 +11,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 PROMPTS = {
     "fault_investigator": {"mission": "fault_analysis", "role": "system"},
-    "admin_bot": {"mission": "system_admin", "role": "system"},
 }
 DEFAULT_ALIAS = "production"
 
@@ -28,12 +27,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="Register only this prompt (default: all)")
     args = parser.parse_args(argv)
 
-    from runtime.agents.admin import AdminAgent
     from runtime.deep_agent import DEFAULT_SYSTEM_PROMPT
 
     templates = {
         "fault_investigator": DEFAULT_SYSTEM_PROMPT,
-        "admin_bot": AdminAgent.FALLBACK_SYSTEM_PROMPT,
     }
     names = [args.prompt] if args.prompt else sorted(PROMPTS)
     try:

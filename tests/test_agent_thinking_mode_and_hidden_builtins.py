@@ -18,8 +18,6 @@ from pydantic import Field
 
 from app.config import Settings
 from runtime import deep_agent as deep_agent_module
-from runtime.agents.base import BaseAgent
-from runtime.agents.lark import LarkAgent
 from runtime.agents.registry import resolve_agent
 from runtime.context_budget import AUTO_THINKING_MAX_TOKENS, OUTPUT_RESERVE_TOKENS
 from runtime.harness.schema import MissionHarness
@@ -202,7 +200,6 @@ def test_turn_two_reaches_the_wire_with_thinking_off():
     ]
 
 
-
 def test_default_auto_reaches_the_wire_on_later_turns():
     import httpx
     import openai
@@ -248,38 +245,6 @@ def test_default_auto_reaches_the_wire_on_later_turns():
 
 
 # -- hidden built-ins -------------------------------------------------
-
-
-def test_lark_hides_exactly_the_eight_builtins_and_others_hide_none():
-    assert LarkAgent.hidden_builtin_tools == BUILTINS
-    assert BaseAgent.hidden_builtin_tools == frozenset()
-    assert resolve_agent("some_other_agent", {}, None).hidden_builtin_tools == frozenset()
-    lark = resolve_agent("agent_lark_me", {}, None)
-    assert isinstance(lark, LarkAgent)
-
-
-def test_exclusion_follows_the_agent_unless_the_mission_denies_all():
-    harness = MissionHarness()
-    lark = resolve_agent("agent_lark_me", {}, None)
-    mw = deep_agent_module.builtin_tools_exclusion(
-        "agent_lark_me_mission", harness=harness, agent=lark
-    )
-    assert mw is not None and set(mw._excluded) == BUILTINS
-    # An agent that hides nothing (and no mission deny) gets no middleware.
-    other = resolve_agent("some_other_agent", {}, None)
-    assert (
-        deep_agent_module.builtin_tools_exclusion("m", harness=harness, agent=other)
-        is None
-    )
-    assert deep_agent_module.builtin_tools_exclusion("m", harness=harness) is None
-    # A mission-level deny still hides all 9, whatever the agent says.
-    denying = MissionHarness(
-        builtin_tools={"deny": True, "deny_message_template": "{tool_name} is not available"}
-    )
-    all_mw = deep_agent_module.builtin_tools_exclusion(
-        "m", harness=denying, agent=other
-    )
-    assert set(all_mw._excluded) == deep_agent_module.BUILTIN_TOOL_NAMES
 
 
 class _ToolRecordingModel(GenericFakeChatModel):

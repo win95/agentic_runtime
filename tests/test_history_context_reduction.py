@@ -329,18 +329,3 @@ def _run_recording_ltm(db_session, monkeypatch, input_data):
     return final, calls, seen.get("system_prompt") or ""
 
 
-def test_chat_turn_still_retrieves_long_term_memory(db_session, monkeypatch):
-    final, calls, prompt = _run_recording_ltm(
-        db_session, monkeypatch, {"request": "List the missions"}
-    )
-    assert final["status"] == "SUCCEEDED", final.get("errors")
-    assert len(calls) == 1 and "LTM-BLOCK" in prompt and "ANSWER-ONE" in prompt
-
-
-def test_active_round_skips_long_term_memory(db_session, monkeypatch):
-    final, calls, prompt = _run_recording_ltm(
-        db_session, monkeypatch, {"request": "List the missions", "mode": ROUND_MODE}
-    )
-    assert final["status"] == "SUCCEEDED", final.get("errors")
-    assert calls == [] and "LTM-BLOCK" not in prompt
-    assert "ANSWER-ONE" in prompt  # the session history itself is still shown

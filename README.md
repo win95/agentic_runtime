@@ -536,7 +536,7 @@ runtime/              LangGraph runtime: state, mission_graph, deep_agent,
                       plan gate đã xóa 2026-11-16),
                       common.py là phần chung),
                       capabilities/
-                      fault_analysis, tools/registry + fault_tools + admin_tools
+                      fault_analysis, tools/registry + fault_tools
                       + mcp_adapter, scope (phạm vi execution), middleware/ (token + audit callbacks),
                       skills/ (skill loader: SKILL.md selection)
 skills/               Skill playbooks (SKILL.md): fault-investigation,
@@ -592,30 +592,11 @@ Tài liệu vòng đời fine-tune (`docs/fine-tuning-lifecycle.md`) đã gỡ
 theo quyết định này; scaffold code trong [`training/`](training/) vẫn
 nằm đó, chưa xóa. Muốn quay lại fine-tune thì mở lại từ roadmap.
 
-## 12. Admin bot (system_admin) — quản trị chính hệ thống
+## 12. (Đã gỡ) Admin bot / Lark agents
 
-Bot admin (`admin_bot` + mission `system_admin`, mode autonomous) dùng
-Deep Agent để trả lời yêu cầu quản trị bằng tiếng Việt: xem execution
-lỗi, xem missions/agents, kiểm tra sức khỏe hạ tầng, tạo/sửa/xóa mission,
-dispatch và cancel execution. Nạp seed rồi gọi như mọi mission khác:
-
-```bash
-python -m seeds.load_missions   # nạp cả system_admin + admin_bot
-python scripts/register_prompts.py --prompt admin_bot  # đăng ký prompt (cần MLflow server)
-
-# Gọi thử API bằng tay (cần API_KEY nếu đã cấu hình, header X-API-Key)
-curl -X POST localhost:8000/executions \
-  -H 'Content-Type: application/json' \
-  -d '{"mission_id": "system_admin", "input": {"request": "execution nào lỗi hôm nay?"}}'
-```
-
-Phạm vi **đọc + ghi** — bot có 8 admin tool trong
-`runtime/tools/admin_tools.py`, tất cả `permission="admin"`. Registry chỉ
-đưa các tool này cho mission nào khai `capabilities: [system_admin]`
-(mission `fault_analysis` không bao giờ thấy chúng). Hành động phá hủy
-(`delete_mission`, `cancel_execution`) cần đúng id trong yêu cầu; yêu cầu
-mơ hồ thì bot từ chối và hỏi lại id. `delete_mission` không cascade: mission
-còn execution thì bị từ chối (409) thay vì xóa lịch sử chạy.
+Toàn bộ agent (`admin_bot`, `agent_lark_me`, `agent_lark_worker`,
+`agent_manager_crm`) cùng mission, seed và skill của chúng đã gỡ
+(2026-12-23). Tạo agent mới bằng `make new-agent`.
 
 ## 13. Middleware — log token + audit (không tính chi phí)
 
@@ -722,10 +703,6 @@ execution). Chạy local cần cả worker lẫn beat (hai terminal):
 `make run-worker` + `make run-beat` — chỉ chạy worker thì schedule
 không bao giờ fire.
 
-Seed mẫu: `seeds/schedules/system_admin_daily_health.yaml` — health
-check hàng ngày lúc 07:00 UTC cho mission `system_admin`, được nạp ở
-trạng thái **tắt** (`enabled: false`); nạp lại seed không tắt schedule
-mà bạn đã bật. Bật nó lên bằng `POST /schedules/sched_system_admin_daily_health/enable`.
 Seed thứ hai: `seeds/schedules/fault_analysis_weekly.yaml` — phân tích
 lỗi hàng tuần lúc 06:00 UTC thứ Hai cho mission `fault_analysis`
 (asset O21, tháng 10/2026), cũng **tắt** mặc định; bật bằng

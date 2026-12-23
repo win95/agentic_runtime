@@ -14,7 +14,6 @@ from pydantic import Field
 
 import runtime.deep_agent as deep_agent_module
 import seeds.load_missions as load_missions
-from app.services import mission_service
 from runtime.deep_agent import build_deep_agent, run_deep_agent
 from runtime.mission_graph import run_mission
 from runtime.skills import load_skills, select_skills, skill_files_for_run
@@ -130,11 +129,6 @@ def test_select_fault_request_matches_fault_investigation():
     assert [s.name for s in selected] == ["fault-investigation"]
 
 
-def test_select_admin_request_matches_admin_operations():
-    selected = select_skills(ADMIN_MISSION, {"request": "execution nào lỗi hôm nay?"})
-    assert [s.name for s in selected] == ["admin-operations"]
-
-
 def test_select_unrelated_request_matches_nothing():
     assert select_skills(NEUTRAL_MISSION, {"request": "what is the weather today?"}) == []
 
@@ -196,37 +190,6 @@ def _fake_outcome():
         "actions_taken": [],
         "errors": [],
     }
-
-
-def test_deep_agent_node_injects_declared_skills(db_session, monkeypatch):
-    load_missions.main()
-    mission = mission_service.get_mission(db_session, "system_admin")
-    mission_dict = mission_service.mission_to_dict(mission)
-    seen: dict = {}
-
-    def fake_build(tools, system_prompt=None, skills=None, model_config=None,
-                    middleware=None, backend=None):
-        seen["skills"] = skills
-        return object()
-
-    def fake_run(agent, mission_arg, input_data, callbacks=None, files=None):
-        seen["files"] = files
-        return _fake_outcome()
-
-    monkeypatch.setattr(deep_agent_module, "build_deep_agent", fake_build)
-    monkeypatch.setattr(deep_agent_module, "run_deep_agent", fake_run)
-
-    final = run_mission(mission_dict, {"request": "execution nào lỗi hôm nay?"}, "exec-skill-admin")
-    assert final["status"] == "SUCCEEDED", f"errors: {final.get('errors')}"
-    # system_admin's skills have no maps: no plan trace is produced.
-    assert "plan_trace" not in final["result"]
-    assert seen["skills"] == ["/skills/"]
-    assert set(seen["files"]) == {
-        "/skills/admin-operations/SKILL.md",
-        "/skills/report-writing/SKILL.md",
-        "/skills/session-memory/SKILL.md",
-    }
-    assert "admin-operations" in seen["files"]["/skills/admin-operations/SKILL.md"]["content"]
 
 
 def test_deep_agent_node_no_skill_when_no_match(monkeypatch):

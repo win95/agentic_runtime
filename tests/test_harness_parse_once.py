@@ -28,7 +28,6 @@ Measurement method (same before and after the rewiring):
 """
 
 from __future__ import annotations
-import asyncio
 
 import pytest
 
@@ -136,35 +135,6 @@ def _seed_system_admin(db_session):
     load_missions.main()
     mission = mission_service.get_mission(db_session, "system_admin")
     return mission_service.mission_to_dict(mission)
-
-
-def test_deep_agent_node_resolves_harness_once(db_session, monkeypatch):
-    """One real node run: 1 parse, 1 effective_harness call."""
-    from runtime.mission_graph import deep_agent_node
-
-    mission_dict = _seed_system_admin(db_session)
-    seen: dict = {}
-    _fake_agent(monkeypatch, seen)
-    counters = _counting(monkeypatch)
-    reset_harness_cache_for_tests()
-
-    state = {
-        "execution_id": "exec-parse-once-1",
-        "mission_id": "system_admin",
-        "mission": mission_dict,
-        "input": {"request": "kiểm tra hệ thống"},
-        "mode": "autonomous",
-        "plan": [],
-        "evidence": [],
-        "result": None,
-        "status": "RUNNING",
-        "errors": [],
-        "notes": [],
-    }
-    out = asyncio.run(deep_agent_node(state))
-    assert out.get("agent_version") == 1
-    assert counters.parses == 1, f"parses={counters.parses}"
-    assert counters.effective_calls == 1, f"effective_harness calls={counters.effective_calls}"
 
 
 def test_hook_middleware_carries_harness_to_subagent(monkeypatch):

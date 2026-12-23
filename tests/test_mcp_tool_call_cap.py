@@ -22,7 +22,6 @@ from __future__ import annotations
 import pathlib
 
 import pytest
-import yaml
 from langchain.agents.middleware import ToolCallRequest
 from langchain_core.messages import AIMessage
 from langchain_core.tools import tool as langchain_tool
@@ -150,25 +149,3 @@ def test_harness_accepts_mcp_tool_names_in_max_calls():
         )
 
 
-def test_lark_me_mission_caps_all_mcp_tools_at_ten():
-    """The shipped mission YAML caps every MCP tool name at 10.
-
-    Grounds the YAML edit (not a hand-written dict): the file must
-    parse through parse_mission_harness, carry all 10 MCP names at
-    exactly 10, and keep the 7 builtin caps untouched.
-    """
-    data = yaml.safe_load(MISSION_YAML.read_text(encoding="utf-8"))
-    harness = parse_mission_harness(data["harness"])
-    max_calls = harness.tool_budget.max_calls
-    assert max_calls == {
-        # Builtin caps, unchanged.
-        "lark_send_message": 5,
-        "lark_send_card": 2,
-        "lark_reply_message": 3,
-        "lark_create_group": 2,
-        "lark_add_members": 3,
-        "lark_update_group": 2,
-        "lark_sync_tasklist_members": 50,
-        # MCP caps, all 10 (tran 2026-12-08: "đặt 10 hết").
-        **{name: 10 for name in ALL_MCP_TOOLS},
-    }

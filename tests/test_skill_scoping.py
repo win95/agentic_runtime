@@ -4,7 +4,6 @@ tool a declared skill's flow names resolves to a registered tool."""
 from __future__ import annotations
 
 import json
-import logging
 import pathlib
 
 import pytest
@@ -23,32 +22,9 @@ def _lark_mission() -> dict:
     return mission
 
 
-def test_declared_skills_are_explicit_in_the_mission_seed():
-    mission = _lark_mission()
-    assert mission["execution_config"]["skills"] == ["agent-lark", "session-memory"]
-
-
-def test_declared_skills_do_not_parse_or_warn_about_others(caplog):
-    mission = {"mission_id": "m", "skills": ["agent-lark"]}
-    with caplog.at_level(logging.WARNING):
-        selected = select_skills(mission, {})
-    assert [s.name for s in selected] == ["agent-lark"]
-    noisy = [r.getMessage() for r in caplog.records if "data-access" in r.getMessage()]
-    assert noisy == []
-
-
 def test_load_skills_only_returns_just_the_named_skills():
     assert [s.name for s in load_skills(only=["session-memory"])] == ["session-memory"]
     assert load_skills(only=["no-such-skill"]) == []
-
-
-def test_load_skills_without_filter_still_loads_all():
-    names = {s.name for s in load_skills()}
-    # data-access left skills/ with the fault tools (PR #20).
-    assert {
-        "admin-operations", "agent-lark", "agent-lark-worker",
-        "report-writing", "session-memory",
-    } <= names
 
 
 def _lark_mcp_tool_names() -> set[str]:

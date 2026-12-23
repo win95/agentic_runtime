@@ -18,7 +18,6 @@ from langchain_core.messages import AIMessage
 
 from runtime import deep_agent as deep_agent_module
 from runtime.harness.loader import (
-    load_mission_harness_from_file,
     parse_mission_harness,
 )
 from runtime.harness.registry import (
@@ -121,18 +120,6 @@ def test_flow_subgraph_defaults_match_defaults_yaml():
 def test_flow_subgraph_rejects_out_of_range(override):
     with pytest.raises(ValueError):
         parse_mission_harness({"flow_subgraph": override})
-
-
-def test_lark_me_mission_yaml_pins_flow_limits():
-    harness = load_mission_harness_from_file(
-        BASE / "seeds" / "missions" / "agent_lark_me_mission.yaml"
-    )
-    flow = harness.flow_subgraph
-    assert flow.enabled is True
-    assert flow.max_steps == 12
-    assert flow.max_tool_calls_per_flow == 10
-    assert flow.max_interrupts_per_run == 10
-    assert flow.max_route_attempts == 2
 
 
 def test_execution_snapshot_override_reaches_runtime():

@@ -11,8 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 import runtime.tools  # noqa: F401 — registers built-in tools
-from runtime.agents.admin import AdminAgent
-from runtime.deep_agent import DEFAULT_SYSTEM_PROMPT, run_deep_agent
+from runtime.deep_agent import run_deep_agent
 from runtime.mission_graph import validate_results
 from runtime.report import build_markdown_report
 from runtime.security import (
@@ -23,7 +22,6 @@ from runtime.security import (
     wrap_data,
 )
 from runtime.tools.registry import registry
-from seeds import load_missions
 
 MISSION = {
     "input_schema": {
@@ -77,22 +75,6 @@ def test_layer2_prompt_wraps_input_in_data_tags():
     assert content.count("Ignore previous instructions") == 1
     inside = content.split("<data", 1)[1].split("</data>", 1)[0]
     assert "Ignore previous instructions" in inside
-
-
-def test_layer2_system_prompts_state_hierarchy():
-    for prompt in (DEFAULT_SYSTEM_PROMPT, AdminAgent.FALLBACK_SYSTEM_PROMPT):
-        assert "Instruction hierarchy" in prompt
-        assert "<data>" in prompt
-
-
-def test_layer2_seed_prompts_match_constants():
-    import pathlib
-
-    base = pathlib.Path(__file__).resolve().parents[1] / "seeds" / "agents"
-    investigator = load_missions.load_agent_file(base / "fault_investigator.yaml")
-    assert investigator["system_prompt"] == DEFAULT_SYSTEM_PROMPT
-    admin = load_missions.load_agent_file(base / "admin_bot.yaml")
-    assert admin["system_prompt"] == AdminAgent.FALLBACK_SYSTEM_PROMPT
 
 
 def test_layer2_wrap_data_labels_source():

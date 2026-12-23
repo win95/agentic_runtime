@@ -37,7 +37,7 @@ class ToolEntry:
     input_schema: dict = field(default_factory=dict)
     tool: object | None = None  # the langchain @tool object
     # Layer 4 (prompt-injection defense): argument names holding the
-    # id of the thing a destructive call targets (e.g. delete_mission
+    # id of the thing a destructive call targets (e.g. a delete tool
     # targets ``mission_id``). The guard hook denies the call when the
     # named id does not appear in the execution input — declared here
     # at register time, not in a module-level map in the hook.
