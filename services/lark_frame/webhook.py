@@ -22,6 +22,7 @@ from services.lark_frame import crm_actions
 from services.lark_frame import lark_cards
 from services.lark_frame import reply_delivery
 from services.lark_frame.bot_dialog import BotDialog
+from services.lark_frame.conversation_log import ConversationLog
 from services.lark_frame.mcp_client import ping as mcp_ping
 from services.lark_frame.mausbot_context import (
     CRM_BOT_NAMES,
@@ -163,6 +164,10 @@ class FrameConfig:
     # Conversation history: char cap only (no turn cap), sliding TTL.
     history_max_chars: int = 7000
     history_ttl_seconds: int = 86400
+    # Durable log of every turn in Postgres (conversation_log.py), raw
+    # material for training/eval data. Empty URL = off.
+    conversation_log_url: str = ""
+    conversation_log_retention_days: int = 180
     # Second Lark app (env LARK_CRM_APP_ID/SECRET): a dedicated bot in
     # the Lark chat list wired 1:1 to the CRM MausBot bot, so users
     # pick the bot in the chat list. Empty = feature off and
@@ -327,6 +332,9 @@ class FrameState:
         self.ops = reply_delivery.OpsAlerter()
         self.bot_dialog = (
             BotDialog(config.bot_dialog_max_turns, config.bot_dialog_peers) if config.bot_dialog else None
+        )
+        self.conversations = ConversationLog(
+            config.conversation_log_url, config.conversation_log_retention_days
         )
         self._bot_id_retry_started = False
 
@@ -861,9 +869,61 @@ def select_openmausbot_bot(
     return default, effective
 
 
-def forward_to_openmausbot(
+def forward_to_openmausbot(state: FrameState, *, identity: dict | None = None, **kwargs) -> str | None:
+    """Service call: one event -> OpenMausBot -> Lark reply; output or None.
+
+    Same arguments as ``_forward_to_openmausbot``; every turn (whatever its
+    outcome) is also written to the conversation log with ``identity``.
+    """
+    turn = {"status": "", "run_id": "", "output": None}
+    started = time.monotonic()
+    with platform_io.capture_sent() as sent:
+        result = _forward_to_openmausbot(state, turn=turn, **kwargs)
+    _log_turn(state, kwargs, identity, turn, sent, started)
+    return result
+
+
+def _log_turn(state, args: dict, identity: dict | None, turn: dict, sent: list, started: float) -> None:
+    """Service call: one forwarded turn -> conversation log (never raises)."""
+    log = getattr(state, "conversations", None)
+    if log is None or not log.enabled:
+        return
+    try:
+        extra = args.get("payload_extra") or {}
+        sender = extra.get("sender") or {}
+        app = args.get("app") or state.default_app
+        ident = identity or {}
+        log.record(
+            bot=args.get("bot") or "",
+            app=getattr(app, "name", ""),
+            event=args.get("event") or "",
+            status=turn.get("status") or "unknown",
+            chat_id=args.get("chat_id") or "",
+            chat_type=extra.get("chat_type"),
+            message_id=args.get("message_id") or "",
+            root_id=extra.get("root_id"),
+            parent_id=extra.get("parent_id"),
+            thread_id=extra.get("thread_id"),
+            user_open_id=sender.get("open_id"),
+            user_id=ident.get("user_id"),
+            user_email=ident.get("email"),
+            user_name=ident.get("display_name"),
+            from_peer=args.get("from_peer"),
+            handoff_from=extra.get("handoff_from"),
+            question=args.get("text") or "",
+            answer=turn.get("output"),
+            run_id=turn.get("run_id"),
+            latency_ms=int((time.monotonic() - started) * 1000),
+            reply_message_ids=sent,
+        )
+    except Exception as exc:  # noqa: BLE001 — logging must not break a reply
+        logger.warning("conversation log: turn not recorded: %s", exc)
+
+
+def _forward_to_openmausbot(
     state: FrameState,
     *,
+    turn: dict,
     text: str,
     chat_id: str,
     message_id: str,
@@ -881,7 +941,7 @@ def forward_to_openmausbot(
     """Service call: one event -> OpenMausBot -> Lark reply; output or None.
 
     Returns HANDOFF (nothing sent) when ``allow_handoff`` and the bot asked
-    to hand the question to Agent_CRM.
+    to hand the question to Agent_CRM. ``turn`` gets status/run_id/output.
     """
     cfg = state.config
     app = app or state.default_app
@@ -933,6 +993,7 @@ def forward_to_openmausbot(
             decision="openmausbot_deliver_error",
             error=str(exc)[:200],
         )
+        turn["status"] = "deliver_error"
         if cfg.friendly_errors:
             state.ops.alert(state, "openmausbot_deliver_error", f"bot={bot} {exc}")
         platform_io.send_or_reply_text(
@@ -944,7 +1005,9 @@ def forward_to_openmausbot(
         )
         return None
     run_id = str(receipt.get("runId") or "")
+    turn["run_id"] = run_id
     if not run_id:
+        turn["status"] = "no_run"
         state.log_event(
             event_id=message_id,
             decision="openmausbot_no_run",
@@ -970,7 +1033,9 @@ def forward_to_openmausbot(
         timeout=cfg.openmausbot_reply_timeout,
         token_file=cfg.openmausbot_api_token,
     )
+    turn["output"] = output
     if not output:
+        turn["status"] = "no_output"
         state.log_event(event_id=message_id, decision="openmausbot_no_output", run_id=run_id)
         if cfg.friendly_errors:
             state.ops.alert(state, "openmausbot_no_output", f"bot={bot} run={run_id} (timeout hoặc không có câu trả lời)")
@@ -983,6 +1048,7 @@ def forward_to_openmausbot(
         )
         return None
     if cfg.friendly_errors and reply_delivery.looks_like_failure(output):
+        turn["status"] = "run_failed"
         state.log_event(event_id=message_id, decision="openmausbot_run_failed", run_id=run_id)
         state.ops.alert(state, "openmausbot_run_failed", f"bot={bot} run={run_id}: {output[:300]}")
         platform_io.send_or_reply_text(
@@ -996,11 +1062,13 @@ def forward_to_openmausbot(
     if allow_handoff and cfg.handoff and state.crm_app is not None:
         if lark_cards.parse_directives(output).handoff:
             state.log_event(event_id=message_id, decision="handoff_to_crm", run_id=run_id)
+            turn["status"] = "handoff"
             return HANDOFF
     if dialog_root and _bot_dialog_send(
         state, app, chat_id=chat_id, message_id=message_id, output=output,
         dialog_root=dialog_root, from_peer=from_peer, run_id=run_id,
     ):
+        turn["status"] = "bot_dialog"
         return lark_cards.parse_directives(output).text or output
     if not reply_delivery.deliver_reply(
         state,
@@ -1016,7 +1084,9 @@ def forward_to_openmausbot(
             decision="openmausbot_reply_failed",
             run_id=run_id,
         )
+        turn["status"] = "reply_failed"
         return None
+    turn["status"] = "replied"
     state.log_event(
         event_id=message_id,
         decision="openmausbot_replied",
@@ -1264,6 +1334,7 @@ def _forward_turn(
             bot=bot,
             instruction_extra="\n".join(b for b in blocks if b),
             app=app,
+            identity=identity,
             allow_handoff=not crm,
             dialog_root=dialog_root,
             from_peer=from_peer,
@@ -1313,6 +1384,7 @@ def _forward_crm_handoff(state, *, app, bot, chat_id, message_id, text, identity
             bot=bot,
             instruction_extra="\n".join(b for b in blocks if b),
             app=app,
+            identity=identity,
             reply_prefix=HANDOFF_PREFIX,
         )
         if output:
@@ -1753,6 +1825,7 @@ def handle_card_action(
             bot=bot,
             instruction_extra="\n".join(b for b in blocks if b),
             app=app,
+            identity=result.identity,
         )
         return
     # Phase 6 (final, F6 hardening — structural checks first, before

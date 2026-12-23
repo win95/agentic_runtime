@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import threading
@@ -24,6 +25,31 @@ _tenant_tokens_lock = threading.Lock()
 
 class PlatformError(Exception):
     """The platform call failed (timeout / HTTP error / bad body)."""
+
+
+# message_ids of the chat messages this thread sends while a capture is
+# open (conversation log: tie the bot's Lark messages to the turn). Sends
+# by email (ops alerts, admin cards) are not chat replies and are skipped.
+_sent_capture = threading.local()
+
+
+@contextlib.contextmanager
+def capture_sent():
+    """Service call: collect message_ids sent to chats in this thread."""
+    previous = getattr(_sent_capture, "ids", None)
+    ids: list[str] = []
+    _sent_capture.ids = ids
+    try:
+        yield ids
+    finally:
+        _sent_capture.ids = previous
+
+
+def _note_sent(data: dict | None) -> None:
+    ids = getattr(_sent_capture, "ids", None)
+    mid = (data or {}).get("message_id") if isinstance(data, dict) else None
+    if ids is not None and mid:
+        ids.append(str(mid))
 
 
 def _post_json(
@@ -232,6 +258,7 @@ def send_lark_text(
             "Lark send failed: HTTP %s code=%s", status, body.get("code")
         )
         return False
+    _note_sent(body.get("data"))
     return True
 
 
@@ -268,6 +295,7 @@ def reply_lark_text(
             "Lark reply failed: HTTP %s code=%s", status, body.get("code")
         )
         return False
+    _note_sent(body.get("data"))
     return True
 
 
@@ -430,7 +458,7 @@ def send_message(
     content: dict,
 ) -> dict | None:
     """POST im/v1/messages -> message data (message_id, chat_id) or None."""
-    return _lark_call(
+    data = _lark_call(
         app_id,
         app_secret,
         "POST",
@@ -442,6 +470,9 @@ def send_message(
         },
         "send",
     )
+    if receive_id_type == "chat_id":
+        _note_sent(data)
+    return data
 
 
 def reply_message(
@@ -456,7 +487,7 @@ def reply_message(
     """POST im/v1/messages/:id/reply -> message data or None."""
     if not message_id:
         return None
-    return _lark_call(
+    data = _lark_call(
         app_id,
         app_secret,
         "POST",
@@ -468,6 +499,8 @@ def reply_message(
         },
         "reply",
     )
+    _note_sent(data)
+    return data
 
 
 def send_or_reply_card(

@@ -284,6 +284,10 @@ services:
       LARK_PROVISION_EMAIL_DOMAINS: ${LARK_PROVISION_EMAIL_DOMAINS:-awing.vn}
       LARK_HISTORY_MAX_CHARS: ${LARK_HISTORY_MAX_CHARS:-7000}
       LARK_HISTORY_TTL_SECONDS: ${LARK_HISTORY_TTL_SECONDS:-86400}
+      # Lưu mọi lượt hỏi-đáp vào Postgres (DB bot_data trên user-postgres,
+      # tự tạo lần đầu) làm dữ liệu huấn luyện sau này. Đặt rỗng = tắt.
+      LARK_CONVERSATION_LOG_URL: ${LARK_CONVERSATION_LOG_URL-postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@user-postgres:5432/bot_data}
+      LARK_CONVERSATION_LOG_RETENTION_DAYS: ${LARK_CONVERSATION_LOG_RETENTION_DAYS:-180}
       # Mỗi bot Lark nối 1:1 một bot MausBot: bot Lark mặc định -> Lark_Assistant,
       # bot Lark CRM (LARK_CRM_APP_ID) -> Agent_CRM. Không còn routing /crm.
       LARK_OPENMAUSBOT_ROUTES: '${LARK_OPENMAUSBOT_ROUTES:-{"default":"Lark_Assistant","routes":[]}}'

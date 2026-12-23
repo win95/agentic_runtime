@@ -152,6 +152,8 @@ def load_config() -> FrameConfig:
         ),
         history_max_chars=int(_env("LARK_HISTORY_MAX_CHARS", "7000") or 7000),
         history_ttl_seconds=int(_env("LARK_HISTORY_TTL_SECONDS", "86400") or 86400),
+        conversation_log_url=_env("LARK_CONVERSATION_LOG_URL", "").strip(),
+        conversation_log_retention_days=int(_env("LARK_CONVERSATION_LOG_RETENTION_DAYS", "180") or 0),
         crm_app_id=crm_app_id,
         crm_app_secret=crm_app_secret,
         crm_bot_name=_env("LARK_CRM_BOT_NAME", "Agent_CRM") or "Agent_CRM",
