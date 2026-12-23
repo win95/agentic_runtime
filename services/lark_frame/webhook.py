@@ -404,10 +404,12 @@ class FrameState:
     def ensure_bot_open_id(self, app: LarkApp | None = None) -> None:
         """Learn one app's bot open_id once (for @bot detection)."""
         app = app or self.default_app
-        if app.bot_open_id:
+        # A preset open_id (LARK_BOT_OPEN_ID) still needs the bot's name for
+        # bot dialog (BotDialog.learn matches the other bot by name).
+        if app.bot_open_id and app.display_name:
             return
         info = platform_io.fetch_bot_info(app.app_id, app.app_secret)
-        app.bot_open_id = info.get("open_id") or None
+        app.bot_open_id = app.bot_open_id or info.get("open_id") or None
         app.display_name = app.display_name or info.get("app_name") or ""
         if app.bot_open_id:
             logger.info("Lark bot open_id resolved (app=%s)", app.name)
