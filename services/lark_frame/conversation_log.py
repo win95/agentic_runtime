@@ -101,14 +101,21 @@ INSERT_FEEDBACK = (
     f"INSERT INTO turn_feedback ({', '.join(FEEDBACK_COLUMNS)}) "
     f"VALUES ({', '.join(['%s'] * len(FEEDBACK_COLUMNS))})"
 )
-TURN_OF_MESSAGE = "SELECT turn_id FROM bot_messages WHERE message_id = %s"
+# A bot message belongs to the app that sent it: with both bots in one
+# group, Lark sends the same reaction to both apps, and only the sender's
+# app may record it (the other would log a duplicate).
+TURN_OF_MESSAGE = (
+    "SELECT b.turn_id FROM bot_messages b JOIN conversation_turns t ON t.id = b.turn_id "
+    "WHERE b.message_id = %s AND (%s::text IS NULL OR t.app = %s)"
+)
 LATEST_TURN = (
     "SELECT id FROM conversation_turns WHERE bot = %s AND chat_id = %s "
     "AND user_open_id = %s ORDER BY id DESC LIMIT 1"
 )
 REMOVE_REACTION = (
     "UPDATE turn_feedback SET removed_at = now() WHERE kind = 'reaction' "
-    "AND message_id = %s AND user_open_id = %s AND value = %s AND removed_at IS NULL"
+    "AND message_id = %s AND user_open_id = %s AND value = %s AND removed_at IS NULL "
+    "AND (%s::text IS NULL OR app = %s)"
 )
 
 COLUMNS = (
@@ -281,12 +288,15 @@ class ConversationLog:
     def _write_feedback(self, conn, fb: dict) -> None:
         with conn.cursor() as cur:
             if fb["removed"]:
-                cur.execute(REMOVE_REACTION, (fb["message_id"], fb["user_open_id"], fb["value"]))
+                cur.execute(
+                    REMOVE_REACTION,
+                    (fb["message_id"], fb["user_open_id"], fb["value"], fb["app"], fb["app"]),
+                )
                 conn.commit()
                 return
             turn_id = None
             if fb["message_id"]:
-                cur.execute(TURN_OF_MESSAGE, (fb["message_id"],))
+                cur.execute(TURN_OF_MESSAGE, (fb["message_id"], fb["app"], fb["app"]))
                 found = cur.fetchone()
                 turn_id = found[0] if found else None
             if turn_id is None and fb["kind"] in ("reaction", "button"):
