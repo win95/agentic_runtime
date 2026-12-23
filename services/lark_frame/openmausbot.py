@@ -133,6 +133,33 @@ def deliver_with_retry(
     raise AssertionError("unreachable")
 
 
+def _api_headers(token_file: str | Path | None) -> dict[str, str]:
+    if token_file and Path(token_file).is_file():
+        token = Path(token_file).read_text(encoding="utf-8").strip()
+        if token:
+            return {"Authorization": f"Bearer {token}"}
+    return {}
+
+
+def fetch_thread_limit(api_base: str, token_file: str | Path | None = None) -> int | None:
+    """OpenMausBot's ``threads.maxConcurrentPerBot`` (None = unset or unreadable).
+
+    Unset means OpenMausBot picks its own default from RAM; lark-frame then
+    keeps its configured LARK_BOT_MAX_INFLIGHT.
+    """
+    request = urllib.request.Request(
+        f"{api_base.rstrip('/')}/api/config", headers=_api_headers(token_file)
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            data = json.loads(response.read().decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001 — caller keeps its own limit
+        logger.warning("OpenMausBot config read failed: %s", str(exc)[:200])
+        return None
+    value = ((data or {}).get("threads") or {}).get("maxConcurrentPerBot")
+    return value if isinstance(value, int) and value > 0 else None
+
+
 def wait_for_output(
     api_base: str,
     run_id: str,
@@ -142,12 +169,7 @@ def wait_for_output(
 ) -> str | None:
     """Poll /api/routines until the webhook run finishes; return its output."""
     url = f"{api_base.rstrip('/')}/api/routines"
-    headers: dict[str, str] = {}
-    if token_file and Path(token_file).is_file():
-        token = Path(token_file).read_text(encoding="utf-8").strip()
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-    request = urllib.request.Request(url, headers=headers)
+    request = urllib.request.Request(url, headers=_api_headers(token_file))
     deadline = time.monotonic() + max(1.0, timeout)
     warned = False
     while time.monotonic() < deadline:

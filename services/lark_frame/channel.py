@@ -321,6 +321,23 @@ def _build_channel(state: FrameState, app: LarkApp) -> FeishuChannel:
     return channel
 
 
+async def _connect(state: FrameState, app: LarkApp, channel) -> None:
+    """Run one app's channel on a loop with its own handler thread pool.
+
+    Every message handler runs via ``asyncio.to_thread`` and holds its thread
+    until OpenMausBot answers (or while it waits in line), so the default pool
+    (CPU count + 4) would cap a bot at a handful of turns.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    executor = ThreadPoolExecutor(
+        max_workers=max(1, state.config.handler_threads),
+        thread_name_prefix=f"lark-{app.name}",
+    )
+    asyncio.get_running_loop().set_default_executor(executor)
+    await channel.connect()
+
+
 def _serve_app(state: FrameState, app: LarkApp) -> None:
     """Service call: supervise one app's WS; failure never kills others."""
     backoff = WS_RETRY_SECONDS
@@ -331,7 +348,7 @@ def _serve_app(state: FrameState, app: LarkApp) -> None:
             app.name,
         )
         try:
-            asyncio.run(channel.connect())
+            asyncio.run(_connect(state, app, channel))
         except Exception as exc:  # noqa: BLE001 — one app down, rest serve
             app.connected = False
             logger.error(
@@ -368,6 +385,7 @@ async def run_channel(state: FrameState) -> None:
     else:
         apps = state.apps
     state.ensure_all_bot_open_ids()
+    state.start_bot_limit_sync()
     if state.crm_app:
         state.staff.start()  # feed the CRM authorization center (user-service)
     threads = [

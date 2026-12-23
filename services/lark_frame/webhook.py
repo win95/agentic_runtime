@@ -45,6 +45,9 @@ from services.lark_frame.routing import (
     RATE_LIMIT_TEXT,
     REFUSAL_TEXT,
     ROUTER_ERROR_TEXT,
+    BOT_QUEUE_FULL_TEXT,
+    BOT_QUEUE_TIMEOUT_TEXT,
+    BOT_QUEUE_WAIT_TEXT,
     USER_QUEUE_FULL_TEXT,
     USER_QUEUE_TIMEOUT_TEXT,
     USER_QUEUE_WAIT_TEXT,
@@ -167,6 +170,16 @@ class FrameConfig:
     user_max_queued: int = 3
     user_queue_timeout: float = 300.0
     rate_limit_per_minute: int = 10
+    # Per OpenMausBot bot: turns handed off at once (kept equal to OpenMausBot's
+    # threads.maxConcurrentPerBot, re-read from its /api/config), turns waiting
+    # in line, and how long one may wait. bot_max_inflight <= 0 turns this off.
+    bot_max_inflight: int = 5
+    bot_max_queued: int = 20
+    bot_queue_timeout: float = 300.0
+    bot_limit_sync_seconds: float = 600.0
+    # Worker threads per Lark app event loop (each turn holds one while it
+    # waits for OpenMausBot; the Python default is only CPU count + 4).
+    handler_threads: int = 32
     # Routing rules JSON: default bot + prefix/chat/sender routes.
     openmausbot_routes: dict = field(default_factory=dict)
     # Identity enrichment via user_service (fail-open; empty = skipped).
@@ -298,6 +311,10 @@ class FrameState:
         self.user_turns = UserTurnGate(
             max_inflight=config.user_max_inflight, max_queued=config.user_max_queued
         )
+        self.bot_turns = UserTurnGate(
+            max_inflight=config.bot_max_inflight, max_queued=config.bot_max_queued
+        )
+        self._bot_limit_sync_started = False
         self.seen = SeenSet(config.redis_url, broker_redis_url=config.broker_redis_url)
         self.started_at = time.time()
         self.default_app = LarkApp(
@@ -465,6 +482,35 @@ class FrameState:
                 )
         if any(not app.bot_open_id for app in self.apps):
             self.start_bot_id_retry()
+
+    def sync_bot_limit(self) -> None:
+        """Service call: match the per-bot line to OpenMausBot's thread limit."""
+        cfg = self.config
+        if not self.bot_turns.enabled or not cfg.openmausbot_api_base:
+            return
+        limit = omb_io.fetch_thread_limit(cfg.openmausbot_api_base, cfg.openmausbot_api_token)
+        if limit and limit != self.bot_turns.max_inflight:
+            logger.info(
+                "per-bot line: OpenMausBot runs %d threads per bot (was %d)",
+                limit, self.bot_turns.max_inflight,
+            )
+            self.bot_turns.set_limit(limit)
+
+    def start_bot_limit_sync(self) -> None:
+        """Service call: read OpenMausBot's thread limit now and every few minutes."""
+        if self._bot_limit_sync_started or not self.bot_turns.enabled:
+            return
+        self._bot_limit_sync_started = True
+
+        def loop() -> None:
+            while True:
+                try:
+                    self.sync_bot_limit()
+                except Exception as exc:  # noqa: BLE001 — keep the last limit
+                    logger.warning("per-bot line: limit sync failed: %s", exc)
+                time.sleep(max(30.0, self.config.bot_limit_sync_seconds))
+
+        threading.Thread(target=loop, daemon=True, name="bot-limit-sync").start()
 
     def start_bot_id_retry(self, interval: float = BOT_ID_RETRY_SECONDS) -> None:
         """Service call: keep trying unknown bot ids (startup DNS/network
@@ -902,18 +948,84 @@ def forward_to_openmausbot(state: FrameState, *, identity: dict | None = None, *
     """
     turn = {"status": "", "run_id": "", "output": None}
     started = time.monotonic()
-    key = _user_turn_key(state, kwargs)
-    if key and not _enter_user_turn(state, key, kwargs, turn):
+    user_key = _user_turn_key(state, kwargs)
+    if user_key and not _enter_user_turn(state, user_key, kwargs, turn):
         _log_turn(state, kwargs, identity, turn, [], started)
         return None
+    bot_key = ""
     try:
+        bot_key = _bot_turn_key(state, kwargs)
+        if bot_key and not _enter_bot_turn(state, bot_key, kwargs, turn):
+            bot_key = ""  # never admitted: nothing to release
+            _log_turn(state, kwargs, identity, turn, [], started)
+            return None
         with platform_io.capture_sent() as sent:
             result = _forward_to_openmausbot(state, turn=turn, **kwargs)
     finally:
-        if key:
-            state.user_turns.release(key)
+        if bot_key:
+            state.bot_turns.release(bot_key)
+        if user_key:
+            state.user_turns.release(user_key)
     _log_turn(state, kwargs, identity, turn, sent, started)
     return result
+
+
+def _tell(state, args: dict, text: str) -> None:
+    """Service call: a short notice to the chat of a forwarded turn."""
+    app = args.get("app") or state.default_app
+    platform_io.send_or_reply_text(
+        app.app_id, app.app_secret,
+        chat_id=args.get("chat_id") or "", message_id=args.get("message_id") or "",
+        text=text,
+    )
+
+
+def _bot_turn_key(state, args: dict) -> str:
+    """Per-bot line key: the OpenMausBot bot the turn goes to."""
+    gate = getattr(state, "bot_turns", None)
+    if gate is None or not gate.enabled:
+        return ""
+    return args.get("bot") or "default"
+
+
+def _enter_bot_turn(state, key: str, args: dict, turn: dict) -> bool:
+    """Take one of the bot's OpenMausBot slots, waiting in line; False = not run.
+
+    Bot-to-bot turns take a slot too (they use OpenMausBot threads) but get no
+    notices. A user already told to wait in the per-user line is not told again.
+    """
+    gate = state.bot_turns
+    message_id = args.get("message_id") or ""
+    quiet = bool(args.get("from_peer"))
+    outcome, place = gate.admit(key)
+    if outcome == gate.RUN:
+        return True
+    if outcome == gate.FULL:
+        turn["status"] = "bot_queue_full"
+        state.log_event(event_id=message_id, decision="bot_queue_full", bot=key)
+        if not quiet:
+            _tell(state, args, BOT_QUEUE_FULL_TEXT)
+        return False
+    position = gate.position(key, place)
+    if not quiet and not turn.get("notified"):
+        _tell(state, args, BOT_QUEUE_WAIT_TEXT.format(position=position))
+        turn["notified"] = True
+    waited_from = time.monotonic()
+    admitted = gate.wait(key, place, state.config.bot_queue_timeout)
+    waited_ms = int((time.monotonic() - waited_from) * 1000)
+    if not admitted:
+        turn["status"] = "bot_queue_timeout"
+        state.log_event(
+            event_id=message_id, decision="bot_queue_timeout", bot=key, waited_ms=waited_ms,
+        )
+        if not quiet:
+            _tell(state, args, BOT_QUEUE_TIMEOUT_TEXT)
+        return False
+    state.log_event(
+        event_id=message_id, decision="bot_queue_wait", bot=key,
+        position=position, waited_ms=waited_ms,
+    )
+    return True
 
 
 def _user_turn_key(state, args: dict) -> str:
@@ -937,14 +1049,10 @@ def _enter_user_turn(state, key: str, args: dict, turn: dict) -> bool:
     OpenMausBot slot of a bot. A turn that must wait tells the user once.
     """
     gate = state.user_turns
-    app = args.get("app") or state.default_app
     message_id = args.get("message_id") or ""
 
     def tell(text: str) -> None:
-        platform_io.send_or_reply_text(
-            app.app_id, app.app_secret,
-            chat_id=args.get("chat_id") or "", message_id=message_id, text=text,
-        )
+        _tell(state, args, text)
 
     outcome, place = gate.admit(key)
     if outcome == gate.RUN:
@@ -955,6 +1063,7 @@ def _enter_user_turn(state, key: str, args: dict, turn: dict) -> bool:
         tell(USER_QUEUE_FULL_TEXT)
         return False
     tell(USER_QUEUE_WAIT_TEXT)
+    turn["notified"] = True
     waited_from = time.monotonic()
     admitted = gate.wait(key, place, state.config.user_queue_timeout)
     waited_ms = int((time.monotonic() - waited_from) * 1000)
@@ -2302,6 +2411,11 @@ def _serve_health(handler, state: FrameState) -> bool:
                     for app in state.apps
                 },
                 "awing_base": _awing_base_health(state),
+                # Per OpenMausBot bot: turns handed off now / waiting in line.
+                "bot_queue": {
+                    "limit": state.bot_turns.max_inflight,
+                    "bots": state.bot_turns.snapshot(),
+                },
             },
         )
         return True
@@ -2492,6 +2606,7 @@ def run_webhook(state: FrameState) -> None:
             "webhook mode — without them event verification is fail-open"
         )
     state.ensure_all_bot_open_ids()
+    state.start_bot_limit_sync()
     if state.crm_app:
         state.staff.start()  # feed the CRM authorization center (user-service)
     if state.crm_app and not (

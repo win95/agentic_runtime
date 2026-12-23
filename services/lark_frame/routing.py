@@ -25,6 +25,13 @@ USER_QUEUE_WAIT_TEXT = (
 USER_QUEUE_FULL_TEXT = (
     "Bạn đang có nhiều câu chưa xong, đợi bot trả lời rồi hỏi tiếp nhé."
 )
+BOT_QUEUE_WAIT_TEXT = (
+    "Bot đang bận, câu của bạn đang đứng thứ {position}, mình sẽ trả lời ngay khi tới lượt."
+)
+BOT_QUEUE_FULL_TEXT = "Hệ thống đang quá tải, bạn thử lại sau ít phút nhé."
+BOT_QUEUE_TIMEOUT_TEXT = (
+    "Bot đang quá bận nên câu này chưa được xử lý, bạn gửi lại giúp mình nhé."
+)
 USER_QUEUE_TIMEOUT_TEXT = (
     "Câu trước của bạn chạy lâu quá nên câu này chưa được xử lý, bạn gửi lại giúp mình nhé."
 )
@@ -233,6 +240,29 @@ class UserTurnGate:
             entry["line"].pop(0)
             entry["running"] += 1
             return True
+
+    def position(self, key: str, place: object) -> int:
+        """1-based place in line (0 when no longer waiting)."""
+        with self._cond:
+            line = (self._keys.get(key) or {}).get("line") or []
+            for index, item in enumerate(line):
+                if item is place:
+                    return index + 1
+            return 0
+
+    def set_limit(self, max_inflight: int) -> None:
+        """Change how many may run at once; waiting turns re-check at once."""
+        with self._cond:
+            self.max_inflight = max_inflight
+            self._cond.notify_all()
+
+    def snapshot(self) -> dict[str, dict[str, int]]:
+        """{key: {"running": n, "waiting": n}} for health output."""
+        with self._cond:
+            return {
+                key: {"running": entry["running"], "waiting": len(entry["line"])}
+                for key, entry in self._keys.items()
+            }
 
     def release(self, key: str) -> None:
         with self._cond:

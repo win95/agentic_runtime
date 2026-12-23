@@ -97,6 +97,10 @@ the bot's output. `PLATFORM_BASE_URL` / `PLATFORM_API_KEY` are then unused.
 | `LARK_USER_MAX_QUEUED` | no | Turns of one user that may wait behind the running ones, default `3`. One more is refused with a notice. |
 | `LARK_USER_QUEUE_TIMEOUT` | no | Seconds a waiting turn waits before the user is asked to resend, default `300`. |
 | `LARK_RATE_LIMIT_PER_MINUTE` | no | Messages per user per minute per bot, default `10`. |
+| `LARK_BOT_MAX_INFLIGHT` | no | Turns handed to one OpenMausBot bot at once, default `5`. Re-read every 10 min from OpenMausBot's `threads.maxConcurrentPerBot` when that is set, so the two stay equal. `0` turns the per-bot line off. |
+| `LARK_BOT_MAX_QUEUED` | no | Turns that may wait for a bot slot, default `20`. One more gets "Hệ thống đang quá tải". |
+| `LARK_BOT_QUEUE_TIMEOUT` | no | Seconds a turn waits for a bot slot before the user is asked to resend, default `300`. |
+| `LARK_HANDLER_THREADS` | no | Worker threads per Lark app, default `32`. Each turn holds one while it waits in line or for OpenMausBot. |
 | `LARK_OPENMAUSBOT_ROUTES` | no | JSON routing rules for the default Lark bot, default `{"default":"Lark_Assistant","routes":[]}` (no `/crm` prefix: each Lark bot maps 1:1 to one MausBot bot). Optional rules may match `chat_id` or `sender` (or a `prefix`); first match wins. |
 | `USER_SERVICE_URL` / `USER_SERVICE_API_KEY` | no | Identity enrichment via user_service by-identity (union first, then open_id). Empty or unreachable = empty identity, forwarding continues (fail-open). |
 | `LARK_USER_GATE` | no | Default off (open). `staff` lets into `Agent_CRM` only the people in the CRM **Staff** table (email or Lark account), as answered by user_service (needs `USER_SERVICE_URL`/`USER_SERVICE_API_KEY` and `AWING_BASE_MCP_URL` to feed it). `1` blocks verified unknown/disabled user_service users instead. Both apply to `Agent_CRM` only, fail open when their source is down, and do not dedupe-mark blocked messages. |
