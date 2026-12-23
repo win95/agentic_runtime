@@ -7,9 +7,11 @@ the bot permissions (user_permissions).
 
 Actions:
 - ``use_bot``        the requester is an active Staff row.
-- ``access_person``  the requester's own data; or a BU Leader with the same
-                     Dept as the owner, or named in the owner's
-                     "CRM · Leader BU".
+- ``access_person``  the requester's own data; or the requester is a BU
+                     Leader AND (has the owner's Dept, or is named in the
+                     owner's "CRM · Leader BU"). Being named there without
+                     the BU Leader flag gives no access (same rule as
+                     awing-base had).
 - ``dept_summary``   a BU Leader, for their own Dept.
 """
 
@@ -31,12 +33,15 @@ class AuthzError(ValueError):
 def _find(db: Session, email: str = "", open_id: str = "") -> CrmStaff | None:
     email = (email or "").strip().lower()
     open_id = (open_id or "").strip()
+    # Several rows may share an email/open_id (duplicates in the Base): pick
+    # deterministically — the BU Leader row first, then the lowest record_id.
+    order = (CrmStaff.is_bu_leader.desc(), CrmStaff.record_id)
     if open_id:
-        row = db.query(CrmStaff).filter(CrmStaff.open_id == open_id).first()
+        row = db.query(CrmStaff).filter(CrmStaff.open_id == open_id).order_by(*order).first()
         if row is not None:
             return row
     if email:
-        return db.query(CrmStaff).filter(func.lower(CrmStaff.email) == email).first()
+        return db.query(CrmStaff).filter(func.lower(CrmStaff.email) == email).order_by(*order).first()
     return None
 
 

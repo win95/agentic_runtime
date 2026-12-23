@@ -438,9 +438,15 @@ class StaffSync:
                 )
                 self.last_result = result
                 logger.info(
-                    "StaffSync: %s rows (+%s -%s ~%s)",
-                    result.get("count"), result.get("added"), result.get("removed"), result.get("updated"),
+                    "StaffSync: %s rows (+%s -%s ~%s, skipped %s)",
+                    result.get("count"), result.get("added"), result.get("removed"),
+                    result.get("updated"), result.get("skipped", 0),
                 )
+                if result.get("duplicates"):
+                    logger.warning(
+                        "StaffSync: %s email/open_id on several Staff rows — fix the Base",
+                        len(result["duplicates"]),
+                    )
                 return True
             except Exception as exc:  # noqa: BLE001 — keep the previous snapshot
                 logger.warning("StaffSync: failed (%s)", str(exc)[:160])

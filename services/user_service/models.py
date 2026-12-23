@@ -118,7 +118,7 @@ class CrmStaff(Base):
     open_id: Mapped[str] = mapped_column(String(255), nullable=False, default="", index=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     lark_name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
-    dept: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    dept: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     phong: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     is_bu_leader: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     synced_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow)

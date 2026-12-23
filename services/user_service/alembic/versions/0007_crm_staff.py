@@ -24,7 +24,7 @@ def upgrade() -> None:
         sa.Column("open_id", sa.String(255), nullable=False, server_default=""),
         sa.Column("name", sa.String(255), nullable=False, server_default=""),
         sa.Column("lark_name", sa.String(255), nullable=False, server_default=""),
-        sa.Column("dept", sa.String(64), nullable=False, server_default=""),
+        sa.Column("dept", sa.String(255), nullable=False, server_default=""),
         sa.Column("phong", sa.String(255), nullable=False, server_default=""),
         sa.Column("is_bu_leader", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("synced_at", sa.DateTime(), nullable=False),

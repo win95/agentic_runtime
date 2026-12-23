@@ -103,15 +103,18 @@ class TasklistMembershipSyncRead(BaseModel):
 class CrmStaffItem(BaseModel):
     """One Staff row as crm_lookup(kind=staff) returns it."""
 
-    record_id: str = Field(max_length=64)
-    email: str = Field(default="", max_length=255)
-    open_id: str = Field(default="", max_length=255)
-    name: str = Field(default="", max_length=255)
-    lark_name: str = Field(default="", max_length=255)
-    dept: str = Field(default="", max_length=64)
-    phong: str = Field(default="", max_length=255)
+    # No per-field length limits: one odd Base row must not fail the whole
+    # snapshot (422). crm_staff._clean clamps to the column sizes and skips
+    # rows whose record_id cannot be stored.
+    record_id: str
+    email: str = ""
+    open_id: str = ""
+    name: str = ""
+    lark_name: str = ""
+    dept: str = ""
+    phong: str = ""
     is_leader: bool = False
-    leader_open_ids: list[str] = Field(default_factory=list, max_length=50)
+    leader_open_ids: list[str] = Field(default_factory=list)
 
 
 class CrmStaffSync(BaseModel):
