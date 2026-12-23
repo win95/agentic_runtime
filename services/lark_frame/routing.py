@@ -19,6 +19,15 @@ REFUSAL_TEXT = (
 RATE_LIMIT_TEXT = "Bạn nhắn quá nhanh, thử lại sau ít phút."
 PLATFORM_DOWN_TEXT = "Hệ thống đang bận, thử lại sau ít phút."
 ROUTER_ERROR_TEXT = "Tôi gặp lỗi khi xử lý tin này, bạn thử lại sau nhé."
+USER_QUEUE_WAIT_TEXT = (
+    "Mình đang trả lời câu trước của bạn, câu này sẽ được xử lý ngay sau đó."
+)
+USER_QUEUE_FULL_TEXT = (
+    "Bạn đang có nhiều câu chưa xong, đợi bot trả lời rồi hỏi tiếp nhé."
+)
+USER_QUEUE_TIMEOUT_TEXT = (
+    "Câu trước của bạn chạy lâu quá nên câu này chưa được xử lý, bạn gửi lại giúp mình nhé."
+)
 # Phase 3 (F6): a card action whose mission runtime cannot be
 # determined (no mission configured for the card) is refused instead
 # of enqueued — the user is told to describe the work instead.
@@ -168,6 +177,76 @@ class RateLimiter:
             300,
             PLATFORM_DOWN_NOTICE_PER_5MIN,
         )
+
+
+class UserTurnGate:
+    """Per-key FIFO gate: at most ``max_inflight`` turns run, ``max_queued`` wait.
+
+    A key is one user on one bot. ``admit`` says whether a turn runs now,
+    must wait (it gets a place in line) or is refused because the line is
+    full; ``wait`` blocks until that place is served or the timeout passes;
+    ``release`` frees the slot of a finished turn. ``max_inflight <= 0``
+    turns the gate off.
+    """
+
+    RUN = "run"
+    WAIT = "wait"
+    FULL = "full"
+
+    def __init__(self, max_inflight: int = 1, max_queued: int = 3) -> None:
+        self.max_inflight = max_inflight
+        self.max_queued = max(0, max_queued)
+        self._cond = threading.Condition()
+        self._keys: dict[str, dict] = {}  # key -> {"running": n, "line": [tokens]}
+
+    @property
+    def enabled(self) -> bool:
+        return self.max_inflight > 0
+
+    def admit(self, key: str) -> tuple[str, object | None]:
+        """(RUN, None) | (WAIT, place) | (FULL, None)."""
+        with self._cond:
+            entry = self._keys.setdefault(key, {"running": 0, "line": []})
+            if entry["running"] < self.max_inflight and not entry["line"]:
+                entry["running"] += 1
+                return self.RUN, None
+            if len(entry["line"]) >= self.max_queued:
+                self._forget_if_idle(key)
+                return self.FULL, None
+            place = object()
+            entry["line"].append(place)
+            return self.WAIT, place
+
+    def wait(self, key: str, place: object, timeout: float) -> bool:
+        """Block until ``place`` may run (True) or ``timeout`` passes (False)."""
+        deadline = time.monotonic() + max(0.0, timeout)
+        with self._cond:
+            entry = self._keys[key]
+            while not (entry["line"][0] is place and entry["running"] < self.max_inflight):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    entry["line"].remove(place)
+                    self._forget_if_idle(key)
+                    self._cond.notify_all()
+                    return False
+                self._cond.wait(remaining)
+            entry["line"].pop(0)
+            entry["running"] += 1
+            return True
+
+    def release(self, key: str) -> None:
+        with self._cond:
+            entry = self._keys.get(key)
+            if entry is None:
+                return
+            entry["running"] = max(0, entry["running"] - 1)
+            self._forget_if_idle(key)
+            self._cond.notify_all()
+
+    def _forget_if_idle(self, key: str) -> None:
+        entry = self._keys.get(key)
+        if entry is not None and not entry["running"] and not entry["line"]:
+            del self._keys[key]
 
 
 def _broker_url(redis_url: str | None, broker_redis_url: str | None) -> str | None:

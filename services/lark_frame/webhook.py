@@ -45,8 +45,12 @@ from services.lark_frame.routing import (
     RATE_LIMIT_TEXT,
     REFUSAL_TEXT,
     ROUTER_ERROR_TEXT,
+    USER_QUEUE_FULL_TEXT,
+    USER_QUEUE_TIMEOUT_TEXT,
+    USER_QUEUE_WAIT_TEXT,
     NormalizedMessage,
     RateLimiter,
+    UserTurnGate,
     RouteDecision,
     SeenSet,
     route_message,
@@ -157,6 +161,12 @@ class FrameConfig:
     # Hand-off to OpenMausBot: seconds per attempt, attempts (same delivery id).
     openmausbot_deliver_timeout: float = 30.0
     openmausbot_deliver_attempts: int = 3
+    # Per user and bot: turns running at once, turns waiting behind them, and
+    # how long one may wait (seconds). user_max_inflight <= 0 turns this off.
+    user_max_inflight: int = 1
+    user_max_queued: int = 3
+    user_queue_timeout: float = 300.0
+    rate_limit_per_minute: int = 10
     # Routing rules JSON: default bot + prefix/chat/sender routes.
     openmausbot_routes: dict = field(default_factory=dict)
     # Identity enrichment via user_service (fail-open; empty = skipped).
@@ -284,7 +294,10 @@ class FrameState:
 
     def __init__(self, config: FrameConfig):
         self.config = config
-        self.rate_limiter = RateLimiter()
+        self.rate_limiter = RateLimiter(per_minute=config.rate_limit_per_minute)
+        self.user_turns = UserTurnGate(
+            max_inflight=config.user_max_inflight, max_queued=config.user_max_queued
+        )
         self.seen = SeenSet(config.redis_url, broker_redis_url=config.broker_redis_url)
         self.started_at = time.time()
         self.default_app = LarkApp(
@@ -889,10 +902,75 @@ def forward_to_openmausbot(state: FrameState, *, identity: dict | None = None, *
     """
     turn = {"status": "", "run_id": "", "output": None}
     started = time.monotonic()
-    with platform_io.capture_sent() as sent:
-        result = _forward_to_openmausbot(state, turn=turn, **kwargs)
+    key = _user_turn_key(state, kwargs)
+    if key and not _enter_user_turn(state, key, kwargs, turn):
+        _log_turn(state, kwargs, identity, turn, [], started)
+        return None
+    try:
+        with platform_io.capture_sent() as sent:
+            result = _forward_to_openmausbot(state, turn=turn, **kwargs)
+    finally:
+        if key:
+            state.user_turns.release(key)
     _log_turn(state, kwargs, identity, turn, sent, started)
     return result
+
+
+def _user_turn_key(state, args: dict) -> str:
+    """Gate key (bot + sender) for a user's turn; "" when the gate does not apply."""
+    gate = getattr(state, "user_turns", None)
+    if gate is None or not gate.enabled or args.get("from_peer"):
+        return ""  # bot-to-bot turns are not limited
+    sender = (args.get("payload_extra") or {}).get("sender") or {}
+    open_id = sender.get("open_id") or ""
+    if not open_id:
+        return ""
+    app = args.get("app") or state.default_app
+    return f"{args.get('bot') or ''}|{state.rate_key(app, open_id)}"
+
+
+def _enter_user_turn(state, key: str, args: dict, turn: dict) -> bool:
+    """Take this user's turn slot, waiting in line if needed; False = not run.
+
+    Within one chat the Lark SDK already handles messages one at a time; this
+    adds the same for one user across chats, so one person cannot hold every
+    OpenMausBot slot of a bot. A turn that must wait tells the user once.
+    """
+    gate = state.user_turns
+    app = args.get("app") or state.default_app
+    message_id = args.get("message_id") or ""
+
+    def tell(text: str) -> None:
+        platform_io.send_or_reply_text(
+            app.app_id, app.app_secret,
+            chat_id=args.get("chat_id") or "", message_id=message_id, text=text,
+        )
+
+    outcome, place = gate.admit(key)
+    if outcome == gate.RUN:
+        return True
+    if outcome == gate.FULL:
+        turn["status"] = "queue_full"
+        state.log_event(event_id=message_id, decision="user_queue_full", bot=args.get("bot"))
+        tell(USER_QUEUE_FULL_TEXT)
+        return False
+    tell(USER_QUEUE_WAIT_TEXT)
+    waited_from = time.monotonic()
+    admitted = gate.wait(key, place, state.config.user_queue_timeout)
+    waited_ms = int((time.monotonic() - waited_from) * 1000)
+    if not admitted:
+        turn["status"] = "queue_timeout"
+        state.log_event(
+            event_id=message_id, decision="user_queue_timeout",
+            bot=args.get("bot"), waited_ms=waited_ms,
+        )
+        tell(USER_QUEUE_TIMEOUT_TEXT)
+        return False
+    state.log_event(
+        event_id=message_id, decision="user_queue_wait",
+        bot=args.get("bot"), waited_ms=waited_ms,
+    )
+    return True
 
 
 def _log_turn(state, args: dict, identity: dict | None, turn: dict, sent: list, started: float) -> None:

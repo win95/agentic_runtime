@@ -144,6 +144,10 @@ def load_config() -> FrameConfig:
         openmausbot_deliver_attempts=int(
             _env("OPENMAUSBOT_DELIVER_ATTEMPTS", "3") or 3
         ),
+        user_max_inflight=int(_env("LARK_USER_MAX_INFLIGHT", "1") or 1),
+        user_max_queued=int(_env("LARK_USER_MAX_QUEUED", "3") or 3),
+        user_queue_timeout=float(_env("LARK_USER_QUEUE_TIMEOUT", "300") or 300),
+        rate_limit_per_minute=int(_env("LARK_RATE_LIMIT_PER_MINUTE", "10") or 10),
         openmausbot_routes=openmausbot_routes,
         user_service_url=_env("USER_SERVICE_URL"),
         user_service_api_key=_env("USER_SERVICE_API_KEY"),
