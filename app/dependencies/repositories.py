@@ -22,9 +22,6 @@ from app.repositories.async_policy_repository import AsyncPolicyRepository
 from app.repositories.async_sandbox_repository import AsyncSessionSandboxRepository
 from app.repositories.async_schedule_repository import AsyncScheduleRepository
 from app.repositories.async_session_repository import AsyncSessionRepository
-from app.repositories.async_session_scope_repository import (
-    AsyncSessionGuestScopeRepository,
-)
 from app.repositories.async_tool_repository import AsyncToolRepository
 
 
@@ -80,12 +77,6 @@ def get_session_sandbox_repository(
     db: AsyncSession = Depends(get_async_db),
 ) -> AsyncSessionSandboxRepository:
     return AsyncSessionSandboxRepository(db)
-
-
-def get_session_guest_scope_repository(
-    db: AsyncSession = Depends(get_async_db),
-) -> AsyncSessionGuestScopeRepository:
-    return AsyncSessionGuestScopeRepository(db)
 
 
 def get_policy_repository(

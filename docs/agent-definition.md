@@ -114,9 +114,3 @@ Reliability rules:
   (or polls) from there.
 - Same ownership rule as GET: another user's run is 404.
 
-Guest chat CLI: `scripts/manual/guest_chat.py --stream` waits on the
-SSE stream instead of polling, prints status transitions as they
-arrive, then fetches the result once. A stream failure (or a result
-row not written yet when the stream ends) falls back to the old
-polling loop. An `INTERRUPTED` terminal prints the pending gated
-calls instead of an answer.

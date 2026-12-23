@@ -40,14 +40,10 @@ Rebuild the Docker image (or mount ``seeds/`` and ``skills/``) after scaffolding
 | `agent_turns.py` | Proves the agent loop runs **multiple model/tool turns inside one execution** (`system_admin`). Reads `llm_usage` + `audit_logs` from Postgres to print a timeline (model turn → its tools → next model turn) and checks: SUCCEEDED, `--min-turns` model calls (default 2), `--min-tools` tool calls (default 2), every audit row terminal. `--strict` also requires tools in ≥ 2 different model turns. `--request` overrides the admin request; `--cleanup` deletes the run's execution/result/usage/audit rows. |
 | `session_conversation.py` | Drives a real **conversation across executions** using Option B sessions (`docs/sessions.md`): 3 turns share one `session_id`; the bot must recall a random code it was given in turn 1, then carry it across 2 prior turns; `GET /sessions/{id}` must list the executions oldest first. `--control` asks the same question in a fresh session (must not know the code). `--cleanup` deletes the session's rows. |
 | `agent_config_check.py` | Asserts that runs use the config pinned in the active `AgentVersion`. Static: seed YAML ↔ `agents` row ↔ version snapshot, tool-manifest drift, `allowed_tools` in the registry, mission skills/hooks resolve, session limits parse. Live (2 turns, one fresh session): both runs record the version + no drift, `llm_usage` model matches, and the MLflow trace shows the system prompt **starts with** the pinned text, the pinned model/temperature, all `allowed_tools` at the model call (no registry tool leaks), the selected skills, and turn 2's session-history header with the agent's limits. `--no-trace` skips the MLflow assertions; `--cleanup` deletes the runs. |
-| `hotel_reception.py` | Drives the `hotel_receptionist` agent end to end through the real API → worker → LLM → MCP client → mock PMS server. **Preflight** checks the pinned 17-tool contract, the `HOTEL_MCP_TOOL_CAPABILITIES` map, the server's tool list, and the capability gate. Scenarios: `availability`, `soldout`, `policy`, `task`, `booking` (confirmation gate: best-effort with the 3B model, direct `get_booking` cross-check, booking-code recall turn), `memory` (3-turn recall + `GET /sessions/{id}`), `journey` (full booking lifecycle incl. change dates + re-check), `task_full` (housekeeping task + status), `cancel` (free + one-night-fee cancellation), `multi_request` (availability → policy → booking in one session), `soldout_switch` (sold-out recovery to Deluxe), `payment` (bank-transfer payment in full: record PENDING → confirm CONFIRMED, booking PAID). Graders are outcome-based (architecture Phase 1): state verifiers + semantic checks in `verifiers.py`; trajectory findings are warnings only. `--scenario` is repeatable; `--session-id`, `--timeout`, `--cleanup` as usual. |
-| `probe_payment.py` | Probes the hotel payment tools directly over MCP — no agent, no router: loads the tools the server exposes, applies the same default-deny `HOTEL_MCP_TOOL_CAPABILITIES` rule the runtime adapter applies (a missing payment mapping FAILs loudly instead of silently denying), then creates bookings directly via MCP and runs record PENDING → confirm CONFIRMED → PAID, partial payment, cancel refund (paid − POL-CANCEL fee), and the rejection cases (overpay, double confirm, bad method, zero amount, pay after cancel). 22 checks; exit 0 = all passed, 1 = a check failed, 2 = preflight (no URL / server unreachable / a needed tool not exposed). Needs the mock server running; `--mcp-url` overrides `$HOTEL_MCP_SERVER_URL`. Use it while the payment scenario is still blocked by the router — it proves the payment tools themselves work over the live MCP chain. |
-| `verifiers.py` | Pure outcome graders for the hotel suite (no live stack needed): state verifiers (no booking created for a sold-out window, task row correct), semantic checks (unavailability + policy facts via small paraphrase sets — interim until the LLM judge model is chosen), scenario verdicts (state AND semantic), trajectory diagnostics. Unit tests in `tests/test_manual_verifiers.py`, including the do-nothing (must fail every verdict) and gold (must pass all) negative controls. |
 | `mlflow_report.py` | Read-only analysis of the manual runs left in MLflow (any agent via `--agent` + `--session-prefix`; the hotel booking/memory sections render only when those scenarios are in the data): discovers the experiment, joins runs↔traces on `mlflow.sourceRun`, classifies each trace (scenario, turn index, status/version/drift, latency, tokens, contract vs built-in tools, hook failures, derailed prose), then writes a Markdown report + one-row-per-trace CSV. The contract comes from the agent YAML's `allowed_tools` (`--contract-tools` overrides). No API/worker/MCP needed; re-run after any test run or DB cleanup. Defaults: experiment `agentic-runtime`, agent `agent_lark_me`, session prefix `lark-`, no memory-recall scenario unless `--memory-code-regex` is given, outputs `reports/<agent>-mlflow-report.md` + `-traces.csv` (hotel: `--agent hotel_receptionist --session-prefix sess-hotel- --memory-code-regex 'HOTEL-[A-Z0-9]+'`). |
 | `documents_ingest.py` | Covers the two features added in `0da4e6a`. **Document Management** through the real API: multipart upload (v1), metadata/list/download, immutable v2/v3 in MinIO, filename sanitisation, and the fail-closed ACL rules (owner vs grant, write implies read, service key sees only service-owned docs, every denial is a leak-free 404 — never 403). **Ingest + `DOCUMENTED_BY`**: one batch from a temp inbox with one document linked to `O21` and one unlinked; asserts both rows land in the four stores, the Qdrant payload carries `asset_id`, the canonical `(Asset, O21) —DOCUMENTED_BY→ (Document, id)` edge exists (L1), the projection queue drains, `neighbors(O21)` / `linked_documents(O21)` see it in Neo4j, and a forced re-run replays instead of duplicating. `--documents-only` / `--ingest-only` split the halves; `--keep` leaves the rows/objects/points. Needs the live stack (API, Postgres, MinIO, Qdrant, Neo4j, embeddings); the JWT half is SKIPped when `JWT_SECRET` is empty. |
 | `ingest_batch.py` | Batch-ingest pipeline end to end, no API needed. **Dry-run** all five row types (faults, maintenance, sensor_readings, documents, relations) and assert nothing is written — including a bad row, malformed JSON, a non-array file and an unknown type. **Real batch**: all 9 rows land in Postgres/Qdrant/canonical, DOCUMENTED_BY is derived (linked vs plain doc), the projection queue drains and Neo4j sees the component, doc and edges. **Watermark + force**: a re-run skips SUCCEEDED files, a forced replay duplicates no rows/edges/versions/points. **PARTIAL + quarantine**: one good + one bad fault row → PARTIAL, the file is re-processed (not skipped), the quarantined rows are fixed in place and `retry_quarantine` loads them. **File failures**: malformed/unknown files record FAILED runs with errors and no quarantine. **MinIO inbox** (`MinioInboxSource`, object stays put, next pass skipped), the **`ingest_service` wrapper** (beat task path, settings override), and the **worker task** `app.worker.tasks.run_ingest_batch` executed inside the running container (SKIP if docker/worker is unavailable). Cleanup removes every tagged row/object/point/canonical version/Neo4j node, then compares Postgres/Qdrant/Neo4j totals with a baseline captured after the projection queue is settled. `--keep` leaves the artifacts. |
 | `verify_retrieval_live.py` | Runs real questions through the **combined** path — a QueryPlan first (`build_query_plan`), then the hybrid retriever with that plan — against the real Qdrant + Neo4j + LiteLLM embeddings. No API/worker needed; talks to the stores directly. Default: 6 sample questions from the golden set. `--question` runs one ad-hoc question, `--golden-set` runs all 36, `--no-compare` skips the without-plan comparison, `--output` writes the verdicts JSON. Preflight fails fast with exit 2 when the embedding config or Qdrant is missing (same as `make eval-retrieval-live`). See "Notes from the retrieval + QU check" below for what it touches and how to read the output. |
-| `guest_chat.py` | Chat CLI for the public guest API — the real chat interface for `hotel_reception`: `POST /guest/chat` (JWT) then polls `GET /executions/{id}/result` (404 = not ready yet) until the guest-safe answer arrives. REPL when run bare, one message + exit when given a message argument. Token via `--token` > `GUEST_JWT` > `--login` (prompts email/password, `POST {user-url}/auth/login`). Keeps `session_id` across turns (`--session` to resume, `--new` for a fresh conversation). Exit 0 ok, 1 execution failed / no result, 2 usage/auth/connection problem. |
 `_api.py` is the shared helper (`.env` loading, JSON calls,
 poll-until-terminal). By default every HTTP call logs `>>> METHOD URL` with
 a redacted JSON body and `<<< HTTP status (elapsed)` with the response
@@ -103,22 +99,7 @@ terminal response. User turns print as `=== Q:` (full text) before the
 .venv/bin/python scripts/manual/agent_config_check.py --cleanup
 .venv/bin/python scripts/manual/agent_config_check.py --no-trace   # no MLflow
 
-# Hotel receptionist: full preflight + all 6 scenarios (needs the mock MCP server)
-.venv/bin/python scripts/manual/hotel_reception.py
-
-# Hotel receptionist: one scenario, then clean its rows
-.venv/bin/python scripts/manual/hotel_reception.py --scenario booking --cleanup
-
-# Payment probe: no agent, no router — needs only the mock MCP server
-# (start it first: python -m scripts.mock_hotel_mcp_server)
-.venv/bin/python scripts/manual/probe_payment.py
-
-# Hotel receptionist: pick scenarios (repeatable), custom session base, longer timeout
-.venv/bin/python scripts/manual/hotel_reception.py \
-    --scenario availability --scenario policy --timeout 600
-.venv/bin/python scripts/manual/hotel_reception.py --session-id sess-hotel-demo
-
-# MLflow report: regenerate from everything the hotel runs left behind
+# MLflow report: regenerate from everything the manual runs left behind
 .venv/bin/python scripts/manual/mlflow_report.py
 make mlflow-report
 
@@ -292,116 +273,6 @@ make mlflow-report
 - `--no-trace` runs the static + DB checks without MLflow (useful on a
   stack without tracing); the prompt/model/tools checks are then
   reported as skipped, not passed.
-
-## Notes from the hotel reception check (2026-11-12)
-
-- The agent is config-only; every action goes through the 17 MCP tools in
-  `seeds/agents/hotel_receptionist.yaml` (`docs/hotel-reception.md`).
-  `hotel_reception.py` needs the mock server too:
-
-  ```bash
-  export NO_PROXY=127.0.0.1,localhost
-  export no_proxy=127.0.0.1,localhost
-  .venv/bin/python -m scripts.mock_hotel_mcp_server   # 127.0.0.1:8082/mcp
-  ```
-
-  The API and worker read `.env` at startup, and pydantic does not export
-  `NO_PROXY`, so export it in the shell that launches them and restart
-  after changing any `*_MCP_*` value.
-- `HOTEL_MCP_SERVER_URL`, `HOTEL_MCP_TRANSPORT=streamable_http`, and
-  `HOTEL_MCP_TOOL_CAPABILITIES` (all 17 tool names → `hotel_reception`) live in
-  the repo-root `.env`. A tool with no mapping is denied by default; the
-  preflight asserts the mapping, the server's tool list, and that a
-  non-hotel mission gets none of the tools.
-- MCP tools are environment-dependent, so they are **not** part of the
-  pinned built-in tool manifest (`compute_tool_manifest` skips
-  `permission == "mcp"`). If they leaked in, every long-lived worker
-  would report false `agent_version_drift` after the server connected.
-- The mock keeps bookings/tasks in SQLite (`mock_hotel.db`, gitignored),
-  so data survives a restart — a clean state needs
-  `python -m scripts.mock_hotel_mcp_server --reseed`, restart alone no
-  longer resets it. The booking scenario uses a random 2027–2029 window
-  per run instead of a fixed pair of dates. Booking ids grow from
-  `BK-1004`; the cross-check scans contiguously until the first missing
-  id. Verify the store any time with
-  `python -m scripts.mock_hotel_mcp_server --dump`.
-- With the local `qwen2.5-3b` the final prose is unreliable: it sometimes
-  reads a hallucinated `/large_tool_results/*.json`, calls the
-  deepagents `task` tool with an unknown subagent, or echoes plan-node
-  noise. Tool **arguments**, `audit_logs`, the direct MCP calls, and the
-  rendered session history are the source of truth. Prose checks become
-  WARN only when the answer is such noise; a normal answer that is wrong
-  still fails. So a run can legitimately end
-  `PASS — N passed, 0 failed, few warnings`.
-- The booking gate is intentionally two turns: turn 1 asks only for a
-  price and must not call `create_booking`/`cancel_booking`/
-  `change_booking_dates`; turn 2 confirms and must call `create_booking`
-  with the exact guest, room, dates, and guest count. A direct
-  `get_booking` MCP call then proves the booking really exists and is
-  `CONFIRMED` — a hallucinated `BK-*` code fails the check. It uses
-  Deluxe (2,000,000 VND/night) because the 3B model reliably misroutes
-  Standard price questions to policy/staff tools. Booking is
-  best-effort with the 3B model: a model that never completes the
-  booking, or omits the code from its prose, only WARNs — but booking
-  before confirmation and a `create_booking` error still FAIL, and a
-  booking that exists is always cross-checked strictly. Turn 3 then
-  asks "Cho tôi xin mã booking vừa tạo": when the code reached the
-  prior-turn history the agent must recall that exact code; when it
-  never reached the conversation the turn only WARNs, since the
-  session-history summary is the prose answer and the agent has no
-  other way to know the code. Turn 3 must never book again.
-- The small model sometimes books during the quote turn anyway, or ends
-  it in hook feedback. The quote is therefore retried up to 4 times in
-  fresh `<session>-qN` conversations with a new date window; the gate
-  needs one attempt that neither writes nor derails. Confirmation also
-  allows two natural follow-ups in the same session before the tool/
-  audit/MCP checks are evaluated.
-- `--reseed` the mock before a clean full run: preflight asserts exactly
-  5 Deluxe rooms on 2026-12-20, and earlier ad-hoc bookings can reduce
-  that count (restart alone no longer resets the SQLite store).
-- `memory` proves recall across executions, not inside one: turn 2 must
-  repeat the random `HOTEL-*` code from turn 1, and the script also
-  renders the exact prior-turn block the runtime gave turn 2 and turn 3.
-  That platform-side check keeps the proof even when the model's final
-  answer is hook feedback.
-- `--cleanup` deletes the run's `ExecutionResult`, `LLMUsage`,
-  `AuditLog`, then `Execution` rows per session; MLflow traces are kept,
-  and the mock's SQLite bookings/tasks persist — use `--reseed` on the
-  mock for a clean state.
-
-## Notes from the long-scenario additions (2026-11-13)
-
-- Five longer scenarios share four helpers (`_confirm_booking`,
-  `_book_confirmed_deluxe`, `_ask_booking_code`, `_cancel_booking_flow`,
-  `_change_dates_flow`) so the old scenarios stay untouched: `journey`
-  (quote → confirm → create → code recall → change dates → re-check),
-  `task_full` (housekeeping, room 305, incl. the `task-status` node),
-  `cancel` (free + one-night-fee, each only after confirmation),
-  `multi_request` (availability → policy → booking in one session,
-  proving the subgraph re-routes and the resume rule), `soldout_switch`
-  (Suite sold out → Deluxe on other dates), `payment` (bank-transfer
-  payment in full: record PENDING → confirm CONFIRMED, booking PAID).
-- Every write gate (create / cancel / change) is two turns: an ask turn
-  that must NOT call the write tool (FAIL if it does — same severity as
-  booking before confirmation), then a confirm turn that must call it
-  (one follow-up, then best-effort WARN when the 3B model never
-  completes it; a tool error still FAILs). The store is the gate in
-  every case (`get_booking` / `get_task` cross-check).
-- `cancel` computes its late window from today at run time (check-in
-  tomorrow → fee = one night, 2,000,000 VND); the free part uses a
-  random future window like the booking scenario. The fee mention in
-  the answer is checked only on coherent prose — the fee lives in the
-  tool result the model may or may not quote.
-- Known map gap the cancel/change ask turns surface: the
-  `booking-change` node only has the write tools, so the agent cannot
-  look the fee up itself before cancelling — it can only ask for
-  confirmation. A turn A that answers the fee anyway did it from the
-  policy doc via a re-route.
-- The `multi_request` and `soldout_switch` quotes are single strict
-  attempts (no `-qN` retries): the booking scenario already covers the
-  flaky-quote retry path, and a retry in a fresh session would lose the
-  conversation the scenario is testing.
-
 
 ## Notes from the MLflow report pipeline (2026-11-12)
 

@@ -19,7 +19,6 @@ from app.services import (
     router_service,
     sandbox_service,
     schedule_service,
-    session_scope_service,
     session_service,
 )
 
@@ -158,14 +157,6 @@ def get_sandbox_service(
         "resolve_session_sandbox",
         "destroy_session_sandbox",
         "reap_idle_sandboxes",
-    )
-
-
-def get_session_scope_service(
-    db: AsyncSession = Depends(get_async_db),
-) -> SimpleNamespace:
-    return _bind(
-        session_scope_service, db, "get_session_guest", "bind_session_guest"
     )
 
 

@@ -55,18 +55,13 @@ Ví dụ: *“Phân tích nguyên nhân các lỗi của thang máy O21 trong th
    (Neo4j), rồi tổng hợp evidence.
 5. **Deep Agent (nếu evidence chưa đủ)** — lập kế hoạch điều tra thêm, tự quyết
    định gọi tools cho đến khi đủ evidence. Với mission có skill map
-   (thí điểm: `hotel_reception`), bước này chạy dưới dạng **flow
+   (vd: `agent_lark_me_mission`), bước này chạy dưới dạng **flow
    subgraph**: map được biên dịch thành LangGraph con — một agent riêng
    cho mỗi flow (chỉ có tool của flow đó), router chọn flow một lần
-   mỗi lần chuyển flow từ dòng `FLOW:` do router khai báo; turn xác
-   nhận resume thẳng vào flow `create-booking` khi session đã có turn
-   trước. Với mission chưa lên subgraph, một agent tự do chạy với map
+   mỗi lần chuyển flow từ dòng `FLOW:` do router khai báo. Với mission chưa lên subgraph, một agent tự do chạy với map
    làm plan prose (tư vấn, không có gate — plan gate đã xóa 2026-11-16).
 6. **Validate kết quả** — kiểm tra đủ evidence, đúng output schema
    (`root_causes`, `evidence`, `recommendations`) và success criteria.
-   Suite manual (vd: hotel) chấm bằng **state verifier** trước
-   (`scripts/manual/verifiers.py`): trạng thái cuối + ý nghĩa câu trả
-   lời, không chấm từ khóa trên câu chữ.
 7. **Lưu kết quả** — PostgreSQL lưu kết quả và trạng thái; report Markdown lưu
    vào MinIO bucket `reports` tại `executions/<execution_id>/report.md`
    (nếu MinIO không tới được, report lưu inline trong ExecutionResult và ghi
@@ -83,10 +78,9 @@ START → Understand Mission → Router → Capability Graph → (Deep Agent) �
 Router chọn nhánh theo `mission.execution.mode`:
 `deterministic` → chỉ Capability Graph; `autonomous` → chỉ Deep Agent;
 `hybrid` → Capability Graph trước, Deep Agent chỉ khi evidence chưa đủ.
-Với mission thí điểm (`hotel_reception`), nhánh Deep Agent biên dịch
-skill map thành subgraph thay vì chạy một agent tự do — xem
-[`docs/skill-maps.md`](docs/skill-maps.md) và
-[`docs/hotel-reception.md`](docs/hotel-reception.md).
+Với mission bật `flow_subgraph` (vd: `agent_lark_me_mission`), nhánh Deep
+Agent biên dịch skill map thành subgraph thay vì chạy một agent tự do — xem
+[`docs/skill-maps.md`](docs/skill-maps.md).
 
 ## 3. Chạy MVP (Docker Compose — khuyên dùng)
 
@@ -508,7 +502,7 @@ cuối ghi rõ thuộc `.env.seed`:
 | `MINIO_ENDPOINT` / `MINIO_BUCKET` / `MINIO_REPORTS_BUCKET` | localhost:9000 / `agentic-runtime` / `reports` | Artifacts, reports |
 | `MLFLOW_TRACKING_URI` | `http://localhost:5000` | MLflow server 3.x (compose service `mlflow` trong `docker-compose.dev.yml`) |
 | `MLFLOW_EXPERIMENT` / `MLFLOW_TRACING_ENABLED` | `agentic-runtime` / `true` | Experiment cho trace + eval; `false` = tắt tracing MLflow |
-| `LARK_MCP_SERVER_URL` / `HOTEL_MCP_SERVER_URL` (+ `..._TRANSPORT`) | *(trống)* | URL MCP server theo tên, không hardcode. Trống = server đó không load MCP tools. |
+| `LARK_MCP_SERVER_URL` / `RAG_MCP_SERVER_URL` / `AWING_BASE_MCP_SERVER_URL` (+ `..._TRANSPORT`) | *(trống)* | URL MCP server theo tên, không hardcode. Trống = server đó không load MCP tools. |
 | `CHECKPOINT_ENABLED` | `false` | Bật checkpoint Postgres cho LangGraph (cần `pip install -e ".[postgres-checkpoint]"`). |
 | `EXECUTION_TIMEOUT_SECONDS` | `3600` | Timeout task Celery |
 
@@ -525,9 +519,9 @@ cuối ghi rõ thuộc `.env.seed`:
 | Execution có cần state riêng không? | Có, mỗi execution có state riêng |
 | Có dùng Celery không? | Có, cho async dispatch |
 | Có cần conversation memory không? | Có, theo session (Option B, 2026-11-11): `session_id` tùy chọn, agent đọc lại các turn trước của cùng agent + mission; không có session thì mỗi execution độc lập như trước |
-| Skill map được thực thi thế nào? | **Flow subgraph** — biên dịch map thành LangGraph con, một agent riêng mỗi flow, router chọn flow từ dòng `FLOW:` (thí điểm: `hotel_reception`); mission chưa lên subgraph chạy agent tự do với map làm plan prose (tư vấn, không có gate — plan gate đã xóa 2026-11-16) |
+| Skill map được thực thi thế nào? | **Flow subgraph** — biên dịch map thành LangGraph con, một agent riêng mỗi flow, router chọn flow từ dòng `FLOW:` (vd: `agent_lark_me_mission`); mission chưa lên subgraph chạy agent tự do với map làm plan prose (tư vấn, không có gate — plan gate đã xóa 2026-11-16) |
 | Eval chấm thế nào? | State verifier trước (trạng thái cuối + ý nghĩa), trajectory chỉ chẩn đoán, LLM judge chỉ cho phần code không chấm được (judge chưa chọn model) |
-| Chặn truy cập dữ liệu thế nào? | Chặn theo tầng, không chặn theo tool (2026-11-13): đọc mở (tool đọc chỉ cần capability), ghi chặn (hook `enforce_layer` lúc gọi tool + human approval cho ghi phá hoại của admin), dữ liệu chặn theo phạm vi (asset wrapper; guest = session, bảng `session_guest_scopes`), output ngoài phạm vi thì `validate_results` FAIL run |
+| Chặn truy cập dữ liệu thế nào? | Chặn theo tầng, không chặn theo tool (2026-11-13): đọc mở (tool đọc chỉ cần capability), ghi chặn (hook `enforce_layer` lúc gọi tool + human approval cho ghi phá hoại của admin), dữ liệu chặn theo phạm vi (asset wrapper), output ngoài phạm vi thì `validate_results` FAIL run |
 
 ## 9. Cấu trúc thư mục
 
@@ -560,7 +554,7 @@ training/             Vòng đời fine-tune: common/ (schemas, dữ liệu tổ
                       configs/, requirements-training.txt
 docs/                 security-cost-roadmap.md, prompt-injection-defense.md,
                       agent-versioning.md, hooks.md, sessions.md,
-                      skill-maps.md, hotel-reception.md, ingest.md,
+                      skill-maps.md, ingest.md,
                       ontology.md, sandbox.md, slack-notifications.md
 docker/mlflow/        Dockerfile cho MLflow 3.x server (genai extras)
 tests/                Pytest, không cần infra thật hay API key thật
@@ -688,8 +682,8 @@ khai một `map:` trong frontmatter (chi tiết:
 dạng prose (Phương án C: agent được lệch khi có lý do); nay map được
 **thực thi bằng code** theo hai cơ chế, một run chỉ dùng một:
 **flow subgraph** — biên dịch map thành LangGraph con, một agent riêng
-cho mỗi flow, router chọn flow một lần mỗi lần chuyển flow (thí điểm:
-`hotel_reception`); mission chưa lên subgraph chạy agent tự do với map
+cho mỗi flow, router chọn flow một lần mỗi lần chuyển flow (vd:
+`agent_lark_me_mission`); mission chưa lên subgraph chạy agent tự do với map
 làm plan prose (tư vấn, không có gate — plan gate đã xóa 2026-11-16).
 Map càng
 chặt thì eval càng chấm được bằng state verifier thay vì từ khóa.
@@ -884,9 +878,7 @@ bao phủ cả run không chạy agent).
 Khai báo trong `execution:` của YAML mission (`hooks: [...]`, giống
 `skills:`); không khai báo thì mọi built-in đều chạy. `system_admin`
 khai báo tường minh đủ 8 hook (thêm `request_permission` — duyệt bởi
-người trước tool phá hoại). `hotel_reception` khai báo tường minh đủ 8
-hook (thêm `deny_builtin_tools` — chặn tool file/subagent built-in của
-deepagents, chỉ dùng 17 tool MCP). Mỗi lần dispatch ghi một record vào
+người trước tool phá hoại). Mỗi lần dispatch ghi một record vào
 `MissionState.hook_events`; can thiệp được tóm tắt một dòng trong
 `notes`. Chưa nối dây: `PreCompact` (không có compaction),
 `SubagentStart/Stop` (chưa có subagent).
@@ -1064,31 +1056,10 @@ credential hay quyền truy cập DB).
   `.env`, restart worker + beat.
 - Chi tiết: `docs/sandbox.md`.
 
-## 25. Hotel receptionist — lễ tân khách sạn
+## 25. (Đã gỡ) Hotel receptionist / guest API
 
-Agent `hotel_receptionist` + mission `hotel_reception` (autonomous,
-capability `hotel_reception`): phục vụ khách bằng tiếng Việt qua
-public API (guest API, `docs/guest-api.md` — Slack chỉ còn cho thông
-báo ops nội bộ), nhận đặt phòng, trả lời chính sách, giao việc cho
-buồng phòng / kỹ thuật. Prompt tiếng Việt, skill `reception` với skill
-map 20 node (đặt phòng → xác nhận trong chat → tạo booking; giao việc
-→ báo khách; thanh toán → báo khách), session 10 turns / 4.096 token.
-
-- **Quy tắc xác nhận:** trước mọi thao tác ghi của booking
-  (`create_booking`, `cancel_booking`, `change_booking_dates`), agent
-  tóm tắt booking rồi hỏi khách xác nhận trong chat; chỉ gọi tool sau
-  khi khách xác nhận (prompt + node `confirm-booking` trong map).
-- **Tool là hợp đồng MCP:** 17 tên tool trong `allowed_tools` (PMS,
-  task, tài liệu, thanh toán) là những gì MCP server phải expose; khi connect, map
-  từng tool sang capability `hotel_reception` trong
-  `HOTEL_MCP_TOOL_CAPABILITIES`. Adapter load từng server đã cấu hình
-  (`HOTEL_MCP_SERVER_URL`, `LARK_MCP_SERVER_URL`).
-- **Chưa có:** MCP server thật, chạy live với LLM
-  thật, eval cases. Mock server: `scripts/mock_hotel_mcp_server.py`
-  (chạy `python -m scripts.mock_hotel_mcp_server`, rồi set
-  `HOTEL_MCP_SERVER_URL` + `HOTEL_MCP_TOOL_CAPABILITIES` trong `.env` — xem
-  `docs/hotel-reception.md`).
-  Chi tiết: `docs/hotel-reception.md`.
+Kênh guest (`/guest/chat`) và agent lễ tân khách sạn đã bị gỡ khỏi
+runtime (2026-12-23). Bảng `session_guest_scopes` còn lại là legacy.
 
 ## 26. User service — quản lý User, đăng nhập bằng JWT
 
@@ -1112,8 +1083,7 @@ gì từ `app/`, DB riêng (`user_service`), migration chain riêng
   (`make run-user-service` hoặc `docker compose up -d user-service`).
 - Chi tiết: `docs/user-service.md`, `services/user_service/README.md`.
 - Chưa có ở base: refresh token, quên mật khẩu, xác minh email, OAuth,
-  per-user cost cap, CORS. Session đã gắn user từ
-  guest API demo (xem `docs/guest-api.md`).
+  per-user cost cap, CORS.
 
 ## 27. Hybrid retrieval — vector + graph (Phases 0–5)
 

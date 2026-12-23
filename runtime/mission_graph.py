@@ -2049,16 +2049,9 @@ async def deep_agent_node(state: MissionState) -> dict:
             # Additive only: validate_results checks the declared
             # output-schema keys and ignores extra keys.
             result["plan_trace"] = plan_trace
-        from runtime.guest_result import apply_guest_result_to_state
         from runtime.subgraph.flow import append_unique_errors as _dedupe_errors
 
         merged_evidence = list(state.get("evidence") or []) + list(outcome.get("evidence") or [])
-        result, merged_evidence = apply_guest_result_to_state(
-            result,
-            merged_evidence,
-            execution_input=input_data,
-            session_id=state.get("session_id"),
-        )
         diag_errors: list[str] = []
         _dedupe_errors(diag_errors, list(graph_errors))
         # Phase 4 (work state, B3 cách (ii)): persist this run's
@@ -2314,33 +2307,15 @@ async def validate_results(state: MissionState) -> dict:
                 flags.append(flag)
     # Layer 3: out-of-scope evidence FAILS the run (tran 2026-11-13).
     # Only the evidence *data* is checked, never the prose answer.
-    # A missing scope key means "no check" (hotel has no asset_id;
-    # a session with no bound guest has no guest check).
+    # A missing scope key means "no check".
+    from runtime.scope import scope_violations_in_evidence
+
     scope_asset = (state.get("input") or {}).get("asset_id")
-    scope_guest = None
-    session_id = state.get("session_id") or ""
-    if session_id:
-        try:
-            from runtime.scope import SCOPE_UNKNOWN, aget_bound_guest_id
-
-            scope_guest = await aget_bound_guest_id(session_id)
-            if scope_guest is SCOPE_UNKNOWN:
-                # Store failure: no guest check (same as unbound) — a
-                # store outage must not fail validation outright.
-                scope_guest = None
-        except Exception:  # noqa: BLE001 — no binding means no guest check
-            scope_guest = None
-    try:
-        from runtime.scope import scope_violations_in_evidence
-
-        violations = scope_violations_in_evidence(evidence, scope_asset, scope_guest)
-    except Exception:  # noqa: BLE001 — the scope check never breaks validation
-        violations = []
-    for violation in violations:
+    for violation in scope_violations_in_evidence(evidence, scope_asset):
         flags.append(violation)
         errors.append(
             f"Evidence outside execution scope: {violation['type']} "
-            f"({violation.get('asset_id') or violation.get('guest_id')})"
+            f"({violation['asset_id']})"
         )
     if flags:
         result["validation_flags"] = flags

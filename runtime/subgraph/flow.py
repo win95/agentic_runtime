@@ -23,8 +23,6 @@ from runtime.context_budget import (
     trim_text_to_token_budget,
 )
 from runtime.deep_agent import MAX_INPUT_JSON_BYTES, build_deep_agent, outcome_from_messages
-from runtime.guest_output import GUEST_REPLY_TOOL_NAME, aextract_flow_guest_reply
-from runtime.guest_result import apply_guest_result_to_state
 from runtime.llm_factory import build_chat_model
 from runtime.observability_resilience import (
     ainvoke_with_observability_fallback,
@@ -35,7 +33,6 @@ from runtime.session_history import trim_history_block_to_token_budget
 from runtime.session_write_pending import aget_pending
 from runtime.skills.map_plan import SkillMap
 from runtime.subgraph.common import (
-    GuestReplyCompleteError,
     ToolCallBudgetExceededError,
     ToolCallCap,
     last_text,
@@ -897,17 +894,11 @@ def build_flow_subgraph(
             write_pipe = pipeline_for_write_node(pipelines, flow.id)
             if write_pipe and write_pipe.write_tool in node_tools:
                 node_tools = [t for t in node_tools if t != write_pipe.write_tool]
-            # The reply tool comes from the agent, not the compiler:
-            # only a mission whose harness sets
-            # guest_output.register_reply_tools gets it (hotel). Other
-            # agents answer in free text — see the prompt + the answer
-            # extraction in _run_flow below.
-            reply_tool = pipeline_agent.guest_reply_tool()
             # deepagents built-ins named on a node (e.g. `task`) come
             # from middleware, not the tool list — they are unhidden
             # for this flow below instead of looked up here.
             flow_builtins = frozenset(node_tools) & BUILTIN_TOOL_NAMES
-            flow_tools = ([reply_tool] if reply_tool is not None else []) + tools_for_node(
+            flow_tools = tools_for_node(
                 tools, [t for t in node_tools if t not in flow_builtins]
             )
             for pipe in pipelines:
@@ -915,18 +906,8 @@ def build_flow_subgraph(
                     if session_id:
                         flow_tools.append(pipeline_agent.confirm_tool(session_id, pipe.id))
             names = list(flow.tools or [])
-            if reply_tool is not None:
-                names.append(GUEST_REPLY_TOOL_NAME)
             tool_names = ", ".join(names) if names else "none (text only)"
-            reply_instruction = (
-                "When ready, call reply_to_guest with the message for "
-                "the guest in the guest's language (do not rely on "
-                "free text alone). If you need information from the "
-                "guest, ask via reply_to_guest and stop — that ends "
-                "this flow's turn."
-                if reply_tool is not None
-                else "When ready, answer in free text — that ends this flow's turn."
-            )
+            reply_instruction = "When ready, answer in free text — that ends this flow's turn."
             steps = "\n".join(
                 f"{i + 1}. {node.id}: {node.goal}"
                 + (
@@ -1256,10 +1237,6 @@ def build_flow_subgraph(
                     )
                 )
             isolated.append(instruction)
-            context_blobs = [
-                isolated[0].content if isolated else "",
-                instruction.content,
-            ]
             config = _config()
             errors = list(state.get("errors") or [])
             session_id = state.get("session_id") or ""
@@ -1375,7 +1352,6 @@ def build_flow_subgraph(
                 payload: dict = {"messages": isolated}
                 if files:
                     payload["files"] = files
-                cap = cap_cache[flow.id]
                 try:
                     if config:
                         result = await ainvoke_with_observability_fallback(
@@ -1385,65 +1361,26 @@ def build_flow_subgraph(
                         result = await ainvoke_with_observability_fallback(agent.ainvoke, payload)
                     new_messages = result.get("messages") or []
                     agent_result = result
-                except GuestReplyCompleteError:
-                    new_messages = isolated
                 except ToolCallBudgetExceededError as exc:
-                    if cap.guest_reply_message:
-                        new_messages = isolated
-                        logger.info(
-                            "Flow %s: ignoring tool budget tail after guest reply",
-                            flow.id,
-                        )
-                    else:
-                        errors.append(
-                            f"Tool-call budget ({max_tool_calls_per_flow} calls) "
-                            f"exceeded at flow '{flow.id}': {exc}"
-                        )
-                        new_messages = isolated + [
-                            AIMessage(
-                                content=(
-                                    f"Flow '{flow.id}' stopped: the tool-call "
-                                    f"budget for this flow is exhausted."
-                                )
+                    errors.append(
+                        f"Tool-call budget ({max_tool_calls_per_flow} calls) "
+                        f"exceeded at flow '{flow.id}': {exc}"
+                    )
+                    new_messages = isolated + [
+                        AIMessage(
+                            content=(
+                                f"Flow '{flow.id}' stopped: the tool-call "
+                                f"budget for this flow is exhausted."
                             )
-                        ]
+                        )
+                    ]
             added = new_messages[len(isolated) :] if len(new_messages) >= len(isolated) else []
             reply_messages = (
                 new_messages[len(isolated) :] if len(new_messages) > len(isolated) else added
             )
-            cap = cap_cache.get(flow.id)
-            if cap is not None and cap.guest_reply_message:
-                reply_messages = added + [
-                    AIMessage(
-                        content="",
-                        tool_calls=[
-                            {
-                                "id": "guest-reply-cap",
-                                "name": "reply_to_guest",
-                                "args": {"message": cap.guest_reply_message},
-                            }
-                        ],
-                    )
-                ]
-
-            if pipeline_agent.guest_reply_tool() is not None:
-                answer, _guard_notes = await aextract_flow_guest_reply(
-                    reply_messages,
-                    context_blobs=context_blobs,
-                    session_id=state.get("session_id") or "",
-                    input_data=state.get("input_data") or {},
-                    tools_by_name=tools_by_name,
-                    reprompt_invoke=None,
-                    agent=pipeline_agent,
-                )
-            else:
-                # No guest channel: the agent answers in free text —
-                # the last AI message is the answer (tool outputs are
-                # data, not replies).
-                answer = last_text([m for m in reply_messages if isinstance(m, AIMessage)])
-                _guard_notes = []
-            for note in _guard_notes:
-                logger.info("Flow %s guest-output guard: %s", flow.id, note)
+            # The agent answers in free text: the last AI message is the
+            # answer (tool outputs are data, not replies).
+            answer = last_text([m for m in reply_messages if isinstance(m, AIMessage)])
             if session_id:
                 flow_tool_set = set(flow.tools or [])
                 for pipe in pipelines:
@@ -1630,17 +1567,6 @@ async def run_flow_subgraph_async(
         deduped: list[str] = []
         append_unique_errors(deduped, merged)
         outcome["errors"] = deduped
-    guest_input = input_data or {}
-    if guest_input.get("channel") == "guest_api":
-        result_payload = {**outcome, "answer": answer}
-        new_result, new_evidence = apply_guest_result_to_state(
-            result_payload,
-            outcome.get("evidence") or [],
-            execution_input=guest_input,
-            session_id=session_id,
-        )
-        outcome.update(new_result)
-        outcome["evidence"] = new_evidence
     return outcome
 
 

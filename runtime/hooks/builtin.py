@@ -79,56 +79,13 @@ def block_dangerous_tool_call(context: HookContext) -> HookDecision | None:
 
 
 def enforce_write_preconditions(context: HookContext) -> HookDecision | None:
-    """Deny write calls that fail schema/precondition checks (generic)."""
+    """Deny write calls whose args fail the tool's schema (generic)."""
     from runtime.tool_preconditions import check_write_preconditions
 
-    # The booking-ownership check runs through the agent's policy when
-    # the run has one (the hook context carries agent_id + mission);
-    # without an agent the legacy shim in tool_preconditions applies.
-    agent = None
-    if context.agent_id:
-        from runtime.agents.registry import resolve_agent
-
-        agent = resolve_agent(context.agent_id, context.mission or {})
-    msg = check_write_preconditions(
-        context.tool_name,
-        context.tool_input or {},
-        session_id=context.session_id,
-        execution_id=context.execution_id,
-        agent=agent,
-    )
+    msg = check_write_preconditions(context.tool_name, context.tool_input or {})
     if msg:
         return HookDecision(action="deny", message=msg)
     return None
-
-
-async def enforce_write_preconditions_async(
-    context: HookContext,
-) -> HookDecision | None:
-    """Async twin of :func:`enforce_write_preconditions` — same deny"""
-    from runtime.tool_preconditions import acheck_write_preconditions
-
-    agent = None
-    if context.agent_id:
-        from runtime.agents.registry import resolve_agent
-
-        agent = resolve_agent(context.agent_id, context.mission or {})
-    msg = await acheck_write_preconditions(
-        context.tool_name,
-        context.tool_input or {},
-        session_id=context.session_id,
-        execution_id=context.execution_id,
-        agent=agent,
-    )
-    if msg:
-        return HookDecision(action="deny", message=msg)
-    return None
-
-
-# Async twin registration for HookRegistry.adispatch (see registry.py).
-enforce_write_preconditions._async = (  # noqa: SLF001 — twin link
-    enforce_write_preconditions_async
-)
 
 
 @functools.lru_cache(maxsize=1)

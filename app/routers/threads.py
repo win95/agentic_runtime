@@ -20,7 +20,6 @@ from app.dependencies import get_execution_service, get_session_service
 from app.schemas.execution import ExecutionResultRead
 from app.schemas.thread import RunRead, ThreadRead, ThreadRunCreate
 from app.services import execution_service, session_service
-from runtime.guest_result import is_guest_api_execution, project_guest_result
 from runtime.security import is_valid_session_id
 
 threads_router = APIRouter(
@@ -180,13 +179,6 @@ async def get_run_result(
     )
     output = dict(result.output or {})
     evidence = list(result.evidence or [])
-    if is_guest_api_execution(execution.input):
-        output, evidence = project_guest_result(
-            output,
-            evidence,
-            session_id=execution.session_id,
-            execution_input=execution.input,
-        )
     return ExecutionResultRead(
         execution_id=result.execution_id,
         output=output,

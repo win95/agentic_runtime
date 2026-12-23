@@ -50,8 +50,8 @@ async def create_execution(
     db: AsyncSession = Depends(get_async_db),
     user: dict | None = Depends(get_current_user),
 ):
-    # A plain JWT user may only run the guest mission; anything else is
-    # 404 (never 403) so the API does not confirm the mission exists.
+    # A plain JWT user may only run a user_runnable mission; anything else
+    # is 404 (never 403) so the API does not confirm the mission exists.
     require_mission_for_role(user, payload.mission_id)
     # Owner: a JWT user's own sub always wins (a JWT user cannot assert
     # someone else's id); a service-key call may assert an owner via

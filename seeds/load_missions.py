@@ -453,12 +453,8 @@ def validate_all_mission_harness_policies() -> None:
     import yaml
 
     from runtime.harness.loader import parse_mission_harness
-    from runtime.harness.validation import (
-        validate_cross_mission_harness,
-        validate_output_artifacts_policy,
-    )
+    from runtime.harness.validation import validate_output_artifacts_policy
 
-    items: list = []
     for path in _select_files(BASE / "missions", None, "mission"):
         try:
             data = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -470,12 +466,9 @@ def validate_all_mission_harness_policies() -> None:
                 data.get("output_schema") or {},
                 source=str(path),
             )
-            items.append((data["mission_id"], harness))
         except Exception as exc:  # noqa: BLE001 — broken files skip validation row
             logger.warning("Harness policy skip %s: %s", path, exc)
             continue
-    if items:
-        validate_cross_mission_harness(items)
 
 
 def main(agent: str | None = None, mission: str | None = None) -> list:
@@ -579,10 +572,10 @@ if __name__ == "__main__":
         description="Seed missions/agents/schedules from YAML")
     _parser.add_argument(
         "--agent", default=None,
-        help="seed only this agent (file stem, e.g. hotel_receptionist)")
+        help="seed only this agent (file stem, e.g. agent_lark_me)")
     _parser.add_argument(
         "--mission", default=None,
-        help="seed only this mission (file stem, e.g. hotel_reception)")
+        help="seed only this mission (file stem, e.g. agent_lark_me_mission)")
     _args = _parser.parse_args()
     _failures = main(agent=_args.agent, mission=_args.mission)
     if _failures:

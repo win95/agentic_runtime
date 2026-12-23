@@ -50,7 +50,6 @@ class SkillMap:
     start: str
     nodes: list[MapNode] = field(default_factory=list)
     pipelines: list[WritePipeline] = field(default_factory=list)
-    write_preconditions: dict[str, dict] = field(default_factory=dict)
     # Tool names that constitute a guest-facing reply for this skill (map
     # data — the flow compiler ends the turn after a terminal flow when
     # one succeeds, instead of re-running the router).
@@ -135,8 +134,7 @@ def parse_skill_map(
         return None
     for key in raw:
         if key not in {
-            "start", "nodes", "reply_tools", "pipelines",
-            "write_preconditions", "route_history_tokens",
+            "start", "nodes", "reply_tools", "pipelines", "route_history_tokens",
             "route_history_after_flow_tokens",
         }:
             logger.debug("Skill %s: ignoring unknown map key %r", skill_name, key)
@@ -306,18 +304,11 @@ def parse_skill_map(
             if tool not in reply_tools:
                 reply_tools.append(tool)
     pipelines = parse_pipelines(raw.get("pipelines"), skill_name)
-    pre_raw = raw.get("write_preconditions")
-    write_preconditions: dict[str, dict] = {}
-    if isinstance(pre_raw, dict):
-        for tool_name, spec in pre_raw.items():
-            if isinstance(tool_name, str) and isinstance(spec, dict):
-                write_preconditions[tool_name.strip()] = dict(spec)
     return SkillMap(
         skill_name=skill_name,
         start=start,
         nodes=nodes,
         pipelines=pipelines,
-        write_preconditions=write_preconditions,
         reply_tools=reply_tools,
         route_history_tokens=_parse_token_budget(
             raw.get("route_history_tokens"), skill_name, "map route_history_tokens"

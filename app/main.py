@@ -15,7 +15,6 @@ from app.routers import (
     agents,
     executions,
     fast_router,
-    guest,
     lark,
     mission_runtimes,
     missions,
@@ -94,7 +93,6 @@ def create_app() -> FastAPI:
     app.include_router(results.router)
     app.include_router(schedules.router)
     app.include_router(permissions.router)
-    app.include_router(guest.router)
     app.include_router(lark.router)
     app.include_router(fast_router.router)
     return app

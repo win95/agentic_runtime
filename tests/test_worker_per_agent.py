@@ -18,7 +18,6 @@ import pytest
 
 from app.services import execution_service
 from runtime.harness.registry import (
-    _get_index,
     load_mission_harness,
     reset_harness_cache_for_tests,
     reset_mission_harness_cache_for_tests,
@@ -35,7 +34,7 @@ def test_queue_for_mission_lark():
 
 
 def test_queue_for_mission_other_missions_use_default():
-    assert execution_service.queue_for_mission("hotel_reception") == "celery"
+    assert execution_service.queue_for_mission("other_mission") == "celery"
     assert execution_service.queue_for_mission("unknown_mission") == "celery"
 
 
@@ -70,7 +69,7 @@ def test_dispatch_execution_routes_lark_to_lark_queue(_fake_run_execution):
 
 
 def test_dispatch_execution_defaults_to_celery(_fake_run_execution):
-    execution_service.dispatch_execution("exec_1", "hotel_reception")
+    execution_service.dispatch_execution("exec_1", "other_mission")
     execution_service.dispatch_execution("exec_2")
     execution_service.dispatch_execution("exec_3", None)
     assert [c["queue"] for c in _fake_run_execution.calls] == [
@@ -87,7 +86,7 @@ def test_dispatch_execution_defaults_to_celery(_fake_run_execution):
 
 def test_dispatch_resume_routes_lark_to_lark_queue(_fake_run_execution):
     execution_service.dispatch_resume("exec_1", "approve", "agent_lark_me_mission")
-    execution_service.dispatch_resume("exec_2", "reject", "hotel_reception")
+    execution_service.dispatch_resume("exec_2", "reject", "other_mission")
     assert _fake_run_execution.calls == [
         {
             "args": ["exec_1"],
@@ -129,20 +128,20 @@ def test_create_execution_dispatches_with_mission_id(db_session, monkeypatch):
 
 
 @pytest.fixture
-def _hotel_mcp_map(monkeypatch):
-    """HOTEL_MCP_TOOL_CAPABILITIES mapping one tool to hotel_reception."""
+def _mcp_map(monkeypatch):
+    """RAG_MCP_TOOL_CAPABILITIES mapping one tool to the documents capability."""
     monkeypatch.setattr(
         mcp_adapter.settings,
-        "hotel_mcp_tool_capabilities",
-        '{"get_booking": "hotel_reception"}',
+        "rag_mcp_tool_capabilities",
+        '{"rag_hybrid_search": "documents"}',
     )
 
 
-def test_mission_uses_mcp_tools(_hotel_mcp_map):
-    assert mcp_adapter.mission_uses_mcp_tools(["hotel_reception"]) is True
+def test_mission_uses_mcp_tools(_mcp_map):
+    assert mcp_adapter.mission_uses_mcp_tools(["documents"]) is True
     assert mcp_adapter.mission_uses_mcp_tools(["lark_messaging"]) is False
     assert (
-        mcp_adapter.mission_uses_mcp_tools(["hotel_reception", "lark_messaging"])
+        mcp_adapter.mission_uses_mcp_tools(["documents", "lark_messaging"])
         is True
     )
     assert mcp_adapter.mission_uses_mcp_tools([]) is False
@@ -150,8 +149,8 @@ def test_mission_uses_mcp_tools(_hotel_mcp_map):
 
 
 def test_mission_uses_mcp_tools_empty_map(monkeypatch):
-    monkeypatch.setattr(mcp_adapter.settings, "hotel_mcp_tool_capabilities", "")
-    assert mcp_adapter.mission_uses_mcp_tools(["hotel_reception"]) is False
+    monkeypatch.setattr(mcp_adapter.settings, "rag_mcp_tool_capabilities", "")
+    assert mcp_adapter.mission_uses_mcp_tools(["documents"]) is False
 
 
 def _stubbed_agent(monkeypatch):
@@ -207,12 +206,12 @@ LARK_MISSION = {
     },
 }
 
-HOTEL_MISSION = {
-    "mission_id": "hotel_reception",
-    "agent_id": "hotel_receptionist",
-    "objective": "Answer a hotel guest.",
-    "capabilities": ["hotel_reception"],
-    "execution": {"mode": "autonomous", "agent_id": "hotel_receptionist"},
+MCP_MISSION = {
+    "mission_id": "docs_mission",
+    "agent_id": "docs_agent",
+    "objective": "Answer from the documents.",
+    "capabilities": ["documents"],
+    "execution": {"mode": "autonomous", "agent_id": "docs_agent"},
     "input_schema": {"type": "object"},
     "output_schema": {"type": "object", "properties": {"answer": {}}},
 }
@@ -233,7 +232,7 @@ def _run_with_mcp_recording(monkeypatch, mission, input_data, exec_id):
     return final, calls
 
 
-def test_lark_run_never_calls_load_mcp_tools(monkeypatch, _hotel_mcp_map):
+def test_lark_run_never_calls_load_mcp_tools(monkeypatch, _mcp_map):
     final, calls = _run_with_mcp_recording(
         monkeypatch,
         LARK_MISSION,
@@ -244,9 +243,9 @@ def test_lark_run_never_calls_load_mcp_tools(monkeypatch, _hotel_mcp_map):
     assert final["status"] == "SUCCEEDED", f"errors: {final.get('errors')}"
 
 
-def test_hotel_run_calls_load_mcp_tools(monkeypatch, _hotel_mcp_map):
+def test_mcp_mission_run_calls_load_mcp_tools(monkeypatch, _mcp_map):
     final, calls = _run_with_mcp_recording(
-        monkeypatch, HOTEL_MISSION, {}, "exec_gate_hotel"
+        monkeypatch, MCP_MISSION, {}, "exec_gate_mcp"
     )
     assert calls == [True], f"errors: {final.get('errors')}"
     assert final["status"] == "SUCCEEDED", f"errors: {final.get('errors')}"
@@ -270,44 +269,10 @@ def _harness_db_mode(monkeypatch):
     reset_mission_harness_cache_for_tests()
 
 
-def _seed_two_missions(db_session):
-    from app.services.mission_service import upsert_mission
-
-    for name in ("hotel_reception", "agent_lark_me_mission"):
-        row = load_missions.load_mission_file(
-            load_missions.BASE / "missions" / f"{name}.yaml"
-        )
-        upsert_mission(db_session, row)
-
-
 def test_harness_mission_allowlist_setting_removed():
     from app.config import settings
 
     assert not hasattr(settings, "harness_mission_allowlist")
-
-
-def test_full_index_loads_all_missions(db_session, _harness_db_mode):
-    # No filtering any more: the whole index is built unfiltered
-    # (it only serves admin lookups + GET /health now).
-    _seed_two_missions(db_session)
-    index = _get_index(force=True)
-    assert {"hotel_reception", "agent_lark_me_mission"} <= set(index.by_mission)
-
-
-def test_load_mission_harness_returns_each_missions_own_harness(db_session, _harness_db_mode):
-    # Per-mission lazy load: lark gets the lark harness (flow on,
-    # lark failure notice on, not user-runnable), hotel gets the hotel
-    # harness (user-runnable, exposes public chat) — each load reads
-    # only that mission's row, never the other mission's harness.
-    _seed_two_missions(db_session)
-    lark = load_mission_harness("agent_lark_me_mission")
-    assert lark.flow_subgraph.enabled is True
-    assert lark.notifications.lark_failure_notice is True
-    assert lark.security.user_runnable is False
-    hotel = load_mission_harness("hotel_reception")
-    assert hotel.security.user_runnable is True
-    assert hotel.guest_channel.exposes_public_chat is True
-    assert hotel.builtin_tools.deny is True
 
 
 def test_load_mission_harness_seed_mode_loads_only_that_mission(monkeypatch):

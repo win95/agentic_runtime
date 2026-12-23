@@ -248,11 +248,6 @@ harness:
         scope: all_tasklists
       enabled: false
       description: "Đồng bộ membership tasklist vào user service mỗi sáng"
-  # Guest chat OFF (tran 2026-11-28): /guest/chat no longer routes
-  # here — it was a stopgap after the hotel disable, not a product
-  # decision. With no mission exposing public chat, /guest/chat
-  # answers 503. Re-enable by restoring guest_channel/guest_output
-  # (runtime/tools/guest_channel_tools.py is still in the tree).
   # user_runnable stays false: plain JWT users still cannot call
   # this mission via POST /executions.
   # Failure notice (D-LARK-16): a FAILED run sends one short error
@@ -309,7 +304,7 @@ harness:
       # so one tool hitting its cap never blocks another. (The
       # user-token-only lark_list_tasks is NOT served by the Lark MCP
       # server in tenant mode and has no mapping, so there is nothing
-      # to cap for it; the hotel server is dead — agent removed.)
+      # to cap for it.)
       lark_list_tasklists: 10
       lark_list_tasklist_tasks: 10
       lark_get_task: 10

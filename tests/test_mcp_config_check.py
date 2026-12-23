@@ -59,7 +59,6 @@ def lark_map(monkeypatch):
         raw = mapping if isinstance(mapping, str) else json.dumps(mapping)
         monkeypatch.setattr(settings, "lark_mcp_tool_capabilities", raw)
 
-    monkeypatch.setattr(settings, "hotel_mcp_tool_capabilities", "")
     # Reference config for the RAG server too (.env.example carries
     # RAG_MCP_SERVER_URL + RAG_MCP_TOOL_CAPABILITIES): without it the
     # lark_me mission — worker subagent + documents retrieval — would
@@ -184,16 +183,6 @@ def test_collect_drift_unknown_skill_and_builtin_names():
     assert report.unbacked_capabilities == {"m1": ["c_none"]}
     assert report.unknown_skills == {"m1": ["s_absent"]}
     assert not report.ok
-
-
-def test_guest_output_capability_counts_as_mission_capability():
-    missions = [{
-        "mission_id": "m1",
-        "capabilities": [],
-        "harness": {"guest_output": {"register_reply_tools": True, "capability": "guest_cap"}},
-    }]
-    report = collect_drift(missions, {}, {}, [])
-    assert report.unbacked_capabilities == {"m1": ["guest_cap"]}
 
 
 def test_startup_logs_exactly_one_warning_on_drift(lark_map, caplog):

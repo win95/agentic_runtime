@@ -8,9 +8,7 @@ Configure **`HARNESS_SOURCE`** (`db` | `seed`, default `db` in production).
 | Policy | Source of truth |
 |--------|-----------------|
 | RBAC (`user_runnable`) — admin path only | The global harness index (`_get_index`, TTL 30s) — **`HARNESS_SOURCE=db`:** `missions.execution_config.harness` for rows in Postgres; per-row fallback to that mission's seed YAML only when the `harness` key is missing; invalid DB harness → default fallback (see "Failure semantics" below — NOT uniformly closed: `builtin_tools.deny` stays false, so built-ins stay allowed). **Empty table → no missions in index** (no RBAC grants). **`HARNESS_SOURCE=seed`:** all `seeds/missions/*.yaml`. The index is NO LONGER on the execution hot path (see "Load path" below). |
-| Guest `/guest/chat` routing | A light scan (`_scan_guest_routing`): reads only the raw `guest_channel.exposes_public_chat` key per mission — db mode one `SELECT (id, execution_config)`, seed mode the seed YAMLs; a mission whose raw flags say anything is validated with one lenient parse, so a semantically invalid harness cannot route. Exactly one chat mission or `GuestChatMisconfiguredError`. |
 | Per-execution deny / flow / budget / sandbox flags during a run | `load_mission_harness(mission_id)` — one load path, parsed once, cached per mission (see "Load path" below). The run's snapshot (`execution_config.harness`, same as DB after seed) is parsed instead when the execution carries it. |
-| Guest tool registration (`reply_to_guest`, `confirm_booking_create`) | **One function per `HARNESS_SOURCE`** (`guest_output_capabilities()` in `runtime/harness/registry.py`): db mode reads the raw `guest_output` keys from DB rows; seed mode reads the seed YAMLs. No more two hardcoded paths. |
 | No AgentVersion system prompt | The agent class's own fallback: `BaseAgent.fallback_system_prompt` reads the seed YAML; `AdminAgent` returns its own text (no `system_prompt_fallback` Literal anymore) |
 
 ## Load path (Plan B)
@@ -41,9 +39,8 @@ execution_config)` is a thin accessor over it.
   own `execution_config.harness`, that dict is what is parsed
   (memoized); an invalid snapshot falls back to the mission load, not
   straight to default.
-- **Guest routing / caps are NOT the index.** They come from the light
-  raw scan (see the table above). The global index only serves admin
-  lookups (`user_runnable_mission_ids`) and `GET /health`
+- The global index only serves admin lookups
+  (`user_runnable_mission_ids`) and `GET /health`
   (`harness_index_degraded`).
 - **No allowlist.** There is no `HARNESS_MISSION_ALLOWLIST` anymore:
   a split worker loads only its own mission through
@@ -82,15 +79,13 @@ which falls back to the mission load instead — see the table.)
 | DB row has no `harness` key and no seed fallback | Default fallback for that row | warning via `fallback_harness` |
 | `execution_config.harness` invalid during a run | Warn, then fall back to the mission load for that mission | warning (falls back to mission load, not straight to default) |
 | Mission missing (no DB row / no seed file) / no mission id | Default fallback | warning via `fallback_harness` |
-| Guest scan entry with raw guest flags but invalid harness | Entry ignored (no routing, no caps) — the old index build would have fallen back to the closed default | warning via `_guest_flags_validated` |
 
 Default fallback value = `MissionHarness()` unchanged, and it is
 deliberately NOT uniformly closed — do not assume "deny everything":
 
 - closed: `security.user_runnable` false (JWT users cannot run the
-  mission), `guest_channel.exposes_public_chat` false (no guest
-  routing), `flow_subgraph.enabled` false (structured flow off),
-  `guest_output.register_reply_tools` false, both `notifications`
+  mission), `flow_subgraph.enabled` false (structured flow off),
+  both `notifications`
   flags false, `output_files.required` false.
 - OPEN: `builtin_tools.deny` false — deepagents built-ins stay
   allowed under the fallback. Changing any fallback flag needs an
@@ -110,7 +105,6 @@ Docker images copy `seeds/` and `skills/` at build time — rebuild the image
 |-------|---------|
 | `version` | Harness schema version this code understands (default `1`; stamped into DB rows at seed; see "Harness version & compatibility") |
 | `security.user_runnable` | JWT `user` role may `POST /executions` for this mission |
-| `guest_channel.exposes_public_chat` | Route `POST /guest/chat` here (exactly one mission) |
 | `builtin_tools.deny` | Hide/deny deepagents built-ins (hotel) |
 | `builtin_tools.deny_message_template` | Hook message (`{tool_name}` placeholder only) when deny is true |
 | `flow_subgraph.enabled` | Use the structured flow router when skills are mapped |
@@ -123,8 +117,6 @@ Docker images copy `seeds/` and `skills/` at build time — rebuild the image
 | `router.fallback_decision` | `execute` (default) or `hold` when the router model gives no usable decision |
 | `router.history_turns` / `router.history_tokens` | Router-only session history: the last N turns (default 3), one compact line each (user message → status: answer), capped at this many tokens (default ~307 — 30% of `prompt_tokens`; both derive from the window ratio). The deep agent keeps its own history budget |
 | `loops[].preserve_input_keys` | Loop `input` keys whose stored Schedule value wins on re-seed (like `enabled`); the YAML value seeds a fresh row only |
-| `guest_output.register_reply_tools` | Register `reply_to_guest` / booking confirmation tools (seed-time only) |
-| `guest_output.capability` | Registry capability for those synthetic tools |
 | `notifications.notify_admin_actions` | SUCCEEDED runs of this mission notify Slack when output has a non-empty `actions_taken` (admin actions; failures notify for every mission) |
 | `context_budget.reclaim_retrieval_for_history` | Opt-in: move unused retrieval slice into history trim budget |
 | `output_files.required` | Opt-in: `stop_completion` nudges the agent to write top-level report files under `/output` in the live sandbox before stopping (same `list_directory` + run start mtime logic as file export) |

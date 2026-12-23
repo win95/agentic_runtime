@@ -12,9 +12,6 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from runtime.harness.loader import (
-    _SEEDS_MISSIONS,
-    _read_mission_seed_file,
-    iter_mission_seed_paths,
     iter_seed_mission_harnesses,
     load_seed_harness_for_mission,
     parse_mission_harness_lenient,
@@ -56,19 +53,9 @@ _SNAPSHOT_PARSE_CACHE: dict[str, MissionHarness] = {}
 _SNAPSHOT_PARSE_CACHE_MAX = 128
 
 
-class GuestChatMisconfiguredError(RuntimeError):
-    """Guest chat routing unavailable (mis-seeded or duplicate mission)."""
-
-
 @dataclass
 class HarnessIndex:
-    # Guest routing / guest-output caps used to live here (derived by
-    # _derive_guest_routing at index build). Step 3 of plan B removed
-    # them: guest_chat_mission_id() / guest_output_capabilities() now
-    # run their own light raw scan (_scan_guest_routing) instead of
-    # reading the index, so the index is only admin lookups
-    # (user_runnable_mission_ids) + GET /health. The fields are gone —
-    # no test asserts them (checked 2026-11-27).
+    # Admin lookups only (user_runnable_mission_ids) + GET /health.
     by_mission: dict[str, MissionHarness] = field(default_factory=dict)
 
 
@@ -638,143 +625,6 @@ async def effective_harness_async(
     return await load_mission_harness_async(mission_id)
 
 
-def _raw_guest_flags(raw: Any) -> tuple[bool, str | None]:
-    """Gọi từ: runtime/harness/registry.py::_guest_flags_validated"""
-    if not isinstance(raw, dict):
-        return False, None
-    guest_channel = raw.get("guest_channel")
-    exposes = isinstance(guest_channel, dict) and guest_channel.get("exposes_public_chat") is True
-    guest_output = raw.get("guest_output")
-    cap: str | None = None
-    if isinstance(guest_output, dict) and guest_output.get("register_reply_tools") is True:
-        candidate = guest_output.get("capability")
-        if isinstance(candidate, str):
-            candidate = candidate.strip()
-            if candidate:
-                cap = candidate
-    return exposes, cap
-
-
-def _guest_flags_validated(
-    mission_id: str, raw: Any
-) -> tuple[bool, str | None]:
-    """Raw guest flags, but only from a harness dict that lenient-parses."""
-    exposes, cap = _raw_guest_flags(raw)
-    if not exposes and cap is None:
-        return False, None
-    if not isinstance(raw, dict):
-        return False, None
-    try:
-        parse_mission_harness_lenient(raw, source=f"guest-scan:{mission_id}")
-    except ValueError as exc:
-        logger.warning(
-            "Guest routing ignoring mission %s: invalid harness (%s)",
-            mission_id,
-            exc,
-        )
-        return False, None
-    return exposes, cap
-
-
-def _raw_harness_from_seed_file(mission_id: str) -> dict[str, Any] | None:
-    """Gọi từ: runtime/harness/registry.py::_scan_guest_routing_from_db"""
-    path = _SEEDS_MISSIONS / f"{mission_id}.yaml"
-    if not path.is_file():
-        return None
-    try:
-        _mid, data = _read_mission_seed_file(path)
-    except Exception as exc:  # noqa: BLE001 — broken seed file, skip it
-        logger.warning("Skipping invalid seed mission %s: %s", path, exc)
-        return None
-    raw = data.get("harness")
-    return raw if isinstance(raw, dict) else None
-
-
-def _scan_guest_routing_from_seeds() -> tuple[list[str], list[str]]:
-    """Seed-file scan: each seed YAML read raw via"""
-    chat_missions: list[str] = []
-    caps: list[str] = []
-    seen_caps: set[str] = set()
-
-    def _collect(mission_id: str, raw: Any) -> None:
-        exposes, cap = _guest_flags_validated(mission_id, raw)
-        if exposes:
-            chat_missions.append(mission_id)
-        if cap is not None and cap not in seen_caps:
-            seen_caps.add(cap)
-            caps.append(cap)
-
-    for path in iter_mission_seed_paths():
-        try:
-            mission_id, data = _read_mission_seed_file(path)
-        except Exception as exc:  # noqa: BLE001 — broken seed, skip it
-            logger.warning("Skipping invalid seed mission %s: %s", path, exc)
-            continue
-        _collect(mission_id, data.get("harness"))
-    return chat_missions, caps
-
-
-def _scan_guest_routing_from_db() -> tuple[list[str], list[str]]:
-    """Gọi từ: runtime/harness/registry.py::_scan_guest_routing"""
-    from sqlalchemy import select
-
-    from app import models
-    from app.core.db import SessionLocal, engine
-
-    chat_missions: list[str] = []
-    caps: list[str] = []
-    seen_caps: set[str] = set()
-
-    def _collect(mission_id: str, raw: Any) -> None:
-        exposes, cap = _guest_flags_validated(mission_id, raw)
-        if exposes:
-            chat_missions.append(mission_id)
-        if cap is not None and cap not in seen_caps:
-            seen_caps.add(cap)
-            caps.append(cap)
-
-    timeout = _settings().harness_index_db_timeout_seconds
-    db = SessionLocal()
-    try:
-        if engine.dialect.name == "postgresql":
-            from sqlalchemy import text
-
-            db.execute(text(f"SET LOCAL statement_timeout = '{int(timeout * 1000)}'"))
-        rows = db.execute(select(models.Mission.id, models.Mission.execution_config)).all()
-        for mission_id, execution_config in rows:
-            raw = (execution_config or {}).get("harness")
-            if not isinstance(raw, dict):
-                raw = _raw_harness_from_seed_file(str(mission_id))
-            _collect(str(mission_id), raw)
-    finally:
-        db.close()
-    return chat_missions, caps
-
-
-def _scan_guest_routing() -> tuple[list[str], list[str]]:
-    """ONE light scan for guest routing + guest-output caps."""
-    if _harness_source() == "seed":
-        return _scan_guest_routing_from_seeds()
-    try:
-        return _scan_guest_routing_from_db()
-    except Exception as exc:  # noqa: BLE001 — DB down: degrade to seeds
-        logger.warning(
-            "Guest routing DB scan failed (%s) — falling back to seed files",
-            exc,
-        )
-        return _scan_guest_routing_from_seeds()
-
-
-def guest_chat_mission_id() -> str:
-    """Gọi từ: app/routers/guest.py::guest_chat"""
-    chat_missions, _caps = _scan_guest_routing()
-    if len(chat_missions) > 1:
-        raise GuestChatMisconfiguredError("duplicate guest chat missions")
-    if not chat_missions:
-        raise GuestChatMisconfiguredError("no guest chat mission configured")
-    return chat_missions[0]
-
-
 def user_runnable_mission_ids() -> frozenset[str]:
     index = _get_index()
     return frozenset(
@@ -838,12 +688,6 @@ def use_flow_subgraph_harness(
     if harness is None:
         harness = effective_harness(mission_id, execution_config)
     return harness.flow_subgraph.enabled and bool(mapped_skills)
-
-
-def guest_output_capabilities() -> list[str]:
-    """Guest-output capabilities, from the SAME light raw scan as"""
-    _chat_missions, caps = _scan_guest_routing()
-    return caps
 
 
 def resolve_no_version_system_prompt(agent_id: str | None) -> str:

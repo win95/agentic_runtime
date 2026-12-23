@@ -393,22 +393,11 @@ def _shape_result(name: str, result) -> object:
 # Servers this adapter knows, and the settings fields each one reads.
 # The field names are explicit (no dynamic prefix building) so a typo
 # fails loudly at import time instead of silently reading nothing.
-# NOTE (PR #20 leftover): the "hotel" server is DEAD in production —
-# the hotel agent was removed — but the entry stays for test/compat
-# (tests/test_mcp_adapter_metadata.py + tests/conftest.py mock a hotel
-# MCP server). A server with an empty URL is skipped at load time, so
-# this entry is inert unless hotel_mcp_server_url is set — do not point
-# it at a live server; remove it only together with those tests.
 _MCP_SERVERS: dict[str, tuple[str, str, str]] = {
     "lark": (
         "lark_mcp_server_url",
         "lark_mcp_transport",
         "lark_mcp_tool_capabilities",
-    ),
-    "hotel": (
-        "hotel_mcp_server_url",
-        "hotel_mcp_transport",
-        "hotel_mcp_tool_capabilities",
     ),
     "rag": (
         "rag_mcp_server_url",
@@ -425,7 +414,7 @@ _MCP_SERVERS: dict[str, tuple[str, str, str]] = {
 
 # Auth header per server: (header name, settings field holding the
 # value). A server not listed here, or with an empty value, connects
-# without auth headers (lark / hotel: unchanged).
+# without auth headers (lark: unchanged).
 _MCP_SERVER_AUTH: dict[str, tuple[str, str]] = {
     "rag": ("X-API-Key", "rag_service_api_key"),
 }
@@ -484,8 +473,7 @@ def _capability_map(server: str) -> dict[str, _ToolMapping]:
 # still legitimate max_calls keys — a missing env entry must not
 # turn a real MCP cap into a seed failure. Keep in sync with
 # LARK_MCP_TOOL_CAPABILITIES / RAG_MCP_TOOL_CAPABILITIES /
-# AWING_BASE_MCP_TOOL_CAPABILITIES in .env.example. The dead "hotel"
-# (PR #20 removed the hotel agent; its map is test/compat only).
+# AWING_BASE_MCP_TOOL_CAPABILITIES in .env.example.
 KNOWN_MCP_TOOL_NAMES = frozenset(
     {
         # Lark server (LARK_MCP_TOOL_CAPABILITIES, "as" names).

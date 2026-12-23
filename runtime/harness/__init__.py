@@ -3,8 +3,6 @@
 from runtime.harness.registry import (
     effective_harness,
     effective_harness_async,
-    guest_chat_mission_id,
-    guest_output_capabilities,
     load_mission_harness,
     load_mission_harness_async,
     mission_denies_builtin_tools,
@@ -17,8 +15,6 @@ __all__ = [
     "MissionHarness",
     "effective_harness",
     "effective_harness_async",
-    "guest_chat_mission_id",
-    "guest_output_capabilities",
     "load_mission_harness",
     "load_mission_harness_async",
     "mission_denies_builtin_tools",

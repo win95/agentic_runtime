@@ -11,8 +11,7 @@ xác nhận, và không trả control line cho người dùng.
 - Skill map trong `skills/*/SKILL.md` (vd. `skills/agent-lark/SKILL.md`);
   bật bằng `harness.flow_subgraph.enabled: true` trong mission.
 - `ToolCallCap` — thứ tự node (`requires`) và trần tool-call theo flow.
-- Doc: `docs/skill-maps.md`; lịch sử pilot khách sạn:
-  `docs/hotel-reception.md`.
+- Doc: `docs/skill-maps.md`.
 
 ## Chạy / test
 ```bash

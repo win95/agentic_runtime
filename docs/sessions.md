@@ -240,9 +240,9 @@ layer (implemented in `runtime/tracing.py`):
 - **No cross-agent sessions:** the binding rule rejects them. To talk
   to another agent, start a new session.
 
-## User-bound sessions (guest API)
+## User-bound sessions
 
-Sessions are bound to the user who created them (docs/guest-api.md).
+Sessions are bound to the user who created them.
 A JWT user can only join and read their own sessions: creating an
 execution with another user's `session_id` is a 422, and `GET
 /sessions/{id}` for another user's session is a 404 (never 403 — no

@@ -93,8 +93,6 @@ def _mcp_servers(monkeypatch):
     monkeypatch.setattr(settings, "lark_mcp_tool_capabilities", json.dumps(LARK_MAP))
     monkeypatch.setattr(settings, "rag_mcp_server_url", "http://127.0.0.1:9/rag")
     monkeypatch.setattr(settings, "rag_mcp_tool_capabilities", json.dumps(RAG_MAP))
-    monkeypatch.setattr(settings, "hotel_mcp_server_url", "")
-    monkeypatch.setattr(settings, "hotel_mcp_tool_capabilities", "")
 
 
 def _fake_aload(monkeypatch, served: dict[str, list[str]]):

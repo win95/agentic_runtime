@@ -1702,9 +1702,9 @@ class HookMiddleware(AgentMiddleware):
         pre = self._base_context()
         pre.tool_name = tool_name
         pre.tool_input = tool_input
-        # Phase D: async dispatch — request_permission /
-        # enforce_write_preconditions run their DB checks on the async
-        # repos here; the remaining PreToolUse handlers are pure sync
+        # Phase D: async dispatch — request_permission runs its DB
+        # checks on the async repos here; the remaining PreToolUse
+        # handlers are pure sync
         # and run inline inside adispatch. POST_TOOL_USE(_FAILURE)
         # below stays sync dispatch: those handlers are pure.
         decisions = await self.registry.adispatch(HookEvent.PRE_TOOL_USE, pre)

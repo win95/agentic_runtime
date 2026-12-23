@@ -14,7 +14,6 @@ from app.repositories.policy_repository import PolicyRepository
 from app.repositories.sandbox_repository import SessionSandboxRepository
 from app.repositories.schedule_repository import ScheduleRepository
 from app.repositories.session_repository import SessionRepository
-from app.repositories.session_scope_repository import SessionGuestScopeRepository
 from app.repositories.tool_repository import ToolRepository
 
 __all__ = [
@@ -27,7 +26,6 @@ __all__ = [
     "PermissionRequestRepository",
     "PolicyRepository",
     "ScheduleRepository",
-    "SessionGuestScopeRepository",
     "SessionRepository",
     "SessionSandboxRepository",
     "ToolRepository",

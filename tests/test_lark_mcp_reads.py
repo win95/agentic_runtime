@@ -169,12 +169,12 @@ def test_load_mcp_tools_skips_server_without_matching_capability(monkeypatch):
         "lark_mcp_tool_capabilities",
         '{"x": {"capability": "lark_tasks"}}',
     )
-    monkeypatch.setattr(mcp_adapter.settings, "hotel_mcp_server_url", "http://h")
+    monkeypatch.setattr(mcp_adapter.settings, "rag_mcp_server_url", "http://r")
     monkeypatch.setattr(
-        mcp_adapter.settings, "hotel_mcp_tool_capabilities", '{"y": "hotel_reception"}'
+        mcp_adapter.settings, "rag_mcp_tool_capabilities", '{"y": "documents"}'
     )
-    mcp_adapter.load_mcp_tools(["hotel_reception"])
-    assert called == ["hotel"]
+    mcp_adapter.load_mcp_tools(["documents"])
+    assert called == ["rag"]
 
 
 # --- scope guards over MCP-shaped calls -------------------------------------

@@ -51,18 +51,6 @@ def test_load_skills_without_filter_still_loads_all():
     } <= names
 
 
-def test_precondition_catalog_does_not_validate_other_skills(caplog):
-    from runtime import tool_preconditions
-
-    tool_preconditions.reset_precondition_catalog_for_tests()
-    try:
-        with caplog.at_level(logging.WARNING):
-            tool_preconditions.precondition_catalog()
-    finally:
-        tool_preconditions.reset_precondition_catalog_for_tests()
-    assert not [r for r in caplog.records if "names unknown tool" in r.getMessage()]
-
-
 def _lark_mcp_tool_names() -> set[str]:
     """Registry names the live LARK_MCP_TOOL_CAPABILITIES map serves."""
     for line in ENV_EXAMPLE.read_text(encoding="utf-8").splitlines():
