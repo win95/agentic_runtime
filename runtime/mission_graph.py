@@ -278,7 +278,7 @@ async def _build_worker_subagent(
             None,
             None,
             f"Worker '{worker_agent_id}' has no active AgentVersion — "
-            "run make seed-agent AGENT=agent_lark_worker.",
+            f"run make seed-agent AGENT={worker_agent_id}.",
         )
 
     # 2. The worker's session sandbox backend (same session as the

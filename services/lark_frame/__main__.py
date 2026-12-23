@@ -71,6 +71,11 @@ def load_config() -> FrameConfig:
             "LARK_FORWARD_OPENMAUSBOT requires OPENMAUSBOT_WEBHOOK_SOCKET "
             "(the shared Unix socket from the openmausbot service)"
         )
+    if not openmausbot_socket and not _env("LARK_MISSION_ID"):
+        logger.error(
+            "LARK_MISSION_ID is not set — messages routed to the platform "
+            "have no mission to run; set it to an existing mission id"
+        )
     routes_raw = _env("LARK_OPENMAUSBOT_ROUTES", "").strip()
     openmausbot_routes: dict = {}
     if routes_raw:
@@ -122,8 +127,8 @@ def load_config() -> FrameConfig:
         redis_url=_env("REDIS_URL") or None,
         broker_redis_url=_env("CELERY_BROKER_URL") or None,
         transport=transport,
-        # Default agent_lark_me_mission (webhook.MISSION_ID); set
-        # LARK_MISSION_ID=agent_manager_crm_mission to switch the bot.
+        # No default mission (webhook.MISSION_ID is empty): set
+        # LARK_MISSION_ID to the mission this bot runs.
         mission_id=_env("LARK_MISSION_ID", MISSION_ID),
         openmausbot_webhook_socket=openmausbot_socket,
         openmausbot_webhook_credential=(

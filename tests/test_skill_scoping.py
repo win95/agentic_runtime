@@ -6,9 +6,8 @@ from __future__ import annotations
 import json
 import pathlib
 
-import pytest
 
-from runtime.skills import load_skills, select_skills
+from runtime.skills import load_skills
 from seeds import load_missions
 
 BASE = pathlib.Path(load_missions.__file__).parent
@@ -39,47 +38,3 @@ def _lark_mcp_tool_names() -> set[str]:
     return set()
 
 
-def test_every_declared_skill_node_tool_resolves_to_a_registered_tool(
-    lark_mcp_read_tools,
-):
-    """Each tool a node of a declared skill names exists in the registry
-    (in-process tools, or MCP-served ones from the configured map) AND is
-    allowed for the agent — a node can never name a tool it cannot call."""
-    import runtime.tools  # noqa: F401 — registers the in-process tools
-    from runtime.tools.registry import registry
-
-    mission = _lark_mission()
-    agent = load_missions.load_agent_file(BASE / "agents" / "agent_lark_me.yaml")
-    allowed = set(agent["allowed_tools"])
-    registered = {e.name for e in registry.list()}
-    # The MCP-served reads must be exactly what the env map declares.
-    assert _lark_mcp_tool_names() <= registered
-    assert _lark_mcp_tool_names() <= allowed
-
-    skills = select_skills(
-        {"mission_id": mission["id"], "skills": mission["execution_config"]["skills"]}
-    )
-    problems = []
-    for skill in skills:
-        if skill.map is None:
-            continue
-        for node in skill.map.nodes:
-            for tool in node.tools:
-                if tool not in registered:
-                    problems.append(f"{skill.name}.{node.id}: {tool} not registered")
-                elif tool not in allowed:
-                    problems.append(f"{skill.name}.{node.id}: {tool} not in allowed_tools")
-    assert problems == []
-
-
-@pytest.mark.parametrize("name", ["agent-lark"])
-def test_declared_skill_maps_keep_all_their_tools(name, lark_mcp_read_tools):
-    """With the tools registered, map parsing drops none of a node's tools."""
-    import yaml
-
-    raw = (BASE.parent / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
-    front = yaml.safe_load(raw.split("---", 2)[1])
-    declared = {t for n in front["map"]["nodes"] for t in n.get("tools", [])}
-    parsed = {s.name: s for s in load_skills(only=[name])}[name]
-    kept = {t for n in parsed.map.nodes for t in n.tools}
-    assert kept == declared

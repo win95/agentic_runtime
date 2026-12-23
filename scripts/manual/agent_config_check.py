@@ -79,13 +79,11 @@ from _api import (  # noqa: E402
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_MISSION = "system_admin"
 
-# One tool call keeps the small local model deterministic even with the
-# ``stop_completion`` hook forcing a tool turn. The second request is the
-# same so the only difference in its trace is the session-history block.
-DEFAULT_REQUEST = "Hãy gọi system_health một lần và tóm tắt kết quả trong một câu."
-DEFAULT_TURN2_REQUEST = "Hãy gọi system_health một lần nữa và xác nhận ngắn gọn."
+# Short, tool-free requests: the second is the same, so the only
+# difference in its trace is the session-history block.
+DEFAULT_REQUEST = "Giới thiệu ngắn gọn bạn làm được gì, trong một câu."
+DEFAULT_TURN2_REQUEST = "Nhắc lại ngắn gọn câu trả lời trước của bạn."
 
 
 class Report:
@@ -436,9 +434,11 @@ def check_static(report: Report, config: dict) -> None:
 # --- Live run + trace --------------------------------------------------------
 
 
-def run_turn(session_id: str, request: str, timeout: float) -> tuple[dict, float]:
+def run_turn(
+    mission_id: str, session_id: str, request: str, timeout: float
+) -> tuple[dict, float]:
     """Submit one turn in the session and wait for its terminal state."""
-    execution = submit(DEFAULT_MISSION, {"request": request}, session_id=session_id)
+    execution = submit(mission_id, {"request": request}, session_id=session_id)
     return wait_for(execution["execution_id"], timeout=timeout)
 
 
@@ -725,7 +725,7 @@ def main() -> int:
     parser.add_argument("--session-id", default=None,
                         help="reuse a session id (default: sess-cfg-<8 hex>)")
     parser.add_argument("--request", default=DEFAULT_REQUEST,
-                        help="turn 1 request sent to system_admin")
+                        help="turn 1 request sent to the mission")
     parser.add_argument("--turn2-request", default=DEFAULT_TURN2_REQUEST,
                         help="turn 2 request (same session, sees turn 1)")
     parser.add_argument("--no-trace", action="store_true",
@@ -738,8 +738,8 @@ def main() -> int:
                         help="delete this session's execution rows afterwards")
     parser.add_argument(
         "--mission",
-        default=DEFAULT_MISSION,
-        help="mission id to check (default: system_admin)",
+        required=True,
+        help="mission id to check",
     )
     parser.add_argument(
         "--static-only",
@@ -800,7 +800,7 @@ def main() -> int:
             ("turn 1", args.request),
             ("turn 2", args.turn2_request),
         ):
-            execution, elapsed = run_turn(session_id, request, args.timeout)
+            execution, elapsed = run_turn(mission_id, session_id, request, args.timeout)
             executions.append(execution)
             print(f"\n[{label}] {execution['execution_id']} "
                   f"{execution['status']} in {elapsed:.1f}s "

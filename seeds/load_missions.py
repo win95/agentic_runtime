@@ -572,10 +572,10 @@ if __name__ == "__main__":
         description="Seed missions/agents/schedules from YAML")
     _parser.add_argument(
         "--agent", default=None,
-        help="seed only this agent (file stem, e.g. agent_lark_me)")
+        help="seed only this agent (file stem, e.g. my_agent)")
     _parser.add_argument(
         "--mission", default=None,
-        help="seed only this mission (file stem, e.g. agent_lark_me_mission)")
+        help="seed only this mission (file stem, e.g. my_agent_mission)")
     _args = _parser.parse_args()
     _failures = main(agent=_args.agent, mission=_args.mission)
     if _failures:

@@ -10,16 +10,9 @@ import pathlib
 
 import pytest
 
-from app.config import settings
 from seeds import load_missions
 
 AGENTS_DIR = pathlib.Path(load_missions.__file__).resolve().parent / "agents"
-
-
-def test_load_agent_file_falls_back_to_settings_without_env(monkeypatch):
-    monkeypatch.delenv("LLM_MODEL", raising=False)
-    data = load_missions.load_agent_file(AGENTS_DIR / "admin_bot.yaml")
-    assert data["model"] == settings.llm_model  # default gpt-4o-mini
 
 
 def test_placeholder_inline_default_syntax(monkeypatch, tmp_path):

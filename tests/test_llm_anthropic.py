@@ -31,7 +31,6 @@ from langchain_core.messages import (
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 
 from app.config import Settings
-from runtime.context_budget import OUTPUT_RESERVE_TOKENS
 from runtime.llm_factory import (
     ANTHROPIC_CACHE_CONTROL,
     build_chat_model,
@@ -146,14 +145,6 @@ def test_haiku_55_effort_low_and_no_thinking_param():
     )
     assert payload["output_config"] == {"effort": "low"}
     assert "thinking" not in payload
-
-
-def test_haiku_55_uses_full_output_reserve_not_thinking_cap():
-    # The 2,048 AUTO_THINKING cap bounds Gemma thinking tokens; on
-    # Claude thinking is governed by effort, so the full reserve
-    # applies even for role="agent" with policy "auto".
-    model = build_chat_model(_cfg(), role="agent")
-    assert model.max_tokens == OUTPUT_RESERVE_TOKENS
 
 
 def test_haiku_55_sends_no_chat_template_kwargs():

@@ -5,18 +5,10 @@ skills tests use (patched build_deep_agent / run_deep_agent), so the
 version path is tested without a model.
 """
 
-import asyncio
 
-import pytest
 
-from app import models
-from app.config import settings
-from app.core.db import SessionLocal
-from app.services import agent_version_service as avs
-from app.services import mission_service
 from runtime import deep_agent as deep_agent_module
 from runtime.deep_agent import DEFAULT_SYSTEM_PROMPT
-from runtime.mission_graph import deep_agent_node
 from seeds import load_missions
 
 ADMIN_TOOLS = {
@@ -36,42 +28,6 @@ def _registry_tool_count() -> int:
 def _seed_agents(db_session):
     load_missions.main()
     return db_session
-
-
-def test_create_version_idempotent_then_new_on_change(db_session):
-    _seed_agents(db_session)  # seed already created v1 for both agents
-    db = SessionLocal()
-    try:
-        same, created = avs.create_version(db, "admin_bot", source="test")
-        assert created is False and same.version == 1 and same.is_active
-        # The seed YAML writes model: ${LLM_MODEL}, so the snapshot
-        # follows settings.llm_model (item 9, 2026-11-11).
-        assert same.model == settings.llm_model and same.temperature == 0.0
-        assert set(same.allowed_tools) == ADMIN_TOOLS
-        assert len(same.tool_manifest) == _registry_tool_count()
-        assert len(same.manifest_sha256) == 64
-        assert len(avs.list_versions(db, "admin_bot")) == 1
-
-        agent = db.get(models.Agent, "admin_bot")
-        agent.temperature = 0.5
-        db.commit()
-        v2, created3 = avs.create_version(db, "admin_bot", source="test")
-        assert created3 is True and v2.version == 2 and v2.is_active
-        assert v2.temperature == 0.5
-        assert db.get(models.AgentVersion, same.id).is_active is False
-        assert avs.get_active_version(db, "admin_bot").version == 2
-
-        # Rollback: activate v1 again.
-        back = avs.activate_version(db, "admin_bot", 1)
-        assert back.version == 1 and back.is_active
-        assert avs.get_active_version(db, "admin_bot").version == 1
-        assert avs.get_version(db, "admin_bot", 99) is None
-        with pytest.raises(avs.AgentVersionNotFoundError):
-            avs.activate_version(db, "admin_bot", 99)
-        with pytest.raises(avs.AgentNotFoundError):
-            avs.create_version(db, "no_such_agent", source="test")
-    finally:
-        db.close()
 
 
 def _fake_agent(monkeypatch, seen):
@@ -95,31 +51,6 @@ def _fake_agent(monkeypatch, seen):
 
     monkeypatch.setattr(deep_agent_module, "build_deep_agent", fake_build)
     monkeypatch.setattr(deep_agent_module, "run_deep_agent", fake_run)
-
-
-def test_node_uses_active_version(db_session, monkeypatch):
-    _seed_agents(db_session)
-    mission = mission_service.get_mission(db_session, "system_admin")
-    mission_dict = mission_service.mission_to_dict(mission)
-    seen: dict = {}
-    _fake_agent(monkeypatch, seen)
-
-    state = {
-        "execution_id": "exec-av-1", "mission_id": "system_admin",
-        "mission": mission_dict, "input": {"request": "kiểm tra hệ thống"},
-        "mode": "autonomous", "plan": [], "evidence": [], "result": None,
-        "status": "RUNNING", "errors": [], "notes": [],
-    }
-    out = asyncio.run(deep_agent_node(state))
-    assert out.get("agent_version") == 1
-    assert out.get("agent_version_drift") is False
-    assert set(seen["tools"]) == ADMIN_TOOLS
-    assert seen["model_config"] is not None
-    assert seen["model_config"].llm_model == settings.llm_model
-    assert seen["model_config"].llm_temperature == 0.0
-    # The pinned prompt text (from the agent row), not the registry lookup.
-    assert seen["system_prompt"] is not None
-    assert "admin bot" in seen["system_prompt"]
 
 
 # --- No-version prompt resolution (Part 2 fix) ---

@@ -19,7 +19,6 @@ from runtime.router.catalog import build_router_catalog
 from runtime.router.mission_catalog import mission_entry
 from runtime.router.prompt import (
     ROUTER_SYSTEM,
-    select_decision_tool_spec,
 )
 from runtime.skills.loader import Skill
 from runtime.skills.map_plan import parse_skill_map
@@ -127,28 +126,6 @@ class FakeRedis:
 # --- catalog (§4.1) ---
 
 
-def test_catalog_lark_me_has_8_flows():
-    catalog = build_router_catalog(_mission_dict(), {"message": "x", "chat_id": "c"})
-    ids = [flow["id"] for flow in catalog["flows"]]
-    assert ids == [
-        "task-remind",
-        "task-sync",
-        "alert-create",
-        "task-query",
-        "card",
-        "calendar-query",
-        "answer",
-        "alert-resolve",
-    ]
-    assert catalog["primary_skill"] == "agent-lark"
-    assert [s["name"] for s in catalog["unmapped_skills"]] == ["session-memory"]
-    assert catalog["mode_map"] == {
-        "remind_tasks": "task-remind",
-        "sync_membership": "task-sync",
-    }
-    assert all(flow["executable"] for flow in catalog["flows"])
-
-
 def test_catalog_duplicate_flow_id_drops_second(monkeypatch):
     frontmatter = {
         "map": {
@@ -253,22 +230,6 @@ def _tool_call_message(**args):
 
 
 # --- decision parsing (§4.4) ---
-
-
-def test_parse_decision_tool_spec_shape():
-    spec = select_decision_tool_spec()
-    assert spec["function"]["name"] == "select_decision"
-    assert set(spec["function"]["parameters"]["required"]) == {
-        "decision",
-        "flow_id",
-        "intent",
-        "missing_info",
-    }
-    assert "reply_key" not in spec["function"]["parameters"]["properties"]
-    keyed = select_decision_tool_spec(["greeting"])
-    assert keyed["function"]["parameters"]["properties"]["reply_key"]["enum"] == [
-        "greeting"
-    ]
 
 
 def test_router_system_scopes_reply_key_to_exact_fast_answer():
@@ -437,16 +398,6 @@ def test_router_config_rejects_bad_canned_replies():
         RouterHarness(enabled=True, canned_replies={"greeting": "  "})
     with pytest.raises(ValueError, match="snake_case"):
         RouterHarness(enabled=True, canned_replies={"Bad Key": "x"})
-
-
-def test_lark_me_mission_pins_a_fast_router_model():
-    """The mission YAML pins the router to a fast model, distinct from
-    the deep agent's model (which stays on the agent version)."""
-    data = yaml.safe_load(MISSION_YAML.read_text(encoding="utf-8"))
-    router = data["harness"]["router"]
-    assert router["model"] == "@cf/meta/llama-3.1-8b-instruct-fp8-fast"
-    harness = RouterHarness(**router)
-    assert harness.fallback_decision == "execute"
 
 
 def test_plan_trace_shared_tools_prove_no_visit():

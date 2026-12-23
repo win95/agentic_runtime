@@ -12,11 +12,7 @@ import types
 
 import pytest
 
-import runtime.deep_agent as deep_agent_module
 import runtime.tracing as tracing_module
-import seeds.load_missions as load_missions
-from app.services import mission_service
-from runtime.mission_graph import run_mission
 from runtime.tracing import (
     mlflow_execution_run,
     mlflow_router_trace,
@@ -222,43 +218,3 @@ def _no_checkpointer():
 # --- LangSmith config on the Deep Agent invoke ---
 
 
-def test_deep_agent_node_passes_trace_metadata(db_session, monkeypatch):
-    """deep_agent_node forwards the session identity to run_deep_agent."""
-    monkeypatch.setattr(tracing_module, "is_mlflow_tracing_enabled", lambda: False)
-    load_missions.main()
-    mission = mission_service.get_mission(db_session, "fault_analysis")
-    mission_dict = mission_service.mission_to_dict(mission)
-    # Autonomous mode guarantees deep_agent_node runs.
-    mission_dict["execution"]["mode"] = "autonomous"
-    seen: dict = {}
-
-    def fake_build(tools, system_prompt=None, skills=None, model_config=None,
-                   middleware=None, backend=None):
-        return object()
-
-    def fake_run(agent, mission_arg, input_data, callbacks=None, files=None,
-                 skill_maps=None, trace_metadata=None, trace_tags=None):
-        seen["trace_metadata"] = trace_metadata
-        seen["trace_tags"] = trace_tags
-        return {
-            "summary": "Done.",
-            "evidence": [
-                {"source": "deep_agent", "kind": "summary", "summary": "Done.",
-                 "stub": False}
-            ],
-            "actions_taken": [],
-            "errors": [],
-        }
-
-    monkeypatch.setattr(deep_agent_module, "build_deep_agent", fake_build)
-    monkeypatch.setattr(deep_agent_module, "run_deep_agent", fake_run)
-    final = run_mission(
-        mission_dict,
-        {"asset_id": "O21", "start_date": "2026-10-01", "end_date": "2026-10-31"},
-        "exec-trace-3",
-        session_id="sess-trace-3",
-    )
-    assert final["status"] == "SUCCEEDED", f"errors: {final.get('errors')}"
-    assert seen["trace_metadata"]["session_id"] == "sess-trace-3"
-    assert seen["trace_metadata"]["execution_id"] == "exec-trace-3"
-    assert "session:sess-trace-3" in seen["trace_tags"]

@@ -89,8 +89,11 @@ class RouteDecision:
     message: NormalizedMessage | None = None
 
 
-# The frame's default mission (env LARK_MISSION_ID overrides it).
-DEFAULT_LARK_MISSION_ID = "agent_lark_me_mission"
+# The frame's default mission: none. Set env LARK_MISSION_ID to the
+# mission the platform path enqueues (OpenMausBot forwarding needs none).
+# An empty default keeps session ids unchanged: the default mission is
+# left out of the session hash (see session_id_for).
+DEFAULT_LARK_MISSION_ID = ""
 
 
 def session_id_for(

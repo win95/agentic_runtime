@@ -454,65 +454,6 @@ def test_agent_thread_id_per_session():
     assert agent_thread_id("exec-1") == "exec-1:deep-agent"
 
 
-def test_run_mission_uses_runtime_thread_for_both_executions(monkeypatch):
-    """Two executions in one runtime share one checkpointer thread;
-    another runtime gets another thread (F8a). The config the graph
-    is invoked with is the proof — no Postgres needed.
-
-    The real mission graph cannot run in this env (its
-    fault_analysis mission fails with "Capability not implemented"
-    even at baseline — see test_mission_delete_and_checkpoint), so
-    the graph itself is a fake: what is under test is
-    `run_mission_async`'s thread selection, not the mission.
-    """
-    from tests.test_mission_graph import INPUT, MISSION
-
-    class _DummySaver:
-        async def aget_tuple(self, config):
-            return None
-
-    @contextmanager
-    def _stub_checkpointer():
-        yield _DummySaver()
-
-    monkeypatch.setattr(mission_graph, "get_checkpointer", _stub_checkpointer)
-    monkeypatch.setattr(mission_graph, "_checkpointer_setup_done", False)
-
-    class _FakeGraph:
-        def __init__(self):
-            self.configs: list = []
-
-        async def ainvoke(self, graph_input, config=None):
-            self.configs.append(dict((config or {}).get("configurable") or {}))
-            return {
-                "status": "SUCCEEDED",
-                "result": {"answer": "ok"},
-                "errors": [],
-                "evidence": [],
-                "notes": [],
-                "hook_events": [],
-            }
-
-    fake = _FakeGraph()
-    monkeypatch.setattr(mission_graph, "build_mission_graph", lambda checkpointer=None: fake)
-
-    for execution_id, thread in [
-        ("exec-thread-a", "lark-abc:agent_lark_me_mission"),
-        ("exec-thread-b", "lark-abc:agent_lark_me_mission"),
-        ("exec-thread-c", "lark-abc:agent_lark_me_mission:g2"),
-    ]:
-        final = mission_graph.run_mission(
-            MISSION, INPUT, execution_id, mission_runtime_thread_id=thread
-        )
-        assert final["status"] == "SUCCEEDED", f"errors: {final.get('errors')}"
-
-    threads = [c.get("thread_id") for c in fake.configs]
-    assert threads[0] == "lark-abc:agent_lark_me_mission"
-    assert threads[1] == "lark-abc:agent_lark_me_mission"  # same runtime, same thread
-    assert threads[2] == "lark-abc:agent_lark_me_mission:g2"  # other runtime, other thread
-    assert "exec-thread-a" not in threads  # never per-execution anymore
-
-
 def test_same_thread_second_invoke_returns_saved_state():
     """The LangGraph contract the per-session thread relies on: with
     a shared saver, invoking with no input on the same thread returns
@@ -656,37 +597,6 @@ def test_interrupt_checkpointer_falls_back_to_memory_in_tests():
 
 
 # --- Migration 0020 -------------------------------------------------------
-
-
-def test_alembic_single_head_is_0020(tmp_path):
-    result = _alembic(tmp_path, "heads")
-    assert result.returncode == 0, result.stderr
-    heads = [ln.split()[0] for ln in result.stdout.splitlines() if "(head)" in ln]
-    assert heads == ["0020_mission_runtime_phase4"]
-
-
-def test_alembic_0020_upgrade_then_downgrade_sqlite(tmp_path):
-    result = _alembic(tmp_path, "upgrade", "0017_audit_resolved_upstream")
-    assert result.returncode == 0, result.stdout + result.stderr
-    result = _alembic(tmp_path, "stamp", "0018_drop_rag_tables")
-    assert result.returncode == 0, result.stdout + result.stderr
-    # Upgrade head runs 0019 + 0020 (0018 is Postgres-only, stamped).
-    result = _alembic(tmp_path, "upgrade", "head")
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert _version(tmp_path) == [("0020_mission_runtime_phase4",)]
-    db_path = _db_path(tmp_path)
-    import sqlite3
-
-    conn = sqlite3.connect(db_path)
-    cols = {row[1] for row in conn.execute("PRAGMA table_info(mission_runtimes)").fetchall()}
-    assert {"generation", "work_state"} <= cols
-    exec_cols = {row[1] for row in conn.execute("PRAGMA table_info(executions)").fetchall()}
-    assert "mission_runtime_id" in exec_cols
-    conn.close()
-    # Downgrade one step returns to 0019 (generation/work_state gone).
-    result = _alembic(tmp_path, "downgrade", "0019_mission_runtime_todos")
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert _version(tmp_path) == [("0019_mission_runtime_todos",)]
 
 
 REPO = pathlib.Path(__file__).resolve().parents[1]

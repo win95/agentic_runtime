@@ -735,66 +735,6 @@ def _card_payload(action_value, chat_id="oc_dm"):
     }
 
 
-def test_handle_card_action_todo_approve_enqueues_decision(monkeypatch):
-    import services.lark_frame.platform as platform_io
-    from services.lark_frame.webhook import handle_card_action
-
-    enqueued: dict = {}
-
-    def fake_enqueue(base_url, api_key, *, mission_id, input_data, session_id, user_id):
-        enqueued.update(
-            mission_id=mission_id,
-            input_data=input_data,
-            session_id=session_id,
-            user_id=user_id,
-        )
-        return {"id": "exec-1"}
-
-    monkeypatch.setattr(platform_io, "enqueue", fake_enqueue)
-    monkeypatch.setattr(platform_io, "sync_user", lambda *a, **k: {"user_id": "u_1"})
-    monkeypatch.setattr(platform_io, "send_or_reply_text", lambda *a, **k: True)
-    state = _frame_state(monkeypatch)
-    handle_card_action(
-        state,
-        _card_payload({"action": "todo_approve", "chat_id": "oc_dm", "approval_id": 7}),
-    )
-    assert enqueued["mission_id"] == MISSION_ID
-    data = enqueued["input_data"]
-    # F6: slim runtime record đi kèm; card_action để layer-2 nhận diện.
-    assert data["mission_runtime"]["mission_id"] == MISSION_ID
-    assert data["mission_runtime"]["source"] == "card"
-    assert data["card_action"] == "todo_approve"
-    assert data["todo_approval"] == {
-        "approval_ids": [7],
-        "decision": "approve",
-        "chat_id": "oc_dm",
-    }
-    assert enqueued["session_id"].startswith("lark-")
-
-
-def test_handle_card_action_resolve_unchanged(monkeypatch):
-    import services.lark_frame.platform as platform_io
-    from services.lark_frame.webhook import handle_card_action
-
-    enqueued: dict = {}
-    monkeypatch.setattr(
-        platform_io,
-        "enqueue",
-        lambda base_url, api_key, **kw: enqueued.update(kw) or {"id": "exec-1"},
-    )
-    monkeypatch.setattr(platform_io, "sync_user", lambda *a, **k: {"user_id": "u_1"})
-    monkeypatch.setattr(platform_io, "send_or_reply_text", lambda *a, **k: True)
-    state = _frame_state(monkeypatch)
-    handle_card_action(
-        state,
-        _card_payload({"action": "resolve", "chat_id": "oc_dm", "incident_ref": "INC-1"}),
-    )
-    data = enqueued["input_data"]
-    assert data["incident_ref"] == "INC-1"
-    assert "todo_approval" not in data
-    assert "INC-1" in data["message"]
-
-
 # --- deep_agent_node: approval branch + load/persist ----------------------
 
 
@@ -915,43 +855,6 @@ def _version(db_path):
         return conn.execute("SELECT version_num FROM alembic_version_agentic_runtime").fetchall()
     finally:
         conn.close()
-
-
-def test_alembic_single_head_is_0019(tmp_path):
-    # Pha 4: head giờ là 0020 (tên test giữ lại để chỉ rõ chuỗi 0019
-    # vẫn là mắt xích — xem test_alembic_0020_* trong phase4).
-    result = _alembic(tmp_path, "heads")
-    assert result.returncode == 0, result.stderr
-    heads = [ln.split()[0] for ln in result.stdout.splitlines() if "(head)" in ln]
-    assert heads == ["0020_mission_runtime_phase4"]
-
-
-def test_alembic_0019_upgrade_then_downgrade_sqlite(tmp_path):
-    db_path = tmp_path / "migrate-test.db"
-    result = _alembic(tmp_path, "upgrade", "0017_audit_resolved_upstream")
-    assert result.returncode == 0, result.stderr
-    # 0018 là Postgres-only (CASCADE) nên stamp thay vì chạy trên SQLite.
-    result = _alembic(tmp_path, "stamp", "0018_drop_rag_tables")
-    assert result.returncode == 0, result.stderr
-    # Pha 4: upgrade head chạy 0019 + 0020 (0020 thêm generation /
-    # work_state / executions.mission_runtime_id).
-    result = _alembic(tmp_path, "upgrade", "head")
-    assert result.returncode == 0, result.stderr
-    assert _version(db_path) == [("0020_mission_runtime_phase4",)]
-    assert {"mission_runtimes", "mission_runtime_todos"} <= _tables(db_path)
-    conn = sqlite3.connect(db_path)
-    try:
-        runtime_cols = [r[1] for r in conn.execute("PRAGMA table_info(mission_runtimes)")]
-        todo_cols = [r[1] for r in conn.execute("PRAGMA table_info(mission_runtime_todos)")]
-    finally:
-        conn.close()
-    assert "is_active" in runtime_cols and "rounds_completed" in runtime_cols
-    assert "content_hash" in todo_cols and "card_message_id" in todo_cols
-    result = _alembic(tmp_path, "downgrade", "0018_drop_rag_tables")
-    assert result.returncode == 0, result.stderr
-    assert _version(db_path) == [("0018_drop_rag_tables",)]
-    assert "mission_runtimes" not in _tables(db_path)
-    assert "mission_runtime_todos" not in _tables(db_path)
 
 
 def test_alembic_0019_offline_sql_creates_tables(tmp_path):

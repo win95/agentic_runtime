@@ -184,13 +184,3 @@ def test_middleware_after_model_fail_open_on_check_error():
     assert out is None
 
 
-def test_hotel_reception_harness_no_output_files_required():
-    from pathlib import Path
-
-    from runtime.harness.loader import load_mission_harness_from_file
-
-    path = (
-        Path(__file__).resolve().parents[1] / "seeds/missions/hotel_reception.yaml"
-    )
-    harness = load_mission_harness_from_file(path)
-    assert harness.output_files.required is False

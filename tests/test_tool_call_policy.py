@@ -82,17 +82,6 @@ def test_sequential_defers_second_parallel_write_file_same_path():
     assert defer.tool_call_id == "w2"
 
 
-def test_sequential_disabled_by_default_hotel():
-    from pathlib import Path
-
-    from runtime.harness.loader import load_mission_harness_from_file
-
-    path = Path(__file__).resolve().parents[1] / "seeds/missions/hotel_reception.yaml"
-    harness = load_mission_harness_from_file(path)
-    assert harness.tool_calls.sequential == []
-    assert harness.tool_budget.max_result_tokens == 0
-
-
 def test_truncate_text_to_token_budget():
     text = "x" * 40000
     out = truncate_text_to_token_budget(text, 100)

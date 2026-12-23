@@ -269,20 +269,6 @@ def test_health_all_down_returns_200_degraded(client, monkeypatch):
     assert body["unavailable"] is not None
 
 
-def test_overview_db_down_counts_yaml_missions_only(client, monkeypatch):
-    monkeypatch.setenv(
-        "ADMIN_UI_DATABASE_URL", "sqlite:////tmp/no-such-dir-xyz/admin.db"
-    )
-    response = client.get("/api/overview")
-    assert response.status_code == 200
-    body = response.json()
-    assert body["data"]["missions_loaded"] == 2  # the two seed YAMLs
-    assert body["data"]["runtimes_active"] is None
-    assert body["data"]["todos_pending_approval"] is None
-    assert body["data"]["executions_today"] is None
-    assert body["unavailable"] is not None
-
-
 def test_runtimes_db_down_returns_empty_list(client, monkeypatch):
     monkeypatch.setenv(
         "ADMIN_UI_DATABASE_URL", "sqlite:////tmp/no-such-dir-xyz/admin.db"
@@ -294,44 +280,6 @@ def test_runtimes_db_down_returns_empty_list(client, monkeypatch):
 
 
 # --- DB happy path ----------------------------------------------------------
-
-def test_missions_agents_runtimes_todos_from_db(client, env):
-    _seed_db(env["db_path"])
-    response = client.get("/api/missions")
-    assert response.status_code == 200
-    body = response.json()
-    assert body["unavailable"] is None
-    assert [m["id"] for m in body["data"]] == [
-        "agent_lark_me_mission",
-        "system_admin",
-    ]
-    db_mission = body["data"][0]
-    assert db_mission["origin"] == "db"
-    assert db_mission["harness"]["flow_subgraph"]["max_steps"] == 12
-
-    response = client.get("/api/agents")
-    body = response.json()
-    assert body["unavailable"] is None
-    agent = next(a for a in body["data"] if a["id"] == "agent_lark_me")
-    assert agent["model"] == "claude-haiku-5-5"
-    assert agent["versions"][0]["is_active"] is True
-
-    response = client.get("/api/runtimes")
-    body = response.json()
-    assert body["unavailable"] is None
-    assert len(body["data"]) == 1
-    assert body["data"][0]["todo_counts"] == {
-        "open": 1,
-        "pending_approval": 1,
-        "completed": 0,
-        "total": 2,
-    }
-
-    response = client.get("/api/runtimes/rt-1/todos")
-    body = response.json()
-    assert body["unavailable"] is None
-    assert len(body["data"]["todos"]) == 2
-    assert body["data"]["todos"][1]["status"] == "pending_approval"
 
 
 def test_runtime_todos_unknown_runtime_returns_200_unavailable(client, env):

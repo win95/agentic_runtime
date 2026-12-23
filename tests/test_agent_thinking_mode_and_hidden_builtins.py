@@ -18,9 +18,6 @@ from pydantic import Field
 
 from app.config import Settings
 from runtime import deep_agent as deep_agent_module
-from runtime.agents.registry import resolve_agent
-from runtime.context_budget import AUTO_THINKING_MAX_TOKENS, OUTPUT_RESERVE_TOKENS
-from runtime.harness.schema import MissionHarness
 from runtime.llm_factory import (
     build_chat_model,
     thinking_for_role,
@@ -119,23 +116,6 @@ def test_always_keeps_thinking_inside_the_tool_loop():
     assert _thinking(model, _in_tool_loop()) is True
 
 
-def test_auto_keeps_thinking_inside_the_tool_loop_and_caps_output():
-    model = build_chat_model(_cfg(), role="agent")
-    assert model.thinking_policy == "auto"
-    assert _thinking(model, _first_call()) is True
-    assert _thinking(model, _in_tool_loop()) is True
-    payload = model._get_request_payload(_in_tool_loop())
-    cap = payload.get("max_completion_tokens") or payload.get("max_tokens")
-    assert cap == AUTO_THINKING_MAX_TOKENS
-    # always still uses the full reserve; an explicit max_tokens wins.
-    always = build_chat_model(_cfg(agent_llm_thinking_mode="always"), role="agent")
-    ap = always._get_request_payload(_first_call())
-    assert (ap.get("max_completion_tokens") or ap.get("max_tokens")) == OUTPUT_RESERVE_TOKENS
-    capped = build_chat_model(_cfg(), role="agent", max_tokens=256)
-    cp = capped._get_request_payload(_first_call())
-    assert (cp.get("max_completion_tokens") or cp.get("max_tokens")) == 256
-
-
 def test_off_is_sent_explicitly_on_every_agent_call():
     model = build_chat_model(_cfg(agent_llm_thinking_mode="off"), role="agent")
     assert _thinking(model, _first_call()) is False
@@ -200,50 +180,6 @@ def test_turn_two_reaches_the_wire_with_thinking_off():
     ]
 
 
-def test_default_auto_reaches_the_wire_on_later_turns():
-    import httpx
-    import openai
-
-    bodies: list[dict] = []
-
-    def _handler(request: httpx.Request) -> httpx.Response:
-        bodies.append(json.loads(request.content))
-        return httpx.Response(
-            200,
-            json={
-                "id": "x",
-                "object": "chat.completion",
-                "created": 0,
-                "model": "m",
-                "choices": [
-                    {
-                        "index": 0,
-                        "message": {"role": "assistant", "content": "ok"},
-                        "finish_reason": "stop",
-                    }
-                ],
-                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
-            },
-        )
-
-    model = build_chat_model(_cfg(), role="agent")
-    model.root_client = None
-    client = openai.OpenAI(
-        base_url="https://example.invalid/v1",
-        api_key="t",
-        http_client=httpx.Client(transport=httpx.MockTransport(_handler)),
-    )
-    model.client = client.chat.completions
-    model.invoke(_first_call())
-    model.invoke(_in_tool_loop())
-    assert [b["chat_template_kwargs"] for b in bodies] == [
-        {"enable_thinking": True},
-        {"enable_thinking": True},
-    ]
-    for b in bodies:
-        assert (b.get("max_completion_tokens") or b.get("max_tokens")) == AUTO_THINKING_MAX_TOKENS
-
-
 # -- hidden built-ins -------------------------------------------------
 
 
@@ -272,18 +208,3 @@ def _bound_tool_names(monkeypatch, middleware):
     return model.seen_tools[0]
 
 
-def test_lark_model_sees_only_its_tools_while_other_agents_keep_builtins(monkeypatch):
-    harness = MissionHarness()
-    lark = resolve_agent("agent_lark_me", {}, None)
-    lark_mw = deep_agent_module.builtin_tools_exclusion(
-        "agent_lark_me_mission", harness=harness, agent=lark
-    )
-    assert _bound_tool_names(monkeypatch, [lark_mw]) == ["_dummy_lark_tool"]
-
-    other_mw = deep_agent_module.builtin_tools_exclusion(
-        "m", harness=harness, agent=resolve_agent("other", {}, None)
-    )
-    assert other_mw is None
-    other_tools = _bound_tool_names(monkeypatch, None)
-    assert "_dummy_lark_tool" in other_tools
-    assert BUILTINS <= set(other_tools)

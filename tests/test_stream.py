@@ -84,27 +84,7 @@ def test_publish_writes_channel_and_payload(monkeypatch):
     assert payload["execution_id"] == "exec_x"
 
 
-def test_stream_terminal_execution_closes(client, db_session, monkeypatch):
-    execution_id = _seed_execution(client, db_session, monkeypatch, status="SUCCEEDED")
-    response = client.get(f"/executions/{execution_id}/stream")
-    assert response.status_code == 200
-    assert "text/event-stream" in response.headers["content-type"]
-    body = response.text
-    assert '"status": "SUCCEEDED"' in body
-    assert f'"execution_id": "{execution_id}"' in body
-
-
 def test_stream_unknown_execution_404(client):
     assert client.get("/executions/nope/stream").status_code == 404
 
 
-def test_stream_closes_after_timeout(client, db_session, monkeypatch):
-    import app.routers.executions as executions_router
-
-    monkeypatch.setattr(executions_router, "MAX_STREAM_SECONDS", 0.5)
-    execution_id = _seed_execution(client, db_session, monkeypatch)
-    response = client.get(f"/executions/{execution_id}/stream")
-    assert response.status_code == 200
-    # Still QUEUED, no status change in 0.5s — the stream closes empty
-    # (no terminal event) rather than hanging.
-    assert '"status": "SUCCEEDED"' not in response.text

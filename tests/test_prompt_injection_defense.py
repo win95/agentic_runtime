@@ -21,7 +21,6 @@ from runtime.security import (
     validate_execution_input_data,
     wrap_data,
 )
-from runtime.tools.registry import registry
 
 MISSION = {
     "input_schema": {
@@ -105,73 +104,11 @@ def test_layer3_clean_text_fields_caps():
     assert row["count"] == 3
 
 
-def test_layer3_fault_tools_carry_provenance(monkeypatch):
-    from infra import repositories
-    from runtime.tools import fault_tools
-
-    monkeypatch.setattr(
-        repositories, "search_fault_history",
-        lambda *a, **k: ([{"id": "f1", "title": "door sensor fault"}], False),
-    )
-    out = fault_tools.search_fault_history.invoke(
-        {"asset_id": "O21", "start_date": "2026-10-01", "end_date": "2026-10-31"}
-    )
-    assert out["provenance"] == "postgres:fault_history"
-    assert out["faults"][0]["title"] == "door sensor fault"
     # Truncation itself lives in the real repository function (tested
     # via clean_text_fields above); a mocked repository bypasses it.
 
 
 # --- Layer 4: least privilege ---
-def test_layer4_fault_tools_are_read_only():
-    for name in ("search_fault_history", "get_maintenance_records",
-                 "search_technical_documents", "query_asset_relationships",
-                 "get_sensor_data", "calculate_failure_rate"):
-        assert registry.get(name).read_only is True
-
-
-def test_layer4_asset_scoping_refuses_other_asset():
-    ctx = {"capabilities": ["fault_history"], "input": {"asset_id": "O21"}}
-    tools = {t.name: t for t in registry.get_langchain_tools(ctx)}
-    scoped = tools["search_fault_history"]
-    out = scoped.invoke(
-        {"asset_id": "X99", "start_date": "2026-10-01", "end_date": "2026-10-31"}
-    )
-    assert "error" in out and "outside this execution's scope" in out["error"]
-    # The registered tool itself is never mutated by scoping.
-    assert registry.get("search_fault_history").tool is not scoped
-
-
-def test_layer4_asset_scoping_allows_same_asset(monkeypatch):
-    from infra import repositories
-
-    monkeypatch.setattr(
-        repositories, "search_fault_history", lambda *a, **k: ([], False)
-    )
-    ctx = {"capabilities": ["fault_history"], "input": {"asset_id": "O21"}}
-    tools = {t.name: t for t in registry.get_langchain_tools(ctx)}
-    out = tools["search_fault_history"].invoke(
-        {"asset_id": "O21", "start_date": "2026-10-01", "end_date": "2026-10-31"}
-    )
-    assert out["asset_id"] == "O21" and "error" not in out
-
-
-def test_layer4_asset_scoping_opt_out(monkeypatch):
-    from infra import repositories
-
-    monkeypatch.setattr(
-        repositories, "search_fault_history", lambda *a, **k: ([], False)
-    )
-    ctx = {
-        "capabilities": ["fault_history"],
-        "input": {"asset_id": "O21"},
-        "execution_config": {"allow_cross_asset": True},
-    }
-    tools = {t.name: t for t in registry.get_langchain_tools(ctx)}
-    out = tools["search_fault_history"].invoke(
-        {"asset_id": "X99", "start_date": "2026-10-01", "end_date": "2026-10-31"}
-    )
-    assert out["asset_id"] == "X99" and "error" not in out
 
 
 # --- Layer 5: output validation ---

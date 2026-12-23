@@ -131,8 +131,7 @@ class FrameConfig:
     # None = derive DB 0 from redis_url (same server).
     broker_redis_url: str | None = None
     transport: str = "webhook"
-    # Mission to enqueue (env LARK_MISSION_ID; default is the
-    # agent_lark_me mission).
+    # Mission to enqueue (env LARK_MISSION_ID; no default).
     mission_id: str = MISSION_ID
     # OpenMausBot forwarding mode: when the Unix socket is set, routed
     # Lark messages go to the OpenMausBot container instead of the

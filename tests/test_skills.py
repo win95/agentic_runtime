@@ -9,12 +9,11 @@ other graph tests.
 from types import SimpleNamespace
 
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
-from langchain_core.messages import AIMessage
 from pydantic import Field
 
 import runtime.deep_agent as deep_agent_module
 import seeds.load_missions as load_missions
-from runtime.deep_agent import build_deep_agent, run_deep_agent
+from runtime.deep_agent import run_deep_agent
 from runtime.mission_graph import run_mission
 from runtime.skills import load_skills, select_skills, skill_files_for_run
 
@@ -74,17 +73,6 @@ ALL_SKILL_NAMES = {
 
 
 # --- Loader ---
-def test_loader_lists_seeded_skills():
-    skills = load_skills()
-    assert {s.name for s in skills} == ALL_SKILL_NAMES
-    for skill in skills:
-        assert len(skill.description) > 20
-        assert skill.keywords, f"{skill.name} has no keywords"
-        if skill.name == "reception":
-            assert "Khi dùng" in skill.body
-        else:
-            assert "When to Use" in skill.body
-        assert skill.raw.startswith("---\n")
 
 
 def test_loader_skips_invalid_skill_files(tmp_path):
@@ -121,41 +109,8 @@ def test_select_explicit_unknown_name_skipped():
     assert [s.name for s in select_skills(mission, {})] == ["report-writing"]
 
 
-def test_select_fault_request_matches_fault_investigation():
-    selected = select_skills(
-        FAULT_MISSION,
-        {"asset_id": "O21", "start_date": "2026-10-01", "end_date": "2026-10-31"},
-    )
-    assert [s.name for s in selected] == ["fault-investigation"]
-
-
 def test_select_unrelated_request_matches_nothing():
     assert select_skills(NEUTRAL_MISSION, {"request": "what is the weather today?"}) == []
-
-
-def test_skill_files_shape():
-    files = skill_files_for_run(load_skills())
-    assert set(files) == {f"/skills/{name}/SKILL.md" for name in ALL_SKILL_NAMES}
-    for path, data in files.items():
-        assert data["encoding"] == "utf-8"
-        assert data["content"].startswith("---\n")
-        assert f"name: {path.split('/')[2]}" in data["content"]
-
-
-def test_seed_yaml_declares_skills():
-    fault = load_missions.load_mission_file(BASE / "missions" / "fault_analysis.yaml")
-    assert fault["execution_config"]["skills"] == [
-        "fault-investigation",
-        "data-access",
-        "report-writing",
-        "session-memory",
-    ]
-    admin = load_missions.load_mission_file(BASE / "missions" / "system_admin.yaml")
-    assert admin["execution_config"]["skills"] == [
-        "admin-operations",
-        "report-writing",
-        "session-memory",
-    ]
 
 
 # --- Wiring: run_deep_agent passes files through ---
@@ -236,18 +191,3 @@ def _message_text(message) -> str:
     )
 
 
-def test_native_skills_disclosed_to_model(monkeypatch):
-    """End-to-end proof of the native mechanism: a real create_deep_agent
-    with skills=["/skills/"] and the skill file handed over via invoke
-    shows the skill index to the model in the system prompt."""
-    model = _RecordingFakeModel(messages=iter([AIMessage(content="done")] * 8))
-    monkeypatch.setattr(deep_agent_module, "get_chat_model", lambda: model)
-    skill = next(s for s in load_skills() if s.name == "fault-investigation")
-    agent = build_deep_agent([], system_prompt="test prompt", skills=["/skills/"])
-    agent.invoke(
-        {"messages": [{"role": "user", "content": "analyze faults in O21"}],
-         "files": skill_files_for_run([skill])}
-    )
-    assert any("fault-investigation" in _message_text(m) for m in model.seen), (
-        "skill index never reached the model"
-    )

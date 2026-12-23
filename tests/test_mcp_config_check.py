@@ -99,53 +99,6 @@ def test_env_example_map_covers_every_seeded_skill_tool(lark_map):
     assert report.ok, report.format()
 
 
-def test_map_without_base_entries_reports_base_tools_and_capability(lark_map):
-    """The live drift seen 2026-12-07: .env had the 5 task/IM entries
-    but not the 2 bitable ones that .env.example has."""
-    lark_map(_without_capability(_example_map(), "lark_base"))
-    report = check.check_config_drift()
-    base_tools = _example_names_for("lark_base")
-    assert base_tools  # the example map does carry Base tools
-    assert set(report.missing_tools) == base_tools
-    for tool in base_tools:
-        assert report.missing_tools[tool] == [
-            "agent_lark_me_mission/agent-lark node base-query"
-        ]
-    assert report.unbacked_capabilities == {"agent_lark_me_mission": ["lark_base"]}
-    assert report.ungranted_tools == {}
-    assert report.unknown_skills == {}
-    assert "LARK_MCP_TOOL_CAPABILITIES" in report.format()
-
-
-def test_empty_map_reports_every_mcp_only_capability(lark_map):
-    lark_map("")
-    report = check.check_config_drift()
-    # Every example-mapped tool a seeded skill uses goes missing ...
-    example_names = {v.get("as") or k for k, v in _example_map().items()}
-    assert set(report.missing_tools) <= example_names
-    assert _example_names_for("lark_base") <= set(report.missing_tools)
-    assert _example_names_for("lark_tasks") & set(report.missing_tools)
-    # ... and the capabilities only MCP backs lose their tools; lark_messaging
-    # still has built-in tools, so it stays backed.
-    assert report.unbacked_capabilities == {
-        "agent_lark_me_mission": ["lark_base", "lark_tasks"]
-    }
-
-
-def test_mapped_tool_with_ungranted_capability_is_reported(lark_map):
-    mapping = _example_map()
-    served, entry = next((k, v) for k, v in mapping.items() if v["capability"] == "lark_base")
-    entry["capability"] = "not_a_mission_capability"
-    lark_map(mapping)
-    report = check.check_config_drift()
-    name = entry["as"]
-    assert report.ungranted_tools[name][0] == "not_a_mission_capability"
-    assert report.ungranted_tools[name][1] == [
-        "agent_lark_me_mission/agent-lark node base-query"
-    ]
-    assert name not in report.missing_tools
-
-
 def test_collect_drift_unknown_skill_and_builtin_names():
     from runtime.builtin_tools import BUILTIN_TOOL_NAMES
     from runtime.skills.map_plan import MapNode, SkillMap

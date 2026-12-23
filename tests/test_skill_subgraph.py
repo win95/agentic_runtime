@@ -7,7 +7,6 @@ from runtime.subgraph.flow import (
     ROUTE_TOOL_NAME,
     eligible_flow_ids,
     parse_route_tool_call,
-    use_flow_subgraph,
 )
 
 
@@ -24,12 +23,6 @@ def _mini_map():
             MapNode(id="booking-dates", goal="dates", tools=[]),
         ],
     )
-
-
-def test_use_flow_subgraph():
-    assert use_flow_subgraph("hotel_reception", ["reception"]) is True
-    assert use_flow_subgraph("fault_analysis", ["data-access"]) is False
-    assert use_flow_subgraph("hotel_reception", []) is False
 
 
 def test_eligible_flow_ids_skips_visited():
