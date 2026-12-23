@@ -91,6 +91,8 @@ the bot's output. `PLATFORM_BASE_URL` / `PLATFORM_API_KEY` are then unused.
 | `OPENMAUSBOT_API_BASE` | no | OpenMausBot UI/API base, default `http://openmausbot:8799`. |
 | `OPENMAUSBOT_API_TOKEN` | no | Bearer token file for reading run results, default `/run/openmausbot/api-token`. |
 | `OPENMAUSBOT_REPLY_TIMEOUT` | no | Max seconds to wait for a bot answer, default `180`. |
+| `OPENMAUSBOT_DELIVER_TIMEOUT` | no | Seconds to wait for OpenMausBot to accept a message, per attempt, default `30`. |
+| `OPENMAUSBOT_DELIVER_ATTEMPTS` | no | Attempts on a timeout or connection error, default `3`. Every attempt reuses the delivery id, so OpenMausBot returns the run it already started instead of starting a second one. |
 | `LARK_OPENMAUSBOT_ROUTES` | no | JSON routing rules for the default Lark bot, default `{"default":"Lark_Assistant","routes":[]}` (no `/crm` prefix: each Lark bot maps 1:1 to one MausBot bot). Optional rules may match `chat_id` or `sender` (or a `prefix`); first match wins. |
 | `USER_SERVICE_URL` / `USER_SERVICE_API_KEY` | no | Identity enrichment via user_service by-identity (union first, then open_id). Empty or unreachable = empty identity, forwarding continues (fail-open). |
 | `LARK_USER_GATE` | no | Default off (open). `staff` lets into `Agent_CRM` only the people in the CRM **Staff** table (email or Lark account), as answered by user_service (needs `USER_SERVICE_URL`/`USER_SERVICE_API_KEY` and `AWING_BASE_MCP_URL` to feed it). `1` blocks verified unknown/disabled user_service users instead. Both apply to `Agent_CRM` only, fail open when their source is down, and do not dedupe-mark blocked messages. |

@@ -276,6 +276,8 @@ services:
       OPENMAUSBOT_API_BASE: http://openmausbot:8799
       OPENMAUSBOT_API_TOKEN: /run/openmausbot/api-token
       OPENMAUSBOT_REPLY_TIMEOUT: ${OPENMAUSBOT_REPLY_TIMEOUT:-180}
+      OPENMAUSBOT_DELIVER_TIMEOUT: ${OPENMAUSBOT_DELIVER_TIMEOUT:-30}
+      OPENMAUSBOT_DELIVER_ATTEMPTS: ${OPENMAUSBOT_DELIVER_ATTEMPTS:-3}
       # Danh tính enrich-only fail-open; gate tắt mặc định.
       USER_SERVICE_URL: http://user-service:8001
       USER_SERVICE_API_KEY: ${USER_SERVICE_API_KEY:-}

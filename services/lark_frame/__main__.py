@@ -138,6 +138,12 @@ def load_config() -> FrameConfig:
         openmausbot_reply_timeout=int(
             _env("OPENMAUSBOT_REPLY_TIMEOUT", "180") or 180
         ),
+        openmausbot_deliver_timeout=float(
+            _env("OPENMAUSBOT_DELIVER_TIMEOUT", "30") or 30
+        ),
+        openmausbot_deliver_attempts=int(
+            _env("OPENMAUSBOT_DELIVER_ATTEMPTS", "3") or 3
+        ),
         openmausbot_routes=openmausbot_routes,
         user_service_url=_env("USER_SERVICE_URL"),
         user_service_api_key=_env("USER_SERVICE_API_KEY"),

@@ -154,6 +154,9 @@ class FrameConfig:
     openmausbot_api_base: str = "http://openmausbot:8799"
     openmausbot_api_token: str = "/run/openmausbot/api-token"
     openmausbot_reply_timeout: int = 180
+    # Hand-off to OpenMausBot: seconds per attempt, attempts (same delivery id).
+    openmausbot_deliver_timeout: float = 30.0
+    openmausbot_deliver_attempts: int = 3
     # Routing rules JSON: default bot + prefix/chat/sender routes.
     openmausbot_routes: dict = field(default_factory=dict)
     # Identity enrichment via user_service (fail-open; empty = skipped).
@@ -989,12 +992,20 @@ def _forward_to_openmausbot(
             }
         )
     try:
-        receipt = omb_io.deliver(
+        receipt = omb_io.deliver_with_retry(
             cfg.openmausbot_webhook_socket or "",
             cfg.openmausbot_webhook_credential,
             payload,
             delivery_id,
+            timeout=cfg.openmausbot_deliver_timeout,
+            attempts=cfg.openmausbot_deliver_attempts,
             bot=bot,
+            on_retry=lambda attempt, exc: state.log_event(
+                event_id=message_id,
+                decision="openmausbot_deliver_retry",
+                attempt=attempt,
+                error=str(exc)[:200],
+            ),
         )
     except Exception as exc:  # noqa: BLE001 — bridge must not kill the frame
         state.log_event(

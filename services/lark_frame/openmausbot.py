@@ -98,6 +98,41 @@ def deliver(
         conn.close()
 
 
+def deliver_with_retry(
+    socket_path: str,
+    credential_file: str | Path,
+    payload: dict,
+    delivery_id: str,
+    *,
+    timeout: float = 30.0,
+    attempts: int = 3,
+    bot: str | None = None,
+    on_retry=None,
+    pause: float = 2.0,
+) -> dict:
+    """``deliver`` again on a timeout / connection error, with the same delivery id.
+
+    OpenMausBot keys runs by (webhook, delivery id): a repeat of a delivery it
+    already accepted returns that run's receipt (outcome ``duplicate``) instead
+    of starting a second run. So a slow OpenMausBot (its process stalls on disk
+    writes) costs a retry, not a lost answer. A non-202 answer is not retried.
+    """
+    attempts = max(1, int(attempts))
+    for attempt in range(1, attempts + 1):
+        try:
+            return deliver(
+                socket_path, credential_file, payload, delivery_id,
+                timeout=timeout, bot=bot,
+            )
+        except OSError as exc:  # TimeoutError, refused, socket missing
+            if attempt == attempts:
+                raise
+            if on_retry is not None:
+                on_retry(attempt, exc)
+            time.sleep(pause)
+    raise AssertionError("unreachable")
+
+
 def wait_for_output(
     api_base: str,
     run_id: str,
