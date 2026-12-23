@@ -47,7 +47,7 @@ no-op sạch, execution chạy bình thường.
 
 | Trường hợp | Báo? |
 |---|---|
-| Execution `FAILED` (bất kỳ mission nào, kể cả hết retry) | ✅ Có |
+| Execution `FAILED` (bất kỳ mission nào; worker không tự retry) | ✅ Có |
 | `system_admin` `SUCCEEDED` và `actions_taken` không rỗng | ✅ Có |
 | `system_admin` `SUCCEEDED` nhưng chỉ đọc (`actions_taken` rỗng / thiếu) | ❌ Không |
 | `fault_analysis` (hay mission khác) `SUCCEEDED` | ❌ Không |

@@ -27,11 +27,13 @@ async def _run_mission_and_dispose_pool(coro):
         await async_engine.dispose()
 
 
+# No automatic retry: a run is not idempotent (a tool may already have
+# sent a message or written data), so a failure is persisted as FAILED
+# and a rerun is an explicit new dispatch.
 @celery_app.task(
     bind=True,
     name="app.worker.tasks.run_execution",
-    max_retries=3,
-    default_retry_delay=60,
+    max_retries=0,
 )
 def run_execution(self, execution_id: str, resume_decision: str | None = None) -> dict:
     db = SessionLocal()
@@ -393,26 +395,8 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
         return {"execution_id": execution_id, "status": status}
     except Exception as exc:
         db.rollback()
-        if self.request.retries < self.max_retries:
-            logger.warning(
-                "Execution %s failed (attempt %d/%d), retrying: %s",
-                execution_id,
-                self.request.retries + 1,
-                self.max_retries,
-                exc,
-            )
-            try:
-                execution = db.get(Execution, execution_id)
-                if execution is not None and execution.status not in ("CANCELLED", "SUCCEEDED"):
-                    execution.status = "QUEUED"
-                    execution.started_at = None
-                    execution.finished_at = None
-                    execution.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
-                    db.commit()
-            except Exception:  # noqa: BLE001 — retry must still be raised
-                db.rollback()
-            raise self.retry(exc=exc, countdown=60) from exc
-        # Retries exhausted — persist FAILED.
+        logger.warning("Execution %s failed: %s", execution_id, exc)
+        # Persist FAILED (no automatic retry, see the task decorator).
         try:
             execution = db.get(Execution, execution_id)
             if execution is not None and execution.status != "CANCELLED":
