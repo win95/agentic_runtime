@@ -12,16 +12,6 @@ from runtime.skills.map_plan import SkillMap
 
 logger = logging.getLogger(__name__)
 
-# Default tool-call budget for one agent execution (5): the node
-# compiler's historical default. The step cap counts node executions,
-# not tool calls inside a node — an agent runs until the model stops
-# calling tools, so a model repeating one failing call (2026-11-13:
-# get_booking with a bad id, looped until the LangGraph recursion
-# limit) never reaches its NEXT:/FLOW: line and the step cap never sees
-# it. This budget is the per-execution backstop. 5 is generous for the
-# reception map: the heaviest node (booking-lookup) legitimately needs
-# at most find_guest + get_booking; every other node needs 1–2 calls.
-DEFAULT_TOOL_CALL_BUDGET = 5
 
 
 class ToolCallBudgetExceededError(Exception):
@@ -58,7 +48,7 @@ class ToolCallCap(AgentMiddleware):
 
     def __init__(
         self,
-        max_calls: int = DEFAULT_TOOL_CALL_BUDGET,
+        max_calls: int,
         tool_requires: dict[str, frozenset[str]] | None = None,
         prior_successful_tools: frozenset[str] | None = None,
     ):

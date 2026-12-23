@@ -422,8 +422,7 @@ def test_deep_agent_node_blocks_invalid_input_before_build(monkeypatch):
 def test_deep_agent_node_returns_hook_events(monkeypatch):
     def fake_build(tools, system_prompt=None, skills=None, model_config=None,
                    middleware=None, backend=None):
-        assert middleware and len(middleware) == 1
-        assert isinstance(middleware[0], HookMiddleware)
+        assert any(isinstance(m, HookMiddleware) for m in middleware or [])
         return object()
 
     def fake_run(agent, mission_arg, input_data, callbacks=None, files=None):

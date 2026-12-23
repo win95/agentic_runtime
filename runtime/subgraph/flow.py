@@ -23,6 +23,7 @@ from runtime.context_budget import (
     trim_text_to_token_budget,
 )
 from runtime.deep_agent import MAX_INPUT_JSON_BYTES, build_deep_agent, outcome_from_messages
+from runtime.harness.schema import FlowSubgraphHarness
 from runtime.llm_factory import build_chat_model
 from runtime.observability_resilience import (
     ainvoke_with_observability_fallback,
@@ -50,28 +51,12 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Rollout scope (pilot): hotel only. The mechanism is generic; the next
-# mission adopts it once its map is verified against the compiler.
-
-# Node executions per run (route calls + flow executions). A
-# multi-request turn is route -> flow -> route -> flow, so 12 still
-# leaves headroom over the old node compiler's cap.
-MAX_FLOW_STEPS = 12
-
-# Tool calls per flow execution. A flow covers several map nodes, so
-# the flat 5 of the node compiler is too small: the v4b run showed
-# policy-lookup alone spending 5 calls on search/read retries, and a
-# booking flow legitimately needs check + quote + (on the confirm
-# turn) create. 10 covers the observed paths with headroom; the
-# budget still bounds a looping agent.
-MAX_TOOL_CALLS_PER_FLOW = 10
-
-# Route attempts per route node: 1 initial attempt + reprompts.
-# 2 = one reprompt, then END + the clarification reply (the old
-# behaviour). Configured per mission as
-# ``harness.flow_subgraph.max_route_attempts``; the schema default
-# mirrors this constant.
-MAX_ROUTE_ATTEMPTS = 2
+# Flow caps default to the harness schema (one source of truth); each
+# mission may override them in ``harness.flow_subgraph``.
+_FLOW_DEFAULTS = FlowSubgraphHarness()
+MAX_FLOW_STEPS = _FLOW_DEFAULTS.max_steps
+MAX_TOOL_CALLS_PER_FLOW = _FLOW_DEFAULTS.max_tool_calls_per_flow
+MAX_ROUTE_ATTEMPTS = _FLOW_DEFAULTS.max_route_attempts
 
 ROUTE_TOOL_NAME = "select_flow"
 ROUTE_REPROMPT = (
@@ -703,9 +688,10 @@ def use_flow_subgraph(
     harness: MissionHarness | None = None,
 ) -> bool:
     """True when harness enables the flow subgraph and has a mapped skill."""
-    from runtime.harness.registry import use_flow_subgraph_harness
+    from runtime.harness.registry import effective_harness
 
-    return use_flow_subgraph_harness(mission_id, mapped_skills, execution_config, harness=harness)
+    harness = effective_harness(mission_id, execution_config, harness=harness)
+    return harness.flow_subgraph.enabled and bool(mapped_skills)
 
 
 def _tool_result_is_success(content) -> bool:

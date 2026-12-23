@@ -49,12 +49,6 @@ setup_mlflow_tracing()
 # investigate the outage itself.
 MIN_EVIDENCE_FOR_HYBRID = 3
 
-# Human-in-the-loop (docs/interrupt.md): a run that keeps hitting
-# gated tools pauses again instead of failing — but not forever.
-# Default only: the live cap is
-# ``harness.flow_subgraph.max_interrupts_per_run`` (schema default
-# mirrors this constant); this name stays for direct importers.
-MAX_INTERRUPTS_PER_RUN = 10
 
 _SUBSTANTIVE_EVIDENCE_KINDS = frozenset({"fault", "maintenance", "document", "relation"})
 
@@ -1214,7 +1208,6 @@ async def deep_agent_node(state: MissionState) -> dict:
             effective_history_tokens,
             estimate_text_tokens,
         )
-        from runtime.harness.registry import harness_requires_output_files
 
         # The run's own-turns budget (history budget minus the reserved
         # history block) — bound once so the middleware args and the
@@ -1239,9 +1232,7 @@ async def deep_agent_node(state: MissionState) -> dict:
             capabilities=list(context.get("capabilities") or []),
             reserved_history_tokens=_reserved_history_tokens,
             history_budget_tokens=_history_budget_tokens,
-            output_files_required=harness_requires_output_files(
-                state.get("mission_id"), execution_cfg, harness=_run_harness
-            ),
+            output_files_required=_run_harness.output_files.required,
             sequential_tool_names=frozenset(_run_harness.tool_calls.sequential),
             tool_budget_tools=frozenset(_run_harness.tool_budget.tools),
             # None = derive from the window ratio (TOOL_RESULT_SHARE);

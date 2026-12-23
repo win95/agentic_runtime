@@ -65,7 +65,3 @@ def validate_deny_message_template(template: str) -> None:
     except Exception as exc:
         raise ValueError(f"deny_message_template: invalid: {exc}") from exc
 
-
-def format_deny_message(template: str, tool_name: str) -> str:
-    validate_deny_message_template(template)
-    return template.replace("{tool_name}", tool_name)

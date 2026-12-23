@@ -48,7 +48,7 @@ def test_enforce_layer_still_denies_unknown_tools():
 def test_write_todos_is_not_a_builtin_file_tool():
     # deny_builtin_tools shares _BUILTIN_FILE_TOOLS: a mission denying
     # file tools must not lose its todo tool, and vice versa.
-    assert "write_todos" not in builtin._BUILTIN_FILE_TOOLS
+    assert "write_todos" not in builtin.BUILTIN_TOOL_NAMES
 
 
 def test_planning_tool_names_fail_closed(monkeypatch):

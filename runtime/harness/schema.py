@@ -42,6 +42,10 @@ class BuiltinToolsHarness(BaseModel):
             validate_deny_message_template(self.deny_message_template)
         return self
 
+    def deny_message(self, tool_name: str) -> str:
+        """The hook message (template validated non-empty when deny is true)."""
+        return (self.deny_message_template or "").replace("{tool_name}", tool_name)
+
 
 class FlowSubgraphHarness(BaseModel):
     """Structured flow-router subgraph (skill-mapped missions)."""
@@ -366,10 +370,3 @@ class MissionHarness(BaseModel):
             seen.add(loop.id)
         return self
 
-
-class AgentHarness(BaseModel):
-    """Agent seed metadata — prompt fallback identity for drift checks."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    system_prompt_fallback: Literal["default", "admin", "seed"] | None = None
