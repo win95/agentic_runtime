@@ -704,34 +704,6 @@ def test_build_card_action_buttons():
     assert err5
 
 
-def test_lark_send_card_action_buttons(monkeypatch):
-    import runtime.tools.lark_tools as lark_tools
-    from runtime.integrations import lark_client
-
-    seen: dict = {}
-
-    def fake_send(**kw):
-        seen.update(kw)
-        return {"message_id": "om_card", "chat_id": "oc_dm", "root_id": "om_card"}
-
-    monkeypatch.setattr(lark_client, "send_message", fake_send)
-    out = lark_tools.lark_send_card.invoke(
-        {
-            "title": "Duyệt?",
-            "body": "Thêm việc?",
-            "receive_id": "oc_dm",
-            "receive_id_type": "chat_id",
-            "action_buttons": [
-                {"text": "Đồng ý", "value": {"action": "todo_approve", "approval_id": 3}}
-            ],
-        }
-    )
-    assert out["message_id"] == "om_card"
-    assert seen["msg_type"] == "interactive"
-    card = json.loads(seen["text"])
-    assert card["elements"][1]["actions"][0]["value"]["approval_id"] == 3
-
-
 # --- F6 gate + todo action ở đường card action ----------------------------
 
 

@@ -249,27 +249,6 @@ async def test_async_non_transient_error_is_not_retried(fake_tools):
 # -- seed-time max_calls validation (STRICT) ----------------------------
 
 
-def test_seed_max_calls_accepts_builtin_and_mcp_keys():
-    """The live mission's keys: 7 builtin + 10 MCP at 10/run."""
-    _validate_tool_budget_max_calls(
-        {
-            "lark_send_message": 5,
-            "lark_sync_tasklist_members": 50,
-            "lark_list_tasklists": 10,
-            "lark_list_tasklist_tasks": 10,
-            "lark_get_task": 10,
-            "lark_get_group": 10,
-            "lark_get_history": 10,
-            "lark_list_base_tables": 10,
-            "lark_search_base_records": 10,
-            "search_worker_documents": 10,
-            "rag_hybrid_search": 10,
-            "rag_vector_search": 10,
-        },
-        source="mission agent_lark_me_mission",
-    )
-
-
 def test_seed_max_calls_rejects_unknown_key_naming_it():
     with pytest.raises(ValueError, match="lark_send_mesage"):
         _validate_tool_budget_max_calls(

@@ -46,7 +46,7 @@ class ToolEntry:
     # human approval before it runs. Default True — fail-closed.
     # Opt out (False) only when no approver can ever reach the
     # approval path and the guard + agent scope already authorize
-    # the call (see lark_update_group).
+    # the call.
     requires_approval: bool = True
 
 

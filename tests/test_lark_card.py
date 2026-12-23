@@ -4,10 +4,8 @@ import json
 
 import pytest
 
-import runtime.tools.lark_tools as lark_tools
 from runtime.agents.registry import resolve_agent
-from runtime.integrations import lark_card, lark_client
-from runtime.tools.registry import registry
+from runtime.integrations import lark_card
 
 INPUT = {
     "message": "gửi tôi một card",
@@ -46,27 +44,6 @@ def test_build_card_structure():
 def test_build_card_rejects_bad_input(args):
     card_json, err = lark_card.build_card(*args)
     assert card_json is None and err
-
-
-def test_card_tool_registered_as_write():
-    entry = registry.get("lark_send_card")
-    assert entry is not None
-    assert entry.capability == "lark_messaging" and entry.read_only is False
-
-
-def test_card_tool_sends_interactive(monkeypatch):
-    seen = {}
-
-    def fake_send(**kw):
-        seen.update(kw)
-        return {"message_id": "om_card", "chat_id": "oc_dm", "root_id": "om_card"}
-
-    monkeypatch.setattr(lark_client, "send_message", fake_send)
-    out = lark_tools.lark_send_card.invoke(
-        {"title": "T", "body": "B", "receive_id": "ou_me"}
-    )
-    assert out["message_id"] == "om_card"
-    assert seen["msg_type"] == "interactive" and json.loads(seen["text"])["header"]
 
 
 def _agent():

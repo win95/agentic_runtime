@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import threading
-from datetime import datetime, timedelta, timezone
 
 from langchain.agents.middleware import AgentMiddleware, hook_config
 from langchain_core.messages import (
@@ -129,10 +128,8 @@ SEARCH_TOOL_NAMES = frozenset(
     {"search_worker_documents", "tavily_search", "tavily_extract"}
 )
 
-# Anti-spam DM cap (2026-12-10): only scheduled/active runs are
-# capped, and only DMs addressed to a user (open_id/user_id) count.
+# Scheduled/active run modes (exempt from the cost-degraded gate).
 SCHEDULED_ACTIVE_MODES = frozenset({"remind_tasks", "sync_membership", "active_round"})
-DM_CAP_SEND_TOOLS = frozenset({"lark_send_message", "lark_send_card"})
 
 # Subagent hooks: tool-level events only — derived from BUILTIN_HOOKS so new
 # PreToolUse/PostToolUse handlers apply automatically.
@@ -1233,84 +1230,10 @@ class HookMiddleware(AgentMiddleware):
             status="error",
         )
 
-    def _scheduled_dm_cap(self) -> int:
-        """DMs per user per day for scheduled/active runs (default 3)."""
-        try:
-            from app.config import settings
-
-            return int(
-                getattr(settings, "mission_runtime_scheduled_dm_per_user_per_day", 3) or 3
-            )
-        except Exception:  # noqa: BLE001 — config unreadable: safe default
-            return 3
-
-    def _dm_cap_check(
-        self, tool_name: str, tool_input: dict, tool_call_id: str
-    ) -> tuple[ToolMessage | None, str | None]:
-        """Reserve one DM slot for a scheduled/active user DM (or None)."""
-        if tool_name not in DM_CAP_SEND_TOOLS:
-            return None, None
-        if (self.input_data or {}).get("mode") not in SCHEDULED_ACTIVE_MODES:
-            return None, None
-        receive_type = tool_input.get("receive_id_type")
-        if receive_type is None:
-            receive_type = "open_id" if tool_name == "lark_send_card" else "chat_id"
-        if receive_type not in ("user_id", "open_id"):
-            return None, None
-        user_id = tool_input.get("receive_id")
-        if not isinstance(user_id, str) or not user_id:
-            return None, None
-        cap = self._scheduled_dm_cap()
-        try:
-            from runtime.router.pending import broker_redis
-
-            client = broker_redis()
-            today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-            key = f"lark:dm_cap:{user_id}:{today}"
-            total = int(client.incr(key))
-            if total > cap:
-                client.decr(key)
-                logger.info("DM cap denied %s to %s (%d/%d today)", tool_name, user_id, total, cap)
-                return (
-                    ToolMessage(
-                        content=(
-                            f"DM to this user is blocked: the scheduled/active "
-                            f"daily cap is {cap} DMs per user and this user "
-                            f"already received {cap} today. Do not send more "
-                            "DMs to this user today; move on to the next user."
-                        ),
-                        tool_call_id=tool_call_id,
-                        status="error",
-                    ),
-                    None,
-                )
-            # Key expires at UTC midnight (reset each send, so a crash
-            # between incr and expire cannot strand the key).
-            now = datetime.now(timezone.utc)
-            midnight = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
-            client.expire(key, int((midnight - now).total_seconds()))
-            return None, key
-        except Exception as exc:  # noqa: BLE001 — Redis down: fail open
-            logger.warning("DM cap check failed open for %s: %s", tool_name, exc)
-            return None, None
-
-    def _dm_cap_release(self, key: str) -> None:
-        """Give back a reserved DM slot (the send never happened)."""
-        try:
-            from runtime.router.pending import broker_redis
-
-            broker_redis().decr(key)
-        except Exception:  # noqa: BLE001 — release is best-effort
-            logger.debug("DM cap release failed for %s", key)
-
-    def _release_pre_call_slots(
-        self, tool_name: str, *, cap_reserved: bool, dm_cap_key: str | None
-    ) -> None:
-        """Return the call-cap / DM slots of a call that did not complete."""
+    def _release_pre_call_slots(self, tool_name: str, *, cap_reserved: bool) -> None:
+        """Return the call-cap slot of a call that did not complete."""
         if cap_reserved:
             self.shared_counters.release_budget_call(tool_name)
-        if dm_cap_key:
-            self._dm_cap_release(dm_cap_key)
 
     async def awrap_tool_call(self, request, handler):
         """Async twin of :meth:`wrap_tool_call` (R6 — REQUIRED under"""
@@ -1366,9 +1289,6 @@ class HookMiddleware(AgentMiddleware):
         denied = self._deny_repeated_tool_call(tool_name, tool_input, tool_call_id)
         if denied is not None:
             return denied
-        dm_denied, dm_cap_key = self._dm_cap_check(tool_name, tool_input, tool_call_id)
-        if dm_denied is not None:
-            return dm_denied
 
         cap_reserved = False
         if (tool_name in self.tool_budget_tools or is_mcp) and tool_budget_enabled(
@@ -1385,9 +1305,6 @@ class HookMiddleware(AgentMiddleware):
                 )
             if reason:
                 logger.info("Tool budget blocked %s before run: %s", tool_name, reason)
-                self._release_pre_call_slots(
-                    tool_name, cap_reserved=False, dm_cap_key=dm_cap_key
-                )
                 return ToolMessage(
                     content=BUDGET_EXHAUSTED_TEMPLATE.format(
                         tool_name=tool_name, reason=reason
@@ -1401,9 +1318,6 @@ class HookMiddleware(AgentMiddleware):
                     "Tool budget blocked %s before run: call cap %s reached",
                     tool_name,
                     cap,
-                )
-                self._release_pre_call_slots(
-                    tool_name, cap_reserved=False, dm_cap_key=dm_cap_key
                 )
                 return ToolMessage(
                     content=BUDGET_EXHAUSTED_TEMPLATE.format(
@@ -1428,9 +1342,7 @@ class HookMiddleware(AgentMiddleware):
         for decision in decisions:
             if decision.action == "deny":
                 logger.info("Hook denied tool call %s: %s", tool_name, decision.message)
-                self._release_pre_call_slots(
-                    tool_name, cap_reserved=cap_reserved, dm_cap_key=dm_cap_key
-                )
+                self._release_pre_call_slots(tool_name, cap_reserved=cap_reserved)
                 return ToolMessage(
                     content=f"Hook denied tool call '{tool_name}': {decision.message}",
                     tool_call_id=tool_call_id,
@@ -1451,9 +1363,7 @@ class HookMiddleware(AgentMiddleware):
             self._note_worker_tool_result(tool_name, result)
             result = await self._amerge_auto_uploads(tool_name, result)
         except Exception as exc:  # noqa: BLE001 — tool errors are evidence
-            self._release_pre_call_slots(
-                tool_name, cap_reserved=cap_reserved, dm_cap_key=dm_cap_key
-            )
+            self._release_pre_call_slots(tool_name, cap_reserved=cap_reserved)
             self.shared_counters.increment_tool_calls()
             if not self.subagent_mode:
                 self.tool_calls_made += 1
@@ -1483,8 +1393,6 @@ class HookMiddleware(AgentMiddleware):
             self.search_tool_calls += 1
         result_content = result.content if isinstance(result, ToolMessage) else ""
         is_error = isinstance(result, ToolMessage) and result.status == "error"
-        if is_error and dm_cap_key:
-            self._dm_cap_release(dm_cap_key)
         post_event = (
             HookEvent.POST_TOOL_USE_FAILURE if is_error else HookEvent.POST_TOOL_USE
         )

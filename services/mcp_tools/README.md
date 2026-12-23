@@ -47,9 +47,9 @@ per guid).
 
 Two config domains, split by tool origin (2026-12-01):
 
-- **Self-written tools** (in-process, function-calling: the 6 Lark
-  writes, `lark_upload_image`, `lark_calendar_freebusy`,
-  `lark_sync_tasklist_members`) are managed by YAML: agent
+- **Self-written tools** (in-process, function-calling: Tavily,
+  MinIO; the custom Lark write tools were removed in favour of this
+  server) are managed by YAML: agent
   `allowed_tools` + mission `tool_budget.tools`. Only writes are
   gated by `allowed_tools` (reads are read-open); the capability
   gate applies to all. A YAML name that is not a registered builtin

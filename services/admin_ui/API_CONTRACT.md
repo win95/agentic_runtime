@@ -196,7 +196,6 @@ Bảng limits gộp — **array row phẳng**, mỗi row đủ 9 trường:
   `change_where` = sửa `.env`, `effective_when` = sau restart.
   Nhóm env còn có các cap mới (nhóm 1/2/3/4/6/7, 2026-12-10/11):
   `MISSION_RUNTIME_ACTIVE_NO_PROGRESS_LIMIT` (3 round),
-  `MISSION_RUNTIME_SCHEDULED_DM_PER_USER_PER_DAY` (3 DM/user/ngày),
   `COST_CAP_EXECUTION_USD` (0.50), `COST_CAP_MISSION_DAY_USD` (5.0),
   `COST_CAP_ACCOUNT_DAY_USD` (20.0), `COST_CAP_DEGRADED_WORKER_BUDGET_RATIO` (0.5),
   `FRESHNESS_WORK_STATE_MAX_AGE_DAYS` (1.0),
@@ -221,18 +220,17 @@ Bảng limits gộp — **array row phẳng**, mỗi row đủ 9 trường:
 
 ### `GET /api/cost`
 
-Chi phí LLM hôm nay (UTC) + DM usage so với cap — đọc counter Redis, chỉ đọc.
+Chi phí LLM hôm nay (UTC) so với cap — đọc counter Redis, chỉ đọc.
 
 ```json
 {"data": {"date": "2026-12-11",
            "caps": {"execution_usd": 0.50, "mission_day_usd": 5.0,
-                    "account_day_usd": 20.0, "dm_per_user_per_day": 3},
+                    "account_day_usd": 20.0},
            "account": {"spent_cents": 123, "spent_usd": 1.23,
                        "cap_usd": 20.0, "pct": 6.2} | null,
            "missions": [{"mission_id": "agent_lark_me_mission", "spent_cents": 45,
-                         "spent_usd": 0.45, "cap_usd": 5.0, "pct": 9.0}],
-           "dm": [{"user_id": "ou_...", "sent_today": 2, "cap": 3}]},
- "source": "Redis (llm:cost:* / lark:dm_cap:*) + .env/.env.example (caps, fallback default của code)",
+                         "spent_usd": 0.45, "cap_usd": 5.0, "pct": 9.0}]},
+ "source": "Redis (llm:cost:*) + .env/.env.example (caps, fallback default của code)",
  ...}
 ```
 

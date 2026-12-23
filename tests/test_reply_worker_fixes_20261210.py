@@ -61,16 +61,6 @@ def _lark_agent(monkeypatch, outcomes):
     return obj, tool, sent
 
 
-def test_a_no_reply_leaves_outcome_untouched(monkeypatch):
-    obj, _, _ = _lark_agent(monkeypatch, [])
-    outcome = {"summary": "free text"}
-    assert obj.reconcile_outcome(outcome) is None
-    assert outcome == {"summary": "free text"}
-    # Base agents never change the outcome.
-    base = resolve_agent("some_other_agent", {})
-    assert base.reconcile_outcome({"summary": "s"}) is None
-
-
 # --- B ---------------------------------------------------------------------
 
 

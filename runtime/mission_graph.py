@@ -59,46 +59,6 @@ def _substantive_evidence_count(evidence: list | None) -> int:
     )
 
 
-# Tokens one lark_send_message costs the run's own-turns budget
-# (tool-call JSON + result JSON, measured with estimate_tokens,
-# ceil(chars / 4): 125 tok for a 1-task DM, 198 for a typical 3-task
-# DM, 434 for a long 8-task DM — 256 covers the typical send with
-# margin; a very long DM costs more, the history trim still guards
-# the run).
-TOKENS_PER_SEND = 256
-
-
-def _effective_tool_budget_max_calls(
-    harness: MissionHarness,
-    input_data: dict | None,
-    history_budget_tokens: int,
-    reserved_history_tokens: int,
-) -> dict[str, int]:
-    """Mission tool_budget.max_calls, YAML cap as the hard ceiling."""
-    merged = dict(harness.tool_budget.max_calls or {})
-    try:
-        if not isinstance(input_data, dict):
-            return merged
-        if input_data.get("mode") != "remind_tasks":
-            return merged
-        if "lark_send_message" not in set(harness.tool_budget.tools or []):
-            return merged
-        # The context-derived cap only ever LOWERS the YAML cap: it
-        # bounds sends by what the history budget affords (one send
-        # costs ~TOKENS_PER_SEND of the run's own-turns budget), while
-        # the YAML cap stays the anti-spam ceiling in every mode.
-        available = int(history_budget_tokens) - int(reserved_history_tokens)
-        derived = max(1, available // TOKENS_PER_SEND)
-        yaml_cap = merged.get("lark_send_message")
-        if yaml_cap is None:
-            merged["lark_send_message"] = derived
-        else:
-            merged["lark_send_message"] = min(int(yaml_cap), derived)
-    except Exception:  # noqa: BLE001 — fall back to the harness default
-        logger.warning("Falling back to harness max_calls for the remind send cap")
-    return merged
-
-
 def _tools_prompt_text(tools: list) -> str:
     """Text a model would be shown for these tools (name, description, args)."""
     return "".join(
@@ -1234,12 +1194,7 @@ async def deep_agent_node(state: MissionState) -> dict:
                 if _run_harness.tool_budget.max_result_tokens is not None
                 else default_max_result_tokens()
             ),
-            tool_budget_max_calls=_effective_tool_budget_max_calls(
-                _run_harness,
-                input_data,
-                _history_budget_tokens,
-                _reserved_history_tokens,
-            ),
+            tool_budget_max_calls=dict(_run_harness.tool_budget.max_calls or {}),
             # The run's agent object, so hooks can read per-run agent
             # state (e.g. the Lark agent's set of groups this run
             # created — guard_destructive_target accepts those as

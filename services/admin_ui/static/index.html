@@ -219,8 +219,8 @@
 
 <!-- ============ CHI PHÍ ============ -->
 <section class="screen" id="cost">
-  <h2>Chi phí (cost) + DM cap</h2>
-  <p class="screen-desc">Chi phí LLM hôm nay (theo UTC) so với cap nhóm 1, và số DM đã gửi/user hôm nay so với cap chống spam. Đọc từ <code>GET /api/cost</code> — counter Redis <code>llm:cost:*</code> (USD cents, cộng dồn mỗi execution) và <code>lark:dm_cap:*</code> (số DM). Kỳ 1 chỉ đọc: không có nút reset counter.</p>
+  <h2>Chi phí (cost)</h2>
+  <p class="screen-desc">Chi phí LLM hôm nay (theo UTC) so với cap nhóm 1. Đọc từ <code>GET /api/cost</code> — counter Redis <code>llm:cost:*</code> (USD cents, cộng dồn mỗi execution). Kỳ 1 chỉ đọc: không có nút reset counter.</p>
   <div id="body-cost"><div class="loading">Đang tải dữ liệu…</div></div>
 </section>
 
@@ -965,7 +965,6 @@ loaders.cost = async function () {
   var caps = asObj(pick(d, ['caps']));
   var account = asObj(pick(d, ['account']));
   var missions = asList(pick(d, ['missions']));
-  var dm = asList(pick(d, ['dm']));
   var parts = [];
   var accSpent = pick(account, ['spent_usd']);
   var accCap = pick(caps, ['account_day_usd']);
@@ -982,14 +981,6 @@ loaders.cost = async function () {
     parts.push('<div class="section"><h3>Chi phí theo mission (hôm nay)</h3><table><tr><th>Mission</th><th>Đã chi</th><th>Cap/ngày</th><th>% cap</th></tr>' + rows + '</table>' + srcLine(env, 'GET /api/cost · Redis llm:cost:mission:{id}:{date}') + '</div>');
   } else {
     parts.push('<div class="section"><h3>Chi phí theo mission (hôm nay)</h3>' + emptyHtml('Chưa có chi phí nào hôm nay', 'Counter llm:cost:mission:{id}:{date} chỉ xuất hiện sau execution đầu tiên tính phí. Trống là bình thường khi chưa chạy gì hôm nay.') + '<span class="src">Đọc từ <b>GET /api/cost</b></span></div>');
-  }
-  if (dm.length) {
-    var dmRows = dm.map(function (u) {
-      return '<tr><td><code>' + esc(fmtVal(pick(u, ['user_id']))) + '</code></td><td>' + esc(fmtVal(pick(u, ['sent_today']))) + '</td><td>' + esc(fmtVal(pick(u, ['cap']))) + '</td></tr>';
-    }).join('');
-    parts.push('<div class="section"><h3>DM đã gửi / user (hôm nay, run theo lịch/active)</h3><table><tr><th>User</th><th>Đã gửi</th><th>Cap/ngày</th></tr>' + dmRows + '</table>' + srcLine(env, 'GET /api/cost · Redis lark:dm_cap:{user}:{date}') + '<p class="muted-note">DM interactive (user nhắn bot trước) không bị cap — chỉ run theo lịch/active mới đếm.</p></div>');
-  } else {
-    parts.push('<div class="section"><h3>DM đã gửi / user (hôm nay, run theo lịch/active)</h3>' + emptyHtml('Chưa có DM nào hôm nay', 'Counter lark:dm_cap:{user}:{date} chỉ xuất hiện sau DM đầu tiên của run theo lịch/active. Trống là bình thường.') + '<span class="src">Đọc từ <b>GET /api/cost</b></span></div>');
   }
   el.innerHTML = warnHtml(env) + parts.join('');
 };

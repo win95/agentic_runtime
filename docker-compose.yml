@@ -377,8 +377,7 @@ services:
       # (AWING_BASE_MCP_TOOL_CAPABILITIES); this explicit URL wins over
       # any .env value, like LARK_MCP_SERVER_URL above.
       AWING_BASE_MCP_SERVER_URL: ${AWING_BASE_MCP_SERVER_URL_IN_CONTAINER:-http://host.docker.internal:8008/mcp}
-      # The membership sync tool (lark_sync_tasklist_members, option A)
-      # POSTs to the user service from inside the worker — same URL
+      # Worker-side calls to the user service use the same URL
       # the api service uses; localhost here would be the worker
       # container itself. The key comes from .env
       # (USER_SERVICE_API_KEY) via env_file below, like the api.

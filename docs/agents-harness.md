@@ -159,7 +159,7 @@ retry into the cap).
 harness:
   tool_budget:
     max_calls:
-      lark_send_message: 5        # builtin write tool
+      minio_upload_file: 5        # builtin write tool
       lark_list_tasklists: 10     # MCP read tool (server lark)
       lark_list_tasklist_tasks: 10 # MCP read tool (server lark)
 ```
@@ -206,7 +206,7 @@ removed, so a sync invoke fails loudly instead of skipping them):
   Write tools (`read_only=False`) and unknown tools are never
   retried — a timeout / reset after the server processed the request
   is indistinguishable from "never sent", so retrying could
-  double-send (e.g. `lark_send_message`). A completed call returning
+  double-send (e.g. `minio_upload_file`). A completed call returning
   an error `ToolMessage`, and any non-transient exception, are never
   retried; the last error is returned, never swallowed.
 

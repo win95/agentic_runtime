@@ -85,14 +85,11 @@ qua rag service.
 
 ## Lark app scopes (`worker-lark`)
 
-Ngoài IM/group scopes, mission `agent_lark_me_mission` dùng:
+Tool Lark đến từ Lark MCP (`mcp-tools`); scope cần thiết theo capability:
 
 | Capability | Tool | Lark scope (ít nhất một) |
 |---|---|---|
 | `lark_tasks` | `lark_list_*` / `lark_get_task` | `task:tasklist:read`, `task:task:read` |
-| `lark_calendar` | `lark_calendar_freebusy` | `calendar:calendar.free_busy:read` hoặc `calendar:calendar:readonly` |
-
-Free/busy chỉ trả khung bận/rảnh — không có tiêu đề sự kiện.
 
 ## Lệnh ops
 

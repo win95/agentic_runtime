@@ -228,7 +228,7 @@ def _decode_mcp_result(raw):
 # one page per call (the agent must page with page_token itself), and
 # task/message shapes stay raw apart from the keys added here.
 
-# Mirrors runtime/integrations/lark_client.py TASK_EMPTY_VISIBILITY_NOTE
+# Visibility hint for an empty tasklist/task read (tenant-token scope)
 # (kept as a local copy so the generic adapter does not import the Lark
 # client): shown when a task list response has zero items — the Task API
 # uses the app's tenant identity and only returns tasklists shared with

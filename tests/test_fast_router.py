@@ -13,9 +13,6 @@ import pytest
 import yaml
 from langchain_core.messages import AIMessage
 
-import runtime.tools.lark_calendar_tools  # noqa: F401 — registers calendar tools
-import runtime.tools.lark_sync_tools  # noqa: F401 — registers the sync tool
-import runtime.tools.lark_tools  # noqa: F401 — registers the messaging tools
 from runtime.harness.schema import RouterHarness
 from runtime.router import initial_state
 from runtime.router.catalog import build_router_catalog

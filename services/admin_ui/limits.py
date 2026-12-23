@@ -54,11 +54,6 @@ _ENV_LIMIT_VARS: tuple[tuple[str, str, str], ...] = (
         ".env",
         "restart service worker/beat",
     ),
-    (
-        "MISSION_RUNTIME_SCHEDULED_DM_PER_USER_PER_DAY",
-        ".env",
-        "restart service worker",
-    ),
     ("COST_CAP_EXECUTION_USD", ".env", "restart service API/worker"),
     ("COST_CAP_MISSION_DAY_USD", ".env", "restart service API/worker/beat"),
     ("COST_CAP_ACCOUNT_DAY_USD", ".env", "restart service API/worker/beat"),
@@ -100,7 +95,6 @@ _ENV_LIMIT_VARS: tuple[tuple[str, str, str], ...] = (
 # table never hides a cap that is actually enforced.
 _NEW_VAR_DEFAULTS: dict[str, Any] = {
     "MISSION_RUNTIME_ACTIVE_NO_PROGRESS_LIMIT": 3,
-    "MISSION_RUNTIME_SCHEDULED_DM_PER_USER_PER_DAY": 3,
     "COST_CAP_EXECUTION_USD": 0.50,
     "COST_CAP_MISSION_DAY_USD": 5.0,
     "COST_CAP_ACCOUNT_DAY_USD": 20.0,
@@ -116,7 +110,6 @@ _NEW_VAR_DEFAULTS: dict[str, Any] = {
 # Units for the newer env vars (older env rows keep unit "" as before).
 _ENV_VAR_UNITS: dict[str, str] = {
     "MISSION_RUNTIME_ACTIVE_NO_PROGRESS_LIMIT": "round",
-    "MISSION_RUNTIME_SCHEDULED_DM_PER_USER_PER_DAY": "DM/user/ngày",
     "COST_CAP_EXECUTION_USD": "USD",
     "COST_CAP_MISSION_DAY_USD": "USD/ngày",
     "COST_CAP_ACCOUNT_DAY_USD": "USD/ngày",
@@ -568,7 +561,6 @@ def cost_view_caps(settings: AdminUISettings) -> dict[str, Any]:
         "COST_CAP_EXECUTION_USD",
         "COST_CAP_MISSION_DAY_USD",
         "COST_CAP_ACCOUNT_DAY_USD",
-        "MISSION_RUNTIME_SCHEDULED_DM_PER_USER_PER_DAY",
     ):
         value = _env_value(name, example)
         if value is None:
