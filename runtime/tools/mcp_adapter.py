@@ -650,32 +650,3 @@ async def load_mcp_tools_async(capabilities: list[str] | None = None) -> list:
     return registered
 
 
-def load_mcp_tools(capabilities: list[str] | None = None) -> list:
-    """Load MCP tools and register the mapped ones in the registry."""
-    registered = []
-    for server in _MCP_SERVERS:
-        url, _, _ = _server_config(server)
-        if not url:
-            continue
-        mapping = _capability_map(server)
-        if capabilities is not None and not (
-            {m.capability for m in mapping.values()} & set(capabilities)
-        ):
-            continue
-        try:
-            tools = asyncio.run(aload_mcp_tools(server))
-        except Exception as exc:  # noqa: BLE001 — MCP is best-effort
-            logger.warning("Could not load MCP tools from %s: %s", url, exc)
-            continue
-        server_registered, registered_names, denied_names = _register_server_tools(
-            server, tools, mapping
-        )
-        registered.extend(server_registered)
-        _log_mcp_inventory(server, url, tools, registered_names, denied_names)
-    if registered:
-        # The registry gained tools after startup: the skill loader's
-        # cached tool set is stale — drop it so the next load_skills()
-        # re-reads the registry and skill maps keep their MCP tools
-        # (otherwise the reception plan trace stays empty).
-        _reset_skill_tool_cache()
-    return registered

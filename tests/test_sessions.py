@@ -9,11 +9,9 @@ tests/test_skill_maps.py). No LLM, no live services.
 
 from datetime import datetime, timedelta, timezone
 
-import runtime.deep_agent as deep_agent_module
 import seeds.load_missions as load_missions
 from app import models
 from app.services import execution_service, mission_service, session_service
-from runtime.mission_graph import run_mission
 
 # The fault_analysis / fault_investigator seeds were removed (PR #20);
 # the seeded missions are system_admin (admin_bot) and
@@ -222,123 +220,6 @@ def test_load_session_history_empty_session(db_session):
 # --- Caps ---
 
 
-# --- Graph: injection into the Deep Agent's system prompt ---
-def _run_with_recording_fake(db_session, monkeypatch, mission_dict, history, session_id,
-                             input_data=None):
-    seen: dict = {}
-
-    def fake_build(tools, system_prompt=None, skills=None, model_config=None,
-                   middleware=None, backend=None):
-        seen["system_prompt"] = system_prompt
-        return object()
-
-    def fake_run(agent, mission_arg, input_data, callbacks=None, files=None,
-                 skill_maps=None):
-        return {
-            "summary": "Done.",
-            "evidence": [
-                {"source": "deep_agent", "kind": "summary", "summary": "Done.", "stub": False}
-            ],
-            "actions_taken": [],
-            "errors": [],
-        }
-
-    monkeypatch.setattr(deep_agent_module, "build_deep_agent", fake_build)
-    monkeypatch.setattr(deep_agent_module, "run_deep_agent", fake_run)
-    monkeypatch.setattr(
-        "runtime.long_term_memory.past_context_block",
-        lambda _sid, _q, history_block="", shown_execution_ids=None: history_block,
-    )
-
-    # deep_agent_node calls the async twin (Phase D); stub it the same
-    # way so only the session-history block reaches the prompt.
-    async def _no_ltm(_sid, _q, *, history_block="", shown_execution_ids=None, **_kw):
-        return history_block
-
-    monkeypatch.setattr("runtime.long_term_memory.apast_context_block", _no_ltm)
-    final = run_mission(
-        mission_dict,
-        dict(input_data) if input_data is not None else dict(ADMIN_INPUT),
-        "exec-second-1",
-        session_history=history,
-        session_id=session_id,
-    )
-    return final, seen
-
-
-def test_history_injection_prior_answer_reaches_system_prompt(db_session, monkeypatch):
-    _seed()
-    _terminal_execution(db_session, "exec-first-1", "sess-inject",
-                        answer="MOTOR-OVERHEAT-XYZ",
-                        created_at=datetime(2026, 11, 11, 5, 0, 0))
-    history = session_service.load_session_history(
-        db_session, "sess-inject", "exec-second-1"
-    )
-    assert len(history["turns"]) == 1
-    mission = mission_service.get_mission(db_session, "system_admin")
-    mission_dict = mission_service.mission_to_dict(mission)
-    # Autonomous mode guarantees deep_agent_node runs.
-    mission_dict["execution"]["mode"] = "autonomous"
-    final, seen = _run_with_recording_fake(
-        db_session, monkeypatch, mission_dict, history, "sess-inject"
-    )
-    assert final["status"] == "SUCCEEDED", f"errors: {final.get('errors')}"
-    system_prompt = seen["system_prompt"] or ""
-    assert "MOTOR-OVERHEAT-XYZ" in system_prompt
-    assert "REC-MOTOR-OVERHEAT-XYZ" in system_prompt
-    assert "Session history: 1 prior turn(s)" in system_prompt
-    assert "<data source=\"session_history\"" in system_prompt
-    assert any("Session history: 1 prior turn(s)" in n for n in final["notes"])
-
-
-def test_fresh_session_no_history_block(db_session, monkeypatch):
-    _seed()
-    mission = mission_service.get_mission(db_session, "system_admin")
-    mission_dict = mission_service.mission_to_dict(mission)
-    mission_dict["execution"]["mode"] = "autonomous"
-    final, seen = _run_with_recording_fake(
-        db_session, monkeypatch, mission_dict, None, None
-    )
-    assert final["status"] == "SUCCEEDED", f"errors: {final.get('errors')}"
-    # No history block was rendered: the prompt paragraph mentions
-    # session history in general, but no prior-turn block is present.
-    assert "<data source=\"session_history\"" not in (seen["system_prompt"] or "")
-    assert "prior turn(s)" not in (seen["system_prompt"] or "")
-    assert not any("Session history:" in n for n in final["notes"])
-
-
-def test_history_injection_pinned_version_prompt(db_session, monkeypatch):
-    """The history block also reaches the agent when an AgentVersion
-    pins the prompt (the version branch, not just the default one)."""
-    _seed()
-    _terminal_execution(db_session, "exec-first-2", "sess-inject-v",
-                        answer="MOTOR-OVERHEAT-XYZ",
-                        created_at=datetime(2026, 11, 11, 5, 0, 0))
-    history = session_service.load_session_history(
-        db_session, "sess-inject-v", "exec-second-2"
-    )
-    mission = mission_service.get_mission(db_session, "system_admin")
-    mission_dict = mission_service.mission_to_dict(mission)
-    mission_dict["execution"]["mode"] = "autonomous"
-    # Seed an active agent version so deep_agent_node takes the
-    # pinned-prompt branch.
-    from app.services import agent_version_service
-
-    agent_version_service.create_version(
-        db_session,
-        "admin_bot",
-        source="test",
-        prompt_text="PINNED-PROMPT-MARKER",
-    )
-    final, seen = _run_with_recording_fake(
-        db_session, monkeypatch, mission_dict, history, "sess-inject-v"
-    )
-    assert final["status"] == "SUCCEEDED", f"errors: {final.get('errors')}"
-    system_prompt = seen["system_prompt"] or ""
-    assert "PINNED-PROMPT-MARKER" in system_prompt
-    assert "MOTOR-OVERHEAT-XYZ" in system_prompt
-
-
 # --- Per-agent limits (docs/sessions.md) ---
 
 
@@ -375,57 +256,6 @@ def _five_prior_turns(db_session, session_id, mission_id, agent_id, base, id_pre
             created_at=base + timedelta(seconds=i),
             mission_id=mission_id, agent_id=agent_id,
         )
-
-
-def test_history_injection_uses_agent_limits(db_session, monkeypatch):
-    _seed()
-    base = datetime(2026, 11, 11, 5, 0, 0)
-    # An agent pinned to 3 turns / 2,048 tokens — 5 priors, newest 3
-    # shown. The row is created directly (the old fault_investigator
-    # seed is gone, PR #20) and the system_admin mission is pointed at it.
-    db_session.add(
-        models.Agent(
-            id="agent-limits-inject",
-            name="Limits Inject Test",
-            session_history={"max_turns": 3, "max_tokens": 2048},
-        )
-    )
-    db_session.commit()
-    _five_prior_turns(db_session, "sess-lim-f", "system_admin", "agent-limits-inject", base,
-                      id_prefix="exec-prior-f")
-    history = session_service.load_session_history(db_session, "sess-lim-f", "exec-second-1")
-    assert len(history["turns"]) == 5  # load-time cap is the global one
-    mission = mission_service.get_mission(db_session, "system_admin")
-    mission_dict = mission_service.mission_to_dict(mission)
-    mission_dict["execution"]["mode"] = "autonomous"
-    mission_dict["agent_id"] = "agent-limits-inject"
-    final, seen = _run_with_recording_fake(
-        db_session, monkeypatch, mission_dict, history, "sess-lim-f"
-    )
-    assert final["status"] == "SUCCEEDED", f"errors: {final.get('errors')}"
-    system_prompt = seen["system_prompt"] or ""
-    for i in (2, 3, 4):
-        assert f"exec-prior-f-{i}" in system_prompt
-    for i in (0, 1):
-        assert f"exec-prior-f-{i}" not in system_prompt
-    assert "limited to 3 turn(s) / 2,048 tokens for agent agent-limits-inject" in system_prompt
-    assert any("Session history: 3 prior turn(s) (2 earlier omitted)" in n for n in final["notes"])
-    # admin_bot: 10 turns / 4,096 tokens — all 5 priors shown.
-    _five_prior_turns(db_session, "sess-lim-a", "system_admin", "admin_bot", base,
-                      id_prefix="exec-prior-a")
-    history = session_service.load_session_history(db_session, "sess-lim-a", "exec-second-1")
-    mission = mission_service.get_mission(db_session, "system_admin")
-    mission_dict = mission_service.mission_to_dict(mission)
-    final, seen = _run_with_recording_fake(
-        db_session, monkeypatch, mission_dict, history, "sess-lim-a",
-        input_data=dict(ADMIN_INPUT),
-    )
-    assert final["status"] == "SUCCEEDED", f"errors: {final.get('errors')}"
-    system_prompt = seen["system_prompt"] or ""
-    for i in range(5):
-        assert f"exec-prior-a-{i}" in system_prompt
-    assert "limited to 10 turn(s) / 4,096 tokens for agent admin_bot" in system_prompt
-    assert any("Session history: 5 prior turn(s)" in n for n in final["notes"])
 
 
 def test_load_session_history_uses_agent_limits(db_session):

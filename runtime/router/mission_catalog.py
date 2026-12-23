@@ -41,16 +41,6 @@ def build_mission_catalog(
     return [mission_entry(row) for row in (rows or [])]
 
 
-async def build_mission_catalog_async(db=None) -> list[dict]:
-    """Async twin: ``list_missions_async`` on an ``AsyncSession``."""
-    if db is None:
-        return []
-    from app.services import mission_service
-
-    rows = await mission_service.list_missions_async(db)
-    return [mission_entry(row) for row in (rows or [])]
-
-
 def catalog_description(entry: dict) -> str:
     """One line the classify prompt shows for a mission."""
     objective = (entry.get("objective") or "").strip().splitlines()

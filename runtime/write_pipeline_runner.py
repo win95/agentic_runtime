@@ -14,7 +14,6 @@ from runtime.session_write_pending import (
     amerge_tool_result,
     asave_pending,
     get_pending,
-    merge_tool_result,
     save_pending,
 )
 from runtime.write_idempotency import (
@@ -125,32 +124,6 @@ def _content_dict(content) -> dict | None:
                 return None
             return parsed if isinstance(parsed, dict) else None
     return None
-
-
-def capture_quote_tools(
-    session_id: str,
-    pipeline: WritePipeline,
-    messages: list,
-) -> None:
-    if not session_id:
-        return
-    quote_set = set(pipeline.quote_tools)
-    for name, data in _tool_results(messages):
-        if name in quote_set:
-            merge_tool_result(session_id, pipeline.id, name, data)
-
-
-def mark_awaiting_confirm(session_id: str, pipeline: WritePipeline) -> None:
-    pending = get_pending(session_id, pipeline.id)
-    if pending is None:
-        return
-    save_pending(
-        session_id,
-        pipeline.id,
-        status="awaiting_confirm",
-        payload=pending.get("payload") or {},
-        idempotency_key=pending.get("idempotency_key"),
-    )
 
 
 def _resolve_arg_path(tools: dict, path: list) -> object | None:

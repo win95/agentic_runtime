@@ -254,7 +254,3 @@ def iter_mission_seed_paths() -> list[pathlib.Path]:
     return sorted(_SEEDS_MISSIONS.glob("*.yaml"))
 
 
-def iter_agent_seed_paths() -> list[pathlib.Path]:
-    if not _SEEDS_AGENTS.is_dir():
-        return []
-    return sorted(_SEEDS_AGENTS.glob("*.yaml"))

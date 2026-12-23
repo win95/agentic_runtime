@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 
-from scripts.comment_audit import REPO, audit_files, collect_symbols, iter_py_files
+from scripts.comment_audit import REPO, audit_files, collect_symbols
 
 
 def test_collect_symbols_sample():

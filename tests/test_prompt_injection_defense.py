@@ -148,38 +148,6 @@ def test_layer4_fault_tools_are_read_only():
         assert registry.get(name).read_only is True
 
 
-def test_layer4_mcp_default_deny_and_mapping(monkeypatch):
-    from langchain_core.tools import tool as _tool
-
-    from runtime.tools import mcp_adapter
-
-    @_tool
-    def mcp_probe(asset_id: str) -> dict:
-        """Probe tool from an MCP server."""
-        return {"asset_id": asset_id}
-
-    async def _fake_load(server):
-        return [mcp_probe] if server == "rag" else []
-
-    monkeypatch.setattr(mcp_adapter, "aload_mcp_tools", _fake_load)
-    monkeypatch.setattr(mcp_adapter.settings, "rag_mcp_server_url", "http://mcp.test")
-    monkeypatch.setattr(mcp_adapter.settings, "rag_mcp_tool_capabilities", "")
-    try:
-        assert mcp_adapter.load_mcp_tools() == []
-        assert registry.get("mcp_probe") is None
-        monkeypatch.setattr(
-            mcp_adapter.settings, "rag_mcp_tool_capabilities", '{"mcp_probe": "fault_history"}'
-        )
-        assert [t.name for t in mcp_adapter.load_mcp_tools()] == ["mcp_probe"]
-        assert registry.get("mcp_probe").read_only is False
-        fault_ctx = {"capabilities": ["fault_history"]}
-        assert "mcp_probe" in {t.name for t in registry.get_langchain_tools(fault_ctx)}
-        admin_ctx = {"capabilities": ["system_admin"]}
-        assert "mcp_probe" not in {t.name for t in registry.get_langchain_tools(admin_ctx)}
-    finally:
-        registry._tools.pop("mcp_probe", None)
-
-
 def test_layer4_asset_scoping_refuses_other_asset():
     ctx = {"capabilities": ["fault_history"], "input": {"asset_id": "O21"}}
     tools = {t.name: t for t in registry.get_langchain_tools(ctx)}

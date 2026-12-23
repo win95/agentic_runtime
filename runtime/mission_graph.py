@@ -183,42 +183,6 @@ async def capability_node(state: MissionState) -> dict:
     return updates
 
 
-def _resolve_agent_version(agent_id: str) -> tuple[object | None, bool, bool]:
-    """Resolve the active AgentVersion + drift flag for one agent."""
-    if not agent_id:
-        return None, False, False
-    agent_version = None
-    try:
-        from app.core.db import SessionLocal
-        from app.services import agent_version_service
-
-        _db = SessionLocal()
-        try:
-            agent_version = agent_version_service.get_active_version(_db, agent_id)
-        finally:
-            _db.close()
-    except Exception as exc:  # noqa: BLE001 — versioning never breaks a run
-        logger.debug("Could not resolve active agent version for %s: %s", agent_id, exc)
-        return None, False, True
-    if agent_version is None:
-        return None, False, False
-    drift = False
-    try:
-        from app.services import agent_version_service
-
-        _, live_digest = agent_version_service.compute_tool_manifest()
-        drift = live_digest != agent_version.manifest_sha256
-        if drift:
-            logger.warning(
-                "Agent %s v%d: live tool manifest drifted from the pinned one",
-                agent_id,
-                agent_version.version,
-            )
-    except Exception as exc:  # noqa: BLE001 — drift is advisory
-        logger.debug("Could not compute live tool manifest: %s", exc)
-    return agent_version, drift, False
-
-
 async def _resolve_agent_version_async(
     agent_id: str,
 ) -> tuple[object | None, bool, bool]:
@@ -601,27 +565,6 @@ async def _build_worker_subagent(
         else " (in-memory file backend)"
     )
     return worker, worker_backend, worker_export_started_at, note
-
-
-def _load_agent_session_limits(agent_id: str) -> dict | None:
-    """Best-effort live-row session_history limits for one agent."""
-    if not agent_id:
-        return None
-    try:
-        from app import models
-        from app.core.db import SessionLocal
-
-        _db = SessionLocal()
-        try:
-            agent = _db.get(models.Agent, agent_id)
-            if agent is None or not agent.session_history:
-                return None
-            return dict(agent.session_history)
-        finally:
-            _db.close()
-    except Exception as exc:  # noqa: BLE001 — limits never break a run
-        logger.debug("Could not load agent %s session limits: %s", agent_id, exc)
-        return None
 
 
 async def _load_agent_session_limits_async(agent_id: str) -> dict | None:

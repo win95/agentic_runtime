@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from runtime.mission_runtime import (
     normalize_todo_content,
@@ -132,49 +130,3 @@ async def write_plan_node_async(state: dict, deps) -> dict:
         return {}
 
 
-def write_plan_node(state: dict, deps) -> dict:
-    """Sync twin (direct unit tests): same contract, sync session."""
-    if not state.get("mission_resolved"):
-        return {}
-    if deps is None or getattr(deps, "db", None) is None:
-        return {}
-    db = getattr(deps, "db", None)
-    if isinstance(db, AsyncSession):
-        return asyncio.run(write_plan_node_async(state, deps))
-    mission_id = state.get("mission_id") or ""
-    session_id = state.get("session_id") or ""
-    if not mission_id or not session_id:
-        return {}
-    try:
-        from app.services import mission_runtime_service as service
-
-        mission = state.get("mission") or {}
-        setup = setup_todos_from_mission(mission)
-        runtime = service.ensure_runtime(
-            db,
-            mission_id=mission_id,
-            session_id=session_id,
-            source=state.get("mission_source") or "classify",
-            setup_todos=setup,
-        )
-        skeleton = build_todo_skeleton(
-            mission=mission,
-            catalog=state.get("catalog") or {},
-            flow_id=state.get("flow_id"),
-            intent=state.get("intent"),
-            mode=state.get("mode"),
-            setup_todos=setup,
-        )
-        todos = service.ensure_todos(db, runtime, skeleton)
-        mission_runtime = dict(state.get("mission_runtime") or {})
-        mission_runtime["thread_id"] = runtime.thread_id
-        mission_runtime["mission_runtime_id"] = runtime.id
-        return {
-            "mission_runtime_id": runtime.id,
-            "mission_runtime": mission_runtime,
-            "todos": todos,
-            "write_plan": {"skeleton": skeleton, "runtime_id": runtime.id},
-        }
-    except Exception as exc:  # noqa: BLE001 — plan persistence never blocks a turn
-        logger.warning("write_plan failed for %s/%s: %s", session_id, mission_id, exc)
-        return {}

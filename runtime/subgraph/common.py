@@ -82,67 +82,6 @@ class ToolCallCap(AgentMiddleware):
         # facts, not per-execution state.
         self._succeeded = set(self._prior)
 
-    def wrap_tool_call(self, request, handler):
-        tool_call = request.tool_call or {}
-        name = str(tool_call.get("name") or "")
-        args = dict(tool_call.get("args") or {})
-        tool_call_id = str(tool_call.get("id") or "")
-        self.calls += 1
-        if self.calls > self.max_calls:
-            self.exceeded = True
-            raise ToolCallBudgetExceededError(
-                f"tool-call budget ({self.max_calls}) exceeded at '{name}'"
-            )
-        key = _call_key(name, args)
-        if key in self._failed:
-            return ToolMessage(
-                content=(
-                    f"You already called '{name}' with these exact arguments "
-                    f"and it failed ({self._failed[key]}). Do not repeat it — "
-                    f"call a different tool, use different arguments, or ask "
-                    f"the guest for the missing information first."
-                ),
-                tool_call_id=tool_call_id,
-                status="error",
-            )
-        if key in self._success_snippet:
-            return ToolMessage(
-                content=(
-                    f"You already called '{name}' with these exact arguments "
-                    f"successfully in this flow. Use that prior result and "
-                    f"conclude your guest reply — do not call it again.\n"
-                    f"Prior result: {self._success_snippet[key]}"
-                ),
-                tool_call_id=tool_call_id,
-                status="error",
-            )
-        missing = sorted(self._requires.get(name, frozenset()) - self._succeeded)
-        if missing:
-            return ToolMessage(
-                content=(
-                    f"'{name}' cannot run yet: it requires "
-                    f"{', '.join(repr(m) for m in missing)} to have succeeded "
-                    f"first. Call {missing[0]} first (with the right arguments), "
-                    f"then call '{name}'."
-                ),
-                tool_call_id=tool_call_id,
-                status="error",
-            )
-        result = handler(request)
-        error = _error_in_result(result)
-        if error is not None:
-            self._failed[key] = error
-        else:
-            self._succeeded.add(name)
-            snippet = ""
-            content = getattr(result, "content", result)
-            if isinstance(content, str):
-                snippet = content
-            elif isinstance(content, dict):
-                snippet = json.dumps(content, ensure_ascii=False, default=str)
-            self._success_snippet[key] = str(snippet)[:1500]
-        return result
-
     async def awrap_tool_call(self, request, handler):
         """Async twin of :meth:`wrap_tool_call` (R6 — REQUIRED under"""
         tool_call = request.tool_call or {}

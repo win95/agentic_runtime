@@ -175,30 +175,6 @@ def _entry_coverage(entry: dict) -> str | None:
     return coverage
 
 
-def prior_work_summary(turns: list[dict], input_data=None) -> str | None:
-    """Facts of the earlier worker turn for the prompt (no file content)."""
-    turn = prior_worker_turn(turns, input_data)
-    if turn is None:
-        return None
-    lines = [
-        "Lần chạy worker gần nhất liên quan (dữ liệu đã lưu — chưa kiểm tra "
-        "lại; khi trả lời từ đây phải ghi 'theo lần chạy gần nhất lúc "
-        "HH:MM, chưa kiểm tra lại'):",
-        f"- Lần chạy: {_turn_header(turn)}",
-    ]
-    if turn.get("summary"):
-        lines.append(f"- Bot đã trả lời: {turn['summary']}")
-    files = turn.get("files") or []
-    if not files:
-        lines.append("- File: không có file nào được lưu ở lần chạy này.")
-    for entry in files:
-        lines.append(f"- File: {_file_line(entry)}")
-        coverage = _entry_coverage(entry)
-        if coverage:
-            lines.append(f"  Độ phủ (tính từ nội dung file): {coverage}")
-    return "\n".join(lines)
-
-
 def task_context_block(
     turns: list[dict], input_data=None, *, now: datetime | None = None
 ) -> str:

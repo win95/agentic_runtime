@@ -45,12 +45,6 @@ from runtime.mission_runtime import (
     session_age_days,
     session_is_stale,
 )
-from runtime.router.mission_binding import set_binding
-from runtime.router.resolve_mission import (
-    mission_clarify_reply,
-    resolve_mission_by_rules,
-    resolve_mission_node,
-)
 
 MISSION_ID = "agent_lark_me_mission"
 SESSION_ID = "lark-abc123"
@@ -431,28 +425,6 @@ def test_history_filter_sync_repository_twin(db_session):
 
 
 # --- F5c: different mission → clarify ------------------------------------
-
-
-def test_binding_for_other_mission_clarifies_naming_it():
-    redis = FakeRedis()
-    set_binding(SESSION_ID, "other_mission", "binding", client=redis)
-    state = {
-        "decision": "execute",
-        "mission_id": MISSION_ID,
-        "session_id": SESSION_ID,
-        "mission": {"mission_id": MISSION_ID, "name": "Lark Me"},
-    }
-    deps = types.SimpleNamespace(db=None, redis_client=redis)
-    ruled = resolve_mission_by_rules(state, deps)
-    assert ruled is not None and ruled.get("other_mission_id") == "other_mission"
-    out = resolve_mission_node(state, deps)
-    assert out["decision"] == "clarify"
-    assert out["mission_resolved"] is False
-    assert out["fallback"] == "mission_undetermined"
-    assert "other_mission" in out["reply"]
-    # The reply names the other mission even when it is not in the
-    # run's single-mission catalog.
-    assert "other_mission" in mission_clarify_reply([{"mission_id": MISSION_ID}], "other_mission")
 
 
 # --- F8: per-session thread + PostgresSaver wiring ------------------------

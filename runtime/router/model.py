@@ -12,22 +12,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 logger = logging.getLogger(__name__)
 
 
-def resolve_version_model(db, agent_id: str | None) -> tuple[str | None, list[str] | None]:
-    """``(model, allowed_tools)`` from the active AgentVersion."""
-    if db is None or not agent_id:
-        return None, None
-    try:
-        from app.services import agent_version_service
-
-        version = agent_version_service.get_active_version(db, agent_id)
-    except Exception as exc:  # noqa: BLE001 — versioning never breaks routing
-        logger.debug("Router: agent version resolve failed: %s", exc)
-        return None, None
-    if version is None:
-        return None, None
-    return version.model, list(version.allowed_tools or [])
-
-
 async def aresolve_version_model(
     db, agent_id: str | None
 ) -> tuple[str | None, list[str] | None]:
@@ -86,42 +70,6 @@ def router_trace_config(state: dict) -> dict:
         },
         "tags": ["router", *build_run_tags(mission_id, agent_id, session_id)],
     }
-
-
-def invoke_router_model(
-    deps,
-    state: dict,
-    messages: list,
-    tool_spec: dict | None,
-    timeout_seconds: float,
-) -> AIMessage:
-    """One model call, real or stubbed (``deps.invoke_model``)."""
-    if deps is not None and getattr(deps, "invoke_model", None) is not None:
-        return deps.invoke_model(messages, tool_spec, timeout_seconds)
-    from app.config import settings
-    from runtime.llm_factory import build_chat_model
-    from runtime.router.prompt import DECISION_TOOL_NAME, message_text
-
-    mission = state.get("mission") or {}
-    version_model, _ = resolve_version_model(
-        deps.db if deps is not None else None, mission.get("agent_id")
-    )
-    cfg = settings.model_copy(
-        update={
-            "llm_model": router_model_name(state, version_model),
-            "llm_temperature": 0.0,
-            "llm_request_timeout_seconds": max(1, int(timeout_seconds)),
-            "llm_request_max_retries": 0,
-            "llm_enable_thinking": False,
-        }
-    )
-    model = build_chat_model(cfg, role="router")
-    if tool_spec is not None:
-        model = model.bind_tools([tool_spec], tool_choice=DECISION_TOOL_NAME)
-    reply = model.invoke(messages, config=router_trace_config(state))
-    if not isinstance(reply, AIMessage):
-        return AIMessage(content=message_text(reply))
-    return reply
 
 
 async def ainvoke_router_model(

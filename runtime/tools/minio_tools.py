@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import posixpath
 
 from langchain_core.tools import tool
 
@@ -15,16 +14,6 @@ _MAX_ERROR_CHARS = 500
 
 def _error(message: str) -> dict:
     return {"error": message, "stub": False}
-
-
-def _validate_sandbox_path(path: str) -> str | None:
-    """Return an error message when the sandbox path is unsafe, else None."""
-    from runtime.sandbox.paths import resolve_output_upload_path
-
-    _resolved, problem = resolve_output_upload_path(path)
-    if problem:
-        return f"minio_upload_file: {problem}"
-    return None
 
 
 def _output_listing(backend) -> str:

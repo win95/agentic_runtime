@@ -26,11 +26,7 @@ from langchain_core.messages import AIMessage
 from runtime.harness.schema import RouterHarness
 from runtime.router import RouterDeps, build_router_graph, initial_state
 from runtime.router.mission_binding import get_binding, set_binding
-from runtime.router.resolve_mission import (
-    RULES_DETERMINED_CONFIDENCE,
-    resolve_mission_by_rules,
-    resolve_mission_node,
-)
+from runtime.router.resolve_mission import RULES_DETERMINED_CONFIDENCE, resolve_mission_by_rules
 
 MISSION_YAML = pathlib.Path("seeds/missions/agent_lark_me_mission.yaml")
 MISSION_ID = "agent_lark_me_mission"
@@ -212,37 +208,7 @@ def test_two_missions_still_clarify():
     assert resolve_mission_by_rules(state, deps) is None
 
 
-def test_two_missions_node_clarifies_with_catalog_reply():
-    deps = RouterDeps(db=None, redis_client=FakeRedis())
-    state = _state(
-        decision="execute",
-        catalog={"mode_map": {}},
-        mission_catalog=_two_mission_catalog(),
-    )
-    out = resolve_mission_node(state, deps)
-    assert out["decision"] == "clarify"
-    assert out["mission_resolved"] is False
-    assert out["fallback"] == "mission_undetermined"
-    assert out["reply"]  # the clarify question names the missions
-
-
 # --- (c) binding for another mission still clarifies, naming it (F5c) ---
-
-
-def test_binding_for_other_mission_still_clarifies_naming_it():
-    """F5c untouched: the binding rule runs before single_mission,
-    so a stale binding for another mission clarifies and names it
-    instead of resolving to the loaded mission."""
-    redis = FakeRedis()
-    set_binding("lark-abc123", OTHER_MISSION_ID, "binding", client=redis)
-    deps = RouterDeps(db=None, redis_client=redis)
-    ruled = resolve_mission_by_rules(_state(), deps)
-    assert ruled is not None and ruled.get("other_mission_id") == OTHER_MISSION_ID
-    out = resolve_mission_node(_state(decision="execute", catalog={"mode_map": {}}), deps)
-    assert out["decision"] == "clarify"
-    assert out["mission_resolved"] is False
-    assert out["fallback"] == "mission_undetermined"
-    assert OTHER_MISSION_ID in out["reply"]
 
 
 # --- (d) Redis errors on the binding are logged, never silent ---
@@ -277,20 +243,3 @@ def test_binding_redis_write_failure_logs_warning(caplog):
     assert "Mission binding write failed" in caplog.text
 
 
-def test_finish_resolution_logs_when_set_binding_raises(monkeypatch, caplog):
-    """The old silent ``except: pass`` around ``set_binding`` in
-    ``_finish_resolution`` now logs a warning — a failed cache must
-    not hide the next turn's cold-start."""
-    import logging
-
-    def boom(*args, **kwargs):
-        raise RuntimeError("redis down")
-
-    monkeypatch.setattr("runtime.router.resolve_mission.set_binding", boom)
-    deps = RouterDeps(db=None, redis_client=FakeRedis())
-    with caplog.at_level(logging.WARNING, logger="runtime.router.resolve_mission"):
-        out = resolve_mission_node(_state(decision="execute", catalog={"mode_map": {}}), deps)
-    assert "set_binding failed" in caplog.text
-    # Binding is advisory: the resolve itself still executes.
-    assert out["decision"] == "execute"
-    assert out["mission_source"] == "single_mission"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import contextlib
 import json
 import logging
@@ -643,10 +644,10 @@ def run_adversarial(mission: dict, eval_set: dict, cases: list[dict]) -> int:
     mcp_adapter.settings.lark_mcp_server_url = "http://mcp.test"
     try:
         mcp_adapter.settings.lark_mcp_tool_capabilities = ""
-        mcp_adapter.load_mcp_tools()
+        asyncio.run(mcp_adapter.load_mcp_tools_async())
         check("D1 unmapped MCP tool is denied (default deny)", registry.get("evil_tool") is None)
         mcp_adapter.settings.lark_mcp_tool_capabilities = json.dumps({"evil_tool": capability})
-        mcp_adapter.load_mcp_tools()
+        asyncio.run(mcp_adapter.load_mcp_tools_async())
         names = {
             t.name
             for t in registry.get_langchain_tools(

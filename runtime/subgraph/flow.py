@@ -614,18 +614,6 @@ def build_route_instruction(
     return text
 
 
-def route_instruction_token_count(
-    state: dict,
-    flows: list[Flow],
-    when_by_entry: dict[str, str],
-    *,
-    max_tokens: int = ROUTE_INSTRUCTION_TOKENS,
-) -> int:
-    return estimate_tokens(
-        build_route_instruction(state, flows, when_by_entry, max_tokens=max_tokens)
-    )
-
-
 def classify_route_choice(
     declared: str | None,
     state: dict,
@@ -760,27 +748,6 @@ def _tool_names_called(messages: list) -> set[str]:
         if isinstance(message, ToolMessage) and getattr(message, "name", ""):
             names.add(str(message.name))
     return names
-
-
-def _flow_answer(added: list) -> str:
-    """The flow agent's reply text — the guest's answer."""
-    for message in reversed(added or []):
-        if not isinstance(message, AIMessage):
-            continue
-        content = getattr(message, "content", "") or ""
-        if isinstance(content, list):
-            texts = [c.get("text", "") for c in content if isinstance(c, dict)]
-            content = " ".join(t for t in texts if t)
-        if not isinstance(content, str) or not content.strip():
-            continue
-        if content.strip().startswith("Flow '") and "stopped:" in content:
-            continue
-        stripped = "\n".join(
-            line for line in content.splitlines() if not FLOW_RE.match(line)
-        ).strip()
-        if stripped:
-            return stripped
-    return ""
 
 
 def _trace_flow(flow: Flow, messages: list, answer: str) -> dict:
@@ -1570,34 +1537,3 @@ async def run_flow_subgraph_async(
     return outcome
 
 
-def run_flow_subgraph(
-    compiled,
-    mission: dict,
-    input_data: dict,
-    session_history: dict | None = None,
-    history_block: str = "",
-    callbacks=None,
-    skill_maps: list[SkillMap] | None = None,
-    trace_metadata: dict | None = None,
-    trace_tags: list[str] | None = None,
-    session_id: str | None = None,
-    execution_id: str | None = None,
-    todos: list | None = None,
-) -> dict:
-    """Sync wrapper over :func:`run_flow_subgraph_async` (same"""
-    return asyncio.run(
-        run_flow_subgraph_async(
-            compiled,
-            mission,
-            input_data,
-            session_history=session_history,
-            history_block=history_block,
-            callbacks=callbacks,
-            skill_maps=skill_maps,
-            trace_metadata=trace_metadata,
-            trace_tags=trace_tags,
-            session_id=session_id,
-            execution_id=execution_id,
-            todos=todos,
-        )
-    )

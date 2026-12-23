@@ -13,7 +13,6 @@ import types
 import pytest
 
 import runtime.deep_agent as deep_agent_module
-import runtime.mission_graph as mission_graph_module
 import runtime.tracing as tracing_module
 import seeds.load_missions as load_missions
 from app.services import mission_service
@@ -218,64 +217,6 @@ def test_mlflow_router_trace_start_failure_yields_none(monkeypatch):
 @contextlib.contextmanager
 def _no_checkpointer():
     yield None
-
-
-def test_run_mission_passes_trace_config(monkeypatch):
-    """graph.invoke receives metadata + tags carrying the session id."""
-    monkeypatch.setattr(tracing_module, "is_mlflow_tracing_enabled", lambda: False)
-    monkeypatch.setattr(
-        mission_graph_module,
-        "_resolve_agent_version",
-        lambda agent_id: (None, False, False),
-    )
-    monkeypatch.setattr(mission_graph_module, "get_checkpointer", _no_checkpointer)
-    captured: dict = {}
-
-    class _FakeGraph:
-        def invoke(self, state, config=None):
-            captured["config"] = config
-            return dict(state, status="SUCCEEDED")
-
-    monkeypatch.setattr(mission_graph_module, "mission_graph", _FakeGraph())
-    mission = {"mission_id": "fault_analysis", "agent_id": "fault_investigator"}
-    final = run_mission(
-        mission,
-        {"asset_id": "O21"},
-        "exec-trace-1",
-        session_id="sess-trace-1",
-    )
-    assert final["status"] == "SUCCEEDED"
-    config = captured["config"]
-    assert config["metadata"]["execution_id"] == "exec-trace-1"
-    assert config["metadata"]["mission_id"] == "fault_analysis"
-    assert config["metadata"]["agent_id"] == "fault_investigator"
-    assert config["metadata"]["session_id"] == "sess-trace-1"
-    assert "session:sess-trace-1" in config["tags"]
-    assert "mission:fault_analysis" in config["tags"]
-    # No checkpointer in this test, so no thread_id is configured.
-    assert "configurable" not in config
-
-
-def test_run_mission_without_session_omits_session_tag(monkeypatch):
-    monkeypatch.setattr(tracing_module, "is_mlflow_tracing_enabled", lambda: False)
-    monkeypatch.setattr(
-        mission_graph_module,
-        "_resolve_agent_version",
-        lambda agent_id: (None, False, False),
-    )
-    monkeypatch.setattr(mission_graph_module, "get_checkpointer", _no_checkpointer)
-    captured: dict = {}
-
-    class _FakeGraph:
-        def invoke(self, state, config=None):
-            captured["config"] = config
-            return dict(state, status="SUCCEEDED")
-
-    monkeypatch.setattr(mission_graph_module, "mission_graph", _FakeGraph())
-    run_mission({"mission_id": "fault_analysis"}, {"asset_id": "O21"}, "exec-trace-2")
-    config = captured["config"]
-    assert "session_id" not in config["metadata"]
-    assert not [t for t in config["tags"] if t.startswith("session:")]
 
 
 # --- LangSmith config on the Deep Agent invoke ---

@@ -73,35 +73,6 @@ def test_deep_agent_builds_its_model_with_the_agent_role(monkeypatch):
     assert seen == [{"role": "agent"}]
 
 
-def test_router_model_is_built_with_the_router_role(monkeypatch):
-    import runtime.llm_factory as factory
-    from app.config import settings
-    from runtime.router import model as router_model
-
-    seen = {}
-
-    class _Stub:
-        def bind_tools(self, *a, **k):
-            return self
-
-        def invoke(self, *a, **k):
-            from langchain_core.messages import AIMessage
-
-            return AIMessage(content="")
-
-    def _fake_build(cfg=None, **kwargs):
-        seen.update(kwargs)
-        return _Stub()
-
-    monkeypatch.setattr(factory, "build_chat_model", _fake_build)
-    monkeypatch.setattr(router_model, "resolve_version_model", lambda db, agent_id: (None, None))
-    monkeypatch.setattr(settings, "router_llm_model", "", raising=False)
-    router_model.invoke_router_model(
-        None, {"mission": {}}, [HumanMessage(content="x")], None, 5.0
-    )
-    assert seen == {"max_tokens": 256, "role": "router"}
-
-
 # --- 256k budget numbers -------------------------------------------------
 
 

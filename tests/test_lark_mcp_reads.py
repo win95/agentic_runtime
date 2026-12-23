@@ -122,61 +122,6 @@ def test_unshaped_tools_keep_raw_content():
     assert isinstance(out, list) and out[0]["type"] == "text"
 
 
-def test_object_mapping_renames_and_marks_read_only(monkeypatch):
-    from runtime.tools.registry import registry
-
-    fake = _FakeMcpTool({"items": []})
-
-    async def _load(server):
-        return [fake] if server == "lark" else []
-
-    monkeypatch.setattr(mcp_adapter, "aload_mcp_tools", _load)
-    monkeypatch.setattr(mcp_adapter.settings, "lark_mcp_server_url", "http://mcp.test")
-    monkeypatch.setattr(
-        mcp_adapter.settings,
-        "lark_mcp_tool_capabilities",
-        json.dumps(
-            {
-                "task_v2_tasklist_list": {
-                    "capability": "lark_tasks",
-                    "as": "lark_list_tasklists",
-                    "read_only": True,
-                    "requires_approval": False,
-                }
-            }
-        ),
-    )
-    try:
-        tools = mcp_adapter.load_mcp_tools(["lark_tasks"])
-        assert [t.name for t in tools] == ["lark_list_tasklists"]
-        entry = registry.get("lark_list_tasklists")
-        assert entry.read_only is True and entry.capability == "lark_tasks"
-    finally:
-        registry._tools.pop("lark_list_tasklists", None)
-
-
-def test_load_mcp_tools_skips_server_without_matching_capability(monkeypatch):
-    called = []
-
-    async def _load(server):
-        called.append(server)
-        return []
-
-    monkeypatch.setattr(mcp_adapter, "aload_mcp_tools", _load)
-    monkeypatch.setattr(mcp_adapter.settings, "lark_mcp_server_url", "http://l")
-    monkeypatch.setattr(
-        mcp_adapter.settings,
-        "lark_mcp_tool_capabilities",
-        '{"x": {"capability": "lark_tasks"}}',
-    )
-    monkeypatch.setattr(mcp_adapter.settings, "rag_mcp_server_url", "http://r")
-    monkeypatch.setattr(
-        mcp_adapter.settings, "rag_mcp_tool_capabilities", '{"y": "documents"}'
-    )
-    mcp_adapter.load_mcp_tools(["documents"])
-    assert called == ["rag"]
-
-
 # --- scope guards over MCP-shaped calls -------------------------------------
 
 

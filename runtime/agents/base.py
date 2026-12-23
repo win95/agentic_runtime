@@ -117,12 +117,6 @@ class BaseAgent:
                 kwargs[key] = value
         return build_fn(**kwargs)
 
-    def capability_builder(self, capability: str):
-        """The subgraph builder for one capability name, or None."""
-        from runtime.agents.registry import resolve_capability
-
-        return resolve_capability(capability)
-
     # -- Override points (Phase 2 + 3) -----------------------------------
     # The default is "no policy": the agent does not scope tools and
     # its write pipelines are the generic engine as-is. Subclasses

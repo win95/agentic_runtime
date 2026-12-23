@@ -108,47 +108,6 @@ def save_pending(
         logger.warning("Pending DB write failed (%s); memory only", exc)
 
 
-def merge_tool_result(
-    session_id: str,
-    pipeline_id: str,
-    tool_name: str,
-    result: Any,
-    *,
-    initial_status: str = "quoted",
-) -> None:
-    if not session_id or not pipeline_id:
-        return
-    if not isinstance(result, dict) or result.get("error"):
-        return
-    pending = get_pending(session_id, pipeline_id)
-    if pending is None or pending.get("status") == "written":
-        write_attempt_id = uuid.uuid4().hex[:16]
-        pending = {
-            "status": initial_status,
-            "payload": {"tools": {}, "write_attempt_id": write_attempt_id},
-            "idempotency_key": None,
-            "write_attempt_id": write_attempt_id,
-        }
-    else:
-        payload = pending.setdefault("payload", {})
-        if not payload.get("write_attempt_id"):
-            write_attempt_id = uuid.uuid4().hex[:16]
-            payload["write_attempt_id"] = write_attempt_id
-            pending["write_attempt_id"] = write_attempt_id
-    tools = pending.setdefault("payload", {}).setdefault("tools", {})
-    tools[tool_name] = result
-    new_status = pending.get("status") or initial_status
-    if new_status == "written":
-        new_status = initial_status
-    save_pending(
-        session_id,
-        pipeline_id,
-        status=new_status,
-        payload=pending["payload"],
-        idempotency_key=pending.get("idempotency_key"),
-    )
-
-
 def reset_pending_store_for_tests() -> None:
     _MEMORY.clear()
 

@@ -78,10 +78,6 @@ def set_exec_marker(message_id: str, client=None) -> bool:
     )
 
 
-def has_exec_marker(message_id: str, client=None) -> bool:
-    return bool(_client(client).exists(exec_marker_key(message_id)))
-
-
 def del_exec_marker(message_id: str, client=None) -> None:
     _client(client).delete(exec_marker_key(message_id))
 

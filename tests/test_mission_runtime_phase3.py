@@ -29,18 +29,16 @@ import sys
 from langchain_core.messages import AIMessage, HumanMessage
 
 from app.models.mission_runtime import (
-    TODO_STATUS_COMPLETED,
     TODO_STATUS_PENDING,
     TODO_STATUS_PENDING_APPROVAL,
 )
 from runtime.mission_runtime import (
-    MissionRuntime,
     merge_todos,
     normalize_agent_todos,
     render_todo_block,
 )
-from runtime.router import RouterDeps, build_router_graph, initial_state
-from runtime.router.write_plan import build_todo_skeleton, write_plan_node
+from runtime.router import build_router_graph, initial_state
+from runtime.router.write_plan import build_todo_skeleton
 
 MISSION_ID = "agent_lark_me_mission"
 SESSION_ID = "lark-abc123"
@@ -195,51 +193,6 @@ def test_build_todo_skeleton_is_deterministic():
 # --- write_plan node: persist runtime + skeleton ------------------------
 
 
-def test_write_plan_node_persists_runtime_and_todos(db_session):
-    from app.services import mission_runtime_service as service
-
-    state = {
-        "mission_resolved": True,
-        "mission_source": "mode",
-        "mission_id": MISSION_ID,
-        "session_id": SESSION_ID,
-        "mission": _mission_dict(),
-        "catalog": {"flows": [{"id": "task-query", "goal": "Trả lời hỏi về task"}]},
-        "flow_id": "task-query",
-        "intent": "xem task quá hạn",
-        "mode": "remind_tasks",
-    }
-    deps = RouterDeps(db=db_session, redis_client=FakeRedis())
-    out = write_plan_node(state, deps)
-    assert out["mission_runtime_id"]
-    assert 3 <= len(out["todos"]) <= 7
-    assert out["write_plan"]["skeleton"][0] == SETUP[0]
-    # DB: đúng mission/mode, todo skeleton đã ghi.
-    row, open_todos = service.get_runtime_with_open_todos(db_session, MISSION_ID, SESSION_ID)
-    assert row is not None and row.id == out["mission_runtime_id"]
-    assert row.thread_id == f"{SESSION_ID}:{MISSION_ID}"
-    assert row.setup_todos == SETUP
-    assert [t["content"] for t in open_todos] == [t["content"] for t in out["todos"]]
-    # Gọi lại: idempotent — không nhân đôi todo.
-    out2 = write_plan_node(state, deps)
-    assert out2["mission_runtime_id"] == out["mission_runtime_id"]
-    _, open2 = service.get_runtime_with_open_todos(db_session, MISSION_ID, SESSION_ID)
-    assert len(open2) == len(open_todos)
-
-
-def test_write_plan_node_without_db_is_noop():
-    state = {
-        "mission_resolved": True,
-        "mission_source": "mode",
-        "mission_id": MISSION_ID,
-        "session_id": SESSION_ID,
-        "mission": _mission_dict(),
-        "catalog": {},
-    }
-    assert write_plan_node(state, RouterDeps(db=None, redis_client=FakeRedis())) == {}
-    assert write_plan_node({**state, "mission_resolved": False}, RouterDeps(db=None)) == {}
-
-
 def test_write_plan_runs_in_router_graph(monkeypatch, db_session):
     """Đi qua graph thật: resolve_mission -> write_plan -> execute."""
     from langchain_core.messages import AIMessage as _AIMessage
@@ -309,27 +262,6 @@ def test_write_plan_runs_in_router_graph(monkeypatch, db_session):
 
 
 # --- service: runtime row + todo list -----------------------------------
-
-
-def test_service_ensure_and_open_todos(db_session):
-    from app.services import mission_runtime_service as service
-
-    runtime = _runtime(db_session)
-    service.ensure_todos(db_session, runtime, ["Bước A", "Bước B"])
-    assert [t["content"] for t in service.list_open_todos(db_session, runtime.id)] == [
-        "Bước A",
-        "Bước B",
-    ]
-    # completed không load lại thành việc đang làm; pending_approval
-    # và rejected cũng không nằm trong active list.
-    rows = service.list_todos(db_session, runtime.id)
-    rows[0].status = TODO_STATUS_COMPLETED
-    db_session.commit()
-    assert [t["content"] for t in service.list_open_todos(db_session, runtime.id)] == ["Bước B"]
-    # from_db_row hydrate đúng id/todos.
-    hydrated = MissionRuntime.from_db_row(runtime, service.list_open_todos(db_session, runtime.id))
-    assert hydrated.mission_id == MISSION_ID and hydrated.thread_id.endswith(MISSION_ID)
-    assert [t["content"] for t in hydrated.todos] == ["Bước B"]
 
 
 def test_add_todo_gate_non_setup_goes_pending_approval(db_session):
@@ -713,78 +645,6 @@ def _test_map():
             MapNode(id="answer", goal="Trả lời chung", tools=[], terminal=True),
         ],
     )
-
-
-def _run_flow_with_todos(flow_id, todos):
-    from langchain_core.messages import AIMessage as _AIMessage
-
-    from runtime.subgraph.flow import (
-        ROUTE_TOOL_NAME,
-        build_flow_subgraph,
-        run_flow_subgraph,
-    )
-
-    seen: dict = {}
-
-    def route_invoker(messages, tool_spec, config):  # noqa: ARG001
-        return _AIMessage(
-            content="",
-            tool_calls=[
-                {
-                    "id": "call-1",
-                    "name": ROUTE_TOOL_NAME,
-                    "args": {"flow_id": flow_id},
-                    "type": "tool_call",
-                }
-            ],
-        )
-
-    def flow_executor(flow, state, messages):
-        seen["flow_id"] = flow.id
-        seen["instruction"] = messages[-1].content
-        return messages + [_AIMessage(content=f"ran {flow.id}")]
-
-    compiled = build_flow_subgraph(
-        _test_map(),
-        tools=[],
-        system_prompt="base",
-        flow_executor=flow_executor,
-        route_invoker=route_invoker,
-        todos=todos,
-        # Flow `file` liệt kê `task` nên phase-2 fail-fast đòi worker:
-        # stub pre-compiled để đi qua gate tới flow_executor seam.
-        extra_subagents=[object()],
-    )
-    out = run_flow_subgraph(
-        compiled,
-        {"mission_id": "test", "objective": "test"},
-        {"message": "x"},
-        skill_maps=[_test_map()],
-        todos=todos,
-    )
-    return out, seen
-
-
-def test_flow_todo_block_only_for_task_flow():
-    todos = [
-        {"content": "Đọc yêu cầu trong chat", "status": "pending"},
-        {"content": "Tạo file báo cáo", "status": "in_progress"},
-    ]
-    _, seen = _run_flow_with_todos("file", todos)
-    assert seen["flow_id"] == "file"
-    assert "Todo đang làm" in seen["instruction"]
-    assert "Đọc yêu cầu trong chat" in seen["instruction"]
-    assert "Tạo file báo cáo" in seen["instruction"]
-    assert "Khi gọi task cho worker" in seen["instruction"]
-    _, seen2 = _run_flow_with_todos("answer", todos)
-    assert seen2["flow_id"] == "answer"
-    assert "Todo đang làm" not in seen2["instruction"]
-
-
-def test_flow_outcome_carries_todos_through():
-    todos = [{"content": "Đọc yêu cầu trong chat", "status": "pending"}]
-    out, _ = _run_flow_with_todos("file", todos)
-    assert out["todos"] == todos
 
 
 # --- lark_card action buttons + lark_send_card ----------------------------

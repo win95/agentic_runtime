@@ -51,24 +51,6 @@ class MissionRuntime:
         }
 
     @classmethod
-    def from_db_row(cls, row, todos: list[dict] | None = None) -> "MissionRuntime":
-        """Hydrate a runtime from its DB row (F3, phase 3)."""
-        return cls(
-            mission_id=row.mission_id,
-            session_id=row.session_id,
-            mission={"mission_id": row.mission_id},
-            thread_id=row.thread_id or f"{row.session_id}:{row.mission_id}",
-            harness=None,
-            agent_version=None,
-            skills=[],
-            flows=[],
-            mode_map={},
-            todos=list(todos or []),
-            source=row.source or "classify",
-            notes=[],
-        )
-
-    @classmethod
     def from_dict(cls, data: dict) -> "MissionRuntime":
         """Rehydrate a runtime carried in ``execution_input``."""
         mission = data.get("mission") or {}

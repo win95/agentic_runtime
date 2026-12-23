@@ -16,7 +16,6 @@ from runtime.subgraph.flow import (
     build_flow_subgraph,
     derive_flows,
     parse_flow,
-    run_flow_subgraph,
     use_flow_subgraph,
 )
 
@@ -33,7 +32,6 @@ __all__ = [
     "last_text",
     "next_in_order",
     "parse_flow",
-    "run_flow_subgraph",
     "tools_for_node",
     "use_flow_subgraph",
 ]

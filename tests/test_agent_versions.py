@@ -9,14 +9,12 @@ import asyncio
 
 import pytest
 
-import runtime.mission_graph as mission_graph_module
 from app import models
 from app.config import settings
 from app.core.db import SessionLocal
 from app.services import agent_version_service as avs
 from app.services import mission_service
 from runtime import deep_agent as deep_agent_module
-from runtime.agents.admin import AdminAgent
 from runtime.deep_agent import DEFAULT_SYSTEM_PROMPT
 from runtime.mission_graph import deep_agent_node, run_mission
 from seeds import load_missions
@@ -336,44 +334,6 @@ def _no_version_state(mission):
         "errors": [],
         "notes": [],
     }
-
-
-def test_no_version_fault_branch_uses_code_constant(monkeypatch):
-    _fake_reachable_registry_with_other_text(monkeypatch)
-    monkeypatch.setattr(
-        mission_graph_module,
-        "_resolve_agent_version",
-        lambda agent_id: (None, False, False),
-    )
-    seen: dict = {}
-    _fake_agent(monkeypatch, seen)
-    out = asyncio.run(deep_agent_node(
-        _no_version_state(
-            _no_version_mission(
-                "fault_analysis", "fault_investigator", ["fault_history"]
-            )
-        )
-    ))
-    assert out.get("agent_version") is None
-    assert seen["system_prompt"] == DEFAULT_SYSTEM_PROMPT
-
-
-def test_no_version_admin_branch_uses_code_constant(monkeypatch):
-    _fake_reachable_registry_with_other_text(monkeypatch)
-    monkeypatch.setattr(
-        mission_graph_module,
-        "_resolve_agent_version",
-        lambda agent_id: (None, False, False),
-    )
-    seen: dict = {}
-    _fake_agent(monkeypatch, seen)
-    out = asyncio.run(deep_agent_node(
-        _no_version_state(
-            _no_version_mission("system_admin", "admin_bot", ["system_admin"])
-        )
-    ))
-    assert out.get("agent_version") is None
-    assert seen["system_prompt"] == AdminAgent.FALLBACK_SYSTEM_PROMPT
 
 
 def test_build_deep_agent_defaults_to_code_constant(monkeypatch):

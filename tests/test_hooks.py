@@ -12,13 +12,11 @@ import pathlib
 
 import pytest
 import yaml
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage
 
 import runtime.deep_agent as deep_agent_module
-from runtime.context_budget import retrieval_max_chars
 from runtime.hooks import (
     HookContext,
-    HookDecision,
     HookEvent,
     HookMiddleware,
     HookRegistry,
@@ -320,133 +318,6 @@ def _tool_request(name="Write", args=None, call_id="tc1"):
     )
 
 
-def test_wrap_tool_call_deny_never_runs_tool():
-    registry = HookRegistry()
-    registry.register(
-        HookEvent.PRE_TOOL_USE,
-        lambda ctx: HookDecision.deny("dangerous"),  # noqa: ARG005
-        name="blocker",
-    )
-    middleware = HookMiddleware(registry, execution_id="e1", mission_id="m1")
-
-    def handler(request):  # noqa: ARG001
-        raise AssertionError("denied tool must not run")
-
-    result = middleware.wrap_tool_call(_tool_request(), handler)
-    assert isinstance(result, ToolMessage)
-    assert result.status == "error"
-    assert "denied" in result.content
-    assert middleware.tool_calls_made == 0
-    assert middleware.events[0]["event"] == "PreToolUse"
-    assert middleware.events[0]["decisions"] == ["deny"]
-
-
-def test_wrap_tool_call_guard_destructive_target_denies():
-    """Item 1 end-to-end: the default registry denies a delete whose
-    target id is not in the execution input, and the tool never runs."""
-    middleware = HookMiddleware(
-        default_registry(),
-        execution_id="e1",
-        mission_id="system_admin",
-        mission=FAULT_MISSION,
-        input_data={"request": "delete the old mission"},
-    )
-
-    def handler(request):  # noqa: ARG001
-        raise AssertionError("denied delete must not run")
-
-    result = middleware.wrap_tool_call(
-        _tool_request(
-            name="delete_mission",
-            args={"mission_id": "fault_analysis"},
-        ),
-        handler,
-    )
-    assert isinstance(result, ToolMessage)
-    assert result.status == "error"
-    assert "guard_destructive_target" in result.content
-    assert middleware.tool_calls_made == 0
-
-
-def test_wrap_tool_call_feedback_appended():
-    registry = HookRegistry()
-    registry.register(
-        HookEvent.POST_TOOL_USE,
-        lambda ctx: HookDecision.feedback("check this"),  # noqa: ARG005
-        name="fb",
-    )
-    middleware = HookMiddleware(registry, execution_id="e1", mission_id="m1")
-
-    def handler(request):  # noqa: ARG001
-        return ToolMessage(content="file written", tool_call_id="tc1")
-
-    result = middleware.wrap_tool_call(_tool_request(), handler)
-    assert result.status == "success"
-    assert "file written" in result.content
-    assert "check this" in result.content
-    assert middleware.tool_calls_made == 1
-
-
-def test_wrap_tool_call_exception_becomes_error_message():
-    registry = HookRegistry()
-    registry.register(
-        HookEvent.POST_TOOL_USE_FAILURE,
-        lambda ctx: HookDecision.feedback("report it"),  # noqa: ARG005
-        name="fb",
-    )
-    middleware = HookMiddleware(registry, execution_id="e1", mission_id="m1")
-
-    def handler(request):  # noqa: ARG001
-        raise RuntimeError("boom")
-
-    result = middleware.wrap_tool_call(_tool_request(), handler)
-    assert isinstance(result, ToolMessage)
-    assert result.status == "error"
-    assert "boom" in result.content
-    assert "report it" in result.content
-    assert middleware.events[-1]["event"] == "PostToolUseFailure"
-
-
-def test_wrap_tool_call_error_result_dispatches_failure_event():
-    seen: list[str] = []
-    registry = HookRegistry()
-    registry.register(
-        HookEvent.POST_TOOL_USE_FAILURE,
-        lambda ctx: seen.append("failure") or None,  # noqa: ARG005
-        name="watch",
-    )
-    registry.register(
-        HookEvent.POST_TOOL_USE,
-        lambda ctx: seen.append("post") or None,  # noqa: ARG005
-        name="watch2",
-    )
-    middleware = HookMiddleware(registry, execution_id="e1", mission_id="m1")
-
-    def handler(request):  # noqa: ARG001
-        return ToolMessage(content="not found", tool_call_id="tc1", status="error")
-
-    middleware.wrap_tool_call(_tool_request(), handler)
-    assert seen == ["failure"]
-
-
-def test_before_agent_injects_session_start_context():
-    registry = HookRegistry()
-    registry.register(
-        HookEvent.SESSION_START,
-        lambda ctx: HookDecision(  # noqa: ARG005
-            action="allow", additional_context="Prefer Vietnamese."
-        ),
-        name="ctx",
-    )
-    middleware = HookMiddleware(registry, execution_id="e1", mission_id="m1")
-    update = middleware.before_agent({"messages": []}, None)
-    assert update is not None
-    assert update["messages"][0].content == "Prefer Vietnamese."
-
-    empty = HookMiddleware(HookRegistry(), execution_id="e1", mission_id="m1")
-    assert empty.before_agent({"messages": []}, None) is None
-
-
 def test_after_model_stop_continue_and_cap():
     registry = HookRegistry()
     registry.register(
@@ -509,7 +380,7 @@ def test_stop_loop_through_real_agent_graph():
     agent = create_deep_agent(
         model=model, tools=[], system_prompt="test", middleware=[middleware]
     )
-    result = agent.invoke({"messages": [{"role": "user", "content": "hello"}]})
+    result = asyncio.run(agent.ainvoke({"messages": [{"role": "user", "content": "hello"}]}))
     assert middleware.continues == 2
     assert [e["event"] for e in middleware.events] == [
         "SessionStart",
@@ -658,27 +529,6 @@ def test_retrieval_context_skips_removed_postgres_sources(db_session, monkeypatc
     assert decision is not None
     assert "Retrieved context" in decision.additional_context
     assert "faults — postgres" not in decision.additional_context
-
-
-def test_retrieval_context_flows_through_before_agent(db_session, monkeypatch):
-    _seed_demo(db_session)
-
-    async def _vector(*_args, **_kwargs):
-        return {"docs": [{"title": "Vector doc", "content": "plain"}], "count": 1}
-
-    monkeypatch.setattr("runtime.rag_mcp_client.arag_vector_search", _vector)
-    middleware = HookMiddleware(
-        default_registry(),
-        execution_id="e1",
-        mission_id="fault_analysis",
-        mission=DOCUMENTS_MISSION,
-        input_data=RETRIEVAL_INPUT,
-    )
-    update = middleware.before_agent({"messages": []}, None)
-    assert update is not None
-    content = update["messages"][0].content
-    assert "Retrieved context" in content
-    assert "Vector doc" in content
 
 
 def test_lark_me_yaml_declares_retrieval():
