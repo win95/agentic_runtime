@@ -322,8 +322,16 @@ class HookMiddleware(AgentMiddleware):
         # build site); the main agent and the GP subagent leave it
         # None and keep sharing the caller's counters as before.
         worker_budget=None,
+        # Total call cap on the shared pool: the worker's own, inherited
+        # by a GP it spawns via `task` (0 = none).
+        pool_call_cap: int = 0,
     ):
         self.registry = registry
+        self.pool_call_cap = (
+            int(getattr(worker_budget, "max_tool_calls", 0) or 0)
+            if worker_budget is not None
+            else max(0, int(pool_call_cap or 0))
+        )
         self.execution_id = execution_id
         self.mission_id = mission_id
         self.tenant = tenant
@@ -509,10 +517,10 @@ class HookMiddleware(AgentMiddleware):
             tool_budget_max_calls=parent.tool_budget_max_calls,
             harness=parent.harness,
             # The subagent runs under the same determined runtime as
-            # its caller — the gate reads the same record (a worker has
-            # no `task` tool of its own, so this is belt-and-braces for
-            # GP subagents spawned through `task`).
+            # its caller — the gate reads the same record.
             mission_runtime=parent.mission_runtime,
+            # A GP spawned by the worker shares its pool (above) and cap.
+            pool_call_cap=parent.pool_call_cap,
         )
 
     # -- helpers ------------------------------------------------------
@@ -601,7 +609,7 @@ class HookMiddleware(AgentMiddleware):
         self, tool_name: str, tool_call_id: str
     ):  # -> ToolMessage | None
         """Phase 6 (W2): deny a tool call past the worker's own cap."""
-        if self.worker_budget is None:
+        if self.worker_budget is None and not self.pool_call_cap:
             return None
         token_cap = self._worker_token_cap()
         # Tools requested by a call that STARTED under the cap still run
@@ -633,7 +641,7 @@ class HookMiddleware(AgentMiddleware):
                 tool_call_id=tool_call_id,
                 status="error",
             )
-        cap = int(getattr(self.worker_budget, "max_tool_calls", 0) or 0)
+        cap = self.pool_call_cap
         used = self.shared_counters.snapshot_tool_calls()
         if used < cap:
             return None
@@ -1372,6 +1380,15 @@ class HookMiddleware(AgentMiddleware):
         except Exception:  # noqa: BLE001 — release is best-effort
             logger.debug("DM cap release failed for %s", key)
 
+    def _release_pre_call_slots(
+        self, tool_name: str, *, cap_reserved: bool, dm_cap_key: str | None
+    ) -> None:
+        """Return the call-cap / DM slots of a call that did not complete."""
+        if cap_reserved:
+            self.shared_counters.release_budget_call(tool_name)
+        if dm_cap_key:
+            self._dm_cap_release(dm_cap_key)
+
     def wrap_tool_call(self, request, handler):
         from runtime.tool_call_enforcement import call_with_tool_limits_sync
         from runtime.tool_call_policy import (
@@ -1450,6 +1467,9 @@ class HookMiddleware(AgentMiddleware):
                 )
             if reason:
                 logger.info("Tool budget blocked %s before run: %s", tool_name, reason)
+                self._release_pre_call_slots(
+                    tool_name, cap_reserved=False, dm_cap_key=dm_cap_key
+                )
                 return ToolMessage(
                     content=BUDGET_EXHAUSTED_TEMPLATE.format(
                         tool_name=tool_name, reason=reason
@@ -1463,6 +1483,9 @@ class HookMiddleware(AgentMiddleware):
                     "Tool budget blocked %s before run: call cap %s reached",
                     tool_name,
                     cap,
+                )
+                self._release_pre_call_slots(
+                    tool_name, cap_reserved=False, dm_cap_key=dm_cap_key
                 )
                 return ToolMessage(
                     content=BUDGET_EXHAUSTED_TEMPLATE.format(
@@ -1482,6 +1505,9 @@ class HookMiddleware(AgentMiddleware):
         for decision in decisions:
             if decision.action == "deny":
                 logger.info("Hook denied tool call %s: %s", tool_name, decision.message)
+                self._release_pre_call_slots(
+                    tool_name, cap_reserved=cap_reserved, dm_cap_key=dm_cap_key
+                )
                 return ToolMessage(
                     content=f"Hook denied tool call '{tool_name}': {decision.message}",
                     tool_call_id=tool_call_id,
@@ -1503,10 +1529,9 @@ class HookMiddleware(AgentMiddleware):
             self._note_worker_tool_result(tool_name, result)
             result = self._merge_auto_uploads(tool_name, result)
         except Exception as exc:  # noqa: BLE001 — tool errors are evidence
-            if cap_reserved:
-                self.shared_counters.release_budget_call(tool_name)
-            if dm_cap_key:
-                self._dm_cap_release(dm_cap_key)
+            self._release_pre_call_slots(
+                tool_name, cap_reserved=cap_reserved, dm_cap_key=dm_cap_key
+            )
             self.shared_counters.increment_tool_calls()
             if not self.subagent_mode:
                 self.tool_calls_made += 1
@@ -1644,6 +1669,9 @@ class HookMiddleware(AgentMiddleware):
                 )
             if reason:
                 logger.info("Tool budget blocked %s before run: %s", tool_name, reason)
+                self._release_pre_call_slots(
+                    tool_name, cap_reserved=False, dm_cap_key=dm_cap_key
+                )
                 return ToolMessage(
                     content=BUDGET_EXHAUSTED_TEMPLATE.format(
                         tool_name=tool_name, reason=reason
@@ -1657,6 +1685,9 @@ class HookMiddleware(AgentMiddleware):
                     "Tool budget blocked %s before run: call cap %s reached",
                     tool_name,
                     cap,
+                )
+                self._release_pre_call_slots(
+                    tool_name, cap_reserved=False, dm_cap_key=dm_cap_key
                 )
                 return ToolMessage(
                     content=BUDGET_EXHAUSTED_TEMPLATE.format(
@@ -1681,6 +1712,9 @@ class HookMiddleware(AgentMiddleware):
         for decision in decisions:
             if decision.action == "deny":
                 logger.info("Hook denied tool call %s: %s", tool_name, decision.message)
+                self._release_pre_call_slots(
+                    tool_name, cap_reserved=cap_reserved, dm_cap_key=dm_cap_key
+                )
                 return ToolMessage(
                     content=f"Hook denied tool call '{tool_name}': {decision.message}",
                     tool_call_id=tool_call_id,
@@ -1701,10 +1735,9 @@ class HookMiddleware(AgentMiddleware):
             self._note_worker_tool_result(tool_name, result)
             result = await self._amerge_auto_uploads(tool_name, result)
         except Exception as exc:  # noqa: BLE001 — tool errors are evidence
-            if cap_reserved:
-                self.shared_counters.release_budget_call(tool_name)
-            if dm_cap_key:
-                self._dm_cap_release(dm_cap_key)
+            self._release_pre_call_slots(
+                tool_name, cap_reserved=cap_reserved, dm_cap_key=dm_cap_key
+            )
             self.shared_counters.increment_tool_calls()
             if not self.subagent_mode:
                 self.tool_calls_made += 1

@@ -112,9 +112,12 @@ def _subagents_inherit_main_middleware(
 
     from runtime.hooks.middleware import HookMiddleware
 
-    parent_hook = next(
-        (m for m in middleware if isinstance(m, HookMiddleware) and not m.subagent_mode),
-        None,
+    # Top-level hook first, else a subagent-mode one (the worker): without
+    # it deepagents adds its default GP subagent with NO hook enforcement.
+    parent_hook = min(
+        (m for m in middleware if isinstance(m, HookMiddleware)),
+        key=lambda m: m.subagent_mode,
+        default=None,
     )
     if parent_hook is None:
         return None
