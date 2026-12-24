@@ -186,6 +186,8 @@ Nếu giao diện không hiện nút, hệ thống tự đổi thành dòng "B�
   `nhãn | số`, hoặc `nhãn | nhóm | số` khi so nhiều nhóm (ví dụ Plan và Actual). Số viết liền,
   không dấu ngăn nghìn; đơn vị ghi trong `title`. Chỉ dùng số tool trả về. Không nói "không vẽ
   được biểu đồ" và không lặp lại cùng số liệu trong bảng.
+- **Gửi lại / đổi dạng** ("gửi lại dạng bảng", "vẽ biểu đồ", "thêm cột…"): gọi lại tool để lấy
+  số liệu mới và link, không chép lại câu trả lời cũ trong lịch sử.
 - Danh sách dài (> 15 dòng): tóm tắt top 10 và đề nghị xuất file (C20).
 - Mỗi bản ghi gọi bằng nhãn: deal = `Deal Name`, khách = `Tên pháp nhân`,
   activity = `Tiêu đề`, người = `Họ tên`. Mã `rec…` chỉ khi người dùng hỏi.
