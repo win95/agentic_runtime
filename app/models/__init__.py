@@ -17,7 +17,6 @@ from app.models.observability import AuditLog, LLMUsage
 from app.models.schedule import Schedule
 from app.models.session import (
     LongTermMemory,
-    SessionGuestScope,
     SessionSandbox,
     SessionWritePending,
     WriteIdempotencyResult,
@@ -42,7 +41,6 @@ __all__ = [
     "Policy",
     "Schedule",
     "SensorReading",
-    "SessionGuestScope",
     "SessionSandbox",
     "SessionWritePending",
     "Tool",

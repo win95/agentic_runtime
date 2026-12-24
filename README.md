@@ -1064,7 +1064,8 @@ credential hay quyền truy cập DB).
 ## 25. (Đã gỡ) Hotel receptionist / guest API
 
 Kênh guest (`/guest/chat`) và agent lễ tân khách sạn đã bị gỡ khỏi
-runtime (2026-12-23). Bảng `session_guest_scopes` còn lại là legacy.
+runtime (2026-12-23). Bảng `session_guest_scopes` đã drop ở migration
+`0022_drop_session_guest_scopes` (2026-12-24).
 
 ## 26. User service — quản lý User, đăng nhập bằng JWT
 

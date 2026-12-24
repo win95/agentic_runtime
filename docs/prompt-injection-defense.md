@@ -111,7 +111,7 @@ Chặn theo tầng, đọc mở, ghi chặn, dữ liệu chặn theo phạm vi:
 - **L0 Input/scope** — phạm vi execution cố định một lần trong context:
   `asset_id`, tenant (hiện hardcode `"default"`). (Phạm vi guest =
   session của kênh hotel đã gỡ 2026-12-23; bảng `session_guest_scopes`
-  chỉ còn là legacy.)
+  đã drop ở migration 0022.)
 - **L1 Đọc** — tool `read_only=True` chỉ cần capability khớp là được
   liệt kê (`check()` không còn chặn tool đọc bằng `allowed_tools`).
   Dữ liệu mới là thứ bị chặn: asset wrapper từ chối `asset_id` ngoài
