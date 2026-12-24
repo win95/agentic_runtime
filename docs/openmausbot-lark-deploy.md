@@ -18,7 +18,8 @@ Code/config (commit these):
   `{default, routes}` credential manifest + Unix socket + a local API token
   to the shared run volume.
 - `services/lark_frame/openmausbot.py` — posts events to the webhook over
-  the Unix socket and polls `/api/routines` for the run output.
+  the Unix socket, retrying with the same delivery id. It also polls
+  `/api/routines` for the run output and reads OpenMausBot's thread limit.
 - `services/lark_frame/webhook.py`, `services/lark_frame/__main__.py` —
   forward to OpenMausBot when `LARK_FORWARD_OPENMAUSBOT=1`; supports
   `LARK_ALLOW_ALL=1` for whole-org sharing.
@@ -331,6 +332,55 @@ Behaviour notes:
   `OPENMAUSBOT_REPLY_TIMEOUT`, default 180s). Max reply 4000 chars.
 - **Shared backend:** all allowed Lark users share the selected OpenMausBot
   bot + its MCP/tool permissions. Restrict with `LARK_ALLOWLIST` if needed.
+
+## Capacity and waiting turns
+
+OpenMausBot runs at most `threads.maxConcurrentPerBot` turns of one bot at
+the same time.
+
+- **Where it is set:** in `/data/config.json` on the `openmausbot-data`
+  volume, or in the UI under Settings → Parallel → "Threads per bot".
+- **Allowed range:** 1–16.
+- **When unset:** OpenMausBot uses `min(16, max(3, round(RAM / 2 GiB)))`.
+  That is 3 on a 6 GB machine.
+
+To change it, follow these steps:
+
+1. Back up `config.json`.
+2. Edit `config.json`, or change the value in the UI.
+3. Restart `openmausbot` while no runs are in flight.
+4. Check the new value with `GET /api/config`. Use the token in
+   `/run/openmausbot/api-token`.
+
+Each extra thread costs more RAM. After raising it, watch RAM and the
+`[perf] main thread blocked` lines in the `openmausbot` log.
+
+lark-frame keeps the extra turns waiting in line instead of passing them to
+OpenMausBot. See `services/lark_frame/README.md`, "How turns wait (capacity)":
+
+- **Per user:** one running turn and up to 3 waiting, per bot.
+- **Per bot:** the limit is read from `threads.maxConcurrentPerBot` every
+  10 minutes, so there is nothing to change in lark-frame after step 3. Up
+  to 20 turns wait.
+- **Wait limit:** a turn waits at most 5 minutes in either line.
+- **What users see:** people who wait are told so, for example "Bot đang
+  bận, câu của bạn đang đứng thứ N". A full line gets "Hệ thống đang quá
+  tải".
+- **Hand-off:** a slow hand-off is retried up to 3 times, 30 s each, with
+  the same delivery id. OpenMausBot returns the run it already started, so a
+  slow disk never leaves an answer unsent and never starts the run twice.
+
+To check the load:
+
+```sh
+curl -s localhost:8003/healthz | python3 -m json.tool   # "bot_queue": {"limit": 5, "bots": {...}}
+docker compose -f docker-compose.openmausbot.yml logs lark-frame | grep -E 'bot_queue_|user_queue_|deliver_retry'
+```
+
+Frequent `bot_queue_wait` / `bot_queue_full` lines mean the bot is short of
+threads. Raise the thread count if there is RAM to spare; otherwise add RAM
+first. Frequent `openmausbot_deliver_retry` lines point at the host, usually
+disk I/O, rather than at OpenMausBot.
 
 ## Redeploy on another machine (checklist)
 

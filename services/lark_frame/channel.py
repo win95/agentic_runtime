@@ -324,9 +324,10 @@ def _build_channel(state: FrameState, app: LarkApp) -> FeishuChannel:
 async def _connect(state: FrameState, app: LarkApp, channel) -> None:
     """Run one app's channel on a loop with its own handler thread pool.
 
-    Every message handler runs via ``asyncio.to_thread`` and holds its thread
-    until OpenMausBot answers (or while it waits in line), so the default pool
-    (CPU count + 4) would cap a bot at a handful of turns.
+    Every handler runs via ``asyncio.to_thread``. It does the checks before a
+    turn (identity lookup, Staff gate) and then starts the turn on its own
+    thread, so a slow user-service can hold a handler for a few seconds; the
+    default pool (CPU count + 4) is small for that.
     """
     from concurrent.futures import ThreadPoolExecutor
 
