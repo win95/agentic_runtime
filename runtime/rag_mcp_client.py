@@ -9,7 +9,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.config import settings
+from infra.config import settings
 
 logger = logging.getLogger(__name__)
 

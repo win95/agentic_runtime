@@ -89,7 +89,7 @@ _ENV_LIMIT_VARS: tuple[tuple[str, str, str], ...] = (
 )
 
 # Code defaults for the newer env vars (nhóm 1/2/3/4/6/7, 2026-12-10/11).
-# Source of truth: app/config.py Settings field defaults — update together
+# Source of truth: infra/config.py Settings field defaults — update together
 # when a default changes. Used when the var is set nowhere (.env nor
 # .env.example): the row then shows value=None + this default, so the
 # table never hides a cap that is actually enforced.

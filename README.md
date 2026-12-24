@@ -200,7 +200,7 @@ LiteLLM proxy để embedding tài liệu (thiếu key/proxy thì phần Qdrant
 demo bằng dữ liệu thật của bạn:
 
 - PostgreSQL: ghi lỗi vào bảng `fault_history`, bảo trì vào
-  `maintenance_records` (schema trong `app/models.py`).
+  `maintenance_records` (schema trong `infra/models/`).
 - Qdrant: index tài liệu kỹ thuật thật vào collection
   `technical_documents` (vector dim được đo từ probe embedding của model
   bạn cấu hình, không hardcode 1536/3072).
@@ -540,10 +540,20 @@ cuối ghi rõ thuộc `.env.seed`:
 
 ## 9. Cấu trúc thư mục
 
+Chiều phụ thuộc chỉ có một: `app → runtime → infra`. `runtime/` và
+`infra/` không import `app` (ruff `TID251` chặn). Service nghiệp vụ mà
+runtime cần (agent version, mission runtime, session, permission,
+sandbox, tạo execution, task flush của router) đi qua `runtime/ports.py`;
+`app/runtime_ports.py::install_runtime_ports()` cài chúng lúc khởi động
+ở API (`create_app`), worker (`celery_app`), `langgraph dev`
+(`app/graph_entry.py`) và các script chạy mission.
+
 ```
-app/                  FastAPI platform (main, config, models, schemas, routers,
-                      services, core/db + security, worker/celery_app + tasks)
-runtime/              LangGraph runtime: state, mission_graph, deep_agent,
+app/                  FastAPI platform (main, schemas, routers, services,
+                      repositories, core/security, worker/celery_app + tasks,
+                      runtime_ports.py, graph_entry.py)
+runtime/              LangGraph runtime: state, mission_graph, agent_node/ (node
+                      deep agent tách theo bước), deep_agent,
                       llm_factory (LiteLLM / Cloudflare / Bedrock / Anthropic trực tiếp, chọn theo provider từng agent), report (Markdown), prompts
                       (MLflow Prompt Registry),
                       subgraph/ (biên dịch map thành đồ thị: flow.py là
@@ -556,9 +566,9 @@ runtime/              LangGraph runtime: state, mission_graph, deep_agent,
                       skills/ (skill loader: SKILL.md selection)
 skills/               Skill playbooks (SKILL.md): report-writing,
                       session-memory + README
-infra/                Thin clients: postgres (reuse app core), qdrant, neo4j,
-                      minio, langsmith_setup, mlflow_setup (tracing MLflow 3.x),
-                      repositories (Postgres/RAG/KG thật)
+infra/                Tầng dưới dùng chung: config.py (Settings), db.py (engine +
+                      session), models/ (ORM), postgres, minio, langsmith_setup,
+                      mlflow_setup (tracing MLflow 3.x)
 seeds/                Loader YAML (`load_missions.py`), khuôn agent/mission/skill
                       (`templates/`, dùng bởi `make new-agent`), dữ liệu demo
                       O21 (`demo_data.py`, `seed_demo_data.py`, `seed_rag_demo.py`)
@@ -574,7 +584,7 @@ docs/                 security-cost-roadmap.md, prompt-injection-defense.md,
                       ontology.md, sandbox.md, slack-notifications.md
 docker/mlflow/        Dockerfile cho MLflow 3.x server (genai extras)
 tests/                Pytest, không cần infra thật hay API key thật
-langgraph.json        Expose mission_graph cho `langgraph dev`
+langgraph.json        Expose mission_graph (qua app/graph_entry.py) cho `langgraph dev`
 ```
 
 ## 10. Stub & giới hạn
@@ -659,7 +669,7 @@ ghi log không bao giờ làm hỏng execution. Đọc số liệu bằng helper
 `get_usage_totals`, `get_audit_for_execution`, `get_tool_call_counts`):
 
 ```python
-from app.core.db import SessionLocal
+from infra.db import SessionLocal
 from runtime.middleware import get_usage_totals, get_audit_for_execution
 
 db = SessionLocal()

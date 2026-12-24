@@ -147,7 +147,7 @@ async def interrupt_checkpointer_async():
         if checkpointer is not None:
             yield checkpointer
             return
-    from app.config import settings
+    from infra.config import settings
 
     if settings.environment in ("dev", "test") or "PYTEST_CURRENT_TEST" in os.environ:
         logger.warning(

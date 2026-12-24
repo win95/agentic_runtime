@@ -10,9 +10,9 @@ from datetime import datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.db import SessionLocal
-from app.models.execution import Execution
-from app.models.mission_runtime import (
+from infra.db import SessionLocal
+from infra.models.execution import Execution
+from infra.models.mission_runtime import (
     RUNTIME_STATUS_ACTIVE,
     RUNTIME_STATUS_COMPLETED,
     RUNTIME_STATUS_DEACTIVATED,
@@ -52,11 +52,11 @@ from runtime.mission_runtime import (
     round_outcome_changed,
     round_target_todo_id,
     round_todo_label_id,
-    strip_round_todo_label,
     runtime_thread_id,
     session_is_stale,
     session_max_age_days,
     setup_items_to_refresh,
+    strip_round_todo_label,
     todo_content_hash,
 )
 
@@ -113,7 +113,7 @@ def runtime_to_dict(row: MissionRuntimeRow, todos: list[dict] | None = None) -> 
 
 def _touch(row: MissionRuntimeRow) -> None:
     """Mark a runtime as active now (drives the F5 age clock)."""
-    from app.models.base import _utcnow
+    from infra.models.base import _utcnow
 
     row.updated_at = _utcnow()
 
@@ -915,7 +915,7 @@ def start_new_cycle(
     db: Session, runtime: MissionRuntimeRow, *, now: datetime | None = None
 ) -> dict:
     """Generate a fresh todo list from the mission setup (cycle start)."""
-    from app.models.base import _utcnow
+    from infra.models.base import _utcnow
 
     now = now or _utcnow()
     reopened_contents: list[str] = []
@@ -951,7 +951,7 @@ def complete_cycle(
     ended: str = "exhausted",
 ) -> dict:
     """Record one finished cycle (recorded output only, no Lark message)."""
-    from app.models.base import _utcnow
+    from infra.models.base import _utcnow
 
     now = now or _utcnow()
     cycles = int(runtime.cycles_completed or 0) + 1
@@ -1077,7 +1077,7 @@ def chain_after_round(
     round_progress: dict | None = None,
 ) -> dict:
     """Worker hook: chain the next round, or complete the cycle."""
-    from app.models.base import _utcnow
+    from infra.models.base import _utcnow
 
     now = now or _utcnow()
     if status not in ("SUCCEEDED", "FAILED"):
@@ -1160,7 +1160,7 @@ def tick_runtime(
     now: datetime | None = None,
 ) -> dict:
     """One beat tick for one active runtime (cycle model)."""
-    from app.models.base import _utcnow
+    from infra.models.base import _utcnow
 
     now = now or _utcnow()
     row = db.get(MissionRuntimeRow, runtime_id)
@@ -1254,7 +1254,7 @@ def tick_all_active_runtimes(
     db: Session, *, redis_client=None, now: datetime | None = None
 ) -> dict:
     """Sweep every active runtime once (the beat task's body)."""
-    from app.models.base import _utcnow
+    from infra.models.base import _utcnow
 
     now = now or _utcnow()
     runtimes = list_active_runtimes(db)

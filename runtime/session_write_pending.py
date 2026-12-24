@@ -23,8 +23,8 @@ def get_pending(session_id: str, pipeline_id: str) -> dict | None:
     if mem is not None:
         return dict(mem)
     try:
-        from app.core.db import SessionLocal
-        from app.models import SessionWritePending
+        from infra.db import SessionLocal
+        from infra.models import SessionWritePending
 
         db = SessionLocal()
         try:
@@ -75,8 +75,8 @@ def save_pending(
     if not session_id or not pipeline_id:
         return
     try:
-        from app.core.db import SessionLocal
-        from app.models import SessionWritePending
+        from infra.db import SessionLocal
+        from infra.models import SessionWritePending
 
         db = SessionLocal()
         try:
@@ -116,7 +116,7 @@ async def _load_row_async(db, session_id: str, pipeline_id: str):
     """One pending row via ``select()`` (async twin of the sync"""
     from sqlalchemy import select
 
-    from app.models import SessionWritePending
+    from infra.models import SessionWritePending
 
     result = await db.execute(
         select(SessionWritePending).where(
@@ -135,7 +135,7 @@ async def aget_pending(session_id: str, pipeline_id: str) -> dict | None:
     if mem is not None:
         return dict(mem)
     try:
-        from app.core.db import AsyncSessionLocal
+        from infra.db import AsyncSessionLocal
 
         db = AsyncSessionLocal()
         try:
@@ -180,8 +180,8 @@ async def asave_pending(
     if not session_id or not pipeline_id:
         return
     try:
-        from app.core.db import AsyncSessionLocal
-        from app.models import SessionWritePending
+        from infra.db import AsyncSessionLocal
+        from infra.models import SessionWritePending
 
         db = AsyncSessionLocal()
         try:

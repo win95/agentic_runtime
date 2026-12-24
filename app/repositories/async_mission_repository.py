@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from sqlalchemy import select
 
-from app.models.mission import Mission
 from app.repositories.async_base import AsyncBaseRepository
+from infra.models.mission import Mission
 
 
 class AsyncMissionRepository(AsyncBaseRepository):

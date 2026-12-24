@@ -104,8 +104,8 @@ def case_fixtures(eval_set: dict, case: dict) -> dict:
 
 def build_active_round_input(mission: dict, case: dict, session_id: str) -> tuple[dict, dict]:
     """Execution input of one mission-runtime ACTIVE round, built the way"""
-    from app.core.db import SessionLocal
     from app.services import mission_runtime_service as svc
+    from infra.db import SessionLocal
     from runtime.mission_runtime import build_round_input, setup_todos_from_mission
 
     block = case.get("active_round") or {}
@@ -202,7 +202,7 @@ def load_mcp_schemas(eval_set: dict) -> dict:
 
 def _patch_mcp_fixtures(eval_set: dict, responder: Callable[[str], Callable[[dict], Any]]):
     """Point the real MCP adapter at fixture servers. Returns ``undo()``."""
-    from app.config import settings
+    from infra.config import settings
     from runtime.tools import mcp_adapter
 
     saved_settings: dict[str, Any] = {}
@@ -337,7 +337,7 @@ def capture_mcp_schemas(path: Path) -> dict:
     """Read the tool list (names, descriptions, schemas) from every"""
     import asyncio
 
-    from app.config import settings
+    from infra.config import settings
     from runtime.tools import mcp_adapter
 
     out: dict = {

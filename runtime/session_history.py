@@ -256,7 +256,7 @@ def agent_zone():
     from datetime import timezone
 
     try:
-        from app.config import settings
+        from infra.config import settings
 
         name = str(getattr(settings, "agent_timezone", "") or "")
     except Exception:  # noqa: BLE001 — settings never break rendering

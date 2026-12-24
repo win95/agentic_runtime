@@ -16,7 +16,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.models.base import Base, _utcnow
+from infra.models.base import Base, _utcnow
 
 # Todo statuses. "open" = pending | in_progress (the active list a
 # later execution loads). completed stays in the DB as history;

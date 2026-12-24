@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 
 from langchain_core.tools import StructuredTool
 
-from app.config import settings
+from infra.config import settings
 from runtime.tools.registry import registry
 
 logger = logging.getLogger(__name__)

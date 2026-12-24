@@ -170,7 +170,7 @@ Rules (`runtime/skills/map_plan.py`):
 1. `runtime/skills/loader.py` parses the map at skill-load time and
    attaches it as `skill.map`.
 2. On the **free-form path**, `deep_agent_node`
-   (`runtime/mission_graph.py`) renders the maps of the selected skills
+   (`runtime/agent_node/execute.py`) renders the maps of the selected skills
    (`render_plan`) and appends the plan block to whichever system
    prompt runs (pinned AgentVersion prompt, admin prompt, or default).
    The plan is skill-derived runtime context — like the skill files

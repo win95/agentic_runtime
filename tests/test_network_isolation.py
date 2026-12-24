@@ -30,7 +30,7 @@ def expected_refusals():
 
 
 def test_settings_point_nowhere():
-    from app.config import settings
+    from infra.config import settings
 
     assert settings.llm_api_base == guard.UNREACHABLE_HTTP
     assert settings.resolved_llm_api_base == guard.UNREACHABLE_HTTP
@@ -61,7 +61,7 @@ def test_http_call_to_configured_llm_base_is_blocked(expected_refusals):
 
 def test_app_llm_client_cannot_reach_a_model(expected_refusals):
     """The app's own chat client fails without any network round trip."""
-    from app.config import settings
+    from infra.config import settings
     from runtime.llm_factory import build_chat_model
 
     cfg = settings.model_copy(update={"llm_api_key": "test-only", "llm_model": "m"})

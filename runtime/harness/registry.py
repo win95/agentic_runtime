@@ -84,7 +84,7 @@ def harness_index_degraded() -> bool:
 
 
 def _settings():
-    from app.config import settings
+    from infra.config import settings
 
     return settings
 
@@ -98,7 +98,7 @@ def _db():
     """Sync session bounded by the harness statement timeout (Postgres)."""
     from sqlalchemy import text
 
-    from app.core.db import SessionLocal, engine
+    from infra.db import SessionLocal, engine
 
     db = SessionLocal()
     try:
@@ -131,7 +131,7 @@ def _read_source(mission_id: str) -> tuple[Any, Any, str]:
     if _settings().harness_source != "seed":
         from sqlalchemy import select
 
-        from app import models
+        from infra import models
 
         with _db() as db:
             row = db.execute(
@@ -234,7 +234,7 @@ def _runnable_ids_from_source() -> frozenset[str]:
     else:
         from sqlalchemy import select
 
-        from app import models
+        from infra import models
 
         with _db() as db:
             rows = [
@@ -272,7 +272,7 @@ def user_runnable_mission_ids() -> frozenset[str]:
 
 
 def resolve_no_version_system_prompt(agent_id: str | None) -> str:
-    """Gọi từ: runtime/mission_graph.py::deep_agent_node"""
+    """Gọi từ: runtime/agent_node/node.py::deep_agent_node"""
     from runtime.deep_agent import DEFAULT_SYSTEM_PROMPT
 
     if not agent_id or not _AGENT_ID_RE.match(agent_id):

@@ -6,7 +6,7 @@ import logging
 import os
 import time
 
-from app.config import settings
+from infra.config import settings
 
 logger = logging.getLogger(__name__)
 

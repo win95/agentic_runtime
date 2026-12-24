@@ -6,7 +6,6 @@ import logging
 
 import httpx
 
-from app.config import settings
 from app.core.exceptions import (
     UserAccountDisabledError,
     UserServiceError,
@@ -14,6 +13,7 @@ from app.core.exceptions import (
     UserServiceOperationError,
     UserServiceUnreachableError,
 )
+from infra.config import settings
 
 logger = logging.getLogger(__name__)
 

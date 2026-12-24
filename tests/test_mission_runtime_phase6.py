@@ -32,7 +32,7 @@ from datetime import datetime, timedelta, timezone
 from langchain_core.messages import ToolMessage
 from sqlalchemy import update as sa_update
 
-from app.models.mission_runtime import (
+from infra.models.mission_runtime import (
     RUNTIME_STATUS_EXPIRED,
     TODO_STATUS_PENDING,
     TODO_STATUS_PENDING_APPROVAL,
@@ -279,7 +279,7 @@ def test_approval_reject_after_approve_is_idempotent(db_session):
     assert (
         db_session.get(MissionRuntimeRow, runtime.id) is not None
     )
-    from app.models.mission_runtime import MissionRuntimeTodo
+    from infra.models.mission_runtime import MissionRuntimeTodo
 
     assert db_session.get(MissionRuntimeTodo, row.id).status == TODO_STATUS_PENDING
     # Reject một việc khác vẫn chạy bình thường (không phải "cấm reject").
@@ -507,7 +507,7 @@ def test_apply_todo_approval_empty_ids_refused():
     """Đường graph cũng từ chối todo_approval không id (defense in depth)."""
     import asyncio as _asyncio
 
-    from runtime.mission_graph import _apply_todo_approval
+    from runtime.agent_node.todo_approval import apply_todo_approval
 
     state = {
         "mission": _mission_dict(),
@@ -521,7 +521,7 @@ def test_apply_todo_approval_empty_ids_refused():
         "mission_id": MISSION_ID,
     }
     result = _asyncio.run(
-        _apply_todo_approval(
+        apply_todo_approval(
             state,
             _mission_dict(),
             state["input"],

@@ -30,7 +30,7 @@ def fetch_user_profile(user_id: str) -> dict | None:
     """GET /admin/users/{id}/profile on the user service (cached)."""
     if not user_id:
         return None
-    from app.config import settings
+    from infra.config import settings
 
     if not settings.user_service_api_key or not settings.user_service_url:
         return None

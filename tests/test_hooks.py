@@ -6,8 +6,8 @@ callables + native langchain AgentMiddleware instead of shell scripts.
 """
 
 from __future__ import annotations
-import asyncio
 
+import asyncio
 import pathlib
 
 import pytest
@@ -426,7 +426,7 @@ RETRIEVAL_INPUT = {
 
 
 def _seed_demo(db_session):  # noqa: ARG001 - fixture triggers row cleanup
-    from app.core.db import SessionLocal
+    from infra.db import SessionLocal
     from seeds import demo_data
 
     db = SessionLocal()

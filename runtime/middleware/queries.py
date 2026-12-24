@@ -5,7 +5,7 @@ from __future__ import annotations
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app import models
+from infra import models
 
 
 def get_usage_for_execution(db: Session, execution_id: str) -> list[models.LLMUsage]:

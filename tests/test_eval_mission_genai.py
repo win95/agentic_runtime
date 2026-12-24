@@ -8,11 +8,10 @@ run under the conftest env neutralization + socket guard.
 
 from __future__ import annotations
 
-
 import pandas as pd
 import pytest
 
-from app.config import settings
+from infra.config import settings
 from scripts import eval_mission as em
 from scripts.eval_harness import (
     default_eval_set_path,

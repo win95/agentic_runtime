@@ -141,7 +141,7 @@ def fake_run_execution(monkeypatch):
 
 
 def test_create_execution_dispatches_with_mission_agent(db_session, monkeypatch):
-    from app.models.mission import Mission
+    from infra.models.mission import Mission
 
     db_session.add(
         Mission(

@@ -6,8 +6,8 @@ from datetime import datetime
 
 from sqlalchemy import select
 
-from app.models.session import SessionSandbox
 from app.repositories.async_base import AsyncBaseRepository
+from infra.models.session import SessionSandbox
 
 
 class AsyncSessionSandboxRepository(AsyncBaseRepository):

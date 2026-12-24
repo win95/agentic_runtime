@@ -12,14 +12,14 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from app.models.execution import Execution, ExecutionResult
-from app.models.mission import Mission
 from app.repositories.async_execution_repository import (
     AsyncExecutionRepository,
     AsyncExecutionResultRepository,
 )
 from app.services import mission_service
 from app.services._sync_compat import run_sync_service
+from infra.models.execution import Execution, ExecutionResult
+from infra.models.mission import Mission
 from runtime.security import (
     is_valid_session_id,
     sanitize_input_value,
@@ -330,7 +330,7 @@ def try_claim_execution(db: Session, execution_id: str) -> Execution | None:
 
 def execution_stale_threshold_seconds() -> int:
     """RUNNING reclaim must be below Celery visibility_timeout (P4/B2)."""
-    from app.config import settings
+    from infra.config import settings
 
     vis = settings.resolved_celery_visibility_timeout
     stale = settings.execution_stale_running_seconds

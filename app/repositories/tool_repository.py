@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from app.models.catalog import Tool
 from app.repositories.base import BaseRepository
+from infra.models.catalog import Tool
 
 
 class ToolRepository(BaseRepository):

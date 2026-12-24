@@ -5,7 +5,7 @@ from __future__ import annotations
 import io
 from datetime import timedelta
 
-from app.config import settings
+from infra.config import settings
 
 
 def get_client():

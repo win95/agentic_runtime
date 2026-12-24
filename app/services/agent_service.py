@@ -6,12 +6,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from app.models.mission import Agent
 from app.repositories.async_agent_repository import (
     AsyncAgentRepository,
     AsyncAgentVersionRepository,
 )
 from app.services._sync_compat import run_sync_service
+from infra.models.mission import Agent
 
 
 class AgentAlreadyExistsError(ValueError):

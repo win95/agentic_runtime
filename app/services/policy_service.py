@@ -6,9 +6,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from app.models.catalog import Policy
 from app.repositories.async_policy_repository import AsyncPolicyRepository
 from app.services._sync_compat import run_sync_service
+from infra.models.catalog import Policy
 
 
 class PolicyAlreadyExistsError(ValueError):

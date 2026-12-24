@@ -21,7 +21,7 @@ _DEFAULT_MAX_CONTEXT_TOKENS = 256_000
 def _resolve_max_context_tokens() -> int:
     """Window size (tokens) — the single root of every ratio budget."""
     try:
-        from app.config import Settings
+        from infra.config import Settings
 
         value = Settings().max_context_tokens
         if isinstance(value, int) and value > 0:

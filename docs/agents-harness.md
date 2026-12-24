@@ -210,7 +210,7 @@ removed, so a sync invoke fails loudly instead of skipping them):
 ## Global limits (Settings / `.env.example`)
 
 Limits that apply to **every** mission live in `Settings`
-(`app/config.py`), not in mission YAML, so the operator can change
+(`infra/config.py`), not in mission YAML, so the operator can change
 them with env vars. The following were previously hard to discover
 (they existed in `Settings` but had no line in `.env.example`):
 

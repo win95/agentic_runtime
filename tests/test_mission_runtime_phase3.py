@@ -28,7 +28,7 @@ import sys
 
 from langchain_core.messages import AIMessage, HumanMessage
 
-from app.models.mission_runtime import (
+from infra.models.mission_runtime import (
     TODO_STATUS_PENDING,
     TODO_STATUS_PENDING_APPROVAL,
 )
@@ -481,8 +481,8 @@ def test_action_card_is_shared_for_in_place_update():
 
 
 def test_approval_capped_when_list_full(db_session, monkeypatch):
-    from app.config import settings
     from app.services import mission_runtime_service as service
+    from infra.config import settings
 
     monkeypatch.setattr(settings, "mission_runtime_todo_max", 2)
     runtime = _runtime(db_session)
@@ -495,8 +495,8 @@ def test_approval_capped_when_list_full(db_session, monkeypatch):
 
 
 def test_send_approval_card_builds_action_buttons():
-    from app.models.mission_runtime import MissionRuntimeTodo
     from app.services import mission_runtime_service as service
+    from infra.models.mission_runtime import MissionRuntimeTodo
 
     seen: dict = {}
 

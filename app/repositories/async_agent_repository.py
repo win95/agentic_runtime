@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from sqlalchemy import func, select
 
-from app.models.mission import Agent, AgentVersion
 from app.repositories.async_base import AsyncBaseRepository
+from infra.models.mission import Agent, AgentVersion
 
 
 class AsyncAgentRepository(AsyncBaseRepository):

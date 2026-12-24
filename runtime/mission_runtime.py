@@ -201,7 +201,7 @@ def render_todo_block(todos: list[dict] | None) -> str:
 def mission_runtime_todo_max() -> int:
     """The F11 todo cap from config (default 20, never hard-coded)."""
     try:
-        from app.config import settings
+        from infra.config import settings
 
         return int(getattr(settings, "mission_runtime_todo_max", 20) or 20)
     except Exception:  # noqa: BLE001 — config unreadable: safe default
@@ -237,7 +237,7 @@ def session_age_days(updated_at: datetime | None, *, now: datetime | None = None
 def session_max_age_days() -> float:
     """The F5 session-age limit from config (default 1, never hard-coded)."""
     try:
-        from app.config import settings
+        from infra.config import settings
 
         return float(getattr(settings, "mission_runtime_session_max_age_days", 1) or 1)
     except Exception:  # noqa: BLE001 — config unreadable: safe default
@@ -313,7 +313,7 @@ WORK_STATE_MAX_OUTCOME_CHARS = 2000
 def work_state_max_chars() -> int:
     """The work-state size cap from config (default 8000)."""
     try:
-        from app.config import settings
+        from infra.config import settings
 
         return int(getattr(settings, "mission_runtime_work_state_max_chars", 8000) or 8000)
     except Exception:  # noqa: BLE001 — config unreadable: safe default
@@ -706,7 +706,7 @@ ACTIVE_CHAIN_LOCK_TTL_SECONDS = 60
 def active_max_cycles() -> int:
     """The F9+F10 auto-deactivate cap, in completed cycles (default 5)."""
     try:
-        from app.config import settings
+        from infra.config import settings
 
         return int(getattr(settings, "mission_runtime_active_max_cycles", 5) or 5)
     except Exception:  # noqa: BLE001 — config unreadable: safe default
@@ -716,7 +716,7 @@ def active_max_cycles() -> int:
 def active_tick_minutes() -> float:
     """The beat sweep interval from config (default 5 minutes)."""
     try:
-        from app.config import settings
+        from infra.config import settings
 
         return float(getattr(settings, "mission_runtime_active_tick_minutes", 5) or 5)
     except Exception:  # noqa: BLE001 — config unreadable: safe default
@@ -726,7 +726,7 @@ def active_tick_minutes() -> float:
 def active_cycle_rest_minutes() -> float:
     """The rest between cycles, from config (default 60 minutes)."""
     try:
-        from app.config import settings
+        from infra.config import settings
 
         return float(getattr(settings, "mission_runtime_active_cycle_rest_minutes", 60) or 60)
     except Exception:  # noqa: BLE001 — config unreadable: safe default
@@ -736,7 +736,7 @@ def active_cycle_rest_minutes() -> float:
 def active_max_todos_per_cycle() -> int:
     """The per-cycle todo cap from config (default 20, never hard-coded)."""
     try:
-        from app.config import settings
+        from infra.config import settings
 
         return int(getattr(settings, "mission_runtime_active_max_todos_per_cycle", 20) or 20)
     except Exception:  # noqa: BLE001 — config unreadable: safe default
@@ -746,7 +746,7 @@ def active_max_todos_per_cycle() -> int:
 def active_no_progress_limit() -> int:
     """Stagnant rounds before a todo stops chaining (default 3)."""
     try:
-        from app.config import settings
+        from infra.config import settings
 
         return int(getattr(settings, "mission_runtime_active_no_progress_limit", 3) or 3)
     except Exception:  # noqa: BLE001 — config unreadable: safe default
@@ -756,7 +756,7 @@ def active_no_progress_limit() -> int:
 def freshness_work_state_max_age_days() -> float:
     """Group 6: work_state older than this (days) is marked stale."""
     try:
-        from app.config import settings
+        from infra.config import settings
 
         return float(getattr(settings, "freshness_work_state_max_age_days", 1.0) or 1.0)
     except Exception:  # noqa: BLE001 — config unreadable: safe default
@@ -766,7 +766,7 @@ def freshness_work_state_max_age_days() -> float:
 def adaptive_worker_budget_factor() -> float:
     """Group 7: budget multiplier for a productive cap-hit (default 1.5x)."""
     try:
-        from app.config import settings
+        from infra.config import settings
 
         return float(getattr(settings, "adaptive_worker_budget_factor", 1.5) or 1.5)
     except Exception:  # noqa: BLE001 — config unreadable: safe default
@@ -776,7 +776,7 @@ def adaptive_worker_budget_factor() -> float:
 def adaptive_worker_budget_ceiling_tokens() -> int:
     """Group 7: ceiling for the adaptive worker budget (default 600k)."""
     try:
-        from app.config import settings
+        from infra.config import settings
 
         return int(getattr(settings, "adaptive_worker_budget_ceiling_tokens", 600000) or 600000)
     except Exception:  # noqa: BLE001 — config unreadable: safe default
@@ -950,7 +950,7 @@ def setup_items_to_refresh(
 # max_result_tokens}``); the global config below is the fallback.
 #
 # The cap is per worker middleware instance, i.e. per RUN (one
-# ``_build_worker_subagent`` per run, cached by ``_LazyWorkerSubagent``):
+# ``build_worker_subagent`` per run, cached by ``LazyWorkerSubagent``):
 # every ``task`` invocation in the same run draws from the same pool.
 # A round (phase 5) is one run, so the cap is also per round.
 
@@ -1005,7 +1005,7 @@ def _worker_budget_value(
         except (TypeError, ValueError):
             pass
     try:
-        from app.config import settings
+        from infra.config import settings
 
         value = getattr(settings, setting, default)
         return int(default if value is None else value)

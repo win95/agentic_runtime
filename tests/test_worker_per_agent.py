@@ -206,7 +206,7 @@ def test_mcp_mission_run_calls_load_mcp_tools(monkeypatch, _mcp_map):
 
 @pytest.fixture
 def _harness_db_mode(monkeypatch):
-    from app.config import settings
+    from infra.config import settings
 
     monkeypatch.setattr(settings, "harness_source", "db")
     reset_harness_cache_for_tests()
@@ -217,7 +217,7 @@ def _harness_db_mode(monkeypatch):
 
 
 def test_harness_mission_allowlist_setting_removed():
-    from app.config import settings
+    from infra.config import settings
 
     assert not hasattr(settings, "harness_mission_allowlist")
 

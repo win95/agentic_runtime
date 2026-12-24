@@ -429,7 +429,7 @@ class HookMiddleware(AgentMiddleware):
         allowed_tools: list[str] | None = None,
         # Phase 6 (final, W2): the worker's own budget. Pass a
         # WorkerBudget ONLY for the worker subagent (its single build
-        # site, ``runtime/mission_graph._build_worker_subagent``) — the
+        # site, ``runtime/agent_node/worker.build_worker_subagent``) — the
         # instance then gets FRESH SharedRunCounters (a separate pool
         # from the caller's) and its tool results charge that pool.
         # The GP subagent (``runtime/deep_agent._subagents_inherit_

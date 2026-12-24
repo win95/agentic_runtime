@@ -362,7 +362,7 @@ def test_layer2_allows_task_with_explicit_runtime_param():
 def test_lazy_worker_builds_once_and_never_raises(monkeypatch):
     """The holder builds at most once per run and a build failure is a
     cached (None, note), never a raise."""
-    import runtime.mission_graph as mission_graph
+    import runtime.agent_node.worker as worker_mod
 
     calls: list = []
 
@@ -370,8 +370,8 @@ def test_lazy_worker_builds_once_and_never_raises(monkeypatch):
         calls.append(1)
         return ({"name": "lark-worker"}, None, None, "Worker 'lark-worker' ready")
 
-    monkeypatch.setattr(mission_graph, "_build_worker_subagent", fake_build)
-    holder = mission_graph._LazyWorkerSubagent({}, {}, {}, None, None)
+    monkeypatch.setattr(worker_mod, "build_worker_subagent", fake_build)
+    holder = worker_mod.LazyWorkerSubagent({}, {}, {}, None, None)
     assert holder.built is False
     first = asyncio.run(holder.resolve())
     second = asyncio.run(holder.resolve())
@@ -383,8 +383,8 @@ def test_lazy_worker_builds_once_and_never_raises(monkeypatch):
     async def boom(mission, state, context, hook_middleware, registry):
         raise RuntimeError("version store down")
 
-    monkeypatch.setattr(mission_graph, "_build_worker_subagent", boom)
-    holder2 = mission_graph._LazyWorkerSubagent({}, {}, {}, None, None)
+    monkeypatch.setattr(worker_mod, "build_worker_subagent", boom)
+    holder2 = worker_mod.LazyWorkerSubagent({}, {}, {}, None, None)
     worker, _backend, _started, note = asyncio.run(holder2.resolve())
     assert worker is None
     assert "version store down" in (note or "")
@@ -393,13 +393,13 @@ def test_lazy_worker_builds_once_and_never_raises(monkeypatch):
 
 
 def test_lazy_worker_no_declaration_is_not_a_failure(monkeypatch):
-    import runtime.mission_graph as mission_graph
+    import runtime.agent_node.worker as worker_mod
 
     async def no_decl(mission, state, context, hook_middleware, registry):
         return None, None, None, None
 
-    monkeypatch.setattr(mission_graph, "_build_worker_subagent", no_decl)
-    holder = mission_graph._LazyWorkerSubagent({}, {}, {}, None, None)
+    monkeypatch.setattr(worker_mod, "build_worker_subagent", no_decl)
+    holder = worker_mod.LazyWorkerSubagent({}, {}, {}, None, None)
     worker, _backend, _started, note = asyncio.run(holder.resolve())
     assert worker is None and note is None
     assert holder.failed is False

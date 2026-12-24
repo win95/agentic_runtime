@@ -8,12 +8,12 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from app.config import settings as _default_settings
-from app.models.session import SessionSandbox
 from app.repositories.async_sandbox_repository import (
     AsyncSessionSandboxRepository,
 )
 from app.services._sync_compat import run_sync_service
+from infra.config import settings as _default_settings
+from infra.models.session import SessionSandbox
 from runtime.sandbox.opensandbox_backend import OpenSandboxBackend
 
 logger = logging.getLogger(__name__)

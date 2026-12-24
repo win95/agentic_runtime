@@ -7,6 +7,7 @@ import json
 import logging
 import re
 
+from runtime import ports
 from runtime.builtin_tools import BUILTIN_TOOL_NAMES
 from runtime.context_budget import retrieval_max_chars
 from runtime.hooks.events import HookContext, HookDecision, HookEvent
@@ -234,8 +235,8 @@ def request_permission(context: HookContext) -> HookDecision | None:
     if not target:
         return None
     try:
-        from app.core.db import SessionLocal
-        from app.services import permission_service
+        from infra.db import SessionLocal
+        permission_service = ports.permissions()
 
         db = SessionLocal()
         try:
@@ -294,8 +295,8 @@ async def request_permission_async(context: HookContext) -> HookDecision | None:
     if not target:
         return None
     try:
-        from app.core.db import AsyncSessionLocal
-        from app.services import permission_service
+        from infra.db import AsyncSessionLocal
+        permission_service = ports.permissions()
 
         db = AsyncSessionLocal()
         try:

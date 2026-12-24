@@ -90,7 +90,7 @@ lỗi toàn vẹn dữ liệu.
 
 ### 2.4. Tool MCP bypass kiểm tra quyền
 
-`runtime/mission_graph.py` — `deep_agent_node()`:
+`runtime/agent_node/node.py` — `deep_agent_node()`:
 
 ```python
 tools = registry.get_langchain_tools(context)   # có lọc theo capability
@@ -216,7 +216,7 @@ Vị trí: `infra/repositories.py`, `runtime/tools/fault_tools.py`.
 ### Lớp 4 — Least privilege cho tool (sửa lỗ hổng hiện có)
 
 Vị trí: `runtime/tools/registry.py`, `runtime/tools/mcp_adapter.py`,
-`runtime/mission_graph.py` (`deep_agent_node`).
+`runtime/agent_node/` (`deep_agent_node`).
 
 - Đưa tool MCP qua `registry.check()` như tool thường: chỉ tool nào có
   capability nằm trong mission mới được đưa cho agent; mặc định từ chối

@@ -7,11 +7,11 @@ import logging
 import uuid
 from datetime import datetime, timezone
 
-from app.core.db import SessionLocal
-from app.models.execution import Execution, ExecutionResult
-from app.models.mission import Mission
 from app.services import mission_service
 from app.worker.celery_app import celery_app
+from infra.db import SessionLocal
+from infra.models.execution import Execution, ExecutionResult
+from infra.models.mission import Mission
 from runtime.events import publish_execution_event
 
 logger = logging.getLogger(__name__)
@@ -22,7 +22,7 @@ async def _run_mission_and_dispose_pool(coro):
     try:
         return await coro
     finally:
-        from app.core.db import async_engine
+        from infra.db import async_engine
 
         await async_engine.dispose()
 
@@ -342,7 +342,7 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
         except Exception as exc:  # noqa: BLE001 — notify never blocks
             logger.warning("Harness lookup failed for %s: %s", execution_id, exc)
         try:
-            from app.config import settings
+            from infra.config import settings
             from runtime.notifications.slack import notify_execution
 
             notify_execution(
@@ -398,7 +398,7 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
                 # Slack notification (FAILED always notifies when a
                 # webhook is configured). Best-effort, after persistence.
                 try:
-                    from app.config import settings
+                    from infra.config import settings
                     from runtime.notifications.slack import notify_execution
 
                     notify_execution(

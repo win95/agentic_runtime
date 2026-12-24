@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from langchain_core.messages import HumanMessage
 
-from app.config import Settings
+from infra.config import Settings
 from runtime import context_budget as cb
 from runtime.llm_factory import build_chat_model, thinking_for_role
 

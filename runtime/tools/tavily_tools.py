@@ -19,7 +19,7 @@ _EXTRACT_PAGE_CHARS = 10000
 def _extract_page_chars() -> int:
     """Per-page char cap for tavily_extract: config, else the default."""
     try:
-        from app.config import settings
+        from infra.config import settings
 
         value = int(getattr(settings, "tavily_extract_page_chars", _EXTRACT_PAGE_CHARS))
         return value if value > 0 else _EXTRACT_PAGE_CHARS

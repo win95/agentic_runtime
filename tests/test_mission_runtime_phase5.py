@@ -17,15 +17,15 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import update as sa_update
 
-from app import models
-from app.models.mission_runtime import (
+from app.services import execution_service
+from app.services import mission_runtime_service as service
+from app.services.mission_runtime_service import runtime_to_dict
+from infra import models
+from infra.models.mission_runtime import (
     RUNTIME_STATUS_DEACTIVATED,
     RUNTIME_STATUS_EXPIRED,
     MissionRuntimeRow,
 )
-from app.services import execution_service
-from app.services import mission_runtime_service as service
-from app.services.mission_runtime_service import runtime_to_dict
 from runtime.mission_runtime import (
     ROUND_MODE,
     active_tick_lock_key,
