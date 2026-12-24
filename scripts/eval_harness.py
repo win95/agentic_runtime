@@ -319,32 +319,12 @@ def install_tool_fixtures(
         )
         registry._tools[entry.name] = dataclasses.replace(entry, tool=fake)
 
-    # lark_calendar_freebusy: the run's chat-scope guard
-    # (LarkAgent.scope_tool) injects the sender's open_id and calls
-    # run_lark_calendar_freebusy DIRECTLY — the registry tool swapped
-    # above is never reached. Fixture the Lark client call underneath it
-    # instead, so the real guard + window/format logic still run and no
-    # request can leave the process (no fixture -> an error result).
-    from runtime.integrations import lark_client
-
-    original_freebusy = lark_client.get_freebusy
-    if "lark_calendar" in caps:
-        freebusy_responder = responder("lark_calendar_freebusy")
-
-        def _fixture_freebusy(*, user_open_id: str, time_min: str, time_max: str) -> dict:
-            return freebusy_responder(
-                {"user_open_id": user_open_id, "time_min": time_min, "time_max": time_max}
-            )
-
-        lark_client.get_freebusy = _fixture_freebusy
-
     # MCP servers: fixture tools under the raw MCP names + captured
     # schemas, so the real adapter path renames/shapes/registers them.
     undo_mcp = _patch_mcp_fixtures(eval_set, responder)
     reset_known_tools_cache()
 
     def restore() -> None:
-        lark_client.get_freebusy = original_freebusy
         undo_mcp()
         registry._tools.clear()
         registry._tools.update(snapshot)

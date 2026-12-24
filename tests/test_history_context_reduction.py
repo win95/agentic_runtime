@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from types import SimpleNamespace
 
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage
 
 from runtime.context_budget import estimate_text_tokens, estimate_tokens
 from runtime.mission_runtime import ROUND_MODE, is_active_round_input, render_work_state_block
@@ -28,13 +28,7 @@ from runtime.session_history import (
     trim_history_block_to_token_budget,
 )
 from runtime.skills.map_plan import MapBranch, MapNode, SkillMap, parse_skill_map
-from runtime.subgraph.flow import (
-    FLOW_INSTRUCTION_STUB,
-    ROUTE_INSTRUCTION_STUB,
-    ROUTE_TOOL_NAME,
-    build_flow_subgraph,
-    run_flow_subgraph,
-)
+from runtime.subgraph.flow import ROUTE_TOOL_NAME
 
 ROUND_INPUT = {
     "mode": ROUND_MODE,
@@ -260,55 +254,6 @@ def _route_call(flow_id: str, n: int) -> AIMessage:
     )
 
 
-def _run(skill_map: SkillMap, history_block: str):
-    seen_routes: list[list] = []
-    seen_flows: list[list] = []
-    replies = iter([_route_call("check", 1), _route_call("END", 2)])
-
-    def invoker(messages, tool_spec, config):  # noqa: ARG001
-        seen_routes.append(list(messages))
-        return next(replies)
-
-    def executor(flow, state, messages):  # noqa: ARG001
-        seen_flows.append(list(messages))
-        return messages + [AIMessage(content=f"Flow {flow.id} trả lời: bận 17:00–17:30.")]
-
-    compiled = build_flow_subgraph(
-        skill_map, tools=[], system_prompt="base", flow_executor=executor, route_invoker=invoker
-    )
-    out = run_flow_subgraph(
-        compiled,
-        {"mission_id": "m", "objective": "o"},
-        {"message": "còn ngày mai thì sao?"},
-        history_block=history_block,
-        skill_maps=[skill_map],
-    )
-    return out, seen_routes, seen_flows
-
-
-def test_route_after_flow_does_not_resend_history():
-    history = _block(2, ltm=False, work_state=False)
-    out, routes, flows = _run(_map(), history)
-    assert out.get("visited_nodes") == ["check"]
-    first, second = routes
-    marker = "Kết quả lượt 1"
-    assert any(marker in str(m.content) for m in first)  # first route sees history
-    assert any(marker in str(m.content) for m in flows[0])  # the flow sees history
-    assert not any(marker in str(m.content) for m in second)  # no copy after the flow
-    texts = [str(m.content) for m in second]
-    assert ROUTE_INSTRUCTION_STUB in texts
-    assert FLOW_INSTRUCTION_STUB.format(flow_id="check") in texts
-    assert any("Flow check trả lời" in t for t in texts)  # the router gets the answer
-    assert any(isinstance(m, ToolMessage) for m in second)  # select_flow stays paired
-
-
-def test_route_after_flow_history_budget_is_configurable():
-    history = _block(2, ltm=False, work_state=False)
-    _out, routes, _flows = _run(_map(route_history_after_flow_tokens=4000), history)
-    assert any("Kết quả lượt 1" in str(m.content) for m in routes[1][-1:])
-    assert isinstance(routes[1][-1], HumanMessage)
-
-
 def test_map_parses_route_history_after_flow_tokens():
     frontmatter = {
         "map": {
@@ -384,18 +329,3 @@ def _run_recording_ltm(db_session, monkeypatch, input_data):
     return final, calls, seen.get("system_prompt") or ""
 
 
-def test_chat_turn_still_retrieves_long_term_memory(db_session, monkeypatch):
-    final, calls, prompt = _run_recording_ltm(
-        db_session, monkeypatch, {"request": "List the missions"}
-    )
-    assert final["status"] == "SUCCEEDED", final.get("errors")
-    assert len(calls) == 1 and "LTM-BLOCK" in prompt and "ANSWER-ONE" in prompt
-
-
-def test_active_round_skips_long_term_memory(db_session, monkeypatch):
-    final, calls, prompt = _run_recording_ltm(
-        db_session, monkeypatch, {"request": "List the missions", "mode": ROUND_MODE}
-    )
-    assert final["status"] == "SUCCEEDED", final.get("errors")
-    assert calls == [] and "LTM-BLOCK" not in prompt
-    assert "ANSWER-ONE" in prompt  # the session history itself is still shown

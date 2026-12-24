@@ -51,7 +51,7 @@ through to the API-key path.
 
 ## Lark sync — one user across Lark apps (union_id)
 
-The agent (`agent_lark_me`) reaches users through Lark, not through
+The Lark-facing agent (whichever mission lark-frame routes to) reaches users through Lark, not through
 password login. On every routed Lark message the frame resolves the
 sender lazily: `POST /lark/users/sync` on the platform (service API
 key) → `GET /admin/users/by-identity` here, or `POST /admin/users`
@@ -80,8 +80,7 @@ old open_id-only flow.
   Redis (db 2, `REDIS_URL`; xem `services/user_service/rate_limit.py`).
   Redis lỗi thì fail-open (ghi log) — giới hạn là rào chắn, không
   phải auth.
-- **Sessions are user-bound** since the guest API demo
-  (docs/guest-api.md): a session belongs to one user, and loading
+- **Sessions are user-bound**: a session belongs to one user, and loading
   another user's session is a 404. The execution carries `user_id`,
   so the audit trail exists.
 - **No refresh tokens, password reset, email verification, OAuth,

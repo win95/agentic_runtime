@@ -26,7 +26,7 @@ Trên máy tran (LiteLLM proxy + MLflow trong dev compose):
 ```bash
 make agent-check
 # hoặc chỉ một mission:
-make agent-check MISSIONS=system_admin
+make agent-check MISSIONS=<mission_id>
 ```
 
 Trên VM này (Cloudflare; token lấy từ connector của Muse, không paste
@@ -46,13 +46,13 @@ cho `file:///tmp/mlruns-agent-check`.
 
 ## KIỂM TRA CÁI GÌ
 
-Một probe cố định cho mỗi live mission (không gồm agent đã archived
-— `fault_analysis` / `hotel_reception` thuộc `make eval`):
+Một probe cố định cho mỗi live mission, khai trong dict `CASES` của
+`scripts/manual/agent_check.py` (`{mission_id: {"name": ..., "input": {...}}}`).
 
-| Mission | Probe |
-|---|---|
-| `agent_lark_me_mission` | `{"message": "ping", ...}` — bot Lark trả lời ping |
-| `system_admin` | `{"request": "Liệt kê các mission hiện có trong hệ thống."}` |
+**Hiện `CASES` rỗng** — mọi agent/mission (`agent_lark_me_mission`,
+`system_admin`, …) đã gỡ 2026-12-23, nên `make agent-check` không có
+case nào để chạy (exit `2`). Seed mission mới rồi thêm một entry vào
+`CASES` trước khi dùng pipeline này.
 
 ## PASS / LIMIT / FAIL
 
@@ -60,10 +60,10 @@ Một probe cố định cho mỗi live mission (không gồm agent đã archive
 - **LIMIT** — `SUCCEEDED` hoặc `FAILED` chỉ vì một giới hạn môi trường
   đã biết (ghi trong code dưới dạng chuỗi lỗi chính xác của tool):
   - `LARK_APP_ID / LARK_APP_SECRET are not set` — VM này chưa có
-    credential của app Lark riêng của agent, nên tool Lark báo "not
-    configured" nhưng run vẫn `SUCCEEDED` kèm ghi chú đó.
+    credential của app Lark, nên `lark_client` báo "not configured"
+    nhưng run vẫn `SUCCEEDED` kèm ghi chú đó.
   - `TAVILY_API_KEY is not set` — chưa có key Tavily, nên
-    `tavily_search` / `tavily_extract` (worker Lark) không có kết quả web thật.
+    `tavily_search` / `tavily_extract` không có kết quả web thật.
 - **FAIL** — mọi trường hợp còn lại.
 
 ## KẾT QUẢ Ở ĐÂU

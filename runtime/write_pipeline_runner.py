@@ -9,13 +9,11 @@ from dataclasses import dataclass, field
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import StructuredTool
 
-from runtime.scope import aget_bound_guest_id, get_bound_guest_id
 from runtime.session_write_pending import (
     aget_pending,
     amerge_tool_result,
     asave_pending,
     get_pending,
-    merge_tool_result,
     save_pending,
 )
 from runtime.write_idempotency import (
@@ -128,32 +126,6 @@ def _content_dict(content) -> dict | None:
     return None
 
 
-def capture_quote_tools(
-    session_id: str,
-    pipeline: WritePipeline,
-    messages: list,
-) -> None:
-    if not session_id:
-        return
-    quote_set = set(pipeline.quote_tools)
-    for name, data in _tool_results(messages):
-        if name in quote_set:
-            merge_tool_result(session_id, pipeline.id, name, data)
-
-
-def mark_awaiting_confirm(session_id: str, pipeline: WritePipeline) -> None:
-    pending = get_pending(session_id, pipeline.id)
-    if pending is None:
-        return
-    save_pending(
-        session_id,
-        pipeline.id,
-        status="awaiting_confirm",
-        payload=pending.get("payload") or {},
-        idempotency_key=pending.get("idempotency_key"),
-    )
-
-
 def _resolve_arg_path(tools: dict, path: list) -> object | None:
     if not path:
         return None
@@ -206,36 +178,6 @@ def make_confirm_tool(
     )
 
 
-def confirm_tool_stub(tool_name: str, description: str) -> StructuredTool:
-    """Gọi từ: runtime/write_pipeline_runner.py::ensure_confirm_tool_registered"""
-
-    def _missing() -> str:
-        return json.dumps(
-            {
-                "error": f"{tool_name} requires an active session context",
-            },
-            ensure_ascii=False,
-        )
-
-    return StructuredTool.from_function(
-        name=tool_name,
-        description=description,
-        func=_missing,
-    )
-
-
-def ensure_confirm_tool_registered(tool_name: str, description: str) -> None:
-    """Gọi từ: runtime/agents/base.py::confirm_tool"""
-    from runtime.harness.registry import guest_output_capabilities
-    from runtime.tools.registry import registry
-
-    if registry.get(tool_name) is not None:
-        return
-    stub = confirm_tool_stub(tool_name, description)
-    for capability in guest_output_capabilities():
-        registry.register(stub, capability=capability, read_only=True)
-
-
 def build_write_args(
     pipeline: WritePipeline,
     pending_payload: dict,
@@ -246,10 +188,6 @@ def build_write_args(
     """Gọi từ: runtime/write_pipeline_runner.py::try_automated_write"""
     tools = (pending_payload or {}).get("tools") or {}
     args: dict = {}
-    if "guest_id" in pipeline.write_arg_fields:
-        bound = get_bound_guest_id(session_id)
-        if isinstance(bound, str) and bound:
-            args["guest_id"] = bound
     for field_name in pipeline.write_arg_fields:
         if field_name in args:
             continue
@@ -339,13 +277,7 @@ def try_automated_write(
         return "", errors, None
     from runtime.tool_preconditions import check_write_preconditions
 
-    pre = check_write_preconditions(
-        pipeline.write_tool,
-        args,
-        session_id=session_id,
-        execution_id=execution_id,
-        agent=agent,
-    )
+    pre = check_write_preconditions(pipeline.write_tool, args)
     if pre:
         errors.append(
             f"Automated write for pipeline '{pipeline.id}' refused: {pre}"
@@ -403,10 +335,6 @@ async def abuild_write_args(
     """Async twin of :func:`build_write_args` (Phase F)."""
     tools = (pending_payload or {}).get("tools") or {}
     args: dict = {}
-    if "guest_id" in pipeline.write_arg_fields:
-        bound = await aget_bound_guest_id(session_id)
-        if isinstance(bound, str) and bound:
-            args["guest_id"] = bound
     for field_name in pipeline.write_arg_fields:
         if field_name in args:
             continue
@@ -522,15 +450,9 @@ async def atry_automated_write(
     if tool is None:
         errors.append(f"Automated write tool '{pipeline.write_tool}' is not available")
         return "", errors, None
-    from runtime.tool_preconditions import acheck_write_preconditions
+    from runtime.tool_preconditions import check_write_preconditions
 
-    pre = await acheck_write_preconditions(
-        pipeline.write_tool,
-        args,
-        session_id=session_id,
-        execution_id=execution_id,
-        agent=agent,
-    )
+    pre = check_write_preconditions(pipeline.write_tool, args)
     if pre:
         errors.append(
             f"Automated write for pipeline '{pipeline.id}' refused: {pre}"

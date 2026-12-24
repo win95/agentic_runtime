@@ -51,24 +51,6 @@ class MissionRuntime:
         }
 
     @classmethod
-    def from_db_row(cls, row, todos: list[dict] | None = None) -> "MissionRuntime":
-        """Hydrate a runtime from its DB row (F3, phase 3)."""
-        return cls(
-            mission_id=row.mission_id,
-            session_id=row.session_id,
-            mission={"mission_id": row.mission_id},
-            thread_id=row.thread_id or f"{row.session_id}:{row.mission_id}",
-            harness=None,
-            agent_version=None,
-            skills=[],
-            flows=[],
-            mode_map={},
-            todos=list(todos or []),
-            source=row.source or "classify",
-            notes=[],
-        )
-
-    @classmethod
     def from_dict(cls, data: dict) -> "MissionRuntime":
         """Rehydrate a runtime carried in ``execution_input``."""
         mission = data.get("mission") or {}
@@ -605,40 +587,6 @@ def reset_no_progress(work_state: dict | None, todo_id: object) -> dict:
     else:
         state.pop("no_progress", None)
     return state
-
-
-MISSIONS_RUNTIME_MISSION_ID = "missions_runtime_mission"
-
-
-def render_base_config_block(mission: dict | None) -> str:
-    """Lark Base binding for missions_runtime — injected beside history."""
-    if not mission or mission.get("mission_id") != MISSIONS_RUNTIME_MISSION_ID:
-        return ""
-    base_config = (mission.get("execution") or {}).get("base_config")
-    if not isinstance(base_config, dict) or not base_config:
-        return ""
-    app_token = base_config.get("app_token") or ""
-    table_name = base_config.get("primary_table_name") or ""
-    tz = base_config.get("timezone") or ""
-    base_url = base_config.get("base_url") or ""
-    lines = [
-        "Cấu hình Lark Base (mission missions_runtime — dùng cho mọi "
-        "lark_list_base_tables / lark_search_base_records):",
-    ]
-    if app_token:
-        lines.append(f"- app_token: {app_token}")
-    if table_name:
-        lines.append(
-            f"- Bảng ưu tiên: {table_name} (resolve table_id qua list tables nếu chưa biết)"
-        )
-    if tz:
-        lines.append(f"- timezone: {tz}")
-    if base_url:
-        lines.append(f"- base_url: {base_url}")
-    lines.append(
-        "- Chỉ đọc Base; không tạo/sửa/xóa record. Không đoán app_token."
-    )
-    return "\n".join(lines)
 
 
 def _same_outcome(outcome: str, shown_summary: str | None) -> bool:

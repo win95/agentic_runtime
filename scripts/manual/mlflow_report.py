@@ -8,8 +8,8 @@ can be regenerated after any test run.
 It works for any agent: ``--agent`` + ``--session-prefix`` select whose
 runs to report (the contract comes from that agent's YAML), and the
 hotel-only sections (booking gate, 3-turn memory) render only when
-those scenarios are in the data. The live agent ``agent_lark_me``
-(session prefix ``lark-``) is the default.
+those scenarios are in the data. By default every agent's runs with
+session prefix ``lark-`` are reported.
 
 Pipeline stages (each is a function below):
 
@@ -42,7 +42,7 @@ Usage (from the repo root, stack and MLflow running):
         --out reports/fault-mlflow-report.md \
         --csv reports/fault-mlflow-traces.csv
 
-Defaults: experiment ``agentic-runtime``, agent ``agent_lark_me``,
+Defaults: experiment ``agentic-runtime``, every agent (``--agent`` filters),
 session prefix ``lark-``, contract tools = the ``allowed_tools`` of
 ``seeds/agents/<agent>.yaml`` (``--contract-tools`` overrides; the
 literal ``HOTEL_TOOLS`` below is only the fallback for the hotel agent
@@ -100,7 +100,7 @@ HOTEL_TOOLS = (
 
 # deepagents built-ins that run outside the MCP registry gate. They are
 # the main source of noise with the local 3B model.
-DEFAULT_AGENT = "agent_lark_me"
+DEFAULT_AGENT = ""
 
 BUILTIN_TOOLS = (
     "read_file",
@@ -768,7 +768,7 @@ def main() -> int:
     parser.add_argument("--agent", default=DEFAULT_AGENT,
                         help="only runs tagged with this agent_id (also "
                              "selects the agent YAML for the contract; "
-                             f"default: {DEFAULT_AGENT}; '' = every agent)")
+                             "default: '' = every agent)")
     parser.add_argument("--since", default=None,
                         help="only runs started on/after this ISO date")
     parser.add_argument("--exclude-scenarios", default="adhoc,probe",

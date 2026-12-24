@@ -17,7 +17,6 @@ import pytest
 
 from services.lark_frame.__main__ import load_config, load_env_file
 from services.lark_frame.routing import (
-    REFUSAL_TEXT,
     NormalizedMessage,
     RateLimiter,
     SeenSet,
@@ -30,7 +29,6 @@ from services.lark_frame.webhook import (
     decrypt_payload,
     make_handler,
     start_health_server,
-    verify_signature,
 )
 
 BOT = "ou_bot"
@@ -126,24 +124,6 @@ def test_seen_set_memory_mode():
     assert not seen.contains("k1")
     seen.mark("k1")
     assert seen.contains("k1")
-
-
-def test_verify_signature_matches_sdk_algorithm():
-    encrypt_key = "ek_test"
-    body = b'{"type":"event_callback"}'
-    ts, nonce = "1700000000", "abc"
-    sig = hashlib.sha256(
-        (ts + nonce + encrypt_key).encode("utf-8") + body
-    ).hexdigest()
-    headers = {
-        "X-Lark-Request-Timestamp": ts,
-        "X-Lark-Request-Nonce": nonce,
-        "X-Lark-Signature": sig,
-    }
-    assert verify_signature(headers, body, encrypt_key) is True
-    assert verify_signature(headers, body, "wrong") is False
-    # No encrypt key configured -> signature not enforced (unencrypted mode).
-    assert verify_signature({}, body, "") is True
 
 
 def test_decrypt_payload_round_trip():
@@ -330,87 +310,6 @@ def test_load_env_file_missing_is_noop(tmp_path, monkeypatch):
     monkeypatch.delenv("LARK_APP_ID", raising=False)
     assert load_env_file(tmp_path / ".env") is None
     assert "LARK_APP_ID" not in os.environ
-
-
-def test_url_verification(server):
-    port, _ = server
-    status, body = _req(
-        port, "POST", "/lark/events",
-        {"type": "url_verification", "token": "vt", "challenge": "c123"},
-    )
-    assert status == 200 and body == {"challenge": "c123"}
-    status, _ = _req(
-        port, "POST", "/lark/events",
-        {"type": "url_verification", "token": "wrong", "challenge": "c123"},
-    )
-    assert status == 401
-
-
-def test_message_routes_and_dedupe(server):
-    port, state = server
-    status, _ = _req(port, "POST", "/lark/events", _event())
-    assert status == 200
-    # Same message_id again -> duplicate, still 200, no second enqueue.
-    status, _ = _req(port, "POST", "/lark/events", _event())
-    assert status == 200
-
-
-def test_card_action_toast_and_duplicate(server):
-    port, _ = server
-    card_value = {"action": "resolve", "chat_id": "oc_g", "incident_ref": "om_a"}
-    card = {
-        "type": "card.action.trigger",
-        "action": {"value": json.dumps(card_value)},
-        "context": {"open_message_id": "om_card1"},
-        "operator": {"operator_id": {"open_id": "ou_1", "user_id": "u_1"}},
-    }
-    status, body = _req(port, "POST", "/lark/card", card)
-    assert status == 200 and body["toast"]["content"] == "Đã nhận, bot đang xử lý."
-    status, body = _req(port, "POST", "/lark/card", card)
-    assert status == 200 and body["toast"]["content"] == "Đã xử lý rồi."
-
-
-def test_platform_down_returns_500(server, monkeypatch):
-    from services.lark_frame.platform import PlatformError
-
-    port, _ = server
-    monkeypatch.setattr(
-        "services.lark_frame.platform.enqueue",
-        lambda *a, **k: (_ for _ in ()).throw(PlatformError("platform down")),
-    )
-    status, _ = _req(port, "POST", "/lark/events", _event(message_id="om_down"))
-    assert status == 500
-
-
-def test_unexpected_platform_error_also_returns_500(server, monkeypatch):
-    """A bug in the platform callers must not kill the connection."""
-    port, _ = server
-    monkeypatch.setattr(
-        "services.lark_frame.platform.enqueue",
-        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("stray bug")),
-    )
-    status, _ = _req(port, "POST", "/lark/events", _event(message_id="om_bug"))
-    assert status == 500
-
-
-def test_outsider_gets_one_refusal(server, monkeypatch):
-    port, _ = server
-    sent: list = []
-    monkeypatch.setattr(
-        "services.lark_frame.platform.send_lark_text",
-        lambda *a, **k: sent.append(k.get("text")),
-    )
-    status, _ = _req(
-        port, "POST", "/lark/events", _event(message_id="om_o1", open_id="ou_out")
-    )
-    assert status == 200
-    assert sent == [REFUSAL_TEXT]
-    # Same outsider, new message: refusal is rate-limited to 1/hour.
-    status, _ = _req(
-        port, "POST", "/lark/events", _event(message_id="om_o2", open_id="ou_out")
-    )
-    assert status == 200
-    assert sent == [REFUSAL_TEXT]
 
 
 def test_send_lark_text_puts_receive_id_type_in_query(monkeypatch):

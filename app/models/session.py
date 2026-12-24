@@ -17,7 +17,7 @@ from app.models.base import Base, _utcnow
 
 
 class SessionGuestScope(Base):
-    """Gọi từ: app/services/session_scope_service.py::bind_session_guest_async"""
+    """Legacy table of the removed guest channel (kept: no drop migration)."""
 
     __tablename__ = "session_guest_scopes"
 

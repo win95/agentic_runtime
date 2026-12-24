@@ -7,47 +7,38 @@ Configure **`HARNESS_SOURCE`** (`db` | `seed`, default `db` in production).
 
 | Policy | Source of truth |
 |--------|-----------------|
-| RBAC (`user_runnable`) — admin path only | The global harness index (`_get_index`, TTL 30s) — **`HARNESS_SOURCE=db`:** `missions.execution_config.harness` for rows in Postgres; per-row fallback to that mission's seed YAML only when the `harness` key is missing; invalid DB harness → default fallback (see "Failure semantics" below — NOT uniformly closed: `builtin_tools.deny` stays false, so built-ins stay allowed). **Empty table → no missions in index** (no RBAC grants). **`HARNESS_SOURCE=seed`:** all `seeds/missions/*.yaml`. The index is NO LONGER on the execution hot path (see "Load path" below). |
-| Guest `/guest/chat` routing | A light scan (`_scan_guest_routing`): reads only the raw `guest_channel.exposes_public_chat` key per mission — db mode one `SELECT (id, execution_config)`, seed mode the seed YAMLs; a mission whose raw flags say anything is validated with one lenient parse, so a semantically invalid harness cannot route. Exactly one chat mission or `GuestChatMisconfiguredError`. |
+| RBAC (`user_runnable`) — admin path only | `user_runnable_mission_ids()` (TTL 30s): **`HARNESS_SOURCE=db`** parses every `missions.execution_config.harness` row (seed YAML when a row has no/invalid harness); **`seed`** reads all `seeds/missions/*.yaml` (the directory is empty until `make new-agent` scaffolds one). A failed refresh keeps the last good grants, or grants NONE when there are none yet (never from seed files). Not on the execution hot path. |
 | Per-execution deny / flow / budget / sandbox flags during a run | `load_mission_harness(mission_id)` — one load path, parsed once, cached per mission (see "Load path" below). The run's snapshot (`execution_config.harness`, same as DB after seed) is parsed instead when the execution carries it. |
-| Guest tool registration (`reply_to_guest`, `confirm_booking_create`) | **One function per `HARNESS_SOURCE`** (`guest_output_capabilities()` in `runtime/harness/registry.py`): db mode reads the raw `guest_output` keys from DB rows; seed mode reads the seed YAMLs. No more two hardcoded paths. |
-| No AgentVersion system prompt | The agent class's own fallback: `BaseAgent.fallback_system_prompt` reads the seed YAML; `AdminAgent` returns its own text (no `system_prompt_fallback` Literal anymore) |
+| No AgentVersion system prompt | The agent class's own fallback: `BaseAgent.fallback_system_prompt` reads the seed YAML (no `system_prompt_fallback` Literal anymore) |
 
-## Load path (Plan B)
+## Load path
 
-One load path: `load_mission_harness(mission_id)` in
-`runtime/harness/registry.py`. `effective_harness(mission_id,
-execution_config)` is a thin accessor over it.
+`runtime/harness/registry.py` has one read path per mission:
+`load_mission_harness(mission_id)`; `effective_harness(mission_id,
+execution_config, harness=None)` is the accessor every caller uses.
 
-- **Per mission, cached.** db mode reads the mission's DB row (one
-  indexed SELECT); seed mode reads that mission's seed file only. The
-  cache key is `(updated_at,)` (db — `onupdate` bumps it on any row
-  change, so a re-seed is visible as soon as the row changes) or
-  `(seed file mtime_ns, harness version)` (seed), plus the short TTL
-  (`harness_index_ttl_seconds`, 30s) as a safety bound.
-- **Parse once per run.** The mission graph resolves the harness once
-  (in the deep-agent node) and passes the model down — `context["harness"]`,
-  `HookMiddleware`/`HookContext`, and the `harness=` kwarg on
-  `harness_requires_output_files` / `mission_denies_builtin_tools` /
-  `builtin_deny_message` / `use_flow_subgraph_harness` /
-  `effective_history_tokens` / `builtin_tools_exclusion` /
-  `allowed_builtin_tool_names` / `use_flow_subgraph`. Call sites
-  without the model (post-run notify in `app/worker/tasks.py`,
-  sandbox service, artifact sink) still call `effective_harness`,
-  which is cheap: the mission load is cached and snapshot parses are
-  memoized by content hash, so the same snapshot dict parses once per
-  process.
-- **Snapshot semantics unchanged.** When the execution carries its
-  own `execution_config.harness`, that dict is what is parsed
-  (memoized); an invalid snapshot falls back to the mission load, not
-  straight to default.
-- **Guest routing / caps are NOT the index.** They come from the light
-  raw scan (see the table above). The global index only serves admin
-  lookups (`user_runnable_mission_ids`) and `GET /health`
-  (`harness_index_degraded`).
-- **No allowlist.** There is no `HARNESS_MISSION_ALLOWLIST` anymore:
-  a split worker loads only its own mission through
-  `load_mission_harness`, so no index filter is needed (see
+- **Per mission, cached.** db mode reads the mission row (one SELECT:
+  `execution_config`, `updated_at`); seed mode reads that mission's
+  seed file. The parse is reused while the source key (`updated_at` /
+  file mtime) is unchanged and younger than the TTL
+  (`harness_index_ttl_seconds`, 30s), so a re-seed is visible at once.
+- **Every runtime read is lenient** (DB rows, seed files, snapshots):
+  unknown fields are dropped with a warning. Strict parsing is for
+  seed time only.
+- **Parse once per run.** The deep-agent node resolves the harness
+  once and passes the model down (`context["harness"]`,
+  `HookMiddleware`/`HookContext`, `harness=` kwargs). Read flags
+  straight off the model (`harness.builtin_tools.deny`,
+  `harness.output_files.required`, ...); `effective_harness(...,
+  harness=h)` returns `h` without loading. Callers without the model
+  (post-run notify, sandbox service, artifact sink) call
+  `effective_harness`, cheap thanks to the cache and the
+  content-hash memo for snapshots.
+- **Snapshot first.** When the execution carries its own
+  `execution_config.harness`, that dict is parsed (memoized); an
+  invalid snapshot falls back to the mission load.
+- **Async** callers (`*_async`) run the same sync code in a thread.
+- **No allowlist.** A split worker loads only its own mission (see
   `docs/worker-per-agent.md`).
 
 ## Harness version & compatibility
@@ -69,35 +60,23 @@ and update this section with what changed.
 
 ## Failure semantics (runtime)
 
-Every runtime fallback to the default goes through
-`fallback_harness(mission_id, reason)` — it logs the reason + mission
-at warning level and returns the default harness. There is no silent
-default anymore. (The one exception is the `execution_config` path,
-which falls back to the mission load instead — see the table.)
+| Path | Behaviour |
+|------|-----------|
+| DB harness invalid / missing for a mission | The mission's seed file (lenient), else the closed fallback |
+| Mission not in DB | Its seed file, else the closed fallback |
+| Source unavailable (DB error) | Cached parse if any (stale is fine), else the seed file, else the closed fallback — a run is never killed by it |
+| `execution_config.harness` invalid during a run | Warn, then the mission load |
+| No mission id | `MissionHarness()` (no mission policy to protect) |
 
-| Path | Behaviour | Log |
-|------|-----------|-----|
-| Seed file invalid (`iter_seed_mission_harnesses`) | File skipped from the index / seed-mode load (mission loses its harness); other files unaffected | warning, naming the file + reason |
-| DB index row invalid (`_load_index_from_db`) | Lenient parse; semantic error → default fallback for that row only | warning via `fallback_harness` |
-| DB row has no `harness` key and no seed fallback | Default fallback for that row | warning via `fallback_harness` |
-| `execution_config.harness` invalid during a run | Warn, then fall back to the mission load for that mission | warning (falls back to mission load, not straight to default) |
-| Mission missing (no DB row / no seed file) / no mission id | Default fallback | warning via `fallback_harness` |
-| Guest scan entry with raw guest flags but invalid harness | Entry ignored (no routing, no caps) — the old index build would have fallen back to the closed default | warning via `_guest_flags_validated` |
+`fallback_harness(mission_id, reason)` logs the reason and returns the
+**closed** fallback for a known mission: `MissionHarness()` plus
+`builtin_tools.deny: true` — a mission whose own policy cannot be read
+loses the deepagents built-ins (fs / `execute` / `task`) instead of
+silently gaining them. Its other flags are the schema defaults
+(`user_runnable` false, flow off, notifications off).
 
-Default fallback value = `MissionHarness()` unchanged, and it is
-deliberately NOT uniformly closed — do not assume "deny everything":
-
-- closed: `security.user_runnable` false (JWT users cannot run the
-  mission), `guest_channel.exposes_public_chat` false (no guest
-  routing), `flow_subgraph.enabled` false (structured flow off),
-  `guest_output.register_reply_tools` false, both `notifications`
-  flags false, `output_files.required` false.
-- OPEN: `builtin_tools.deny` false — deepagents built-ins stay
-  allowed under the fallback. Changing any fallback flag needs an
-  explicit decision, not a code tweak here.
-
-`GET /health` reports `harness_index_degraded` when the DB index refresh failed
-and a stale snapshot is served.
+`GET /health` reports `harness_index_degraded` when the last RBAC index
+refresh failed.
 
 **`security.user_runnable` defaults to false.**
 
@@ -110,8 +89,7 @@ Docker images copy `seeds/` and `skills/` at build time — rebuild the image
 |-------|---------|
 | `version` | Harness schema version this code understands (default `1`; stamped into DB rows at seed; see "Harness version & compatibility") |
 | `security.user_runnable` | JWT `user` role may `POST /executions` for this mission |
-| `guest_channel.exposes_public_chat` | Route `POST /guest/chat` here (exactly one mission) |
-| `builtin_tools.deny` | Hide/deny deepagents built-ins (hotel) |
+| `builtin_tools.deny` | Hide/deny deepagents built-ins |
 | `builtin_tools.deny_message_template` | Hook message (`{tool_name}` placeholder only) when deny is true |
 | `flow_subgraph.enabled` | Use the structured flow router when skills are mapped |
 | `flow_subgraph.max_steps` | Max node executions per run (route calls + flow executions), default `12` — see "Flow subgraph limits" below |
@@ -123,9 +101,8 @@ Docker images copy `seeds/` and `skills/` at build time — rebuild the image
 | `router.fallback_decision` | `execute` (default) or `hold` when the router model gives no usable decision |
 | `router.history_turns` / `router.history_tokens` | Router-only session history: the last N turns (default 3), one compact line each (user message → status: answer), capped at this many tokens (default ~307 — 30% of `prompt_tokens`; both derive from the window ratio). The deep agent keeps its own history budget |
 | `loops[].preserve_input_keys` | Loop `input` keys whose stored Schedule value wins on re-seed (like `enabled`); the YAML value seeds a fresh row only |
-| `guest_output.register_reply_tools` | Register `reply_to_guest` / booking confirmation tools (seed-time only) |
-| `guest_output.capability` | Registry capability for those synthetic tools |
 | `notifications.notify_admin_actions` | SUCCEEDED runs of this mission notify Slack when output has a non-empty `actions_taken` (admin actions; failures notify for every mission) |
+| `notifications.lark_failure_notice` | A FAILED run that came from a Lark chat (input has `chat_id`, not an active round) gets one short error reply in that chat (`runtime/integrations/lark_notify.py`); default off |
 | `context_budget.reclaim_retrieval_for_history` | Opt-in: move unused retrieval slice into history trim budget |
 | `output_files.required` | Opt-in: `stop_completion` nudges the agent to write top-level report files under `/output` in the live sandbox before stopping (same `list_directory` + run start mtime logic as file export) |
 | `output_artifacts.sink` | `none` (default) or `minio`: after the run, the worker uploads `output.files[]` to MinIO when the mission `output_schema` declares `files` (`minio` requires that field). `none` leaves inline content in the result row |
@@ -161,18 +138,11 @@ harness:
     max_tool_calls_per_flow: 6
 ```
 
-> Status (2026-12-08): these four fields are live in
-> `runtime/harness/schema.py:70-77` (`FlowSubgraphHarness`, with
-> validators at `:81-88`), shared defaults in
-> `runtime/harness/defaults.yaml:13-16`, pinned explicitly in
-> `seeds/missions/agent_lark_me_mission.yaml:140-143`, and plumbed at
-> run time in `runtime/mission_graph.py:1268-1270` (into
-> `build_flow_subgraph`) and `:1409` (interrupt cap). The module
-> constants remain as the schema defaults' mirror / fallback:
-> `MAX_FLOW_STEPS = 12` and `MAX_TOOL_CALLS_PER_FLOW = 10` and
-> `MAX_ROUTE_ATTEMPTS = 2` (`runtime/subgraph/flow.py:142,150,157`),
-> `MAX_INTERRUPTS_PER_RUN = 10` (`runtime/mission_graph.py:70`).
-> Changing a schema default changes live behaviour — keep the two in sync.
+> The schema (`FlowSubgraphHarness`) is the one source of the defaults:
+> `runtime/subgraph/flow.py` derives `MAX_FLOW_STEPS` /
+> `MAX_TOOL_CALLS_PER_FLOW` / `MAX_ROUTE_ATTEMPTS` from it.
+> `runtime/harness/defaults.yaml` repeats them for the admin UI's
+> limits page — change both together.
 
 ## MCP call caps (`tool_budget.max_calls`)
 
@@ -190,9 +160,8 @@ retry into the cap).
 harness:
   tool_budget:
     max_calls:
-      lark_send_message: 5        # builtin write tool
-      lark_list_tasklists: 10     # MCP read tool (server lark)
-      lark_list_tasklist_tasks: 10 # MCP read tool (server lark)
+      minio_upload_file: 5        # builtin write tool
+      <mcp_tool_name>: 10         # MCP tool (any configured server)
 ```
 
 Notes:
@@ -204,13 +173,10 @@ Notes:
 - Token charging is unchanged: every MCP result still counts toward
   `tool_budget.max_result_tokens` (`mcp_budget`) and is truncated or
   blocked pre-call when the shared pool is exhausted.
-- **Cap value decided for agent_lark_me (2026-12-08, tran: "đặt 10
-  hết"):** every MCP tool name in the capability maps is capped at 10
-  per run in `seeds/missions/agent_lark_me_mission.yaml`
-  (`tool_budget.max_calls`) — the 7 Lark reads, `search_worker_documents`
-  (worker_rag), and the 2 `documents` RAG tools (capped although
-  unreachable today). Until a mission sets one, MCP tools remain
-  uncapped in `max_calls` (current behaviour for other missions).
+- Until a mission sets a `max_calls` entry, its MCP tools are
+  uncapped (only the shared token pool applies). The earlier
+  "cap 10 on every MCP tool" decision (tran, 2026-12-08) lived in the
+  removed `agent_lark_me_mission` seed.
 - **Seed validation is STRICT:** `seeds/load_missions.py` fails the
   seed when a `max_calls` key names no tool — a misspelled key would
   otherwise silently cap nothing. A key is valid when it is a builtin
@@ -221,16 +187,14 @@ Notes:
 ## Tool timeout / retry (`ToolEntry`)
 
 `ToolEntry.timeout_seconds` (default 60) and `retry_count` (default
-1) are enforced in `HookMiddleware.wrap_tool_call` /
-`awrap_tool_call` (`runtime/hooks/middleware.py`, via
+1) are enforced in `HookMiddleware.awrap_tool_call`
+(`runtime/hooks/middleware.py`, via
 `runtime/tool_call_enforcement.py`) — the single path every agent
 tool call takes, so main agent, worker subagent and flow agents are
-all covered, sync and async alike:
+all covered (every agent runs async; the sync middleware hooks were
+removed, so a sync invoke fails loudly instead of skipping them):
 
-- Timeout is per attempt: sync runs the handler in a one-worker
-  thread pool (`Future.result(timeout=...)`; `signal` was rejected
-  — main-thread-only, and the agent runs on worker threads), async
-  uses `asyncio.wait_for` (cancels the attempt). A timeout's outcome
+- Timeout is per attempt: `asyncio.wait_for` cancels the attempt. A timeout's outcome
   is unknown — the attempt may still complete in the background —
   so the agent sees a "timed out" error, not a success.
 - Retry is transient-only (`TimeoutError` / `ConnectionError` and
@@ -239,7 +203,7 @@ all covered, sync and async alike:
   Write tools (`read_only=False`) and unknown tools are never
   retried — a timeout / reset after the server processed the request
   is indistinguishable from "never sent", so retrying could
-  double-send (e.g. `lark_send_message`). A completed call returning
+  double-send (e.g. `minio_upload_file`). A completed call returning
   an error `ToolMessage`, and any non-transient exception, are never
   retried; the last error is returned, never swallowed.
 
@@ -269,8 +233,7 @@ from its own deadline).
 
 Agent fallback prompt (no AgentVersion): the agent class declares it
 — `BaseAgent.fallback_system_prompt` reads the agent's seed YAML
-(`system_prompt`); `AdminAgent` returns its own text without a file.
-There is no `system_prompt_fallback` Literal anymore.
+(`system_prompt`). There is no `system_prompt_fallback` Literal anymore.
 
 ## Add a new agent (after)
 
@@ -293,7 +256,7 @@ edits across Python, YAML, env, and docs).
 
 | Concern | Location |
 |---------|----------|
-| Capability subgraph (`fault_analysis` only) | `runtime/mission_graph.py` |
-| Admin Slack notifications | `runtime/notifications/slack.py` |
-| Tool → capability registration (fault/admin/MCP) | `runtime/tools/*`, `<NAME>_MCP_TOOL_CAPABILITIES` |
+| Capability subgraphs (`register_capability`; none registered since `fault_analysis` was removed) | `runtime/agents/registry.py`, `runtime/mission_graph.py` |
+| Slack message text (opt-in per mission via `harness.notifications.notify_admin_actions`) | `runtime/notifications/slack.py` |
+| Tool → capability registration (builtin/MCP) | `runtime/tools/*`, `<NAME>_MCP_TOOL_CAPABILITIES` |
 | Manual / eval script mission constants | `scripts/manual/*.py`, etc. |

@@ -24,14 +24,6 @@ class SecurityHarness(BaseModel):
     user_runnable: StrictBool = False
 
 
-class GuestChannelHarness(BaseModel):
-    """Public guest chat routing (``POST /guest/chat``)."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    exposes_public_chat: StrictBool = False
-
-
 class BuiltinToolsHarness(BaseModel):
     """deepagents built-in tool exclusion (model + hook gate)."""
 
@@ -49,6 +41,10 @@ class BuiltinToolsHarness(BaseModel):
                 )
             validate_deny_message_template(self.deny_message_template)
         return self
+
+    def deny_message(self, tool_name: str) -> str:
+        """The hook message (template validated non-empty when deny is true)."""
+        return (self.deny_message_template or "").replace("{tool_name}", tool_name)
 
 
 class FlowSubgraphHarness(BaseModel):
@@ -211,23 +207,6 @@ class RouterHarness(BaseModel):
         return self
 
 
-class GuestOutputHarness(BaseModel):
-    """Synthetic guest reply / confirmation tools in the registry."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    register_reply_tools: StrictBool = False
-    capability: str | None = None
-
-    @model_validator(mode="after")
-    def _require_capability(self) -> GuestOutputHarness:
-        if self.register_reply_tools and not (self.capability or "").strip():
-            raise ValueError(
-                "guest_output.capability is required when register_reply_tools is true"
-            )
-        return self
-
-
 class NotificationsHarness(BaseModel):
     """Slack notification scope (opt-in per mission)."""
 
@@ -364,11 +343,9 @@ class MissionHarness(BaseModel):
 
     version: int = 1
     security: SecurityHarness = Field(default_factory=SecurityHarness)
-    guest_channel: GuestChannelHarness = Field(default_factory=GuestChannelHarness)
     builtin_tools: BuiltinToolsHarness = Field(default_factory=BuiltinToolsHarness)
     flow_subgraph: FlowSubgraphHarness = Field(default_factory=FlowSubgraphHarness)
     router: RouterHarness = Field(default_factory=RouterHarness)
-    guest_output: GuestOutputHarness = Field(default_factory=GuestOutputHarness)
     notifications: NotificationsHarness = Field(default_factory=NotificationsHarness)
     context_budget: ContextBudgetHarness = Field(default_factory=ContextBudgetHarness)
     output_files: OutputFilesHarness = Field(default_factory=OutputFilesHarness)
@@ -393,10 +370,3 @@ class MissionHarness(BaseModel):
             seen.add(loop.id)
         return self
 
-
-class AgentHarness(BaseModel):
-    """Agent seed metadata — prompt fallback identity for drift checks."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    system_prompt_fallback: Literal["default", "admin", "seed"] | None = None

@@ -35,12 +35,7 @@ from app.schemas.schedule import (
     ScheduleRead,
     ScheduleUpdate,
 )
-from app.schemas.session import (
-    GuestChatCreate,
-    GuestChatRead,
-    GuestSessionRead,
-    SessionRead,
-)
+from app.schemas.session import SessionRead
 from app.schemas.thread import (
     RunRead,
     ThreadRead,
@@ -58,9 +53,6 @@ __all__ = [
     "ExecutionResumeRequest",
     "ExecutionRead",
     "ExecutionResultRead",
-    "GuestChatCreate",
-    "GuestChatRead",
-    "GuestSessionRead",
     "SessionRead",
     "PermissionRequestRead",
     "PermissionDecision",

@@ -11,6 +11,13 @@ chặn `delete_mission` / `cancel_execution` cho tới khi người duyệt qua
 gốc); xem `docs/hooks.md`. Phân tích gốc bên dưới giữ nguyên để đối
 chiếu.
 
+> **Cập nhật 2026-12-23:** admin tools (`delete_mission`,
+> `cancel_execution`, `save_mission`), kênh guest/hotel và capability
+> `fault_analysis` (`runtime/capabilities/fault_analysis.py`) đã gỡ khỏi
+> repo. `request_permission` / `guard_destructive_target` giờ áp cho tool
+> nào registry khai báo `destructive_target_args` (hiện chỉ MCP tool cấu
+> hình qua `<NAME>_MCP_TOOL_CAPABILITIES`). Các tên cũ bên dưới là lịch sử.
+
 ## 1. Mô hình đe dọa (threat model)
 
 Kẻ tấn công là bất kỳ ai có thể đưa chữ vào một trong các nguồn dữ liệu mà
@@ -102,21 +109,20 @@ Không chặn theo tên tool, vì agent sẽ thiếu dữ liệu để xây cont
 Chặn theo tầng, đọc mở, ghi chặn, dữ liệu chặn theo phạm vi:
 
 - **L0 Input/scope** — phạm vi execution cố định một lần trong context:
-  `asset_id` (fault), guest = session (hotel, bảng
-  `session_guest_scopes`), tenant (hiện hardcode `"default"`).
+  `asset_id`, tenant (hiện hardcode `"default"`). (Phạm vi guest =
+  session của kênh hotel đã gỡ 2026-12-23; bảng `session_guest_scopes`
+  chỉ còn là legacy.)
 - **L1 Đọc** — tool `read_only=True` chỉ cần capability khớp là được
   liệt kê (`check()` không còn chặn tool đọc bằng `allowed_tools`).
   Dữ liệu mới là thứ bị chặn: asset wrapper từ chối `asset_id` ngoài
-  phạm vi; guest wrapper bind session vào khách đầu tiên chạm tới và
-  từ chối / giấu dữ liệu của khách khác (`find_guest` lọc, `get_booking`
-  giấu, `create/cancel/change_booking` từ chối trước khi ghi).
+  phạm vi.
 - **L2 Ghi** — hook `enforce_layer` (PreToolUse) kiểm tra lại lúc gọi
   tool: capability, và tool ghi phải nằm trong `allowed_tools` đã pin.
-  Admin ghi phá hoại (`delete_mission`, `cancel_execution`,
-  `save_mission` overwrite) còn qua human approval (Option C).
-  Ghi của hotel giữ nguyên (auto-allow trong scope của session).
+  Tool phá hoại (registry khai báo `destructive_target_args`, hiện chỉ
+  MCP tool qua `<NAME>_MCP_TOOL_CAPABILITIES`) còn qua human approval
+  (Option C).
 - **L3 Xuất** — `validate_results` FAIL run khi evidence chứa dữ liệu
-  ngoài phạm vi (asset khác, khách khác), không chỉ flag như Layer 5.
+  ngoài phạm vi (asset khác — `runtime/scope.py`), không chỉ flag như Layer 5.
   Chỉ kiểm tra evidence data, không quét câu trả lời.
 
 ### 2.5. Không có giới hạn vòng lặp và không kiểm chứng đầu ra

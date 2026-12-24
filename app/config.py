@@ -215,11 +215,9 @@ class Settings(BaseSettings):
     # MCP — one server per name, configured by env only. Each server
     # has its own URL/transport/capability map; empty URL = that
     # server is off. Lark server (official @larksuiteoapi/lark-mcp,
-    # mcp-tools service) and hotel server (mock/real PMS).
+    # mcp-tools service).
     lark_mcp_server_url: str = ""
     lark_mcp_transport: str = "streamable_http"
-    hotel_mcp_server_url: str = ""
-    hotel_mcp_transport: str = "streamable_http"
     # Layer 4: which capability each MCP tool belongs to, as a JSON
     # object {"tool_name": "capability"}, one map per server. An MCP
     # tool with no mapping in its server's map is DENIED (never handed
@@ -228,7 +226,6 @@ class Settings(BaseSettings):
     # treated as writes (read_only=False) because their side effects
     # are unknown to this codebase.
     lark_mcp_tool_capabilities: str = ""
-    hotel_mcp_tool_capabilities: str = ""
     # RAG MCP service (documents, hybrid retrieval, worker collection).
     rag_service_url: str = "http://localhost:8002"
     rag_mcp_server_url: str = ""
@@ -320,9 +317,6 @@ class Settings(BaseSettings):
     # No-progress stop (2026-12-10): a todo with this many CONSECUTIVE
     # stagnant rounds in one cycle is not chained again that cycle.
     mission_runtime_active_no_progress_limit: int = 3
-    # Anti-spam (2026-12-10): scheduled/active runs send at most this
-    # many DMs per user per day (interactive DMs are not capped).
-    mission_runtime_scheduled_dm_per_user_per_day: int = 3
     # Work-state cap (phase 4, B3 cách (ii)): max JSON size of one
     # runtime's stored leftovers (artifacts + last outcome). The
     # outcome text shrinks first, then the oldest artifacts drop.
@@ -407,26 +401,6 @@ class Settings(BaseSettings):
     # Read lazily by runtime/context_budget.py (see its resolver), so
     # importing the budget module never pulls Settings in at top level.
     max_context_tokens: int = 256000
-    guest_default_locale: str = "en"
-    # Guest channel: when reply_to_guest is missing after reprompt (locale templates).
-    guest_reply_generic_fallback: str = (
-        "We could not deliver a reply at this time. Please try again or contact the front desk."
-    )
-    guest_reply_generic_fallback_vi: str = (
-        "Hiện chưa gửi được phản hồi. Vui lòng thử lại hoặc liên hệ lễ tân để được hỗ trợ."
-    )
-    policy_unavailable_reply_template: str = (
-        "The requested policy information is not available in our documents. "
-        "Please contact the front desk for assistance."
-    )
-    policy_unavailable_reply_template_vi: str = (
-        "Chưa tìm thấy thông tin chính sách phù hợp trong tài liệu. "
-        "Vui lòng liên hệ lễ tân để được hỗ trợ."
-    )
-    guest_quote_booking_offer: str = "If you would like to book, let us know and we can proceed."
-    guest_quote_booking_offer_vi: str = (
-        "Nếu anh/chị muốn đặt phòng, vui lòng cho biết để chúng tôi hỗ trợ tiếp."
-    )
 
     # Batch ingest (Option B): files in a local inbox dir, or in the
     # MinIO ingest-inbox bucket when ingest_use_minio is true. Beat

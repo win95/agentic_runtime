@@ -5,8 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from runtime.grounding_config import GroundingConfig
-
 
 @dataclass
 class AgentDefinition:
@@ -30,10 +28,6 @@ class BaseAgent:
     """Thin wrapper + override points around the existing assembly chain."""
 
     agent_id: str = ""
-    # Grounding sources for this agent's guest replies (Phase 4). The
-    # default is empty — no quote/policy grounding — and only a
-    # subclass that declares its sources (HotelAgent) gets it.
-    grounding_config: GroundingConfig = GroundingConfig()
     # deepagents built-in tool names this agent never uses and that
     # are hidden from its model (and rejected at the call boundary).
     # Default empty = every built-in stays visible, so agents that
@@ -123,12 +117,6 @@ class BaseAgent:
                 kwargs[key] = value
         return build_fn(**kwargs)
 
-    def capability_builder(self, capability: str):
-        """The subgraph builder for one capability name, or None."""
-        from runtime.agents.registry import resolve_capability
-
-        return resolve_capability(capability)
-
     # -- Override points (Phase 2 + 3) -----------------------------------
     # The default is "no policy": the agent does not scope tools and
     # its write pipelines are the generic engine as-is. Subclasses
@@ -161,13 +149,9 @@ class BaseAgent:
 
     def confirm_tool(self, session_id: str, pipeline_id: str):
         """The session-scoped confirm tool for one pipeline."""
-        from runtime.write_pipeline_runner import (
-            ensure_confirm_tool_registered,
-            make_confirm_tool,
-        )
+        from runtime.write_pipeline_runner import make_confirm_tool
 
         tool_name = self.confirm_tool_name(pipeline_id)
-        ensure_confirm_tool_registered(tool_name, self.confirm_tool_description)
         return make_confirm_tool(
             session_id, pipeline_id, tool_name, self.confirm_tool_description
         )
@@ -214,22 +198,7 @@ class BaseAgent:
             agent=self,
         )
 
-    # -- Override points (Phase 4 + 5) -----------------------------------
-    # Guest channel + prompt fallback. Both used to be hardcoded in
-    # the shared modules (flow compiler, harness registry); the agent
-    # now declares them and the modules only read the declaration.
-
-    def guest_reply_tool(self):
-        """The reply_to_guest tool for this agent's flows, or None."""
-        execution = self.mission.get("execution") or {}
-        guest_output = (execution.get("harness") or {}).get("guest_output") or {}
-        if not guest_output:
-            guest_output = execution.get("guest_output") or {}
-        if not guest_output.get("register_reply_tools"):
-            return None
-        from runtime.guest_output import guest_reply_tool as _guest_reply_tool
-
-        return _guest_reply_tool()
+    # -- Override point (Phase 5): prompt fallback ------------------------
 
     def fallback_system_prompt(self) -> str:
         """Prompt when no AgentVersion exists — the seed YAML text."""

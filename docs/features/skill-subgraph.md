@@ -1,5 +1,9 @@
 # Skill map → flow subgraph
 
+> 2026-12-23: các agent/mission nhắc tên bên dưới (hotel, agent Lark) đã
+> bị gỡ khỏi repo; phần bài học và quyết định giữ lại làm lịch sử thiết kế.
+> Hiện chưa có mission nào bật `flow_subgraph`.
+
 ## Mục đích
 Biến skill map (kế hoạch trong `SKILL.md`) thành LangGraph subgraph do
 code điều khiển, để agent không đi sai node, không ghi khi chưa được
@@ -8,17 +12,16 @@ xác nhận, và không trả control line cho người dùng.
 ## Thành phần chính
 - `runtime/subgraph/flow.py`, `runtime/subgraph/common.py` — flow
   compiler (đường subgraph duy nhất còn lại).
-- Skill map trong `skills/*/SKILL.md` (vd. `skills/agent-lark/SKILL.md`);
+- Skill map trong `skills/*/SKILL.md`;
   bật bằng `harness.flow_subgraph.enabled: true` trong mission.
 - `ToolCallCap` — thứ tự node (`requires`) và trần tool-call theo flow.
-- Doc: `docs/skill-maps.md`; lịch sử pilot khách sạn:
-  `docs/hotel-reception.md`.
+- Doc: `docs/skill-maps.md`.
 
 ## Chạy / test
 ```bash
 .venv/bin/python -m pytest -q tests/test_skill_maps.py tests/test_skill_subgraph.py \
-  tests/test_flow_subgraph.py tests/test_flow_router_structured.py tests/test_flow_terminal_reply.py
-make agent-check
+  tests/test_flow_router_structured.py
+make agent-check MISSIONS=<mission_id>
 ```
 
 ## Bài học từ đợt kiểm chứng Phase 3 (2026-11-14, pilot hotel)

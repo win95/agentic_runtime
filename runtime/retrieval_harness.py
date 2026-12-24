@@ -302,18 +302,6 @@ def ltr_feature_rows(result: dict) -> list[dict]:
     return rows
 
 
-def ltr_pair_count(result: dict) -> dict:
-    """Labelled-pair counts from an eval result vs the LTR threshold."""
-    rows = ltr_feature_rows(result)
-    answerable = [r for r in rows if r["answerable"]]
-    return {
-        "pairs": len(rows),
-        "answerable_pairs": len(answerable),
-        "threshold": LTR_PAIR_THRESHOLD,
-        "meets_threshold": len(answerable) >= LTR_PAIR_THRESHOLD,
-    }
-
-
 def _apply_fail_fast_http_defaults() -> None:
     """Mirror infra/mlflow_setup.py: a dead MLflow server must fail fast."""
     os.environ.setdefault("MLFLOW_HTTP_REQUEST_MAX_RETRIES", "0")

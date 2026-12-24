@@ -76,7 +76,3 @@ def diagnostic_explains_empty_evidence(errors: list[str] | None) -> bool:
     return False
 
 
-def append_diagnostic(errors: list[str], diagnostic: ExecutionDiagnostic) -> None:
-    line = diagnostic.to_json()
-    if line not in errors:
-        errors.append(line)

@@ -1,9 +1,14 @@
-# Lark frame — webhook / WebSocket front door for agent_lark_me
+# Lark frame — webhook / WebSocket front door for Lark bots
 
 The frame only verifies + routes + enqueues, then returns 200
-immediately. It never calls `run_mission` directly and never sends the
-final answer — the agent replies via its Lark tools (D-LARK-09).
-Full plan: `~/workspace/goals/agentic-runtime-base-project/files/ke-hoach-agent-lark-me/ke-hoach-agent-lark-me.md`.
+immediately. It never calls `run_mission` directly and, on the platform
+path, never sends the final answer — the mission's agent must reply
+itself (D-LARK-09). The original Lark agent (`agent_lark_me`) and the
+custom Lark tools it replied with were removed (2026-12-23); Lark access
+now goes only through the Lark MCP server, whose live map is read-only,
+so a new platform mission needs its own reply tool before it can answer
+in Lark. In OpenMausBot forwarding mode (below) the frame replies with
+the bot's output itself.
 
 ## Run
 
@@ -67,6 +72,7 @@ editing its code.
 | `LARK_ENCRYPT_KEY` | webhook | Only when the app encrypts events; then the SHA256 signature is also verified. |
 | `PLATFORM_BASE_URL` | yes | Platform API, default `http://localhost:8000`. |
 | `PLATFORM_API_KEY` | yes | The platform's `API_KEY` (D-LARK-10). Never in chat, never in the repo. |
+| `LARK_MISSION_ID` | platform path | Mission to enqueue for routed messages. No default (`DEFAULT_LARK_MISSION_ID = ""`); when neither this nor `OPENMAUSBOT_WEBHOOK_SOCKET` is set the frame logs an error at startup. |
 | `LARK_ALLOWLIST` | conditional | Comma-separated sender `open_id`s. Required when `LARK_ALLOW_ALL` is off; ignored when on. |
 | `LARK_ALLOW_ALL` | no | `1`/`true` = allow any Lark user who can reach the bot (whole org share). Rate limits and group @bot checks still apply. Keep off and use `LARK_ALLOWLIST` to restrict to specific people. |
 | `LARK_BOT_OPEN_ID` | no | Override for @bot detection; unset = fetched via `bot/v3/info` at startup, loose mode (any mention routes) when that fails. |
@@ -206,4 +212,7 @@ platform's `redis` service.
 4. The echo test (Step 2 verify).
 5. The line notices: waiting, line full, wait timed out (per user and per bot; see "How turns wait").
 
-Every other reply comes from the agent, via its Lark tools.
+Every other reply comes from the agent (platform path: the mission's own
+reply tool; forwarding mode: the bot's output relayed by the frame), plus
+the opt-in Lark failure notice (`harness.notifications.lark_failure_notice`)
+the worker sends when a run fails.

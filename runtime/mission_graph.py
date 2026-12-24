@@ -49,12 +49,6 @@ setup_mlflow_tracing()
 # investigate the outage itself.
 MIN_EVIDENCE_FOR_HYBRID = 3
 
-# Human-in-the-loop (docs/interrupt.md): a run that keeps hitting
-# gated tools pauses again instead of failing — but not forever.
-# Default only: the live cap is
-# ``harness.flow_subgraph.max_interrupts_per_run`` (schema default
-# mirrors this constant); this name stays for direct importers.
-MAX_INTERRUPTS_PER_RUN = 10
 
 _SUBSTANTIVE_EVIDENCE_KINDS = frozenset({"fault", "maintenance", "document", "relation"})
 
@@ -63,46 +57,6 @@ def _substantive_evidence_count(evidence: list | None) -> int:
     return sum(
         1 for item in (evidence or []) if (item or {}).get("kind") in _SUBSTANTIVE_EVIDENCE_KINDS
     )
-
-
-# Tokens one lark_send_message costs the run's own-turns budget
-# (tool-call JSON + result JSON, measured with estimate_tokens,
-# ceil(chars / 4): 125 tok for a 1-task DM, 198 for a typical 3-task
-# DM, 434 for a long 8-task DM — 256 covers the typical send with
-# margin; a very long DM costs more, the history trim still guards
-# the run).
-TOKENS_PER_SEND = 256
-
-
-def _effective_tool_budget_max_calls(
-    harness: MissionHarness,
-    input_data: dict | None,
-    history_budget_tokens: int,
-    reserved_history_tokens: int,
-) -> dict[str, int]:
-    """Mission tool_budget.max_calls, YAML cap as the hard ceiling."""
-    merged = dict(harness.tool_budget.max_calls or {})
-    try:
-        if not isinstance(input_data, dict):
-            return merged
-        if input_data.get("mode") != "remind_tasks":
-            return merged
-        if "lark_send_message" not in set(harness.tool_budget.tools or []):
-            return merged
-        # The context-derived cap only ever LOWERS the YAML cap: it
-        # bounds sends by what the history budget affords (one send
-        # costs ~TOKENS_PER_SEND of the run's own-turns budget), while
-        # the YAML cap stays the anti-spam ceiling in every mode.
-        available = int(history_budget_tokens) - int(reserved_history_tokens)
-        derived = max(1, available // TOKENS_PER_SEND)
-        yaml_cap = merged.get("lark_send_message")
-        if yaml_cap is None:
-            merged["lark_send_message"] = derived
-        else:
-            merged["lark_send_message"] = min(int(yaml_cap), derived)
-    except Exception:  # noqa: BLE001 — fall back to the harness default
-        logger.warning("Falling back to harness max_calls for the remind send cap")
-    return merged
 
 
 def _tools_prompt_text(tools: list) -> str:
@@ -181,42 +135,6 @@ async def capability_node(state: MissionState) -> dict:
     if result_update:
         updates["result"] = result_update
     return updates
-
-
-def _resolve_agent_version(agent_id: str) -> tuple[object | None, bool, bool]:
-    """Resolve the active AgentVersion + drift flag for one agent."""
-    if not agent_id:
-        return None, False, False
-    agent_version = None
-    try:
-        from app.core.db import SessionLocal
-        from app.services import agent_version_service
-
-        _db = SessionLocal()
-        try:
-            agent_version = agent_version_service.get_active_version(_db, agent_id)
-        finally:
-            _db.close()
-    except Exception as exc:  # noqa: BLE001 — versioning never breaks a run
-        logger.debug("Could not resolve active agent version for %s: %s", agent_id, exc)
-        return None, False, True
-    if agent_version is None:
-        return None, False, False
-    drift = False
-    try:
-        from app.services import agent_version_service
-
-        _, live_digest = agent_version_service.compute_tool_manifest()
-        drift = live_digest != agent_version.manifest_sha256
-        if drift:
-            logger.warning(
-                "Agent %s v%d: live tool manifest drifted from the pinned one",
-                agent_id,
-                agent_version.version,
-            )
-    except Exception as exc:  # noqa: BLE001 — drift is advisory
-        logger.debug("Could not compute live tool manifest: %s", exc)
-    return agent_version, drift, False
 
 
 async def _resolve_agent_version_async(
@@ -360,7 +278,7 @@ async def _build_worker_subagent(
             None,
             None,
             f"Worker '{worker_agent_id}' has no active AgentVersion — "
-            "run make seed-agent AGENT=agent_lark_worker.",
+            f"run make seed-agent AGENT={worker_agent_id}.",
         )
 
     # 2. The worker's session sandbox backend (same session as the
@@ -601,27 +519,6 @@ async def _build_worker_subagent(
         else " (in-memory file backend)"
     )
     return worker, worker_backend, worker_export_started_at, note
-
-
-def _load_agent_session_limits(agent_id: str) -> dict | None:
-    """Best-effort live-row session_history limits for one agent."""
-    if not agent_id:
-        return None
-    try:
-        from app import models
-        from app.core.db import SessionLocal
-
-        _db = SessionLocal()
-        try:
-            agent = _db.get(models.Agent, agent_id)
-            if agent is None or not agent.session_history:
-                return None
-            return dict(agent.session_history)
-        finally:
-            _db.close()
-    except Exception as exc:  # noqa: BLE001 — limits never break a run
-        logger.debug("Could not load agent %s session limits: %s", agent_id, exc)
-        return None
 
 
 async def _load_agent_session_limits_async(agent_id: str) -> dict | None:
@@ -1207,7 +1104,6 @@ async def deep_agent_node(state: MissionState) -> dict:
         # outcome only; the active todo list is loaded separately and
         # already excludes them (F11).
         from runtime.mission_runtime import (
-            render_base_config_block,
             render_work_state_block,
             work_state_last_updated,
         )
@@ -1226,13 +1122,6 @@ async def deep_agent_node(state: MissionState) -> dict:
         if _work_state_block:
             history_block = (
                 f"{history_block}\n\n{_work_state_block}" if history_block else _work_state_block
-            )
-        _base_config_block = render_base_config_block(mission)
-        if _base_config_block:
-            history_block = (
-                f"{history_block}\n\n{_base_config_block}"
-                if history_block
-                else _base_config_block
             )
         # Re-dispatch context (tran 2026-12-10, D/E): the earlier worker
         # turn's reply + files + code-computed coverage, from session
@@ -1271,7 +1160,6 @@ async def deep_agent_node(state: MissionState) -> dict:
             effective_history_tokens,
             estimate_text_tokens,
         )
-        from runtime.harness.registry import harness_requires_output_files
 
         # The run's own-turns budget (history budget minus the reserved
         # history block) — bound once so the middleware args and the
@@ -1296,9 +1184,7 @@ async def deep_agent_node(state: MissionState) -> dict:
             capabilities=list(context.get("capabilities") or []),
             reserved_history_tokens=_reserved_history_tokens,
             history_budget_tokens=_history_budget_tokens,
-            output_files_required=harness_requires_output_files(
-                state.get("mission_id"), execution_cfg, harness=_run_harness
-            ),
+            output_files_required=_run_harness.output_files.required,
             sequential_tool_names=frozenset(_run_harness.tool_calls.sequential),
             tool_budget_tools=frozenset(_run_harness.tool_budget.tools),
             # None = derive from the window ratio (TOOL_RESULT_SHARE);
@@ -1308,12 +1194,7 @@ async def deep_agent_node(state: MissionState) -> dict:
                 if _run_harness.tool_budget.max_result_tokens is not None
                 else default_max_result_tokens()
             ),
-            tool_budget_max_calls=_effective_tool_budget_max_calls(
-                _run_harness,
-                input_data,
-                _history_budget_tokens,
-                _reserved_history_tokens,
-            ),
+            tool_budget_max_calls=dict(_run_harness.tool_budget.max_calls or {}),
             # The run's agent object, so hooks can read per-run agent
             # state (e.g. the Lark agent's set of groups this run
             # created — guard_destructive_target accepts those as
@@ -2049,16 +1930,9 @@ async def deep_agent_node(state: MissionState) -> dict:
             # Additive only: validate_results checks the declared
             # output-schema keys and ignores extra keys.
             result["plan_trace"] = plan_trace
-        from runtime.guest_result import apply_guest_result_to_state
         from runtime.subgraph.flow import append_unique_errors as _dedupe_errors
 
         merged_evidence = list(state.get("evidence") or []) + list(outcome.get("evidence") or [])
-        result, merged_evidence = apply_guest_result_to_state(
-            result,
-            merged_evidence,
-            execution_input=input_data,
-            session_id=state.get("session_id"),
-        )
         diag_errors: list[str] = []
         _dedupe_errors(diag_errors, list(graph_errors))
         # Phase 4 (work state, B3 cách (ii)): persist this run's
@@ -2314,33 +2188,15 @@ async def validate_results(state: MissionState) -> dict:
                 flags.append(flag)
     # Layer 3: out-of-scope evidence FAILS the run (tran 2026-11-13).
     # Only the evidence *data* is checked, never the prose answer.
-    # A missing scope key means "no check" (hotel has no asset_id;
-    # a session with no bound guest has no guest check).
+    # A missing scope key means "no check".
+    from runtime.scope import scope_violations_in_evidence
+
     scope_asset = (state.get("input") or {}).get("asset_id")
-    scope_guest = None
-    session_id = state.get("session_id") or ""
-    if session_id:
-        try:
-            from runtime.scope import SCOPE_UNKNOWN, aget_bound_guest_id
-
-            scope_guest = await aget_bound_guest_id(session_id)
-            if scope_guest is SCOPE_UNKNOWN:
-                # Store failure: no guest check (same as unbound) — a
-                # store outage must not fail validation outright.
-                scope_guest = None
-        except Exception:  # noqa: BLE001 — no binding means no guest check
-            scope_guest = None
-    try:
-        from runtime.scope import scope_violations_in_evidence
-
-        violations = scope_violations_in_evidence(evidence, scope_asset, scope_guest)
-    except Exception:  # noqa: BLE001 — the scope check never breaks validation
-        violations = []
-    for violation in violations:
+    for violation in scope_violations_in_evidence(evidence, scope_asset):
         flags.append(violation)
         errors.append(
             f"Evidence outside execution scope: {violation['type']} "
-            f"({violation.get('asset_id') or violation.get('guest_id')})"
+            f"({violation['asset_id']})"
         )
     if flags:
         result["validation_flags"] = flags

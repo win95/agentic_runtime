@@ -31,7 +31,7 @@ agent / model.
 .venv/bin/python -m pytest -q tests/test_mlflow_observability.py \
   tests/test_observability_resilience.py tests/test_tracing.py \
   tests/test_migration_0017_audit.py
-make agent-check
+make agent-check MISSIONS=<mission_id>
 ```
 Kiểm chứng live: đọc trace qua MLflow (UI hoặc REST API
 `http://localhost:5000`), không chỉ dựa vào log.
@@ -39,7 +39,7 @@ Kiểm chứng live: đọc trace qua MLflow (UI hoặc REST API
 ## Quyết định chính
 - MLflow là nguồn sự thật cho trace / eval / prompt.
 - Bằng chứng kiểm chứng = trace MLflow.
-- Lưu ý: `scripts/eval_mission.py` hiện nhắm mặc định mission
-  `agent_lark_me_mission` (`DEFAULT_MISSION`); mission `fault_analysis`
-  đã archive (PR #20) nên không còn là mục tiêu eval — xem phần rà soát
-  pipeline MLflow riêng.
+- Lưu ý: `scripts/eval_mission.py` không còn mission mặc định — bắt buộc
+  `--mission <mission_id>`, eval set đọc từ
+  `scripts/eval_sets/<mission_id>.json` (mọi agent/mission cũ đã gỡ
+  2026-12-23).

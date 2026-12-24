@@ -21,8 +21,7 @@ prose-derived mappings for the mission's required output keys.
 Values (see `runtime/agent_context.py::resolve_response_format`):
 
 - omitted / `false` — off (the default). The 3B model is unreliable
-  at whole-JSON output; hotel guest-text
-  don't want it.
+  at whole-JSON output, so free-text missions keep it off.
 - `true` — use the mission's own `output_schema` (must have
   non-empty `properties`, else the mission fails fast at build time).
 - a JSON Schema dict — used as-is (must be an object schema).
@@ -70,7 +69,7 @@ tables, no new agent code; `GET /threads/{id}` and
 | `GET /threads/{thread_id}/runs` | The thread's runs (oldest first). |
 | `POST /threads/{thread_id}/runs` (202) | Run a mission in the thread — the MDA-shaped `POST /executions` (same mission-role rule, same input validation, same dispatch). |
 | `GET /runs/{run_id}` | One run. |
-| `GET /runs/{run_id}/result` | The run's result — same read as `GET /executions/{id}/result` (guest projection included). |
+| `GET /runs/{run_id}/result` | The run's result — same read as `GET /executions/{id}/result`. |
 
 Ownership mirrors the aliased routes exactly: a JWT user only
 touches their own threads/runs (another user's is 404); service-key
@@ -114,9 +113,3 @@ Reliability rules:
   (or polls) from there.
 - Same ownership rule as GET: another user's run is 404.
 
-Guest chat CLI: `scripts/manual/guest_chat.py --stream` waits on the
-SSE stream instead of polling, prints status transitions as they
-arrive, then fetches the result once. A stream failure (or a result
-row not written yet when the stream ends) falls back to the old
-polling loop. An `INTERRUPTED` terminal prints the pending gated
-calls instead of an answer.

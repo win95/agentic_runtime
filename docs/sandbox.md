@@ -17,11 +17,10 @@ exactly as before:
    plus `SANDBOX_API_KEY` set (the server refuses to start without
    one, so an empty key means "no server to talk to").
 2. The mission opts in: `execution.sandbox: true` in its YAML (or a
-   declared subagent with `sandbox: true`, e.g. `agent_lark_worker`).
+   declared subagent with `sandbox: true`).
 3. The execution has a `session_id`.
 
-`admin_bot` / `system_admin` never opts in, and session-less runs
-never get a sandbox. A sandbox failure (server down, dead sandbox,
+Session-less runs never get a sandbox. A sandbox failure (server down, dead sandbox,
 create failure) never fails a run: the node falls back to the
 in-memory backend and writes a note on the execution
 (`Sandbox unavailable — in-memory file backend`); a working sandbox
@@ -69,8 +68,7 @@ of every run, inline in the execution result:
   and inlines them into `result["files"]` as
   `{name, path, content_type, content}` with content decoded as
   UTF-8 text. The user gets them through the existing
-  `GET /executions/{id}/result` API (`output.files[]`); the guest
-  projection passes `files` through (it is not a stripped key).
+  `GET /executions/{id}/result` API (`output.files[]`).
 - Only text report formats: `.html`, `.csv`, `.md`, `.txt`, `.json`.
   Per-file cap 256 KiB, total cap 1 MiB — a report bigger than that
   does not belong inlined in a JSON result row. Skipped files are
@@ -124,7 +122,7 @@ of every run, inline in the execution result:
    single-replica (no general HA).
 2. `pip install -r requirements.txt` (adds `opensandbox==1.2.0`).
 3. `alembic upgrade head` (migration `0007`: `session_sandboxes`).
-4. `make seed` (picks up `sandbox: true` in `fault_analysis.yaml`).
+4. Seed a mission whose YAML sets `execution.sandbox: true` (`make seed-agent AGENT=... MISSION=...`).
 5. In file chung `.env`: `SANDBOX_ENABLED=true`,
    `SANDBOX_API_KEY=<the server key>` (secret — `.env` only, never
    in chat or the repo), `SANDBOX_DOMAIN=localhost:8080` (or the
@@ -142,7 +140,7 @@ of every run, inline in the execution result:
    container traffic (see the server's listen address in
    `~/.sandbox.toml`). Use `SANDBOX_USE_SERVER_PROXY=true` when the
    SDK should talk through the server proxy. A compose override for
-   `SANDBOX_DOMAIN` / `HOTEL_MCP_SERVER_URL` works the same way as other
+   `SANDBOX_DOMAIN` works the same way as other
    host-reachable services.
 7. Restart the worker (and beat, for the reap task).
 

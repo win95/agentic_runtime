@@ -79,13 +79,13 @@ mặc định 10 calls / 0 tokens, chưa được tran quyết).
 List mission — DB trước, YAML bù những mission DB chưa có.
 
 ```json
-{"data": [{"id": "agent_lark_me_mission", "name": "...", "objective": "...",
-           "agent_id": "agent_lark_me", "capabilities": ["lark_messaging", "..."],
+{"data": [{"id": "<mission_id>", "name": "...", "objective": "...",
+           "agent_id": "<agent_id>", "capabilities": ["...", "..."],
            "version": 1,
            "input_schema": {...}, "output_schema": {...},
            "execution_config": {...}, "harness": {...},
            "origin": "db" | "yaml",
-           "yaml_path": "seeds/missions/agent_lark_me_mission.yaml" | null}],
+           "yaml_path": "seeds/missions/<mission_id>.yaml" | null}],
  "source": "bảng missions + seeds/missions/*.yaml", ...}
 ```
 
@@ -96,7 +96,7 @@ List mission — DB trước, YAML bù những mission DB chưa có.
 List agent + versions lồng trong từng agent.
 
 ```json
-{"data": [{"id": "agent_lark_me", "name": "...", "provider": "anthropic",
+{"data": [{"id": "<agent_id>", "name": "...", "provider": "anthropic",
            "model": "claude-haiku-5-5", "temperature": 0.2,
            "allowed_tools": ["..."], "session_history": {"max_turns": 10, "max_tokens": 4096},
            "provider_note": null,
@@ -110,7 +110,7 @@ List agent + versions lồng trong từng agent.
 
 - Khi DB vắng: đọc `seeds/agents/*.yaml`, `versions: []`.
 - `provider_note` = `"nhãn legacy = provider global, không phải provider thật"`
-  khi `provider == "openai"` (vd `admin_bot`), ngược lại `null`.
+  khi `provider == "openai"` (template mặc định của `make new-agent`), ngược lại `null`.
 
 ### `GET /api/runtimes?limit=50`
 
@@ -174,11 +174,11 @@ Bảng limits gộp — **array row phẳng**, mỗi row đủ 9 trường:
 
 ```json
 {"data": [{"group": "flow_subgraph|tool_budget|router|loops|worker_budget|env|context_budget|timeout_retry|circuit_breaker|llm_cost",
-           "name": "agent_lark_me_mission.harness.flow_subgraph.max_steps",
+           "name": "<mission_id>.harness.flow_subgraph.max_steps",
            "value": 12 | "execute" | {"cron": "0 2 * * 1-5", "enabled": false, ...} | null,
-           "unit": "tokens" | "calls/run" | "giây" | "lần" | "USD" | "USD/ngày" | "DM/user/ngày" | "round" | "ngày" | "×" | "",
-           "source": "seeds/missions/agent_lark_me_mission.yaml",
-           "change_where": "sửa seeds/missions/agent_lark_me_mission.yaml rồi re-seed (make seed)",
+           "unit": "tokens" | "calls/run" | "giây" | "lần" | "USD" | "USD/ngày" | "round" | "ngày" | "×" | "",
+           "source": "seeds/missions/<mission_id>.yaml",
+           "change_where": "sửa seeds/missions/<mission_id>.yaml rồi re-seed (make seed)",
            "effective_when": "sau re-seed",
            "note": null | "không khai trong YAML — lấy default chung" | "CẢ HAI GIÁ TRỊ ĐỀU LÀ MẶC ĐỊNH CHƯA ĐƯỢC TRAN QUYẾT — YAML đang comment",
            "default": null | 3 | 0.50 | 5.0 | 20.0 | 512 | 4000 | 8192 | 600000}],
@@ -196,7 +196,6 @@ Bảng limits gộp — **array row phẳng**, mỗi row đủ 9 trường:
   `change_where` = sửa `.env`, `effective_when` = sau restart.
   Nhóm env còn có các cap mới (nhóm 1/2/3/4/6/7, 2026-12-10/11):
   `MISSION_RUNTIME_ACTIVE_NO_PROGRESS_LIMIT` (3 round),
-  `MISSION_RUNTIME_SCHEDULED_DM_PER_USER_PER_DAY` (3 DM/user/ngày),
   `COST_CAP_EXECUTION_USD` (0.50), `COST_CAP_MISSION_DAY_USD` (5.0),
   `COST_CAP_ACCOUNT_DAY_USD` (20.0), `COST_CAP_DEGRADED_WORKER_BUDGET_RATIO` (0.5),
   `FRESHNESS_WORK_STATE_MAX_AGE_DAYS` (1.0),
@@ -221,27 +220,26 @@ Bảng limits gộp — **array row phẳng**, mỗi row đủ 9 trường:
 
 ### `GET /api/cost`
 
-Chi phí LLM hôm nay (UTC) + DM usage so với cap — đọc counter Redis, chỉ đọc.
+Chi phí LLM hôm nay (UTC) so với cap — đọc counter Redis, chỉ đọc.
 
 ```json
 {"data": {"date": "2026-12-11",
            "caps": {"execution_usd": 0.50, "mission_day_usd": 5.0,
-                    "account_day_usd": 20.0, "dm_per_user_per_day": 3},
+                    "account_day_usd": 20.0},
            "account": {"spent_cents": 123, "spent_usd": 1.23,
                        "cap_usd": 20.0, "pct": 6.2} | null,
-           "missions": [{"mission_id": "agent_lark_me_mission", "spent_cents": 45,
-                         "spent_usd": 0.45, "cap_usd": 5.0, "pct": 9.0}],
-           "dm": [{"user_id": "ou_...", "sent_today": 2, "cap": 3}]},
- "source": "Redis (llm:cost:* / lark:dm_cap:*) + .env/.env.example (caps, fallback default của code)",
+           "missions": [{"mission_id": "<mission_id>", "spent_cents": 45,
+                         "spent_usd": 0.45, "cap_usd": 5.0, "pct": 9.0}]},
+ "source": "Redis (llm:cost:*) + .env/.env.example (caps, fallback default của code)",
  ...}
 ```
 
 - `account`: `null` khi chưa có chi phí nào hôm nay (key chưa tồn tại là
-  bình thường). `missions`/`dm`: rỗng khi chưa có gì hôm nay.
-- Counter chi phí là USD cents (`INCRBY` mỗi execution, nhóm 1);
-  counter DM là số tin (`INCR` mỗi DM của run theo lịch/active).
-  Chỉ key của đúng ngày hôm nay (UTC) mới được tính.
-- Redis vắng → `account: null`, `missions: []`, `dm: []` + `unavailable`
+  bình thường). `missions`: rỗng khi chưa có gì hôm nay.
+- Counter chi phí là USD cents (`INCRBY` mỗi execution, nhóm 1).
+  Chỉ key của đúng ngày hôm nay (UTC) mới được tính. (Cap DM Lark và
+  counter DM đã gỡ cùng tool Lark tự viết.)
+- Redis vắng → `account: null`, `missions: []` + `unavailable`
   nêu lý do, vẫn HTTP 200 — không 500.
 
 ### `GET /api/router`
@@ -290,7 +288,7 @@ Chi phí LLM hôm nay (UTC) + DM usage so với cap — đọc counter Redis, ch
                          "input_data": {...}, "enabled": false, "tenant": "default",
                          "source": "loop|file|null", "next_run_at": "...",
                          "last_run_at": "...", "last_error": null, ...}],
-          "loops": [{"mission_id": "...", "id": "loop_lark_me_remind_weekday",
+          "loops": [{"mission_id": "...", "id": "<loop_id>",
                      "cron": "0 2 * * 1-5", "enabled": false,
                      "description": "Nhắc task đang làm dở mỗi sáng",
                      "input": {...}, "yaml_path": "seeds/missions/...",

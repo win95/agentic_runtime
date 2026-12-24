@@ -6,34 +6,17 @@ from pathlib import Path
 
 import pytest
 
-from runtime.agents.admin import AdminAgent
-from runtime.deep_agent import DEFAULT_SYSTEM_PROMPT
-from runtime.harness.schema import GuestChannelHarness, MissionHarness
 from runtime.harness.loader import (
-    load_mission_harness_from_file,
     parse_mission_harness,
 )
 from runtime.harness.registry import (
-    builtin_deny_message,
     effective_harness,
-    guest_chat_mission_id,
-    guest_output_capabilities,
-    mission_denies_builtin_tools,
     reset_harness_cache_for_tests,
-    use_flow_subgraph_harness,
-    user_runnable_mission_ids,
 )
-from runtime.harness.validation import format_deny_message, validate_cross_mission_harness
 from runtime.skills.loader import load_skills, select_skills
 from seeds import load_missions
 
 BASE = Path(__file__).resolve().parents[1] / "seeds"
-HOTEL_DENY_SUFFIX = (
-    "the hotel receptionist has no file or subagent tools — all room, "
-    "guest, booking, staff and policy actions go through the MCP tools "
-    "(check_room_availability, get_booking, create_booking, ...). Do not "
-    "retry this tool; use the MCP tool for the task instead."
-)
 
 
 @pytest.fixture(autouse=True)
@@ -127,93 +110,6 @@ def test_deny_template_rejects_invalid_fields():
                 }
             }
         )
-
-
-def test_hotel_equivalence():
-    path = BASE / "missions" / "hotel_reception.yaml"
-    h = load_mission_harness_from_file(path)
-    assert h.security.user_runnable is True
-    assert h.guest_channel.exposes_public_chat is True
-    assert h.builtin_tools.deny is True
-    assert h.flow_subgraph.enabled is True
-    assert h.guest_output.register_reply_tools is True
-    assert h.guest_output.capability == "hotel_reception"
-
-
-def test_fault_and_admin_equivalence():
-    fault = load_mission_harness_from_file(BASE / "missions" / "fault_analysis.yaml")
-    admin = load_mission_harness_from_file(BASE / "missions" / "system_admin.yaml")
-    for h in (fault, admin):
-        assert h.security.user_runnable is False
-        assert h.guest_channel.exposes_public_chat is False
-        assert h.builtin_tools.deny is False
-        assert h.flow_subgraph.enabled is False
-        assert h.guest_output.register_reply_tools is False
-
-
-def test_registry_matches_old_constants():
-    assert user_runnable_mission_ids() == frozenset({"hotel_reception"})
-    assert guest_chat_mission_id() == "hotel_reception"
-    assert mission_denies_builtin_tools("hotel_reception") is True
-    assert mission_denies_builtin_tools("fault_analysis") is False
-    assert use_flow_subgraph_harness("hotel_reception", ["reception"]) is True
-    assert use_flow_subgraph_harness("fault_analysis", ["reception"]) is False
-    assert guest_output_capabilities() == ["hotel_reception"]
-
-
-def test_builtin_deny_message_exact_hotel_text():
-    tpl = load_mission_harness_from_file(
-        BASE / "missions" / "hotel_reception.yaml"
-    ).builtin_tools.deny_message_template
-    assert tpl is not None
-    expected = format_deny_message(tpl, "read_file")
-    msg = builtin_deny_message("hotel_reception", "read_file")
-    assert msg == expected
-    assert msg.startswith(
-        "Tool 'read_file' denied by hook 'deny_builtin_tools': "
-    )
-    assert HOTEL_DENY_SUFFIX in msg
-
-
-def test_execution_config_harness_overrides_seed_for_builtin_deny():
-    override = {
-        "harness": {
-            "builtin_tools": {
-                "deny": False,
-                "deny_message_template": None,
-            }
-        }
-    }
-    assert mission_denies_builtin_tools("hotel_reception") is True
-    assert mission_denies_builtin_tools("hotel_reception", override) is False
-    assert use_flow_subgraph_harness(
-        "hotel_reception", ["reception"], {"harness": {"flow_subgraph": {"enabled": False}}}
-    ) is False
-
-
-def test_duplicate_guest_chat_mission_rejected_at_validation():
-    hotel = load_mission_harness_from_file(BASE / "missions" / "hotel_reception.yaml")
-    other = MissionHarness(
-        guest_channel=GuestChannelHarness(exposes_public_chat=True),
-    )
-    with pytest.raises(ValueError, match="exposes_public_chat"):
-        validate_cross_mission_harness(
-            [("hotel_reception", hotel), ("other_mission", other)]
-        )
-
-
-def test_load_mission_file_embeds_harness():
-    row = load_missions.load_mission_file(BASE / "missions" / "hotel_reception.yaml")
-    harness = row["execution_config"]["harness"]
-    assert harness["security"]["user_runnable"] is True
-
-
-def test_agent_seed_system_prompts_match_class_fallbacks():
-    """Agent fallback prompts live on agent classes + seed YAML (no harness Literal)."""
-    inv = load_missions.load_agent_file(BASE / "agents" / "fault_investigator.yaml")
-    assert inv["system_prompt"] == DEFAULT_SYSTEM_PROMPT
-    adm = load_missions.load_agent_file(BASE / "agents" / "admin_bot.yaml")
-    assert adm["system_prompt"] == AdminAgent.FALLBACK_SYSTEM_PROMPT
 
 
 def test_new_agent_skill_slug_uses_removesuffix(tmp_path):

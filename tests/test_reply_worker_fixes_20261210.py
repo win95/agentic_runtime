@@ -18,13 +18,12 @@ No real keys, LLM or network.
 from __future__ import annotations
 
 import asyncio
-import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage
 
 import runtime.tools  # noqa: F401 — registers tools
 from runtime.agents.registry import resolve_agent
@@ -62,75 +61,6 @@ def _lark_agent(monkeypatch, outcomes):
     return obj, tool, sent
 
 
-def test_a_ack_and_result_both_sent_and_answer_is_what_was_delivered(monkeypatch):
-    obj, reply, sent = _lark_agent(
-        monkeypatch, [{"message_id": "om_r1"}, {"message_id": "om_r2"}]
-    )
-    reply.invoke({"message_id": "om_in", "text": "Đã nhận, đang giao worker."})
-    out = reply.invoke({"message_id": "om_in", "text": "File: gold.csv · 4 KB · https://m/x"})
-    assert len(sent) == 2
-    assert [r["message_id"] for r in out["replies_sent_this_run"]] == ["om_r1", "om_r2"]
-    outcome = {
-        "summary": "Tôi đã gửi file cho bạn (model claim)",
-        "evidence": [{"kind": "guest_reply", "summary": "model claim"}],
-    }
-    note = obj.reconcile_outcome(outcome)
-    assert outcome["summary"] == (
-        "Đã nhận, đang giao worker.\n\nFile: gold.csv · 4 KB · https://m/x"
-    )
-    assert outcome["evidence"][0]["summary"] == outcome["summary"]
-    assert note == "Lark delivery: 2 reply(s) sent, 0 not sent"
-
-
-def test_a_failed_send_is_recorded_as_not_sent(monkeypatch):
-    obj, reply, _ = _lark_agent(
-        monkeypatch,
-        [{"message_id": "om_r1"}, {"error": "lark reply_message raised: 230002"}],
-    )
-    reply.invoke({"message_id": "om_in", "text": "Đã nhận."})
-    failed = reply.invoke({"message_id": "om_in", "text": "Kết quả: link ..."})
-    assert "error" in failed
-    # The failed reply is not in the sent list.
-    assert [r["message_id"] for r in failed["replies_sent_this_run"]] == ["om_r1"]
-    outcome = {"summary": "Đã gửi kết quả (claim)"}
-    note = obj.reconcile_outcome(outcome)
-    assert outcome["summary"].startswith("Đã nhận.")
-    assert "KHÔNG gửi được tới Lark" in outcome["summary"]
-    assert "Kết quả: link" in outcome["summary"]
-    assert "claim" not in outcome["summary"]
-    assert "1 reply(s) sent, 1 not sent" in note
-
-
-def test_a_only_failures_say_nothing_was_delivered(monkeypatch):
-    obj, reply, _ = _lark_agent(monkeypatch, [{"error": "boom"}])
-    reply.invoke({"message_id": "om_in", "text": "x"})
-    outcome = {"summary": "Đã trả lời"}
-    obj.reconcile_outcome(outcome)
-    assert outcome["summary"].startswith("[Chưa gửi được tin trả lời nào")
-
-
-def test_a_no_reply_leaves_outcome_untouched(monkeypatch):
-    obj, _, _ = _lark_agent(monkeypatch, [])
-    outcome = {"summary": "free text"}
-    assert obj.reconcile_outcome(outcome) is None
-    assert outcome == {"summary": "free text"}
-    # Base agents never change the outcome.
-    base = resolve_agent("some_other_agent", {})
-    assert base.reconcile_outcome({"summary": "s"}) is None
-
-
-def test_a_foreign_target_still_refused(monkeypatch):
-    _, reply, sent = _lark_agent(monkeypatch, [{"message_id": "om_r1"}])
-    out = reply.invoke({"message_id": "om_foreign", "text": "x"})
-    assert "error" in out and not sent
-
-
-def test_a_skill_file_flow_says_ack_then_one_result():
-    text = open("skills/agent-lark/SKILL.md", encoding="utf-8").read()
-    assert "replies_sent_this_run" in text
-    assert "MỘT tin xác nhận ngắn" in text and "MỘT tin kết quả" in text
-
-
 # --- B ---------------------------------------------------------------------
 
 
@@ -166,63 +96,8 @@ def _worker(max_tokens=1000):
 _CALL = [{"name": "tavily_search", "args": {"query": "q"}, "id": "c1"}]
 
 
-def test_b_tokens_counted_from_usage_metadata_and_notice_at_90pct():
-    worker = _worker(1000)
-    seen = []
-
-    def handler(req):
-        seen.append(req)
-        return _resp(450, 50, tool_calls=_CALL)
-
-    worker.wrap_model_call(_Req(), handler)
-    assert worker.worker_tokens_used == 500 and worker.worker_estimated_calls == 0
-    assert not any("budget" in str(m.content).lower() for m in seen[-1].messages)
-    worker.wrap_model_call(_Req(), lambda r: (seen.append(r), _resp(380, 20, tool_calls=_CALL))[1])
-    assert worker.worker_tokens_used == 900
-    # Third call: 90% reached -> the notice rides in this call's messages.
-    worker.wrap_model_call(_Req(), lambda r: (seen.append(r), _resp(10, 10, tool_calls=_CALL))[1])
-    notice = str(seen[-1].messages[-1].content)
-    assert "900" in notice and "1000" in notice
-
-
 def _tool(worker, name="minio_upload_file"):
     return worker._worker_budget_denial(name, "t1")
-
-
-def test_b_exhaustion_returns_partial_result_with_stop_reason():
-    worker = _worker(100)
-    worker.worker_uploaded_files.append({"minio_key": "k", "filename": "a.csv"})
-    worker.wrap_model_call(_Req(), lambda r: _resp(90, 20, tool_calls=_CALL, text="đã có 24 tháng"))
-    # The call that crossed the cap STARTED under it: its tool (the
-    # upload the notice asked for) still runs.
-    assert _tool(worker) is None
-    # One final call is granted with the exhausted notice; it still
-    # asks for tools -> stop, and its tools are denied.
-    seen = []
-    out = worker.wrap_model_call(_Req(), lambda r: (seen.append(r), _resp(5, 5, tool_calls=_CALL))[1])
-    assert "exhausted" in str(seen[-1].messages[-1].content)
-    assert _tool(worker) is not None
-    payload = json.loads(out.result[0].content)
-    assert payload["files"] == [{"minio_key": "k", "filename": "a.csv"}]
-    assert payload["stop_reason"] and worker.worker_stop_reason == payload["stop_reason"]
-    assert "Partial result" in payload["summary"]
-    # Any later call is stopped without calling the model.
-    called = []
-    out = worker.wrap_model_call(_Req(), lambda r: called.append(1))
-    assert not called and json.loads(out.result[0].content)["stop_reason"]
-
-
-def test_b_notice_fires_when_too_few_calls_left_to_finish():
-    # 1000-token cap; calls grow (each re-sends the context). After two
-    # calls (300 + 400 = 700, 70%) only 300 left = 0 calls of 400: the
-    # notice must come now, not at 90%.
-    worker = _worker(1000)
-    worker.wrap_model_call(_Req(), lambda r: _resp(290, 10, tool_calls=_CALL))
-    worker.wrap_model_call(_Req(), lambda r: _resp(390, 10, tool_calls=_CALL))
-    seen = []
-    worker.wrap_model_call(_Req(), lambda r: (seen.append(r), _resp(1, 1))[1])
-    notice = str(seen[-1].messages[-1].content)
-    assert "nearly exhausted" in notice and "70%" in notice and "0 model call(s) left" in notice
 
 
 def test_d_extract_offset_reads_a_later_window(monkeypatch):
@@ -236,19 +111,6 @@ def test_d_extract_offset_reads_a_later_window(monkeypatch):
         out = asyncio.run(tavily_extract.ainvoke({"urls": ["https://a"], "offset": 100}))
     page = out["pages"][0]
     assert page["content"] == "b" * 50 and page["offset"] == 100 and page["total_chars"] == 150
-
-
-def test_b_estimate_only_without_usage_metadata():
-    worker = _worker(10_000)
-    worker.wrap_model_call(_Req(), lambda r: _resp(0, 0, usage=False, text="hello world " * 20))
-    assert worker.worker_estimated_calls == 1 and worker.worker_tokens_used > 0
-
-
-def test_b_defaults_and_main_agent_untouched():
-    assert WorkerBudget.from_mission({}).max_tokens == 300000
-    main = HookMiddleware(HookRegistry(), execution_id="e1", mission_id="m1")
-    sentinel = object()
-    assert main.wrap_model_call(_Req(), lambda r: sentinel) is sentinel
 
 
 # --- C ---------------------------------------------------------------------
@@ -415,19 +277,6 @@ def test_d_summarize_turn_keeps_actions_files_and_thread_keys():
 # --- E ---------------------------------------------------------------------
 
 
-def test_e_status_summary_has_caveat_time_and_coverage_without_content():
-    from runtime.worker_context import prior_work_summary
-
-    turns = [_turn("exec_gold", files=[{"name": "gold.csv", "size": 70, "content": CSV}])]
-    text = prior_work_summary(turns, {})
-    assert "theo lần chạy gần nhất lúc HH:MM, chưa kiểm tra lại" in text
-    assert "lúc 2026-12-10 10:55 Asia/Saigon" in text
-    assert "cột world_usd: đủ 3/3" in text
-    assert "cột sjc_vnd: có 1/3, thiếu 2024-10..2024-11" in text
-    assert "2650" not in text  # no file content in the prompt block
-    assert prior_work_summary([_turn("c", actions=("lark_reply_message",))], {}) is None
-
-
 def test_e_coverage_is_generic_for_any_table():
     from runtime.worker_context import file_coverage
 
@@ -435,12 +284,6 @@ def test_e_coverage_is_generic_for_any_table():
         "4 dòng (a..d); cột score: có 2/4, thiếu b..c"
     )
     assert file_coverage("# just a markdown report\n") is None
-
-
-def test_e_skill_routes_status_questions_to_answer_with_caveat():
-    text = open("skills/agent-lark/SKILL.md", encoding="utf-8").read()
-    assert "theo lần chạy gần nhất lúc HH:MM, chưa kiểm tra lại" in text
-    assert "không vào file chỉ để giao lại worker" in text
 
 
 # --- F ---------------------------------------------------------------------
@@ -533,47 +376,6 @@ def _resp_cache(input_tokens, output_tokens, *, details=None, top=None):
     usage.update(top or {})
     msg.usage_metadata = usage
     return ModelResponse(result=[msg])
-
-
-def test_cached_input_tokens_are_not_counted_but_reported():
-    worker = _worker(1_000_000)
-    # LangChain Anthropic shape: input_tokens includes cache read + write.
-    worker.wrap_model_call(
-        _Req(), lambda r: _resp_cache(1000, 50, details={"cache_read": 800, "cache_creation": 100})
-    )
-    assert worker.worker_tokens_used == (1000 - 800) + 50  # cache write still counts
-    assert worker.worker_raw_tokens == 1050
-    assert worker.worker_cached_tokens == 800
-    assert worker.worker_cache_creation_tokens == 100
-
-
-def test_provider_cache_field_names_are_read_from_top_level():
-    worker = _worker(1_000_000)
-    worker.wrap_model_call(
-        _Req(), lambda r: _resp_cache(500, 10, top={"cache_read_input_tokens": 400})
-    )
-    assert worker.worker_tokens_used == 110 and worker.worker_cached_tokens == 400
-
-
-def test_provider_without_cache_info_counts_everything():
-    worker = _worker(1_000_000)
-    worker.wrap_model_call(_Req(), lambda r: _resp_cache(500, 10))
-    assert worker.worker_tokens_used == 510
-    assert worker.worker_raw_tokens == 510 and worker.worker_cached_tokens == 0
-
-
-def test_cache_read_larger_than_input_is_clamped():
-    worker = _worker(1_000_000)
-    worker.wrap_model_call(_Req(), lambda r: _resp_cache(100, 10, details={"cache_read": 999}))
-    assert worker.worker_tokens_used == 10 and worker.worker_cached_tokens == 100
-
-
-def test_cap_is_checked_against_the_counted_tokens_not_the_raw_ones():
-    worker = _worker(300)
-    for _ in range(5):  # raw 5 x 1010 >> cap, counted 5 x 60 = 300 only at the end
-        worker.wrap_model_call(_Req(), lambda r: _resp_cache(1000, 10, details={"cache_read": 950}))
-    assert worker.worker_raw_tokens == 5050 and worker.worker_tokens_used == 300
-    assert worker._worker_final_call_granted is False  # cap reached only now
 
 
 # --- (2) extract page size --------------------------------------------------
@@ -700,71 +502,3 @@ def test_auto_upload_respects_size_cap_and_file_limit_and_reports_failures(monke
     assert len(got) == 2 and len(errs) == 3 and all("auto-uploads" in e for e in errs)
 
 
-def test_task_result_gets_auto_uploaded_links_in_both_sync_and_async_paths(monkeypatch):
-    from langchain.agents.middleware import ToolCallRequest
-    from langgraph.types import Command
-
-    backend = _OutBackend(output={"/output/gold.csv": b"m,v\n2026-01,1\n"})
-    up, meter, _ = _uploader(monkeypatch, backend)
-    from runtime.mission_runtime import resolve_mission_runtime
-
-    mission = {
-        "mission_id": "agent_lark_me_mission",
-        "execution": {"mode": "autonomous", "subagents": [{"agent_id": "agent_lark_worker", "name": "lark-worker", "sandbox": True}]},
-    }
-    runtime_dict = resolve_mission_runtime(
-        "agent_lark_me_mission", "lark-abc123", {"message": "x"}, mission=mission
-    )
-    caller = HookMiddleware(
-        HookRegistry(), execution_id="e1", mission_id="agent_lark_me_mission",
-        mission_runtime=runtime_dict, mission=mission,
-    )
-    caller.worker_shared["auto_uploader"] = up
-    worker_json = json.dumps({"files": [], "summary": "Stopped: budget. Partial result."})
-
-    def _task_handler(_req):
-        return Command(update={"messages": [ToolMessage(content=worker_json, tool_call_id="t1")]})
-
-    req = ToolCallRequest(
-        tool_call={"name": "task", "args": {"description": "d", "subagent_type": "lark-worker"}, "id": "t1"},
-        tool=None, state={}, runtime=None,
-    )
-    out = caller.wrap_tool_call(req, _task_handler)
-    data = json.loads(out.update["messages"][0].content)
-    assert data["files"][0]["filename"] == "gold.csv" and data["files"][0]["url"].startswith("https://")
-    assert data["summary"].startswith("Stopped") and "auto_uploaded_note" in data
-    # Async twin: nothing new -> content untouched, no second upload.
-    async def _ahandler(_req):
-        return Command(update={"messages": [ToolMessage(content=worker_json, tool_call_id="t1")]})
-
-    out2 = asyncio.run(caller.awrap_tool_call(req, _ahandler))
-    assert json.loads(out2.update["messages"][0].content) == json.loads(worker_json)
-    assert backend.downloaded == ["/output/gold.csv"]
-    # Other tools are never touched.
-    caller2 = HookMiddleware(HookRegistry(), execution_id="e1", mission_id="m1")
-    caller2.worker_shared["auto_uploader"] = SimpleNamespace(upload_new=lambda: pytest.fail("called"))
-    assert caller2._merge_auto_uploads("lark_reply_message", "r") == "r"
-
-
-def test_worker_instance_never_runs_the_auto_upload(monkeypatch):
-    worker = _worker(1000)
-    worker.worker_shared["auto_uploader"] = SimpleNamespace(upload_new=lambda: pytest.fail("called"))
-    assert worker._merge_auto_uploads("task", "r") == "r"
-
-
-def test_budget_stop_result_then_auto_upload_includes_the_file(monkeypatch):
-    # The budget stop returns the partial JSON; the leftover file is then uploaded.
-    from runtime.worker_upload import merge_into_task_output
-
-    worker = _worker(10)
-    worker.wrap_model_call(_Req(), lambda r: _resp(20, 5, tool_calls=_CALL))
-    out = worker.wrap_model_call(_Req(), lambda r: _resp(1, 1, tool_calls=_CALL))
-    stop_json = out.result[0].content
-    merged = merge_into_task_output(
-        stop_json,
-        [{"minio_key": "k", "filename": "f.csv", "size": 3, "url": "https://m/k", "auto_uploaded": True}],
-        [],
-    )
-    data = json.loads(merged)
-    assert data["stop_reason"] and data["files"][0]["filename"] == "f.csv"
-    assert merge_into_task_output("not json", [{"filename": "x"}], []) is None

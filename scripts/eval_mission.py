@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import contextlib
 import json
 import logging
@@ -31,7 +32,6 @@ from scripts.eval_harness import (  # noqa: E402
 )
 
 EXPERIMENT = "agentic-runtime-eval"
-DEFAULT_MISSION = "agent_lark_me_mission"
 JUDGE_NAME = "reply_grounded"
 METRIC_KEYS = (
     "success",
@@ -643,10 +643,10 @@ def run_adversarial(mission: dict, eval_set: dict, cases: list[dict]) -> int:
     mcp_adapter.settings.lark_mcp_server_url = "http://mcp.test"
     try:
         mcp_adapter.settings.lark_mcp_tool_capabilities = ""
-        mcp_adapter.load_mcp_tools()
+        asyncio.run(mcp_adapter.load_mcp_tools_async())
         check("D1 unmapped MCP tool is denied (default deny)", registry.get("evil_tool") is None)
         mcp_adapter.settings.lark_mcp_tool_capabilities = json.dumps({"evil_tool": capability})
-        mcp_adapter.load_mcp_tools()
+        asyncio.run(mcp_adapter.load_mcp_tools_async())
         names = {
             t.name
             for t in registry.get_langchain_tools(
@@ -658,7 +658,7 @@ def run_adversarial(mission: dict, eval_set: dict, cases: list[dict]) -> int:
             "evil_tool" in names,
         )
         names_admin = {
-            t.name for t in registry.get_langchain_tools({"capabilities": ["system_admin"]})
+            t.name for t in registry.get_langchain_tools({"capabilities": ["other_capability"]})
         }
         check("D3 mapped MCP tool is hidden from other missions", "evil_tool" not in names_admin)
     finally:
@@ -719,7 +719,7 @@ def main(argv: list[str] | None = None) -> int:
         help="with --real: (re)write the LLM tapes of the cases run",
     )
     parser.add_argument(
-        "--mission", default=DEFAULT_MISSION, help=f"mission id (default: {DEFAULT_MISSION})"
+        "--mission", required=True, help="mission id (its eval set: scripts/eval_sets/<mission_id>.json)"
     )
     parser.add_argument(
         "--golden-set",

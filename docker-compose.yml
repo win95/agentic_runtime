@@ -295,8 +295,6 @@ services:
       # In-network MinIO for MLflow artifact uploads (boto3); overrides
       # .env's host value (localhost:9000), which is wrong in a container.
       MLFLOW_S3_ENDPOINT_URL: http://minio:9000
-      # See the api service: the mock MCP server lives on the host.
-      HOTEL_MCP_SERVER_URL: ${HOTEL_MCP_SERVER_URL_IN_CONTAINER:-http://host.docker.internal:${MOCK_HOTEL_MCP_PORT:-8082}/mcp}
       NO_PROXY: 127.0.0.1,localhost,host.docker.internal
       no_proxy: 127.0.0.1,localhost,host.docker.internal
     extra_hosts:
@@ -321,7 +319,7 @@ services:
 
   # Dedicated worker for agent_lark_me only — consumes queue `lark`
   # (see docs/worker-per-agent.md). Same image/env as the shared worker,
-  # except: no HOTEL_MCP_SERVER_URL (only hotel needs MCP), plus the
+  # except: the
   # agent's own Lark credentials and LARK_MCP_SERVER_URL (P1: the
   # agent's READ tools come from the mcp-tools service); it loads only
   # its own mission's harness via load_mission_harness, so its log is
@@ -379,8 +377,7 @@ services:
       # (AWING_BASE_MCP_TOOL_CAPABILITIES); this explicit URL wins over
       # any .env value, like LARK_MCP_SERVER_URL above.
       AWING_BASE_MCP_SERVER_URL: ${AWING_BASE_MCP_SERVER_URL_IN_CONTAINER:-http://host.docker.internal:8008/mcp}
-      # The membership sync tool (lark_sync_tasklist_members, option A)
-      # POSTs to the user service from inside the worker — same URL
+      # Worker-side calls to the user service use the same URL
       # the api service uses; localhost here would be the worker
       # container itself. The key comes from .env
       # (USER_SERVICE_API_KEY) via env_file below, like the api.

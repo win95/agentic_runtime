@@ -256,11 +256,11 @@ def _disable_mcp(monkeypatch):
     a real) MCP server is up loads its tools, and the skill-map cache is
     then built with MCP tool names that the reception test expects to be
     dropped. Tests that exercise MCP opt in by monkeypatching these two
-    settings themselves (``tests/test_mock_hotel_mcp.py``).
+    settings themselves.
     """
     from app.config import settings
 
-    for server in ("lark", "hotel", "rag"):
+    for server in ("lark", "rag"):
         monkeypatch.setattr(settings, f"{server}_mcp_server_url", "")
         monkeypatch.setattr(settings, f"{server}_mcp_tool_capabilities", "")
 

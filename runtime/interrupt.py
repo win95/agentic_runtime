@@ -138,27 +138,6 @@ def _memory_checkpointer_singleton() -> Any:
     return _memory_checkpointer
 
 
-@contextlib.contextmanager
-def interrupt_checkpointer():
-    """Yield the checkpointer an interrupt_on run needs, or None."""
-    from runtime.mission_graph import get_checkpointer
-
-    with get_checkpointer() as checkpointer:
-        if checkpointer is not None:
-            yield checkpointer
-            return
-    from app.config import settings
-
-    if settings.environment in ("dev", "test") or "PYTEST_CURRENT_TEST" in os.environ:
-        logger.warning(
-            "interrupt_on: no Postgres checkpointer; using process-local "
-            "memory checkpointer (resume only works in this process)"
-        )
-        yield _memory_checkpointer_singleton()
-        return
-    yield None
-
-
 @contextlib.asynccontextmanager
 async def interrupt_checkpointer_async():
     """Async twin of :func:`interrupt_checkpointer` (deep-agent checkpointer)."""

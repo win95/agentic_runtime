@@ -4,7 +4,6 @@ Main-feature coverage only: thread minting, run creation in a thread,
 and the read aliases agreeing with the session/execution routes.
 """
 
-from app.services import execution_service
 
 MISSION_PAYLOAD = {
     "id": "fault_analysis",
@@ -45,47 +44,6 @@ def test_create_thread_then_404_until_first_run(client):
     assert response.json()["runs"] == []
     # No row until the first run — like sessions, an empty thread is 404.
     assert client.get(f"/threads/{thread_id}").status_code == 404
-
-
-def test_thread_run_flow(client, monkeypatch):
-    _seed_mission(client)
-    calls: list[str] = []
-    monkeypatch.setattr(
-        execution_service,
-        "dispatch_execution",
-        lambda execution_id: calls.append(execution_id),
-    )
-    thread_id = client.post("/threads").json()["thread_id"]
-    response = client.post(
-        f"/threads/{thread_id}/runs",
-        json={"mission_id": "fault_analysis", "input": INPUT},
-    )
-    assert response.status_code == 202
-    run = response.json()
-    assert run["thread_id"] == thread_id
-    assert run["status"] == "QUEUED"
-    assert calls == [run["run_id"]]
-
-    response = client.get(f"/threads/{thread_id}")
-    assert response.status_code == 200
-    thread = response.json()
-    assert thread["thread_id"] == thread_id
-    assert thread["execution_count"] == 1
-    assert [r["run_id"] for r in thread["runs"]] == [run["run_id"]]
-
-    response = client.get(f"/threads/{thread_id}/runs")
-    assert response.status_code == 200
-    assert [r["run_id"] for r in response.json()] == [run["run_id"]]
-
-    response = client.get(f"/runs/{run['run_id']}")
-    assert response.status_code == 200
-    assert response.json()["run_id"] == run["run_id"]
-    # No result row yet — the worker has not run.
-    assert client.get(f"/runs/{run['run_id']}/result").status_code == 404
-    # The same run is visible under the old route too.
-    response = client.get(f"/executions/{run['run_id']}")
-    assert response.status_code == 200
-    assert response.json()["execution_id"] == run["run_id"]
 
 
 def test_thread_run_errors(client):

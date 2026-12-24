@@ -1,11 +1,14 @@
-# Anthropic trực tiếp (direct API) — agent_lark_me + agent_lark_worker
+# Anthropic trực tiếp (direct API) — agent có `provider: anthropic`
 
-Từ 2026-12-08, hai agent `agent_lark_me` và `agent_lark_worker` chạy
-Claude **trực tiếp qua Anthropic Messages API** (không qua LiteLLM
-proxy). `admin_bot` ở lại gemma/Cloudflare. Đường Claude-qua-proxy
-của đợt trước đã bỏ.
+Agent nào khai `provider: anthropic` trong YAML seed sẽ chạy Claude
+**trực tiếp qua Anthropic Messages API** (không qua LiteLLM proxy);
+agent khác ở lại provider global. Hiện chưa có agent nào được seed
+(các agent `agent_lark_me` / `agent_lark_worker` / `admin_bot` đã gỡ
+2026-12-23) — tạo agent mới bằng `make new-agent NAME=...` (template
+mặc định `provider: openai` = global), sửa YAML sang `anthropic` nếu
+muốn, rồi `make seed-agent AGENT=... MISSION=...`.
 
-## Setup trên máy tran
+## Setup
 
 File chung `.env`:
 
@@ -14,28 +17,22 @@ LLM_MODEL=claude-haiku-5-5
 ANTHROPIC_API_KEY=<key Anthropic console>
 ```
 
-File riêng của seed (`.env.seed` — chỉ `make seed` đọc; tạo bằng
-`cp .env.seed.example .env.seed`):
-
-```env
-WORKER_LLM_MODEL=claude-haiku-5-5
-ADMIN_LLM_MODEL=@cf/google/gemma-4-26b-a4b-it
-```
-
-`WORKER_LLM_MODEL` / `ADMIN_LLM_MODEL` là model seed pin vào
-AgentVersion lúc seed, nên chúng sống ở `.env.seed`, không ở `.env`
-chung (để trống thì fallback về `LLM_MODEL`).
+Model riêng cho từng agent có thể đặt qua placeholder `${...}` trong
+YAML seed; seed loader vẫn cấp sẵn `${WORKER_LLM_MODEL}` /
+`${ADMIN_LLM_MODEL}` (đọc từ `.env.seed`, để trống thì fallback về
+`LLM_MODEL`). Model được pin vào AgentVersion lúc seed, runtime không
+đọc các biến này.
 
 Rồi `pip install -e ".[anthropic]"` (đã có trong `pyproject.toml`),
-`make seed` (tạo AgentVersion mới cho 2 agent — provider đổi từ
-`openai` sang `anthropic`), restart worker/API. Thiếu
-`ANTHROPIC_API_KEY` thì factory fail closed với lỗi rõ ràng
-(`require_llm_config`), không fallback lặng lẽ sang provider khác.
+seed lại agent (provider đổi thì snapshot đổi → AgentVersion mới),
+restart worker/API. Thiếu `ANTHROPIC_API_KEY` thì factory fail closed
+với lỗi rõ ràng (`require_llm_config`), không fallback lặng lẽ sang
+provider khác.
 
 ## Thiết kế provider theo agent
 
 - Provider của agent nằm trong YAML seed (`seeds/agents/*.yaml`,
-  field `provider:`) → lưu vào DB (`Agent.provider` /
+  scaffold từ `seeds/templates/agent.yaml.tpl`, field `provider:`) → lưu vào DB (`Agent.provider` /
   `AgentVersion.provider`) → snapshot so sánh provider nên đổi YAML
   + re-seed tự tạo version mới.
 - Runtime **không** đọc `agent.provider` trực tiếp để chọn model.

@@ -71,9 +71,3 @@ def set_binding(
         return False
 
 
-def clear_binding(session_id: str, client=None) -> None:
-    """Drop a binding (e.g. the user corrected the mission)."""
-    try:
-        _client(client).delete(binding_key(session_id))
-    except Exception as exc:  # noqa: BLE001 — binding is advisory
-        logger.warning("Mission binding clear failed: %s", exc)

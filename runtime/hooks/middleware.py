@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import threading
-from datetime import datetime, timedelta, timezone
 
 from langchain.agents.middleware import AgentMiddleware, hook_config
 from langchain_core.messages import (
@@ -25,7 +24,7 @@ from runtime.context_budget import (
 )
 from runtime.hooks.events import HookContext, HookDecision, HookEvent
 from runtime.hooks.registry import HookRegistry
-from runtime.long_term_memory import encode_texts, turn_text
+from runtime.long_term_memory import turn_text
 
 logger = logging.getLogger(__name__)
 
@@ -129,10 +128,8 @@ SEARCH_TOOL_NAMES = frozenset(
     {"search_worker_documents", "tavily_search", "tavily_extract"}
 )
 
-# Anti-spam DM cap (2026-12-10): only scheduled/active runs are
-# capped, and only DMs addressed to a user (open_id/user_id) count.
+# Scheduled/active run modes (exempt from the cost-degraded gate).
 SCHEDULED_ACTIVE_MODES = frozenset({"remind_tasks", "sync_membership", "active_round"})
-DM_CAP_SEND_TOOLS = frozenset({"lark_send_message", "lark_send_card"})
 
 # Subagent hooks: tool-level events only — derived from BUILTIN_HOOKS so new
 # PreToolUse/PostToolUse handlers apply automatically.
@@ -322,8 +319,16 @@ class HookMiddleware(AgentMiddleware):
         # build site); the main agent and the GP subagent leave it
         # None and keep sharing the caller's counters as before.
         worker_budget=None,
+        # Total call cap on the shared pool: the worker's own, inherited
+        # by a GP it spawns via `task` (0 = none).
+        pool_call_cap: int = 0,
     ):
         self.registry = registry
+        self.pool_call_cap = (
+            int(getattr(worker_budget, "max_tool_calls", 0) or 0)
+            if worker_budget is not None
+            else max(0, int(pool_call_cap or 0))
+        )
         self.execution_id = execution_id
         self.mission_id = mission_id
         self.tenant = tenant
@@ -509,10 +514,10 @@ class HookMiddleware(AgentMiddleware):
             tool_budget_max_calls=parent.tool_budget_max_calls,
             harness=parent.harness,
             # The subagent runs under the same determined runtime as
-            # its caller — the gate reads the same record (a worker has
-            # no `task` tool of its own, so this is belt-and-braces for
-            # GP subagents spawned through `task`).
+            # its caller — the gate reads the same record.
             mission_runtime=parent.mission_runtime,
+            # A GP spawned by the worker shares its pool (above) and cap.
+            pool_call_cap=parent.pool_call_cap,
         )
 
     # -- helpers ------------------------------------------------------
@@ -601,7 +606,7 @@ class HookMiddleware(AgentMiddleware):
         self, tool_name: str, tool_call_id: str
     ):  # -> ToolMessage | None
         """Phase 6 (W2): deny a tool call past the worker's own cap."""
-        if self.worker_budget is None:
+        if self.worker_budget is None and not self.pool_call_cap:
             return None
         token_cap = self._worker_token_cap()
         # Tools requested by a call that STARTED under the cap still run
@@ -633,7 +638,7 @@ class HookMiddleware(AgentMiddleware):
                 tool_call_id=tool_call_id,
                 status="error",
             )
-        cap = int(getattr(self.worker_budget, "max_tool_calls", 0) or 0)
+        cap = self.pool_call_cap
         used = self.shared_counters.snapshot_tool_calls()
         if used < cap:
             return None
@@ -983,31 +988,6 @@ class HookMiddleware(AgentMiddleware):
                 "Cost flush failed for execution %s: %s", self.execution_id, exc
             )
 
-    def wrap_model_call(self, request, handler):
-        # Group 1: the execution cost cap is checked alongside the
-        # worker token budget — whichever hits first stops the run.
-        if self._cost_cap_tripped():
-            if self.worker_budget is not None:
-                # Worker: stop now with the partial result (the caller
-                # wraps up through its own final call).
-                return self._cost_stop_response()
-            if not self._cost_final_call_granted:
-                self._cost_final_call_granted = True
-                response = handler(self._cost_budget_request(request))
-                self._meter_model_cost(response)
-                return response
-            return self._cost_stop_response()
-        if not self._worker_token_cap():
-            response = handler(request)
-            self._meter_model_cost(response)
-            return response
-        if self._worker_should_hard_stop():
-            return self._worker_stop_response()
-        response = handler(self._worker_budget_request(request))
-        response = self._worker_after_call(request, response)
-        self._meter_model_cost(response)
-        return response
-
     async def awrap_model_call(self, request, handler):
         # Group 1: the execution cost cap is checked alongside the
         # worker token budget — whichever hits first stops the run.
@@ -1042,20 +1022,6 @@ class HookMiddleware(AgentMiddleware):
         }
         target = self.events_sink if self.events_sink is not None else self.events
         target.append(record)
-
-    # -- SessionStart --------------------------------------------------
-    def before_agent(self, state, runtime):  # noqa: ARG002 - runtime unused
-        if self.subagent_mode:
-            return None
-        context = self._base_context()
-        decisions = self.registry.dispatch(HookEvent.SESSION_START, context)
-        self._record(HookEvent.SESSION_START, decisions)
-        extra = "\n\n".join(
-            d.additional_context for d in decisions if d.additional_context
-        )
-        if extra:
-            return {"messages": [SystemMessage(content=extra)]}
-        return None
 
     async def abefore_agent(self, state, runtime):  # noqa: ARG002 - runtime unused
         """Async twin of :meth:`before_agent` (Phase F, R9a)."""
@@ -1152,27 +1118,6 @@ class HookMiddleware(AgentMiddleware):
         remove_ids = [getattr(m, "id", "") or "" for m in remove]
         return {"messages": [RemoveMessage(id=mid) for mid in remove_ids if mid]}
 
-    def before_model(self, state, runtime):  # noqa: ARG002 - runtime unused
-        try:
-            messages = (state or {}).get("messages") or []
-            plan = self._plan_trim(messages)
-            if plan is None:
-                return None
-            # Encode-then-remove on the main agent only — subagent turns
-            # can contain untrusted web/tool text and must not enter LTM.
-            encoded = 0
-            if not self.subagent_mode:
-                encoded = encode_texts(
-                    self.session_id,
-                    self.execution_id,
-                    [turn_text(turn) for turn in group_turns(plan["remove"])],
-                    source="trim",
-                )
-            return self._finish_trim(plan, encoded)
-        except Exception as exc:  # noqa: BLE001 — trimming never breaks a run
-            logger.debug("Context budget trim failed (non-fatal): %s", exc)
-            return None
-
     async def abefore_model(self, state, runtime):  # noqa: ARG002 - runtime unused
         """Async twin of :meth:`before_model` (Phase D, R9a)."""
         from runtime.long_term_memory import aencode_texts
@@ -1194,23 +1139,6 @@ class HookMiddleware(AgentMiddleware):
         except Exception as exc:  # noqa: BLE001 — trimming never breaks a run
             logger.debug("Context budget trim failed (non-fatal): %s", exc)
             return None
-
-    # -- Pre/PostToolUse + PostToolUseFailure --------------------------
-    def _merge_auto_uploads(self, tool_name: str, result):
-        """After a `task` call: upload the worker's leftover output files.
-
-        Runs for a normal worker return and for a budget stop alike
-        (both come back as the `task` result). Never raises.
-        """
-        uploader = self.worker_shared.get("auto_uploader")
-        if tool_name != "task" or uploader is None or self.worker_budget is not None:
-            return result
-        try:
-            uploads, errors = uploader.upload_new()
-            return self._rewrite_task_result(result, uploads, errors)
-        except Exception as exc:  # noqa: BLE001 — auto-upload never breaks a run
-            logger.warning("Worker auto-upload failed: %s", exc)
-            return result
 
     async def _amerge_auto_uploads(self, tool_name: str, result):
         uploader = self.worker_shared.get("auto_uploader")
@@ -1302,274 +1230,10 @@ class HookMiddleware(AgentMiddleware):
             status="error",
         )
 
-    def _scheduled_dm_cap(self) -> int:
-        """DMs per user per day for scheduled/active runs (default 3)."""
-        try:
-            from app.config import settings
-
-            return int(
-                getattr(settings, "mission_runtime_scheduled_dm_per_user_per_day", 3) or 3
-            )
-        except Exception:  # noqa: BLE001 — config unreadable: safe default
-            return 3
-
-    def _dm_cap_check(
-        self, tool_name: str, tool_input: dict, tool_call_id: str
-    ) -> tuple[ToolMessage | None, str | None]:
-        """Reserve one DM slot for a scheduled/active user DM (or None)."""
-        if tool_name not in DM_CAP_SEND_TOOLS:
-            return None, None
-        if (self.input_data or {}).get("mode") not in SCHEDULED_ACTIVE_MODES:
-            return None, None
-        receive_type = tool_input.get("receive_id_type")
-        if receive_type is None:
-            receive_type = "open_id" if tool_name == "lark_send_card" else "chat_id"
-        if receive_type not in ("user_id", "open_id"):
-            return None, None
-        user_id = tool_input.get("receive_id")
-        if not isinstance(user_id, str) or not user_id:
-            return None, None
-        cap = self._scheduled_dm_cap()
-        try:
-            from runtime.router.pending import broker_redis
-
-            client = broker_redis()
-            today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-            key = f"lark:dm_cap:{user_id}:{today}"
-            total = int(client.incr(key))
-            if total > cap:
-                client.decr(key)
-                logger.info("DM cap denied %s to %s (%d/%d today)", tool_name, user_id, total, cap)
-                return (
-                    ToolMessage(
-                        content=(
-                            f"DM to this user is blocked: the scheduled/active "
-                            f"daily cap is {cap} DMs per user and this user "
-                            f"already received {cap} today. Do not send more "
-                            "DMs to this user today; move on to the next user."
-                        ),
-                        tool_call_id=tool_call_id,
-                        status="error",
-                    ),
-                    None,
-                )
-            # Key expires at UTC midnight (reset each send, so a crash
-            # between incr and expire cannot strand the key).
-            now = datetime.now(timezone.utc)
-            midnight = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
-            client.expire(key, int((midnight - now).total_seconds()))
-            return None, key
-        except Exception as exc:  # noqa: BLE001 — Redis down: fail open
-            logger.warning("DM cap check failed open for %s: %s", tool_name, exc)
-            return None, None
-
-    def _dm_cap_release(self, key: str) -> None:
-        """Give back a reserved DM slot (the send never happened)."""
-        try:
-            from runtime.router.pending import broker_redis
-
-            broker_redis().decr(key)
-        except Exception:  # noqa: BLE001 — release is best-effort
-            logger.debug("DM cap release failed for %s", key)
-
-    def wrap_tool_call(self, request, handler):
-        from runtime.tool_call_enforcement import call_with_tool_limits_sync
-        from runtime.tool_call_policy import (
-            BUDGET_EXHAUSTED_TEMPLATE,
-            apply_tool_result_budget,
-            budget_token_block_reason,
-            sequential_defer_message,
-            tool_budget_enabled,
-        )
-        from runtime.tools.registry import registry as tool_registry
-
-        tool_call = request.tool_call or {}
-        tool_name = str(tool_call.get("name") or "")
-        tool_input = dict(tool_call.get("args") or {})
-        tool_call_id = str(tool_call.get("id") or "")
-
-        # Layer-2 mission gate (phase 2): before any defer, budget
-        # reservation, or hook dispatch — a denied `task` consumes
-        # nothing and the tool never runs.
-        denied = self._mission_runtime_task_denial(tool_name, tool_call_id)
-        if denied is not None:
-            return denied
-
-        # Phase 6 (W4): the subagent_type must be declared for this
-        # mission; phase 6 (W2): a worker instance enforces its own
-        # call cap. Both sit here, before any defer or reservation —
-        # a denied call consumes nothing.
-        denied = self._task_subagent_type_denial(tool_name, tool_input, tool_call_id)
-        if denied is not None:
-            return denied
-        denied = self._worker_budget_denial(tool_name, tool_call_id)
-        if denied is not None:
-            return denied
-        # Group 1: after the cost-cap final call, no more tools.
-        denied = self._cost_cap_denial(tool_name, tool_call_id)
-        if denied is not None:
-            return denied
-        request, tool_input = self._task_with_context(request, tool_name, tool_input)
-
-        # mcp_budget: MCP-origin tools are charged into the same token
-        # pool as the YAML-listed tools (they are not in
-        # tool_budget.tools since the split — the gate keys on origin,
-        # not on the list). A max_calls entry names an MCP tool the
-        # same way it names a builtin one: reserve_budget_call caps
-        # it, and a call past the cap is blocked below.
-        is_mcp = tool_registry.is_mcp_tool(tool_name)
-
-        deferred = sequential_defer_message(
-            request,
-            tool_name=tool_name,
-            tool_call_id=tool_call_id,
-            sequential_tools=self.sequential_tool_names,
-        )
-        if deferred is not None:
-            return deferred
-
-        # No-repeat rule + anti-spam DM cap: both deny before the
-        # call-cap reservation, so a denied call consumes no slot.
-        denied = self._deny_repeated_tool_call(tool_name, tool_input, tool_call_id)
-        if denied is not None:
-            return denied
-        dm_denied, dm_cap_key = self._dm_cap_check(tool_name, tool_input, tool_call_id)
-        if dm_denied is not None:
-            return dm_denied
-
-        cap_reserved = False
-        if (tool_name in self.tool_budget_tools or is_mcp) and tool_budget_enabled(
-            budget_tools=self.tool_budget_tools,
-            max_result_tokens=self.tool_budget_max_result_tokens,
-            max_calls=self.tool_budget_max_calls,
-        ):
-            with self.shared_counters._lock:
-                reason = budget_token_block_reason(
-                    self.shared_counters,
-                    max_result_tokens=self.tool_budget_max_result_tokens,
-                )
-            if reason:
-                logger.info("Tool budget blocked %s before run: %s", tool_name, reason)
-                return ToolMessage(
-                    content=BUDGET_EXHAUSTED_TEMPLATE.format(
-                        tool_name=tool_name, reason=reason
-                    ),
-                    tool_call_id=tool_call_id,
-                    status="error",
-                )
-            cap = self.tool_budget_max_calls.get(tool_name)
-            if not self.shared_counters.reserve_budget_call(tool_name, cap):
-                logger.info(
-                    "Tool budget blocked %s before run: call cap %s reached",
-                    tool_name,
-                    cap,
-                )
-                return ToolMessage(
-                    content=BUDGET_EXHAUSTED_TEMPLATE.format(
-                        tool_name=tool_name,
-                        reason=f"call cap {cap} reached for {tool_name}",
-                    ),
-                    tool_call_id=tool_call_id,
-                    status="error",
-                )
-            cap_reserved = cap is not None
-
-        pre = self._base_context()
-        pre.tool_name = tool_name
-        pre.tool_input = tool_input
-        decisions = self.registry.dispatch(HookEvent.PRE_TOOL_USE, pre)
-        self._record(HookEvent.PRE_TOOL_USE, decisions, tool=tool_name)
-        for decision in decisions:
-            if decision.action == "deny":
-                logger.info("Hook denied tool call %s: %s", tool_name, decision.message)
-                return ToolMessage(
-                    content=f"Hook denied tool call '{tool_name}': {decision.message}",
-                    tool_call_id=tool_call_id,
-                    status="error",
-                )
-
-        try:
-            # Timeout + retry from the tool's registry entry
-            # (runtime/tool_call_enforcement.py): the per-attempt
-            # timeout bounds a hanging tool, and transient failures
-            # of READ tools are retried up to entry.retry_count.
-            # Write tools are never retried (double-send), and a
-            # retry never re-reserves the call-cap slot above.
-            result = call_with_tool_limits_sync(
-                lambda: handler(request),
-                entry=tool_registry.get(tool_name),
-                tool_name=tool_name,
-            )
-            self._note_worker_tool_result(tool_name, result)
-            result = self._merge_auto_uploads(tool_name, result)
-        except Exception as exc:  # noqa: BLE001 — tool errors are evidence
-            if cap_reserved:
-                self.shared_counters.release_budget_call(tool_name)
-            if dm_cap_key:
-                self._dm_cap_release(dm_cap_key)
-            self.shared_counters.increment_tool_calls()
-            if not self.subagent_mode:
-                self.tool_calls_made += 1
-            failure = self._base_context()
-            failure.tool_name = tool_name
-            failure.tool_input = tool_input
-            failure.error = str(exc)
-            fail_decisions = self.registry.dispatch(
-                HookEvent.POST_TOOL_USE_FAILURE, failure
-            )
-            self._record(
-                HookEvent.POST_TOOL_USE_FAILURE, fail_decisions, tool=tool_name
-            )
-            feedback = "\n\n".join(
-                d.message for d in fail_decisions if d.action == "feedback" and d.message
-            )
-            content = f"Tool '{tool_name}' failed: {exc}"
-            if feedback:
-                content += f"\n\n{feedback}"
-            return ToolMessage(content=content, tool_call_id=tool_call_id, status="error")
-
-        self.shared_counters.increment_tool_calls()
-        if not self.subagent_mode:
-            self.tool_calls_made += 1
-        # Group 7 measurement: search-tool calls per execution.
-        if tool_name in SEARCH_TOOL_NAMES:
-            self.search_tool_calls += 1
-        result_content = result.content if isinstance(result, ToolMessage) else ""
-        is_error = isinstance(result, ToolMessage) and result.status == "error"
-        if is_error and dm_cap_key:
-            self._dm_cap_release(dm_cap_key)
-        post_event = (
-            HookEvent.POST_TOOL_USE_FAILURE if is_error else HookEvent.POST_TOOL_USE
-        )
-        post = self._base_context()
-        post.tool_name = tool_name
-        post.tool_input = tool_input
-        post.tool_response = result_content if isinstance(result_content, str) else ""
-        post.error = post.tool_response if is_error else ""
-        post_decisions = self.registry.dispatch(post_event, post)
-        self._record(post_event, post_decisions, tool=tool_name)
-        feedback = "\n\n".join(
-            d.message for d in post_decisions if d.action == "feedback" and d.message
-        )
-        if isinstance(result, ToolMessage):
-            result = apply_tool_result_budget(
-                result,
-                shared_counters=self.shared_counters,
-                tool_name=tool_name,
-                budget_tools=self.tool_budget_tools,
-                max_result_tokens=self.tool_budget_max_result_tokens,
-                max_calls=self.tool_budget_max_calls,
-                is_mcp=is_mcp,
-            )
-        if feedback and isinstance(result, ToolMessage) and isinstance(
-            result.content, str
-        ):
-            return ToolMessage(
-                content=f"{result.content}\n\n{feedback}",
-                tool_call_id=result.tool_call_id,
-                status=result.status,
-            )
-        return result
+    def _release_pre_call_slots(self, tool_name: str, *, cap_reserved: bool) -> None:
+        """Return the call-cap slot of a call that did not complete."""
+        if cap_reserved:
+            self.shared_counters.release_budget_call(tool_name)
 
     async def awrap_tool_call(self, request, handler):
         """Async twin of :meth:`wrap_tool_call` (R6 — REQUIRED under"""
@@ -1625,9 +1289,6 @@ class HookMiddleware(AgentMiddleware):
         denied = self._deny_repeated_tool_call(tool_name, tool_input, tool_call_id)
         if denied is not None:
             return denied
-        dm_denied, dm_cap_key = self._dm_cap_check(tool_name, tool_input, tool_call_id)
-        if dm_denied is not None:
-            return dm_denied
 
         cap_reserved = False
         if (tool_name in self.tool_budget_tools or is_mcp) and tool_budget_enabled(
@@ -1671,9 +1332,9 @@ class HookMiddleware(AgentMiddleware):
         pre = self._base_context()
         pre.tool_name = tool_name
         pre.tool_input = tool_input
-        # Phase D: async dispatch — request_permission /
-        # enforce_write_preconditions run their DB checks on the async
-        # repos here; the remaining PreToolUse handlers are pure sync
+        # Phase D: async dispatch — request_permission runs its DB
+        # checks on the async repos here; the remaining PreToolUse
+        # handlers are pure sync
         # and run inline inside adispatch. POST_TOOL_USE(_FAILURE)
         # below stays sync dispatch: those handlers are pure.
         decisions = await self.registry.adispatch(HookEvent.PRE_TOOL_USE, pre)
@@ -1681,6 +1342,7 @@ class HookMiddleware(AgentMiddleware):
         for decision in decisions:
             if decision.action == "deny":
                 logger.info("Hook denied tool call %s: %s", tool_name, decision.message)
+                self._release_pre_call_slots(tool_name, cap_reserved=cap_reserved)
                 return ToolMessage(
                     content=f"Hook denied tool call '{tool_name}': {decision.message}",
                     tool_call_id=tool_call_id,
@@ -1701,10 +1363,7 @@ class HookMiddleware(AgentMiddleware):
             self._note_worker_tool_result(tool_name, result)
             result = await self._amerge_auto_uploads(tool_name, result)
         except Exception as exc:  # noqa: BLE001 — tool errors are evidence
-            if cap_reserved:
-                self.shared_counters.release_budget_call(tool_name)
-            if dm_cap_key:
-                self._dm_cap_release(dm_cap_key)
+            self._release_pre_call_slots(tool_name, cap_reserved=cap_reserved)
             self.shared_counters.increment_tool_calls()
             if not self.subagent_mode:
                 self.tool_calls_made += 1
@@ -1734,8 +1393,6 @@ class HookMiddleware(AgentMiddleware):
             self.search_tool_calls += 1
         result_content = result.content if isinstance(result, ToolMessage) else ""
         is_error = isinstance(result, ToolMessage) and result.status == "error"
-        if is_error and dm_cap_key:
-            self._dm_cap_release(dm_cap_key)
         post_event = (
             HookEvent.POST_TOOL_USE_FAILURE if is_error else HookEvent.POST_TOOL_USE
         )

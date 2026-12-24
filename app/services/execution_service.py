@@ -41,26 +41,14 @@ def validate_execution_input(mission: Mission, input_data: dict) -> list[str]:
     return validate_execution_input_data(mission_dict, input_data)
 
 
-# Queue routing per mission (tách worker theo agent): chỉ agent_lark_me
-# có queue riêng; mission không có trong map chạy trên queue mặc định.
-# Một chỗ duy nhất — worker-lark consume queue "lark", worker chung
-# consume queue "celery" (xem docs/worker-per-agent.md).
+# Queue routing (one worker per agent, see docs/worker-per-agent.md):
+# worker-lark consumes queue "lark" (the only worker with the Lark app
+# credentials), the shared worker consumes "celery". An agent whose runs
+# answer in Lark maps to "lark" in AGENT_QUEUE_MAP; MISSION_QUEUE_MAP is
+# an explicit per-mission override, checked first. Unmapped -> default.
 DEFAULT_QUEUE = "celery"
-# A worker is split per AGENT: worker-lark is the only worker with the
-# Lark app credentials and LARK_MCP_SERVER_URL (Base / Task read tools),
-# so every mission run by agent_lark_me (chat mission, mission-runtime
-# missions, ...) must land on its queue. MISSION_QUEUE_MAP stays as an
-# explicit per-mission override (checked first, backward compatible).
-# agent_manager_crm (Lark CRM bot, 2026-12-11) answers in Lark too, so
-# it needs the same worker: Lark credentials + lark_reply_message.
-AGENT_QUEUE_MAP: dict[str, str] = {
-    "agent_lark_me": "lark",
-    "agent_manager_crm": "lark",
-}
-MISSION_QUEUE_MAP: dict[str, str] = {
-    "agent_lark_me_mission": "lark",
-    "agent_manager_crm_mission": "lark",
-}
+AGENT_QUEUE_MAP: dict[str, str] = {}
+MISSION_QUEUE_MAP: dict[str, str] = {}
 
 
 def queue_for_mission(mission_id: str | None, agent_id: str | None = None) -> str:

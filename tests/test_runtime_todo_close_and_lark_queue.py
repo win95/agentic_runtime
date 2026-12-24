@@ -48,7 +48,7 @@ def test_enforce_layer_still_denies_unknown_tools():
 def test_write_todos_is_not_a_builtin_file_tool():
     # deny_builtin_tools shares _BUILTIN_FILE_TOOLS: a mission denying
     # file tools must not lose its todo tool, and vice versa.
-    assert "write_todos" not in builtin._BUILTIN_FILE_TOOLS
+    assert "write_todos" not in builtin.BUILTIN_TOOL_NAMES
 
 
 def test_planning_tool_names_fail_closed(monkeypatch):
@@ -125,19 +125,6 @@ def test_cycle_completes_early_once_agent_closed_every_todo(db_session):
 # --- Bug 2: queue routing by the mission's agent -------------------------------
 
 
-def test_queue_routes_any_agent_lark_me_mission_to_lark():
-    assert execution_service.queue_for_mission("rt_trial_tasks_check", "agent_lark_me") == "lark"
-    assert execution_service.queue_for_mission("missions_runtime_mission", "agent_lark_me") == "lark"
-
-
-def test_queue_mission_override_and_defaults_unchanged():
-    assert execution_service.queue_for_mission("agent_lark_me_mission") == "lark"
-    assert execution_service.queue_for_mission("agent_lark_me_mission", None) == "lark"
-    assert execution_service.queue_for_mission("hotel_reception", "agent_hotel") == "celery"
-    assert execution_service.queue_for_mission("x", None) == "celery"
-    assert execution_service.queue_for_mission(None, None) == "celery"
-
-
 class _FakeTask:
     def __init__(self):
         self.calls: list[dict] = []
@@ -151,13 +138,6 @@ def fake_run_execution(monkeypatch):
     fake = _FakeTask()
     monkeypatch.setattr("app.worker.tasks.run_execution", fake)
     return fake
-
-
-def test_dispatch_uses_agent_for_queue(fake_run_execution):
-    execution_service.dispatch_execution("exec_1", "rt_trial_base_check", agent_id="agent_lark_me")
-    execution_service.dispatch_execution("exec_2", "rt_trial_base_check")
-    execution_service.dispatch_resume("exec_3", "approve", "rt_trial_base_check", agent_id="agent_lark_me")
-    assert [c["queue"] for c in fake_run_execution.calls] == ["lark", "celery", "lark"]
 
 
 def test_create_execution_dispatches_with_mission_agent(db_session, monkeypatch):

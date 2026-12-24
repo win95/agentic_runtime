@@ -614,36 +614,6 @@ def cost_view() -> dict[str, Any]:
             reasons.append(f"chi phí (Redis): bỏ qua {skipped} key không parse được")
         missions.sort(key=lambda m: m["spent_cents"], reverse=True)
 
-    # DM cap counters are integer counts (INCR per scheduled/active DM).
-    dm: list[dict[str, Any]] = []
-    dm_raw, dm_error = store.redis_scan_values(settings.redis_url, "lark:dm_cap:*")
-    if dm_raw is None:
-        reasons.append(f"DM cap (Redis): {dm_error}")
-    else:
-        skipped = 0
-        for entry in dm_raw:
-            key = str(entry.get("key") or "")
-            try:
-                sent = int(str(entry.get("value")))
-            except (TypeError, ValueError):
-                skipped += 1
-                continue
-            rest = key.removeprefix("lark:dm_cap:")
-            user_id, _, date = rest.rpartition(":")
-            if date == today and user_id:
-                dm.append(
-                    {
-                        "user_id": user_id,
-                        "sent_today": sent,
-                        "cap": caps.get("MISSION_RUNTIME_SCHEDULED_DM_PER_USER_PER_DAY"),
-                    }
-                )
-            else:
-                skipped += 1
-        if skipped:
-            reasons.append(f"DM cap (Redis): bỏ qua {skipped} key không parse được")
-        dm.sort(key=lambda d: d["sent_today"], reverse=True)
-
     return envelope(
         {
             "date": today,
@@ -651,14 +621,12 @@ def cost_view() -> dict[str, Any]:
                 "execution_usd": caps.get("COST_CAP_EXECUTION_USD"),
                 "mission_day_usd": caps.get("COST_CAP_MISSION_DAY_USD"),
                 "account_day_usd": caps.get("COST_CAP_ACCOUNT_DAY_USD"),
-                "dm_per_user_per_day": caps.get("MISSION_RUNTIME_SCHEDULED_DM_PER_USER_PER_DAY"),
             },
             "account": account,
             "missions": missions,
-            "dm": dm,
         },
         source=(
-            "Redis (llm:cost:* / lark:dm_cap:*) + .env/.env.example "
+            "Redis (llm:cost:*) + .env/.env.example "
             "(caps, fallback default của code)"
         ),
         unavailable=join_reasons(reasons),

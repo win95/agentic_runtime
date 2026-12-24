@@ -47,7 +47,7 @@ class RouterMessage(BaseModel):
 
 class RouteRequest(BaseModel):
     mission_id: str
-    channel: Literal["lark", "guest", "api"]
+    channel: Literal["lark", "api"]
     session_id: str
     user_id: str | None = None
     message: RouterMessage

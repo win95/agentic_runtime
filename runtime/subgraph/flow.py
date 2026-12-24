@@ -23,8 +23,7 @@ from runtime.context_budget import (
     trim_text_to_token_budget,
 )
 from runtime.deep_agent import MAX_INPUT_JSON_BYTES, build_deep_agent, outcome_from_messages
-from runtime.guest_output import GUEST_REPLY_TOOL_NAME, aextract_flow_guest_reply
-from runtime.guest_result import apply_guest_result_to_state
+from runtime.harness.schema import FlowSubgraphHarness
 from runtime.llm_factory import build_chat_model
 from runtime.observability_resilience import (
     ainvoke_with_observability_fallback,
@@ -35,7 +34,6 @@ from runtime.session_history import trim_history_block_to_token_budget
 from runtime.session_write_pending import aget_pending
 from runtime.skills.map_plan import SkillMap
 from runtime.subgraph.common import (
-    GuestReplyCompleteError,
     ToolCallBudgetExceededError,
     ToolCallCap,
     last_text,
@@ -53,28 +51,12 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Rollout scope (pilot): hotel only. The mechanism is generic; the next
-# mission adopts it once its map is verified against the compiler.
-
-# Node executions per run (route calls + flow executions). A
-# multi-request turn is route -> flow -> route -> flow, so 12 still
-# leaves headroom over the old node compiler's cap.
-MAX_FLOW_STEPS = 12
-
-# Tool calls per flow execution. A flow covers several map nodes, so
-# the flat 5 of the node compiler is too small: the v4b run showed
-# policy-lookup alone spending 5 calls on search/read retries, and a
-# booking flow legitimately needs check + quote + (on the confirm
-# turn) create. 10 covers the observed paths with headroom; the
-# budget still bounds a looping agent.
-MAX_TOOL_CALLS_PER_FLOW = 10
-
-# Route attempts per route node: 1 initial attempt + reprompts.
-# 2 = one reprompt, then END + the clarification reply (the old
-# behaviour). Configured per mission as
-# ``harness.flow_subgraph.max_route_attempts``; the schema default
-# mirrors this constant.
-MAX_ROUTE_ATTEMPTS = 2
+# Flow caps default to the harness schema (one source of truth); each
+# mission may override them in ``harness.flow_subgraph``.
+_FLOW_DEFAULTS = FlowSubgraphHarness()
+MAX_FLOW_STEPS = _FLOW_DEFAULTS.max_steps
+MAX_TOOL_CALLS_PER_FLOW = _FLOW_DEFAULTS.max_tool_calls_per_flow
+MAX_ROUTE_ATTEMPTS = _FLOW_DEFAULTS.max_route_attempts
 
 ROUTE_TOOL_NAME = "select_flow"
 ROUTE_REPROMPT = (
@@ -617,18 +599,6 @@ def build_route_instruction(
     return text
 
 
-def route_instruction_token_count(
-    state: dict,
-    flows: list[Flow],
-    when_by_entry: dict[str, str],
-    *,
-    max_tokens: int = ROUTE_INSTRUCTION_TOKENS,
-) -> int:
-    return estimate_tokens(
-        build_route_instruction(state, flows, when_by_entry, max_tokens=max_tokens)
-    )
-
-
 def classify_route_choice(
     declared: str | None,
     state: dict,
@@ -718,9 +688,10 @@ def use_flow_subgraph(
     harness: MissionHarness | None = None,
 ) -> bool:
     """True when harness enables the flow subgraph and has a mapped skill."""
-    from runtime.harness.registry import use_flow_subgraph_harness
+    from runtime.harness.registry import effective_harness
 
-    return use_flow_subgraph_harness(mission_id, mapped_skills, execution_config, harness=harness)
+    harness = effective_harness(mission_id, execution_config, harness=harness)
+    return harness.flow_subgraph.enabled and bool(mapped_skills)
 
 
 def _tool_result_is_success(content) -> bool:
@@ -763,27 +734,6 @@ def _tool_names_called(messages: list) -> set[str]:
         if isinstance(message, ToolMessage) and getattr(message, "name", ""):
             names.add(str(message.name))
     return names
-
-
-def _flow_answer(added: list) -> str:
-    """The flow agent's reply text — the guest's answer."""
-    for message in reversed(added or []):
-        if not isinstance(message, AIMessage):
-            continue
-        content = getattr(message, "content", "") or ""
-        if isinstance(content, list):
-            texts = [c.get("text", "") for c in content if isinstance(c, dict)]
-            content = " ".join(t for t in texts if t)
-        if not isinstance(content, str) or not content.strip():
-            continue
-        if content.strip().startswith("Flow '") and "stopped:" in content:
-            continue
-        stripped = "\n".join(
-            line for line in content.splitlines() if not FLOW_RE.match(line)
-        ).strip()
-        if stripped:
-            return stripped
-    return ""
 
 
 def _trace_flow(flow: Flow, messages: list, answer: str) -> dict:
@@ -897,17 +847,11 @@ def build_flow_subgraph(
             write_pipe = pipeline_for_write_node(pipelines, flow.id)
             if write_pipe and write_pipe.write_tool in node_tools:
                 node_tools = [t for t in node_tools if t != write_pipe.write_tool]
-            # The reply tool comes from the agent, not the compiler:
-            # only a mission whose harness sets
-            # guest_output.register_reply_tools gets it (hotel). Other
-            # agents answer in free text — see the prompt + the answer
-            # extraction in _run_flow below.
-            reply_tool = pipeline_agent.guest_reply_tool()
             # deepagents built-ins named on a node (e.g. `task`) come
             # from middleware, not the tool list — they are unhidden
             # for this flow below instead of looked up here.
             flow_builtins = frozenset(node_tools) & BUILTIN_TOOL_NAMES
-            flow_tools = ([reply_tool] if reply_tool is not None else []) + tools_for_node(
+            flow_tools = tools_for_node(
                 tools, [t for t in node_tools if t not in flow_builtins]
             )
             for pipe in pipelines:
@@ -915,18 +859,8 @@ def build_flow_subgraph(
                     if session_id:
                         flow_tools.append(pipeline_agent.confirm_tool(session_id, pipe.id))
             names = list(flow.tools or [])
-            if reply_tool is not None:
-                names.append(GUEST_REPLY_TOOL_NAME)
             tool_names = ", ".join(names) if names else "none (text only)"
-            reply_instruction = (
-                "When ready, call reply_to_guest with the message for "
-                "the guest in the guest's language (do not rely on "
-                "free text alone). If you need information from the "
-                "guest, ask via reply_to_guest and stop — that ends "
-                "this flow's turn."
-                if reply_tool is not None
-                else "When ready, answer in free text — that ends this flow's turn."
-            )
+            reply_instruction = "When ready, answer in free text — that ends this flow's turn."
             steps = "\n".join(
                 f"{i + 1}. {node.id}: {node.goal}"
                 + (
@@ -1256,10 +1190,6 @@ def build_flow_subgraph(
                     )
                 )
             isolated.append(instruction)
-            context_blobs = [
-                isolated[0].content if isolated else "",
-                instruction.content,
-            ]
             config = _config()
             errors = list(state.get("errors") or [])
             session_id = state.get("session_id") or ""
@@ -1375,7 +1305,6 @@ def build_flow_subgraph(
                 payload: dict = {"messages": isolated}
                 if files:
                     payload["files"] = files
-                cap = cap_cache[flow.id]
                 try:
                     if config:
                         result = await ainvoke_with_observability_fallback(
@@ -1385,65 +1314,26 @@ def build_flow_subgraph(
                         result = await ainvoke_with_observability_fallback(agent.ainvoke, payload)
                     new_messages = result.get("messages") or []
                     agent_result = result
-                except GuestReplyCompleteError:
-                    new_messages = isolated
                 except ToolCallBudgetExceededError as exc:
-                    if cap.guest_reply_message:
-                        new_messages = isolated
-                        logger.info(
-                            "Flow %s: ignoring tool budget tail after guest reply",
-                            flow.id,
-                        )
-                    else:
-                        errors.append(
-                            f"Tool-call budget ({max_tool_calls_per_flow} calls) "
-                            f"exceeded at flow '{flow.id}': {exc}"
-                        )
-                        new_messages = isolated + [
-                            AIMessage(
-                                content=(
-                                    f"Flow '{flow.id}' stopped: the tool-call "
-                                    f"budget for this flow is exhausted."
-                                )
+                    errors.append(
+                        f"Tool-call budget ({max_tool_calls_per_flow} calls) "
+                        f"exceeded at flow '{flow.id}': {exc}"
+                    )
+                    new_messages = isolated + [
+                        AIMessage(
+                            content=(
+                                f"Flow '{flow.id}' stopped: the tool-call "
+                                f"budget for this flow is exhausted."
                             )
-                        ]
+                        )
+                    ]
             added = new_messages[len(isolated) :] if len(new_messages) >= len(isolated) else []
             reply_messages = (
                 new_messages[len(isolated) :] if len(new_messages) > len(isolated) else added
             )
-            cap = cap_cache.get(flow.id)
-            if cap is not None and cap.guest_reply_message:
-                reply_messages = added + [
-                    AIMessage(
-                        content="",
-                        tool_calls=[
-                            {
-                                "id": "guest-reply-cap",
-                                "name": "reply_to_guest",
-                                "args": {"message": cap.guest_reply_message},
-                            }
-                        ],
-                    )
-                ]
-
-            if pipeline_agent.guest_reply_tool() is not None:
-                answer, _guard_notes = await aextract_flow_guest_reply(
-                    reply_messages,
-                    context_blobs=context_blobs,
-                    session_id=state.get("session_id") or "",
-                    input_data=state.get("input_data") or {},
-                    tools_by_name=tools_by_name,
-                    reprompt_invoke=None,
-                    agent=pipeline_agent,
-                )
-            else:
-                # No guest channel: the agent answers in free text —
-                # the last AI message is the answer (tool outputs are
-                # data, not replies).
-                answer = last_text([m for m in reply_messages if isinstance(m, AIMessage)])
-                _guard_notes = []
-            for note in _guard_notes:
-                logger.info("Flow %s guest-output guard: %s", flow.id, note)
+            # The agent answers in free text: the last AI message is the
+            # answer (tool outputs are data, not replies).
+            answer = last_text([m for m in reply_messages if isinstance(m, AIMessage)])
             if session_id:
                 flow_tool_set = set(flow.tools or [])
                 for pipe in pipelines:
@@ -1630,48 +1520,6 @@ async def run_flow_subgraph_async(
         deduped: list[str] = []
         append_unique_errors(deduped, merged)
         outcome["errors"] = deduped
-    guest_input = input_data or {}
-    if guest_input.get("channel") == "guest_api":
-        result_payload = {**outcome, "answer": answer}
-        new_result, new_evidence = apply_guest_result_to_state(
-            result_payload,
-            outcome.get("evidence") or [],
-            execution_input=guest_input,
-            session_id=session_id,
-        )
-        outcome.update(new_result)
-        outcome["evidence"] = new_evidence
     return outcome
 
 
-def run_flow_subgraph(
-    compiled,
-    mission: dict,
-    input_data: dict,
-    session_history: dict | None = None,
-    history_block: str = "",
-    callbacks=None,
-    skill_maps: list[SkillMap] | None = None,
-    trace_metadata: dict | None = None,
-    trace_tags: list[str] | None = None,
-    session_id: str | None = None,
-    execution_id: str | None = None,
-    todos: list | None = None,
-) -> dict:
-    """Sync wrapper over :func:`run_flow_subgraph_async` (same"""
-    return asyncio.run(
-        run_flow_subgraph_async(
-            compiled,
-            mission,
-            input_data,
-            session_history=session_history,
-            history_block=history_block,
-            callbacks=callbacks,
-            skill_maps=skill_maps,
-            trace_metadata=trace_metadata,
-            trace_tags=trace_tags,
-            session_id=session_id,
-            execution_id=execution_id,
-            todos=todos,
-        )
-    )

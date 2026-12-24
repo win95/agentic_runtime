@@ -18,7 +18,7 @@ chính thức nằm trong trang nghiên cứu Hooks v2 đã gửi tran.
 | `SessionStart` | `HookMiddleware.before_agent` | `runtime/deep_agent.py` (prompt): context thêm từ hook được inject thành system message khi agent bắt đầu. Mặc định built-in không thêm gì → không đổi hành vi. |
 | `UserPromptSubmit` | Dispatch trong `deep_agent_node`, trước khi build agent | `runtime/mission_graph.py` + `runtime/security.py` (Layer 1): input vi phạm (thiếu field bắt buộc, quá 8KB, asset_id sai...) bị chặn, run FAILED với lỗi "Input blocked by hook" — không chạm tới agent, tool, hay version lookup. Đây là lưới cho execution đi qua schedule/admin dispatch (bỏ qua API router). |
 | `SessionEnd` | `HookMiddleware.after_agent` + dispatch trong `app/worker/tasks.py` sau `run_mission` | `app/worker/tasks.py` (execution lifecycle): chỉ ghi log chẩn đoán (audit hook). Worker dispatch bao phủ cả run deterministic không chạy agent. |
-| `PermissionRequest` | `request_permission` (PreToolUse) + API `app/routers/permissions.py` | Tool phá hoại (`delete_mission`, `cancel_execution`) bị deny cho tới khi người duyệt qua `POST /permissions/{id}/approve` — duyệt xong tự chạy lại execution gốc, lượt chạy mới claim approval dùng một lần (hết hạn 60 phút). Pending hết hạn sau 24h. Slack chỉ báo (best-effort). |
+| `PermissionRequest` | `request_permission` (PreToolUse) + API `app/routers/permissions.py` | Tool phá hoại (tool có `destructive_target_args` trong registry và `requires_approval` không tắt — hiện chỉ MCP tool khai báo trong `<NAME>_MCP_TOOL_CAPABILITIES`; 3 builtin còn lại không có tool nào thuộc diện này) bị deny cho tới khi người duyệt qua `POST /permissions/{id}/approve` — duyệt xong tự chạy lại execution gốc, lượt chạy mới claim approval dùng một lần (hết hạn 60 phút). Pending hết hạn sau 24h. Slack chỉ báo (best-effort). |
 | `Notification` | Dispatch qua registry (audit hook ghi log) | Chỉ chẩn đoán. Hiện chưa có nơi nào phát Notification ngoài log audit. |
 | `PreToolUse` | `HookMiddleware.wrap_tool_call` (trước khi gọi tool) | `runtime/tools/registry.py` + mọi tool (đặc biệt MCP tool, vốn `read_only=False`): `deny` trả `ToolMessage(status="error")` và tool **không chạy**. Built-in `block_dangerous_tool_call` chặn `rm -rf`, `DROP TABLE`, `DELETE FROM`, `curl ... \| sh`... trong args. |
 | `PostToolUse` | `HookMiddleware.wrap_tool_call` (sau khi tool trả về) | `runtime/deep_agent.py` (context agent thấy): `feedback` được nối vào nội dung tool result. Built-in `injection_feedback` quét tín hiệu Layer 6 và nhắc agent coi output là DATA. |
@@ -34,9 +34,9 @@ chính thức nằm trong trang nghiên cứu Hooks v2 đã gửi tran.
 | `audit` | SessionStart, SessionEnd, Notification, SubagentStart, SubagentStop | Chỉ ghi log. Không đổi hành vi. |
 | `enforce_layer` | PreToolUse | L2 (2026-11-13): cổng chặn theo tầng lúc gọi tool — deny khi tool không có trong registry, capability không thuộc mission, hoặc tool ghi (`read_only=False`) không nằm trong `allowed_tools` đã pin. Tool đọc không bao giờ bị deny ở đây (đọc mở, dữ liệu chặn theo phạm vi). Built-in deepagents được bỏ qua (do `deny_builtin_tools` / sandbox quản). |
 | `block_dangerous_tool_call` | PreToolUse | Chặn tool call có pattern phá hoại trong args. |
-| `guard_destructive_target` | PreToolUse | Chặn `delete_mission` / `cancel_execution` / `save_mission` (overwrite) khi id đích không xuất hiện nguyên văn trong execution input. |
-| `request_permission` | PreToolUse | Human approval (Option C): chặn `delete_mission` / `cancel_execution` / `save_mission` cho tới khi người duyệt qua API `/permissions` (approve → chạy lại execution gốc; deny → không chạy lại). Fail-closed: lỗi đọc approval store cũng deny. `dispatch_execution` không nằm trong diện này (tạo execution, đã audit + `allowed_tools`-gated). |
-| `deny_builtin_tools` | PreToolUse | Part 1: chặn 8 tool built-in của deepagents (`ls`, `read_file`, `write_file`, `edit_file`, `delete`, `glob`, `grep`, `task`) + `execute` — chỉ mission `hotel_reception` (gate theo `mission_id` trong hook, vì mission không khai báo `hooks:` sẽ chạy mọi built-in; `fault_analysis` giữ `execute` trong sandbox theo thiết kế). Thông báo deny hướng model dùng tool MCP thay thế. |
+| `guard_destructive_target` | PreToolUse | Chặn tool có `destructive_target_args` (registry) khi id đích không xuất hiện nguyên văn trong execution input. |
+| `request_permission` | PreToolUse | Human approval (Option C): chặn tool có `destructive_target_args` + `requires_approval` cho tới khi người duyệt qua API `/permissions` (approve → chạy lại execution gốc; deny → không chạy lại). Fail-closed: lỗi đọc approval store cũng deny. `dispatch_execution` không nằm trong diện này (tạo execution, đã audit + `allowed_tools`-gated). |
+| `deny_builtin_tools` | PreToolUse | Part 1: chặn 8 tool built-in của deepagents (`ls`, `read_file`, `write_file`, `edit_file`, `delete`, `glob`, `grep`, `task`) + `execute` — chỉ khi harness của mission bật `builtin_tools.deny: true` (thông báo deny lấy từ `deny_message_template`); không đọc được harness của một mission đã biết thì fallback đóng: built-in bị deny (`fallback_harness`, `runtime/harness/registry.py`). |
 | `injection_feedback` | PostToolUse | Báo agent khi tool output chứa text giống chỉ thị. |
 | `tool_error_feedback` | PostToolUseFailure | Nhắc agent báo lỗi thay vì bịa dữ liệu. |
 | `stop_completion` | Stop | Buộc chạy tiếp khi agent dừng mà chưa gọi tool nào (cap 3). |
@@ -55,7 +55,7 @@ execution:
     # (12.288 ký tự = 3.072 retrieval token).
 ```
 
-`fault_analysis.yaml` khai báo đúng như trên. Nguồn nào cũng có thể
+Hiện không còn mission nào khai báo `retrieval:` (mission mẫu `fault_analysis` đã gỡ 2026-12-23). Nguồn nào cũng có thể
 chọn: `faults` (Postgres, tối đa 8 dòng gần nhất), `maintenance`
 (Postgres, 5 dòng), `documents` (Qdrant, mặc định 5 doc, `doc_limit`
 đổi được), `relations` (Neo4j, 10 dòng), `sensors` (Postgres, tóm
@@ -79,7 +79,7 @@ Khai báo trong `execution:` của YAML mission (giống `skills:`):
 ```yaml
 execution:
   mode: autonomous
-  agent_id: admin_bot
+  agent_id: <agent_id>
   hooks:
     - audit
     - block_dangerous_tool_call
@@ -95,13 +95,10 @@ Không khai báo `hooks:` thì **mọi built-in đều chạy** (mặc định a
 toàn — chặn lệnh nguy hiểm và validate input là lưới an toàn, không
 phải opt-in). Tên lạ trong danh sách được bỏ qua kèm warning.
 
-`system_admin.yaml` khai báo tường minh đủ 8 hook (thêm
-`request_permission`); `hotel_reception.yaml` khai báo tường minh đủ 8
-hook (thêm `deny_builtin_tools`); `fault_analysis.yaml` không khai báo
-nên chạy mặc định cả 10. Vì vậy hook nào chỉ áp dụng cho một mission
-phải tự gate theo `mission_id` trong handler (như
-`deny_builtin_tools`), không dựa vào YAML — nếu không nó sẽ chạy cả ở
-mission không khai báo `hooks:`.
+Hook nào chỉ áp dụng cho một số mission phải tự gate trong handler
+theo harness của mission (như `deny_builtin_tools` đọc
+`harness.builtin_tools.deny`), không dựa vào danh sách `hooks:` — nếu
+không nó sẽ chạy cả ở mission không khai báo `hooks:`.
 
 ## Thêm hook của riêng mình
 

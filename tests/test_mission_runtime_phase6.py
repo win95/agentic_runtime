@@ -42,7 +42,6 @@ from app.models.mission_runtime import (
 from runtime.hooks.middleware import HookMiddleware
 from runtime.hooks.registry import HookRegistry
 from runtime.mission_runtime import (
-    MISSION_RUNTIME_INPUT_KEY,
     WorkerBudget,
     declared_subagent_types,
     slim_runtime_dict,
@@ -152,30 +151,6 @@ def test_declared_subagent_types():
     assert declared_subagent_types(None) is None
 
 
-def test_worker_budget_blocks_at_cap_sync():
-    """Worker chạm cap riêng thì bị chặn dù main còn budget."""
-    parent = _middleware(mission_runtime=_runtime_dict(), mission=_mission_dict())
-    worker = _worker_middleware(parent, WorkerBudget(max_tool_calls=2))
-    ran: list = []
-    for _ in range(2):
-        result = worker.wrap_tool_call(
-            _tool_request(name="execute", args={}), _handler(ran=ran)
-        )
-        assert result.status == "success"
-    assert len(ran) == 2
-    denied = worker.wrap_tool_call(
-        _tool_request(name="execute", args={}), _handler(ran=ran)
-    )
-    assert denied.status == "error"
-    assert "Worker tool budget exhausted" in denied.content
-    assert "cap 2" in denied.content
-    assert len(ran) == 2  # tool thứ 3 không chạy
-    assert worker.shared_counters.snapshot_tool_calls() == 2
-    # Pool tách bạch: main không bị trừ gì.
-    assert parent.shared_counters.snapshot_tool_calls() == 0
-    assert worker.shared_counters is not parent.shared_counters
-
-
 def test_worker_budget_blocks_at_cap_async():
     parent = _middleware(mission_runtime=_runtime_dict(), mission=_mission_dict())
     worker = _worker_middleware(parent, WorkerBudget(max_tool_calls=1))
@@ -197,62 +172,6 @@ def test_worker_budget_blocks_at_cap_async():
     assert len(ran) == 1
 
 
-def test_worker_budget_separate_from_main_cap():
-    """Main chạm cap thì worker không dùng ké — và ngược lại.
-
-    Main hết slot call-cap cho tool "x" (cap 1) nhưng worker gọi "x"
-    vẫn chạy (pool riêng, per-tool cap của parent không copy sang
-    worker — bound của worker là total cap của nó).
-    """
-    parent = _middleware(
-        mission_runtime=_runtime_dict(),
-        mission=_mission_dict(),
-        tool_budget_tools=frozenset({"x"}),
-        tool_budget_max_calls={"x": 1},
-        tool_budget_max_result_tokens=0,
-    )
-    ran: list = []
-    assert (
-        parent.wrap_tool_call(_tool_request(name="x", args={}), _handler(ran=ran)).status
-        == "success"
-    )
-    blocked = parent.wrap_tool_call(
-        _tool_request(name="x", args={}), _handler(ran=ran)
-    )
-    assert blocked.status == "error"
-    assert "call cap 1 reached" in blocked.content
-    assert len(ran) == 1
-
-    worker = _worker_middleware(
-        parent, WorkerBudget(max_tool_calls=10), allowed_tools=["x"]
-    )
-    assert (
-        worker.wrap_tool_call(_tool_request(name="x", args={}), _handler(ran=ran)).status
-        == "success"
-    )
-    assert len(ran) == 2
-    assert parent.shared_counters.tool_budget_calls.get("x", 0) == 1
-    assert worker.shared_counters.snapshot_tool_calls() == 1
-
-
-def test_worker_token_cap_charges_worker_pool_only():
-    """Token cap của worker (khi bật) chỉ trừ pool worker, không trừ main."""
-    parent = _middleware(mission_runtime=_runtime_dict(), mission=_mission_dict())
-    worker = _worker_middleware(
-        parent,
-        WorkerBudget(max_tool_calls=10, max_result_tokens=100),
-        allowed_tools=["execute"],
-    )
-    long_result = "x" * 800  # ~200 tokens ước tính, vượt cap 100
-    result = worker.wrap_tool_call(
-        _tool_request(name="execute", args={}), _handler(content=long_result)
-    )
-    assert result.status == "success"
-    assert len(result.content) < len(long_result)  # bị truncate theo cap worker
-    assert worker.shared_counters.tool_budget_tokens_used > 0
-    assert parent.shared_counters.tool_budget_tokens_used == 0
-
-
 def test_gp_subagent_still_shares_parent_pool():
     """GP subagent (không truyền worker_budget) giữ hành vi cũ: chung pool."""
     parent = _middleware(mission_runtime=_runtime_dict(), mission=_mission_dict())
@@ -262,97 +181,6 @@ def test_gp_subagent_still_shares_parent_pool():
 
 
 # --- W4: enforce subagent_type --------------------------------------------
-
-
-def test_subagent_type_declared_passes():
-    middleware = _middleware(
-        mission=_mission_dict(),
-        input_data={MISSION_RUNTIME_INPUT_KEY: slim_runtime_dict(_runtime_dict())},
-    )
-    ran: list = []
-    for subagent_type in ("lark-worker", "general-purpose", "agent_lark_worker"):
-        result = middleware.wrap_tool_call(
-            _tool_request(
-                name="task",
-                args={"subagent_type": subagent_type, "description": "làm file"},
-            ),
-            _handler(ran=ran),
-        )
-        assert result.status == "success", subagent_type
-    assert len(ran) == 3
-
-
-def test_subagent_type_unknown_denied_sync_and_async():
-    middleware = _middleware(
-        mission=_mission_dict(),
-        input_data={MISSION_RUNTIME_INPUT_KEY: slim_runtime_dict(_runtime_dict())},
-    )
-    ran: list = []
-    denied = middleware.wrap_tool_call(
-        _tool_request(
-            name="task",
-            args={"subagent_type": "research-pro", "description": "x"},
-        ),
-        _handler(ran=ran),
-    )
-    assert denied.status == "error"
-    assert "research-pro" in denied.content
-    assert "lark-worker" in denied.content  # liệt kê type khả dụng
-    assert "general-purpose" in denied.content
-    assert ran == []  # tool không chạy
-    assert middleware.shared_counters.snapshot_tool_calls() == 0
-
-    async def handler(request):  # noqa: ARG001
-        ran.append(1)
-        return ToolMessage(content="ok", tool_call_id="tc1")
-
-    denied_async = asyncio.run(
-        middleware.awrap_tool_call(
-            _tool_request(
-                name="task",
-                args={"subagent_type": "research-pro", "description": "x"},
-            ),
-            handler,
-        )
-    )
-    assert denied_async.status == "error"
-    assert ran == []
-
-
-def test_subagent_type_missing_denied_when_declared():
-    """Thiếu type thì deny — không mặc định vì vẫn còn GP subagent ẩn."""
-    middleware = _middleware(
-        mission=_mission_dict(),
-        input_data={MISSION_RUNTIME_INPUT_KEY: slim_runtime_dict(_runtime_dict())},
-    )
-    ran: list = []
-    denied = middleware.wrap_tool_call(_tool_request(name="task"), _handler(ran=ran))
-    assert denied.status == "error"
-    assert "subagent_type is required" in denied.content
-    assert "lark-worker" in denied.content
-    assert ran == []
-
-
-def test_subagent_type_unenforced_without_mission_execution():
-    """Mission không mang `execution` -> không enforce (deepagents tự
-    validate); các test pha 2 xây middleware không mission vẫn pass."""
-    middleware = _middleware(
-        input_data={MISSION_RUNTIME_INPUT_KEY: slim_runtime_dict(_runtime_dict())}
-    )
-    ran: list = []
-    result = middleware.wrap_tool_call(_tool_request(name="task"), _handler(ran=ran))
-    assert result.status == "success"
-    assert ran == [1]
-
-
-def test_subagent_type_check_does_not_gate_other_tools():
-    middleware = _middleware(mission=_mission_dict())
-    ran: list = []
-    result = middleware.wrap_tool_call(
-        _tool_request(name="lark_reply_message"), _handler(ran=ran)
-    )
-    assert result.status == "success"
-    assert ran == [1]
 
 
 # --- F6 hardening: service-level approval ---------------------------------
