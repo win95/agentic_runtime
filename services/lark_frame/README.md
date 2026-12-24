@@ -97,11 +97,22 @@ the bot's output. `PLATFORM_BASE_URL` / `PLATFORM_API_KEY` are then unused.
 | `OPENMAUSBOT_API_BASE` | no | OpenMausBot UI/API base, default `http://openmausbot:8799`. |
 | `OPENMAUSBOT_API_TOKEN` | no | Bearer token file for reading run results, default `/run/openmausbot/api-token`. |
 | `OPENMAUSBOT_REPLY_TIMEOUT` | no | Max seconds to wait for a bot answer, default `180`. |
+| `OPENMAUSBOT_DELIVER_TIMEOUT` | no | Seconds to wait for OpenMausBot to accept a message, per attempt, default `30`. |
+| `OPENMAUSBOT_DELIVER_ATTEMPTS` | no | Attempts on a timeout or connection error, default `3`. Every attempt reuses the delivery id, so OpenMausBot returns the run it already started instead of starting a second one. |
+| `LARK_USER_MAX_INFLIGHT` | no | Turns one user may have running on one bot at once, default `1`; `0` turns the per-user line off. |
+| `LARK_USER_MAX_QUEUED` | no | Turns of one user that may wait behind the running ones, default `3`. One more is refused with a notice. |
+| `LARK_USER_QUEUE_TIMEOUT` | no | Seconds a waiting turn waits before the user is asked to resend, default `300`. |
+| `LARK_RATE_LIMIT_PER_MINUTE` | no | Messages per user per minute per bot, default `10`. |
+| `LARK_BOT_MAX_INFLIGHT` | no | Turns handed to one OpenMausBot bot at once, default `5`. Re-read every 10 min from OpenMausBot's `threads.maxConcurrentPerBot` when that is set, so the two stay equal. `0` turns the per-bot line off. |
+| `LARK_BOT_MAX_QUEUED` | no | Turns that may wait for a bot slot, default `20`. One more gets "Hệ thống đang quá tải". |
+| `LARK_BOT_QUEUE_TIMEOUT` | no | Seconds a turn waits for a bot slot before the user is asked to resend, default `300`. |
+| `LARK_HANDLER_THREADS` | no | Worker threads per Lark app, default `32`. They run the checks before a turn starts (identity lookup, Staff gate, card dispatch); the turn itself then runs on its own thread. |
 | `LARK_OPENMAUSBOT_ROUTES` | no | JSON routing rules for the default Lark bot, default `{"default":"Lark_Assistant","routes":[]}` (no `/crm` prefix: each Lark bot maps 1:1 to one MausBot bot). Optional rules may match `chat_id` or `sender` (or a `prefix`); first match wins. |
 | `USER_SERVICE_URL` / `USER_SERVICE_API_KEY` | no | Identity enrichment via user_service by-identity (union first, then open_id). Empty or unreachable = empty identity, forwarding continues (fail-open). |
 | `LARK_USER_GATE` | no | Default off (open). `staff` lets into `Agent_CRM` only the people in the CRM **Staff** table (email or Lark account), as answered by user_service (needs `USER_SERVICE_URL`/`USER_SERVICE_API_KEY` and `AWING_BASE_MCP_URL` to feed it). `1` blocks verified unknown/disabled user_service users instead. Both apply to `Agent_CRM` only, fail open when their source is down, and do not dedupe-mark blocked messages. |
 | `LARK_PROVISION_EMAIL_DOMAINS` | no | Default `awing.vn`. An unknown sender whose Lark contact email ends with one of these (comma-separated) domains is created in user_service and linked by `union:<union_id>`, so both bots see their name/email from the first message. Empty = off. Ignored while `LARK_USER_GATE=1` (identity gate) is on; still on with `staff`. |
 | `LARK_HISTORY_MAX_CHARS` / `LARK_HISTORY_TTL_SECONDS` | no | Per bot+session history in Redis, char cap only (default 7000), sliding TTL (default 86400). `bắt đầu lại` / `/reset` clears one bot's history. |
+| `LARK_CONVERSATION_LOG_URL` / `LARK_CONVERSATION_LOG_RETENTION_DAYS` | no | Postgres URL for the durable turn log (`conversation_log.py`); the database is created on first use. The OpenMausBot compose sets it to the `bot_data` database on `user-postgres`; set it empty to turn the log off. Rows older than the retention (default 180 days, `0` = keep) are deleted once a day. With the log on, user feedback is stored in `turn_feedback`: emoji reactions on bot answers (value = Lark `emoji_type`; removal sets `removed_at`), a message starting `Góp ý:` (stored, acknowledged, **not** sent to the bot; tied to the bot message it replies to, else to the sender's latest turn in that chat), CRM choice-button taps and `bắt đầu lại`/`/reset`. Reactions need the events `im.message.reaction.created_v1` / `deleted_v1` subscribed (with the permission Lark asks for) on each app. |
 | (file links) | no | `Agent_CRM` instruction tells the bot to write user files to `/home/node/output/`, call the `file-link-mcp` tool `upload_file_for_download`, and include the presigned download link (24h) in the reply. Interim until real Lark file send; see deploy doc section 8. |
 | `LARK_CRM_APP_ID` / `LARK_CRM_APP_SECRET` | no | Second Lark Custom App wired 1:1 to the CRM MausBot bot — users pick that bot in the Lark chat list. Both or neither; partial config disables it with a log error. Empty = single-app behaviour. See deploy doc section 9. |
 | `LARK_CRM_BOT_NAME` | no | MausBot bot the CRM app forwards to, default `Agent_CRM`. |
@@ -112,6 +123,25 @@ the bot's output. `PLATFORM_BASE_URL` / `PLATFORM_API_KEY` are then unused.
 `LARK_USER_GATE=staff`: user_service is the CRM authorization center. lark-frame copies the Staff table into it (`crm_lookup(kind=staff)` → `PUT /admin/crm/staff`, at start and every 10 min while the CRM app is configured) and asks it who is in (`GET /authz/crm/subject`, cached 1 min); awing-base asks it whose data a person may see (services/user_service/README.md, "CRM authorization"). A blocked sender gets one line, plus the "Gửi yêu cầu cấp quyền" button when `LARK_ACCESS_REQUEST=1`; that button and the admin's answer pass the gate. "Đã thêm xong" syncs Staff now and asks again: the requester is told only once they are in it, otherwise the admin sees "chưa thấy … trong bảng Staff" and can tap again. (`permission`, the removed `crm_access` mode, is read as `staff`.) CRM admins and ops-alert recipients = the env lists plus user_service permissions `crm_admin` / `ops_alert` (see services/user_service/README.md).
 
 user_service is optional. When it is not configured, down, or has no record for the sender, the identity line ("Người dùng hiện tại: name (email)") is built from the Lark contact directory instead, for every sender. `LARK_USER_GATE=1` blocks unknown/disabled user_service accounts; `staff` asks user_service whether the sender is in the Staff copy.
+
+### How turns wait (capacity)
+
+The frame controls how many turns reach OpenMausBot, so a busy bot makes people wait in line rather than fail. Every hand-off goes through `forward_to_openmausbot`, which covers messages, the CRM hand-off and card actions. A turn passes these checks in order:
+
+| Step | Limit | When it is full |
+| --- | --- | --- |
+| Lark SDK chat queue (WS mode) | One handler at a time per chat. A handler only runs the checks below and starts the turn on its own thread, so it returns within a few seconds. | The next event in that chat waits for that handler. |
+| Handler threads | `LARK_HANDLER_THREADS` (32) per Lark app, for those checks (identity lookup, Staff gate). Waiting turns do not hold them. | The Lark SDK waits for a free thread. |
+| Rate limit | `LARK_RATE_LIMIT_PER_MINUTE` (10) per user per bot. | The turn is dropped. The user gets a notice the first time in each window. |
+| Per-user line | `LARK_USER_MAX_INFLIGHT` (1) running and `LARK_USER_MAX_QUEUED` (3) waiting per user per bot. Bot-to-bot (peer) turns skip it. | Waiting: "Mình đang trả lời câu trước của bạn…". Line full: refused. After `LARK_USER_QUEUE_TIMEOUT`: the user is asked to resend. |
+| Per-bot line | `LARK_BOT_MAX_INFLIGHT` (5) running and `LARK_BOT_MAX_QUEUED` (20) waiting per OpenMausBot bot. | Waiting: "Bot đang bận, câu của bạn đang đứng thứ N…", unless the user already got the per-user notice; peers get no notice. Line full: "Hệ thống đang quá tải…". After `LARK_BOT_QUEUE_TIMEOUT`: the user is asked to resend. |
+| Hand-off | `OPENMAUSBOT_DELIVER_TIMEOUT` (30 s) × `OPENMAUSBOT_DELIVER_ATTEMPTS` (3). | The frame retries with the same delivery id. OpenMausBot dedupes on that id, so a slow accept never starts a second run. The "OpenMausBot chưa trả lời được" notice appears only after the last attempt fails. |
+
+Both lines are FIFO and release their slot when the turn ends, including on error.
+
+The per-bot limit should equal OpenMausBot's own thread limit, `threads.maxConcurrentPerBot`. The frame reads that value from `GET /api/config` at startup and every 10 minutes after that. If the value is unset or cannot be read, the frame keeps its current limit.
+
+A turn refused at either line is written to the conversation log with status `queue_full`, `queue_timeout`, `bot_queue_full` or `bot_queue_timeout`. The frame log shows the same events as `decision=user_queue_*`, `bot_queue_*` and `openmausbot_deliver_retry`.
 
 ### UX features (all default off)
 
@@ -157,7 +187,7 @@ platform's `redis` service.
 
 ## Health
 
-- `GET /healthz` — liveness: `{"status": "ok", "transport": ..., "uptime_seconds": N, "apps": {"default": {"connected": ..., "fixed_bot": ..., "last_event_age_seconds": ...}, "crm": {...}}}`. Per Lark app: WS liveness (`null` = unknown yet / webhook mode) and seconds since its last inbound event. Status stays `ok` when one app is down — the other keeps serving.
+- `GET /healthz` — liveness: `{"status": "ok", "transport": ..., "uptime_seconds": N, "apps": {"default": {"connected": ..., "fixed_bot": ..., "last_event_age_seconds": ...}, "crm": {...}}}`. Per Lark app: WS liveness (`null` = unknown yet / webhook mode) and seconds since its last inbound event. Status stays `ok` when one app is down — the other keeps serving. `"bot_queue": {"limit": 5, "bots": {"Agent_CRM": {"running": 2, "waiting": 0}}}` shows the per-bot line: the current limit and, per bot that has had a turn, how many are running and waiting.
 - `GET /readyz` — 200 only when the platform's `GET /health` answers.
 - In `websocket` mode the two endpoints run on a separate health-only server (`FRAME_HEALTH_PORT`, default `8003`), started before the WS connects — so `/healthz` answers even while the WS is down/reconnecting. It serves no POST routes (`/lark/events` is 404 there).
 
@@ -165,10 +195,12 @@ platform's `redis` service.
 
 | File | What |
 | --- | --- |
-| `routing.py` | Pure routing logic (no I/O): allowlist, @bot, rate limit, session id, seen-set. Shared by both transports. |
+| `routing.py` | Pure routing logic (no I/O): allowlist, @bot, rate limit, session id, seen-set, and `UserTurnGate`, the FIFO line used for both the per-user and the per-bot limit. Shared by both transports. |
+| `openmausbot.py` | Hand-off to OpenMausBot: webhook delivery over the Unix socket, with retries that reuse the delivery id; polling for run output; reading `threads.maxConcurrentPerBot`. |
 | `platform.py` | Outbound HTTP (urllib): sync user, enqueue, platform health, the frame's own Lark sends, bot identity. |
 | `webhook.py` | `ThreadingHTTPServer` + per-app verification (SHA256, `app_id`, token, AES decrypt) + card dispatch; app identity threaded through routing/identity/history/reply. |
-| `channel.py` | WS mode via `lark_oapi.channel.FeishuChannel`, one supervised connection per Lark app (default + optional CRM app), each on its own event loop. |
+| `channel.py` | WS mode via `lark_oapi.channel.FeishuChannel`, one supervised connection per Lark app (default + optional CRM app), each on its own event loop with its own handler pool (`LARK_HANDLER_THREADS`). |
+| `conversation_log.py` | Durable turn log in Postgres: `conversation_turns` (one row per forwarded turn: bot, app, event, status, chat/thread ids, user open_id/email/name, question, raw answer with directives, run_id, latency, the bot's reply message_ids) `bot_messages` (bot's Lark message_id → turn) and `turn_feedback` (reaction / comment / button / reset). One writer thread; a write failure only logs and never delays a reply. |
 | `mausbot_context.py` | Identity lookup (user_service, cached, fail-open) + per bot+session history (Redis, char cap). |
 | `__main__.py` | Env → config → transport switch. |
 
@@ -178,6 +210,7 @@ platform's `redis` service.
 2. The rate-limit notice (first drop in a window).
 3. The platform-down notice (first in 5 min/user).
 4. The echo test (Step 2 verify).
+5. The line notices: waiting, line full, wait timed out (per user and per bot; see "How turns wait").
 
 Every other reply comes from the agent (platform path: the mission's own
 reply tool; forwarding mode: the bot's output relayed by the frame), plus

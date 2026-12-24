@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlparse
 # the already-running loop, and start() then dies with
 # "This event loop is already running" (seen live 2026-11-26).
 from lark_oapi.channel import FeishuChannel  # noqa: E402
+from lark_oapi.channel.config import InboundConfig  # noqa: E402
 
 from services.lark_frame.routing import (
     NormalizedMessage,
@@ -26,6 +27,7 @@ from services.lark_frame.webhook import (
     LarkApp,
     dispatch_card_action,
     handle_message_event,
+    handle_reaction_event,
     start_health_server,
 )
 
@@ -158,7 +160,14 @@ def normalize_channel_message(msg) -> NormalizedMessage | None:
     for m in getattr(msg, "mentions", None) or []:
         open_id = getattr(m, "open_id", "") or ""
         if open_id:
-            mentions.append(open_id)
+            mentions.append(
+                {
+                    "id": {"open_id": open_id},
+                    "key": getattr(m, "key", "") or "",
+                    "name": getattr(m, "name", "") or "",
+                    "is_bot": bool(getattr(m, "is_bot", False)),
+                }
+            )
     # The SDK normalizes content into content_text; raw_content_type
     # carries the original Lark msg_type ("text", "image", ...).
     msg_type = getattr(msg, "raw_content_type", "") or "text"
@@ -180,7 +189,11 @@ def normalize_channel_message(msg) -> NormalizedMessage | None:
         sender_type="app" if getattr(sender, "is_bot", False) else "user",
         sender_id=sender_id,
         text=getattr(msg, "content_text", "") or "",
-        mentions=mentions,
+        mentions=[m["id"]["open_id"] for m in mentions],
+        mention_names={m["id"]["open_id"]: m["name"] for m in mentions if m["name"]},
+        mention_bots=[m["id"]["open_id"] for m in mentions if m["is_bot"]],
+        mention_tokens=[t for m in mentions for t in (m["key"], f"@{m['name']}") if t and t != "@"],
+        mention_owner={t: m["id"]["open_id"] for m in mentions for t in (m["key"], f"@{m['name']}") if t and t != "@"},
         msg_type=msg_type,
         parent_id=parent_id,
         thread_id=thread_id,
@@ -193,6 +206,12 @@ def _build_channel(state: FrameState, app: LarkApp) -> FeishuChannel:
         app_id=app.app_id,
         app_secret=app.app_secret,
         domain="https://open.larksuite.com",
+        # "own" (the SDK default) only passes reactions on messages the SDK
+        # itself sent; the frame sends over HTTP, so take all and let the
+        # conversation log keep only those on logged bot answers.
+        inbound=InboundConfig(
+            reaction_notifications="all" if state.conversations.enabled else "off"
+        ),
     )
 
     async def on_message(msg) -> None:
@@ -221,8 +240,16 @@ def _build_channel(state: FrameState, app: LarkApp) -> FeishuChannel:
                 "chat_type": normalized.chat_type,
                 "message_type": normalized.msg_type,
                 "content": content_json,
+                # Full mentions (key, name, bot flag): names strip "@AAMP
+                # CLI"-style tokens and identify the other bot (LARK_BOT_DIALOG).
                 "mentions": [
-                    {"id": {"open_id": m}} for m in normalized.mentions
+                    {
+                        "id": {"open_id": m},
+                        "key": next((t for t, o in normalized.mention_owner.items() if o == m and t.startswith("@_")), ""),
+                        "name": normalized.mention_names.get(m, ""),
+                        "is_bot": m in normalized.mention_bots,
+                    }
+                    for m in normalized.mentions
                 ],
             },
             "sender": {
@@ -258,6 +285,21 @@ def _build_channel(state: FrameState, app: LarkApp) -> FeishuChannel:
         }
         await asyncio.to_thread(dispatch_card_action, state, payload, app)
 
+    async def on_reaction(event) -> None:
+        app.connected = True
+        raw_event = (getattr(event, "raw", None) or {}).get("event") or {}
+        operator = getattr(event, "operator", None)
+        await asyncio.to_thread(
+            handle_reaction_event,
+            state,
+            app,
+            message_id=getattr(event, "message_id", "") or "",
+            emoji_type=getattr(event, "emoji_type", "") or "",
+            open_id=getattr(operator, "open_id", "") or "",
+            action=getattr(event, "action", "") or "",
+            operator_type=str(raw_event.get("operator_type") or "user"),
+        )
+
     async def on_reconnecting() -> None:
         app.connected = False
         logger.warning("Lark WS channel reconnecting (app=%s)...", app.name)
@@ -272,10 +314,29 @@ def _build_channel(state: FrameState, app: LarkApp) -> FeishuChannel:
 
     channel.on("message", on_message)
     channel.on("cardAction", on_card_action)
+    channel.on("reaction", on_reaction)
     channel.on("reconnecting", on_reconnecting)
     channel.on("reconnected", on_reconnected)
     channel.on("error", on_error)
     return channel
+
+
+async def _connect(state: FrameState, app: LarkApp, channel) -> None:
+    """Run one app's channel on a loop with its own handler thread pool.
+
+    Every handler runs via ``asyncio.to_thread``. It does the checks before a
+    turn (identity lookup, Staff gate) and then starts the turn on its own
+    thread, so a slow user-service can hold a handler for a few seconds; the
+    default pool (CPU count + 4) is small for that.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    executor = ThreadPoolExecutor(
+        max_workers=max(1, state.config.handler_threads),
+        thread_name_prefix=f"lark-{app.name}",
+    )
+    asyncio.get_running_loop().set_default_executor(executor)
+    await channel.connect()
 
 
 def _serve_app(state: FrameState, app: LarkApp) -> None:
@@ -288,7 +349,7 @@ def _serve_app(state: FrameState, app: LarkApp) -> None:
             app.name,
         )
         try:
-            asyncio.run(channel.connect())
+            asyncio.run(_connect(state, app, channel))
         except Exception as exc:  # noqa: BLE001 — one app down, rest serve
             app.connected = False
             logger.error(
@@ -325,6 +386,7 @@ async def run_channel(state: FrameState) -> None:
     else:
         apps = state.apps
     state.ensure_all_bot_open_ids()
+    state.start_bot_limit_sync()
     if state.crm_app:
         state.staff.start()  # feed the CRM authorization center (user-service)
     threads = [

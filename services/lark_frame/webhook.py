@@ -21,6 +21,8 @@ from services.lark_frame import platform as platform_io
 from services.lark_frame import crm_actions
 from services.lark_frame import lark_cards
 from services.lark_frame import reply_delivery
+from services.lark_frame.bot_dialog import BotDialog
+from services.lark_frame.conversation_log import ConversationLog
 from services.lark_frame.mcp_client import ping as mcp_ping
 from services.lark_frame.mausbot_context import (
     CRM_BOT_NAMES,
@@ -43,8 +45,15 @@ from services.lark_frame.routing import (
     RATE_LIMIT_TEXT,
     REFUSAL_TEXT,
     ROUTER_ERROR_TEXT,
+    BOT_QUEUE_FULL_TEXT,
+    BOT_QUEUE_TIMEOUT_TEXT,
+    BOT_QUEUE_WAIT_TEXT,
+    USER_QUEUE_FULL_TEXT,
+    USER_QUEUE_TIMEOUT_TEXT,
+    USER_QUEUE_WAIT_TEXT,
     NormalizedMessage,
     RateLimiter,
+    UserTurnGate,
     RouteDecision,
     SeenSet,
     route_message,
@@ -88,6 +97,15 @@ CRM_FILE_LINK_GUIDANCE = (
     "họ (workspace_files action=list/fetch); file nằm dưới /home/node/input/."
 )
 RESET_KEYWORDS = frozenset({"bắt đầu lại", "/reset"})
+# "Góp ý: …" (conversation log on): stored as feedback on the bot answer
+# it replies to (else the sender's latest turn), not sent to the bot. The
+# colon is required so "góp ý giúp mình …" stays a normal question.
+FEEDBACK_PREFIX = re.compile(r"^\s*(?:góp\s*ý|gop\s*y|feedback)\s*[:：]\s*(.+)$", re.IGNORECASE | re.DOTALL)
+FEEDBACK_ACK_TEXT = "Cảm ơn bạn, mình đã ghi lại góp ý này để cải thiện câu trả lời."
+REACTION_EVENTS = {
+    "im.message.reaction.created_v1": "added",
+    "im.message.reaction.deleted_v1": "removed",
+}
 
 # Phase 6 (final, F6 hardening): the only card actions the bot knows.
 # Anything else is refused at the card path instead of enqueued as a
@@ -142,6 +160,25 @@ class FrameConfig:
     openmausbot_api_base: str = "http://openmausbot:8799"
     openmausbot_api_token: str = "/run/openmausbot/api-token"
     openmausbot_reply_timeout: int = 180
+    # Hand-off to OpenMausBot: seconds per attempt, attempts (same delivery id).
+    openmausbot_deliver_timeout: float = 30.0
+    openmausbot_deliver_attempts: int = 3
+    # Per user and bot: turns running at once, turns waiting behind them, and
+    # how long one may wait (seconds). user_max_inflight <= 0 turns this off.
+    user_max_inflight: int = 1
+    user_max_queued: int = 3
+    user_queue_timeout: float = 300.0
+    rate_limit_per_minute: int = 10
+    # Per OpenMausBot bot: turns handed off at once (kept equal to OpenMausBot's
+    # threads.maxConcurrentPerBot, re-read from its /api/config), turns waiting
+    # in line, and how long one may wait. bot_max_inflight <= 0 turns this off.
+    bot_max_inflight: int = 5
+    bot_max_queued: int = 20
+    bot_queue_timeout: float = 300.0
+    bot_limit_sync_seconds: float = 600.0
+    # Worker threads per Lark app event loop (each turn holds one while it
+    # waits for OpenMausBot; the Python default is only CPU count + 4).
+    handler_threads: int = 32
     # Routing rules JSON: default bot + prefix/chat/sender routes.
     openmausbot_routes: dict = field(default_factory=dict)
     # Identity enrichment via user_service (fail-open; empty = skipped).
@@ -161,6 +198,10 @@ class FrameConfig:
     # Conversation history: char cap only (no turn cap), sliding TTL.
     history_max_chars: int = 7000
     history_ttl_seconds: int = 86400
+    # Durable log of every turn in Postgres (conversation_log.py), raw
+    # material for training/eval data. Empty URL = off.
+    conversation_log_url: str = ""
+    conversation_log_retention_days: int = 180
     # Second Lark app (env LARK_CRM_APP_ID/SECRET): a dedicated bot in
     # the Lark chat list wired 1:1 to the CRM MausBot bot, so users
     # pick the bot in the chat list. Empty = feature off and
@@ -188,6 +229,11 @@ class FrameConfig:
     # LARK_HANDOFF: Lark_Assistant's [[CHUYEN_CRM]] forwards the question
     # to Agent_CRM and answers in the same chat.
     handoff: bool = False
+    # LARK_BOT_DIALOG (experiment): the two bots @-call each other in a
+    # group ([[HOI_BOT: …]]); see bot_dialog.py.
+    bot_dialog: bool = False
+    bot_dialog_max_turns: int = 6
+    bot_dialog_peers: str = ""
     # LARK_CRM_BUTTONS: [[NUT: A | B]] -> one-tap buttons.
     crm_buttons: bool = False
     # LARK_ACCESS_REQUEST: [[XIN_QUYEN]] -> "request access" button that
@@ -227,6 +273,7 @@ class LarkApp:
     allowlist: set = field(default_factory=set)
     allow_all: bool = False
     bot_open_id: str | None = None  # fetched at startup when unset
+    display_name: str = ""  # the bot's name in Lark (bot/v3/info app_name)
     verification_token: str = ""
     encrypt_key: str = ""
     # WS liveness for /healthz: None = not known yet / webhook mode.
@@ -259,7 +306,14 @@ class FrameState:
 
     def __init__(self, config: FrameConfig):
         self.config = config
-        self.rate_limiter = RateLimiter()
+        self.rate_limiter = RateLimiter(per_minute=config.rate_limit_per_minute)
+        self.user_turns = UserTurnGate(
+            max_inflight=config.user_max_inflight, max_queued=config.user_max_queued
+        )
+        self.bot_turns = UserTurnGate(
+            max_inflight=config.bot_max_inflight, max_queued=config.bot_max_queued
+        )
+        self._bot_limit_sync_started = False
         self.seen = SeenSet(config.redis_url, broker_redis_url=config.broker_redis_url)
         self.started_at = time.time()
         self.default_app = LarkApp(
@@ -317,6 +371,12 @@ class FrameState:
         self._contacts_lock = threading.Lock()
         self.cards = reply_delivery.CardCache(redis_client=getattr(self.seen, "_redis", None))
         self.ops = reply_delivery.OpsAlerter()
+        self.bot_dialog = (
+            BotDialog(config.bot_dialog_max_turns, config.bot_dialog_peers) if config.bot_dialog else None
+        )
+        self.conversations = ConversationLog(
+            config.conversation_log_url, config.conversation_log_retention_days
+        )
         self._bot_id_retry_started = False
 
     @property
@@ -393,9 +453,13 @@ class FrameState:
     def ensure_bot_open_id(self, app: LarkApp | None = None) -> None:
         """Learn one app's bot open_id once (for @bot detection)."""
         app = app or self.default_app
-        if app.bot_open_id:
+        # A preset open_id (LARK_BOT_OPEN_ID) still needs the bot's name for
+        # bot dialog (BotDialog.learn matches the other bot by name).
+        if app.bot_open_id and app.display_name:
             return
-        app.bot_open_id = platform_io.fetch_bot_open_id(app.app_id, app.app_secret)
+        info = platform_io.fetch_bot_info(app.app_id, app.app_secret)
+        app.bot_open_id = app.bot_open_id or info.get("open_id") or None
+        app.display_name = app.display_name or info.get("app_name") or ""
         if app.bot_open_id:
             logger.info("Lark bot open_id resolved (app=%s)", app.name)
         else:
@@ -417,6 +481,35 @@ class FrameState:
                 )
         if any(not app.bot_open_id for app in self.apps):
             self.start_bot_id_retry()
+
+    def sync_bot_limit(self) -> None:
+        """Service call: match the per-bot line to OpenMausBot's thread limit."""
+        cfg = self.config
+        if not self.bot_turns.enabled or not cfg.openmausbot_api_base:
+            return
+        limit = omb_io.fetch_thread_limit(cfg.openmausbot_api_base, cfg.openmausbot_api_token)
+        if limit and limit != self.bot_turns.max_inflight:
+            logger.info(
+                "per-bot line: OpenMausBot runs %d threads per bot (was %d)",
+                limit, self.bot_turns.max_inflight,
+            )
+            self.bot_turns.set_limit(limit)
+
+    def start_bot_limit_sync(self) -> None:
+        """Service call: read OpenMausBot's thread limit now and every few minutes."""
+        if self._bot_limit_sync_started or not self.bot_turns.enabled:
+            return
+        self._bot_limit_sync_started = True
+
+        def loop() -> None:
+            while True:
+                try:
+                    self.sync_bot_limit()
+                except Exception as exc:  # noqa: BLE001 — keep the last limit
+                    logger.warning("per-bot line: limit sync failed: %s", exc)
+                time.sleep(max(30.0, self.config.bot_limit_sync_seconds))
+
+        threading.Thread(target=loop, daemon=True, name="bot-limit-sync").start()
 
     def start_bot_id_retry(self, interval: float = BOT_ID_RETRY_SECONDS) -> None:
         """Service call: keep trying unknown bot ids (startup DNS/network
@@ -510,11 +603,17 @@ def normalize_message_event(event: dict) -> NormalizedMessage | None:
     mentions = []
     mention_tokens = []
     mention_owner = {}
+    mention_names = {}
+    mention_bots = []
     for m in message.get("mentions") or []:
         mid = (m or {}).get("id") or {}
         open_id = mid.get("open_id")
         if open_id:
             mentions.append(open_id)
+            if (m or {}).get("name"):
+                mention_names[open_id] = m["name"]
+            if (m or {}).get("is_bot") or (m or {}).get("mentioned_type") == "bot":
+                mention_bots.append(open_id)
         for token in ((m or {}).get("key"), f"@{(m or {}).get('name') or ''}"):
             if token and token != "@" and token not in mention_tokens:
                 mention_tokens.append(token)
@@ -542,6 +641,8 @@ def normalize_message_event(event: dict) -> NormalizedMessage | None:
         mention_tokens=mention_tokens,
         mention_owner=mention_owner,
         attachment=attachment,
+        mention_names=mention_names,
+        mention_bots=mention_bots,
     )
 
 
@@ -838,9 +939,189 @@ def select_openmausbot_bot(
     return default, effective
 
 
-def forward_to_openmausbot(
+def forward_to_openmausbot(state: FrameState, *, identity: dict | None = None, **kwargs) -> str | None:
+    """Service call: one event -> OpenMausBot -> Lark reply; output or None.
+
+    Same arguments as ``_forward_to_openmausbot``; every turn (whatever its
+    outcome) is also written to the conversation log with ``identity``.
+    """
+    turn = {"status": "", "run_id": "", "output": None}
+    started = time.monotonic()
+    user_key = _user_turn_key(state, kwargs)
+    if user_key and not _enter_user_turn(state, user_key, kwargs, turn):
+        _log_turn(state, kwargs, identity, turn, [], started)
+        return None
+    bot_key = ""
+    try:
+        bot_key = _bot_turn_key(state, kwargs)
+        if bot_key and not _enter_bot_turn(state, bot_key, kwargs, turn):
+            bot_key = ""  # never admitted: nothing to release
+            _log_turn(state, kwargs, identity, turn, [], started)
+            return None
+        with platform_io.capture_sent() as sent:
+            result = _forward_to_openmausbot(state, turn=turn, **kwargs)
+    finally:
+        if bot_key:
+            state.bot_turns.release(bot_key)
+        if user_key:
+            state.user_turns.release(user_key)
+    _log_turn(state, kwargs, identity, turn, sent, started)
+    return result
+
+
+def _tell(state, args: dict, text: str) -> None:
+    """Service call: a short notice to the chat of a forwarded turn."""
+    app = args.get("app") or state.default_app
+    platform_io.send_or_reply_text(
+        app.app_id, app.app_secret,
+        chat_id=args.get("chat_id") or "", message_id=args.get("message_id") or "",
+        text=text,
+    )
+
+
+def _bot_turn_key(state, args: dict) -> str:
+    """Per-bot line key: the OpenMausBot bot the turn goes to."""
+    gate = getattr(state, "bot_turns", None)
+    if gate is None or not gate.enabled:
+        return ""
+    return args.get("bot") or "default"
+
+
+def _enter_bot_turn(state, key: str, args: dict, turn: dict) -> bool:
+    """Take one of the bot's OpenMausBot slots, waiting in line; False = not run.
+
+    Bot-to-bot turns take a slot too (they use OpenMausBot threads) but get no
+    notices. A user already told to wait in the per-user line is not told again.
+    """
+    gate = state.bot_turns
+    message_id = args.get("message_id") or ""
+    quiet = bool(args.get("from_peer"))
+    outcome, place = gate.admit(key)
+    if outcome == gate.RUN:
+        return True
+    if outcome == gate.FULL:
+        turn["status"] = "bot_queue_full"
+        state.log_event(event_id=message_id, decision="bot_queue_full", bot=key)
+        if not quiet:
+            _tell(state, args, BOT_QUEUE_FULL_TEXT)
+        return False
+    position = gate.position(key, place)
+    if not quiet and not turn.get("notified"):
+        _tell(state, args, BOT_QUEUE_WAIT_TEXT.format(position=position))
+        turn["notified"] = True
+    waited_from = time.monotonic()
+    admitted = gate.wait(key, place, state.config.bot_queue_timeout)
+    waited_ms = int((time.monotonic() - waited_from) * 1000)
+    if not admitted:
+        turn["status"] = "bot_queue_timeout"
+        state.log_event(
+            event_id=message_id, decision="bot_queue_timeout", bot=key, waited_ms=waited_ms,
+        )
+        if not quiet:
+            _tell(state, args, BOT_QUEUE_TIMEOUT_TEXT)
+        return False
+    state.log_event(
+        event_id=message_id, decision="bot_queue_wait", bot=key,
+        position=position, waited_ms=waited_ms,
+    )
+    return True
+
+
+def _user_turn_key(state, args: dict) -> str:
+    """Gate key (bot + sender) for a user's turn; "" when the gate does not apply."""
+    gate = getattr(state, "user_turns", None)
+    if gate is None or not gate.enabled or args.get("from_peer"):
+        return ""  # bot-to-bot turns are not limited
+    sender = (args.get("payload_extra") or {}).get("sender") or {}
+    open_id = sender.get("open_id") or ""
+    if not open_id:
+        return ""
+    app = args.get("app") or state.default_app
+    return f"{args.get('bot') or ''}|{state.rate_key(app, open_id)}"
+
+
+def _enter_user_turn(state, key: str, args: dict, turn: dict) -> bool:
+    """Take this user's turn slot, waiting in line if needed; False = not run.
+
+    Within one chat the Lark SDK already handles messages one at a time; this
+    adds the same for one user across chats, so one person cannot hold every
+    OpenMausBot slot of a bot. A turn that must wait tells the user once.
+    """
+    gate = state.user_turns
+    message_id = args.get("message_id") or ""
+
+    def tell(text: str) -> None:
+        _tell(state, args, text)
+
+    outcome, place = gate.admit(key)
+    if outcome == gate.RUN:
+        return True
+    if outcome == gate.FULL:
+        turn["status"] = "queue_full"
+        state.log_event(event_id=message_id, decision="user_queue_full", bot=args.get("bot"))
+        tell(USER_QUEUE_FULL_TEXT)
+        return False
+    tell(USER_QUEUE_WAIT_TEXT)
+    turn["notified"] = True
+    waited_from = time.monotonic()
+    admitted = gate.wait(key, place, state.config.user_queue_timeout)
+    waited_ms = int((time.monotonic() - waited_from) * 1000)
+    if not admitted:
+        turn["status"] = "queue_timeout"
+        state.log_event(
+            event_id=message_id, decision="user_queue_timeout",
+            bot=args.get("bot"), waited_ms=waited_ms,
+        )
+        tell(USER_QUEUE_TIMEOUT_TEXT)
+        return False
+    state.log_event(
+        event_id=message_id, decision="user_queue_wait",
+        bot=args.get("bot"), waited_ms=waited_ms,
+    )
+    return True
+
+
+def _log_turn(state, args: dict, identity: dict | None, turn: dict, sent: list, started: float) -> None:
+    """Service call: one forwarded turn -> conversation log (never raises)."""
+    log = getattr(state, "conversations", None)
+    if log is None or not log.enabled:
+        return
+    try:
+        extra = args.get("payload_extra") or {}
+        sender = extra.get("sender") or {}
+        app = args.get("app") or state.default_app
+        ident = identity or {}
+        log.record(
+            bot=args.get("bot") or "",
+            app=getattr(app, "name", ""),
+            event=args.get("event") or "",
+            status=turn.get("status") or "unknown",
+            chat_id=args.get("chat_id") or "",
+            chat_type=extra.get("chat_type"),
+            message_id=args.get("message_id") or "",
+            root_id=extra.get("root_id"),
+            parent_id=extra.get("parent_id"),
+            thread_id=extra.get("thread_id"),
+            user_open_id=sender.get("open_id"),
+            user_id=ident.get("user_id"),
+            user_email=ident.get("email"),
+            user_name=ident.get("display_name"),
+            from_peer=args.get("from_peer"),
+            handoff_from=extra.get("handoff_from"),
+            question=args.get("text") or "",
+            answer=turn.get("output"),
+            run_id=turn.get("run_id"),
+            latency_ms=int((time.monotonic() - started) * 1000),
+            reply_message_ids=sent,
+        )
+    except Exception as exc:  # noqa: BLE001 — logging must not break a reply
+        logger.warning("conversation log: turn not recorded: %s", exc)
+
+
+def _forward_to_openmausbot(
     state: FrameState,
     *,
+    turn: dict,
     text: str,
     chat_id: str,
     message_id: str,
@@ -852,11 +1133,13 @@ def forward_to_openmausbot(
     reply_prefix: str = "",
     allow_handoff: bool = False,
     delivery_key: str = "",
+    dialog_root: str = "",
+    from_peer: bool = False,
 ) -> str | None:
     """Service call: one event -> OpenMausBot -> Lark reply; output or None.
 
     Returns HANDOFF (nothing sent) when ``allow_handoff`` and the bot asked
-    to hand the question to Agent_CRM.
+    to hand the question to Agent_CRM. ``turn`` gets status/run_id/output.
     """
     cfg = state.config
     app = app or state.default_app
@@ -895,12 +1178,20 @@ def forward_to_openmausbot(
             }
         )
     try:
-        receipt = omb_io.deliver(
+        receipt = omb_io.deliver_with_retry(
             cfg.openmausbot_webhook_socket or "",
             cfg.openmausbot_webhook_credential,
             payload,
             delivery_id,
+            timeout=cfg.openmausbot_deliver_timeout,
+            attempts=cfg.openmausbot_deliver_attempts,
             bot=bot,
+            on_retry=lambda attempt, exc: state.log_event(
+                event_id=message_id,
+                decision="openmausbot_deliver_retry",
+                attempt=attempt,
+                error=str(exc)[:200],
+            ),
         )
     except Exception as exc:  # noqa: BLE001 — bridge must not kill the frame
         state.log_event(
@@ -908,6 +1199,7 @@ def forward_to_openmausbot(
             decision="openmausbot_deliver_error",
             error=str(exc)[:200],
         )
+        turn["status"] = "deliver_error"
         if cfg.friendly_errors:
             state.ops.alert(state, "openmausbot_deliver_error", f"bot={bot} {exc}")
         platform_io.send_or_reply_text(
@@ -919,7 +1211,9 @@ def forward_to_openmausbot(
         )
         return None
     run_id = str(receipt.get("runId") or "")
+    turn["run_id"] = run_id
     if not run_id:
+        turn["status"] = "no_run"
         state.log_event(
             event_id=message_id,
             decision="openmausbot_no_run",
@@ -945,7 +1239,9 @@ def forward_to_openmausbot(
         timeout=cfg.openmausbot_reply_timeout,
         token_file=cfg.openmausbot_api_token,
     )
+    turn["output"] = output
     if not output:
+        turn["status"] = "no_output"
         state.log_event(event_id=message_id, decision="openmausbot_no_output", run_id=run_id)
         if cfg.friendly_errors:
             state.ops.alert(state, "openmausbot_no_output", f"bot={bot} run={run_id} (timeout hoặc không có câu trả lời)")
@@ -958,6 +1254,7 @@ def forward_to_openmausbot(
         )
         return None
     if cfg.friendly_errors and reply_delivery.looks_like_failure(output):
+        turn["status"] = "run_failed"
         state.log_event(event_id=message_id, decision="openmausbot_run_failed", run_id=run_id)
         state.ops.alert(state, "openmausbot_run_failed", f"bot={bot} run={run_id}: {output[:300]}")
         platform_io.send_or_reply_text(
@@ -971,7 +1268,14 @@ def forward_to_openmausbot(
     if allow_handoff and cfg.handoff and state.crm_app is not None:
         if lark_cards.parse_directives(output).handoff:
             state.log_event(event_id=message_id, decision="handoff_to_crm", run_id=run_id)
+            turn["status"] = "handoff"
             return HANDOFF
+    if dialog_root and _bot_dialog_send(
+        state, app, chat_id=chat_id, message_id=message_id, output=output,
+        dialog_root=dialog_root, from_peer=from_peer, run_id=run_id,
+    ):
+        turn["status"] = "bot_dialog"
+        return lark_cards.parse_directives(output).text or output
     if not reply_delivery.deliver_reply(
         state,
         app,
@@ -986,7 +1290,9 @@ def forward_to_openmausbot(
             decision="openmausbot_reply_failed",
             run_id=run_id,
         )
+        turn["status"] = "reply_failed"
         return None
+    turn["status"] = "replied"
     state.log_event(
         event_id=message_id,
         decision="openmausbot_replied",
@@ -995,6 +1301,50 @@ def forward_to_openmausbot(
     )
     # History keeps the answer without UI directives.
     return lark_cards.parse_directives(output).text or output
+
+
+def _bot_dialog_send(state, app, *, chat_id, message_id, output, dialog_root, from_peer, run_id) -> bool:
+    """Service call (LARK_BOT_DIALOG): @-call the other bot. True = reply fully sent here.
+
+    An answer to the other bot goes back to it as one @-mention message.
+    An answer to a person is delivered as usual (caller), then a
+    [[HOI_BOT: …]] request follows as an @-mention message.
+    """
+    dialog = state.bot_dialog
+    d = lark_cards.parse_directives(output)
+    if not from_peer and not d.ask_bot:
+        return False
+    other = next((a for a in state.apps if a.name != app.name), None)
+    peer_id = dialog.peer_id(app.name)
+    if other is None or not peer_id:
+        state.log_event(event_id=message_id, decision="bot_dialog_peer_unknown", app=app.name)
+        return False
+    if dialog.take_turn(chat_id, dialog_root) is None:
+        state.log_event(event_id=message_id, decision="bot_dialog_limit", app=app.name)
+        return False
+    if from_peer:
+        body = "\n\n".join(p for p in (d.text, d.ask_bot) if p)
+    else:
+        if d.text and not reply_delivery.deliver_reply(
+            state, app, chat_id=chat_id, message_id=message_id, output=d.text
+        ):
+            state.log_event(event_id=message_id, decision="openmausbot_reply_failed", run_id=run_id)
+        body = d.ask_bot
+    sent = platform_io.send_or_reply_text(
+        app.app_id,
+        app.app_secret,
+        chat_id=chat_id,
+        message_id=message_id,
+        text=BotDialog.mention_text(peer_id, other.display_name or other.name, body),
+    )
+    state.log_event(
+        event_id=message_id,
+        decision="bot_dialog_call" if sent else "bot_dialog_call_failed",
+        app=app.name,
+        to=other.name,
+        run_id=run_id,
+    )
+    return True
 
 
 def _is_crm_bot(state: FrameState, bot: str) -> bool:
@@ -1123,7 +1473,7 @@ def _fixed_bot_text(text: str, mention_tokens=()) -> str:
 
 
 def _run_message_forward(
-    state, msg, bot, effective_text, identity, session_id, app=None
+    state, msg, bot, effective_text, identity, session_id, app=None, from_peer=False
 ) -> None:
     """Service call: history load -> forward -> store, serialized per session."""
     app = app or state.default_app
@@ -1146,6 +1496,12 @@ def _run_message_forward(
                 "message_type": msg.msg_type,
                 "target_bot": bot,
             },
+            dialog_root=(
+                (msg.root_id or msg.message_id)
+                if state.bot_dialog is not None and msg.chat_type in ("group", "topic")
+                else ""
+            ),
+            from_peer=from_peer,
         )
 
 
@@ -1161,6 +1517,8 @@ def _forward_turn(
     session_id,
     extra,
     event="lark.message.receive_v1",
+    dialog_root="",
+    from_peer=False,
 ) -> None:
     """Service call: one user turn with history; hands off to CRM if asked."""
     with state.history.lock(bot, session_id):
@@ -1168,6 +1526,8 @@ def _forward_turn(
             identity_block(identity),
             state.history.load_block(bot, session_id),
         ]
+        if dialog_root:
+            blocks.append(BotDialog.guidance(app, state.apps))
         crm = _is_crm_bot(state, bot)
         blocks.append(CRM_FILE_LINK_GUIDANCE.format(chat_id=chat_id) if crm else _assistant_guidance(state))
         output = forward_to_openmausbot(
@@ -1180,7 +1540,10 @@ def _forward_turn(
             bot=bot,
             instruction_extra="\n".join(b for b in blocks if b),
             app=app,
+            identity=identity,
             allow_handoff=not crm,
+            dialog_root=dialog_root,
+            from_peer=from_peer,
         )
         if output and output != HANDOFF:
             state.history.store(
@@ -1227,6 +1590,7 @@ def _forward_crm_handoff(state, *, app, bot, chat_id, message_id, text, identity
             bot=bot,
             instruction_extra="\n".join(b for b in blocks if b),
             app=app,
+            identity=identity,
             reply_prefix=HANDOFF_PREFIX,
         )
         if output:
@@ -1271,10 +1635,22 @@ def dispatch_message_to_openmausbot(
         app=app.name,
         chat_id=msg.chat_id,
     )
-    result = _resolve_identity(
-        state, union_id, sender_open_id, bot, msg.message_id, app
-    )
-    if _gate_blocks(state, bot, result.outcome, result.identity, sender_open_id):
+    from_peer = decision.reason == "peer_bot"
+    if from_peer and (
+        state.bot_dialog is None or sender_open_id != state.bot_dialog.peer_id(app.name)
+    ):
+        # Only this frame's other bot (learned/pinned open_id) may call;
+        # third-party bots in the group are ignored.
+        state.log_event(event_id=msg.message_id, decision="drop", reason="bot_dialog_unknown_bot", app=app.name)
+        return 200
+    if from_peer:
+        # The other bot of this frame: no user identity, no user gate.
+        result = IdentityResult("peer_bot", None)
+    else:
+        result = _resolve_identity(
+            state, union_id, sender_open_id, bot, msg.message_id, app
+        )
+    if not from_peer and _gate_blocks(state, bot, result.outcome, result.identity, sender_open_id):
         # Not marked seen: after being granted access the same
         # message can be sent again and will pass. The refusal text
         # shares the hourly refusal budget so a blocked sender
@@ -1293,6 +1669,26 @@ def dispatch_message_to_openmausbot(
     session_id = decision.session_id or session_id_for(
         msg.chat_id, sender_open_id, cfg.mission_id, app.namespace
     )
+    feedback = FEEDBACK_PREFIX.match(effective_text or "") if state.conversations.enabled else None
+    if feedback and not from_peer and not msg.attachment:
+        if not state.seen.mark_if_absent(state.seen_key(app, msg.message_id)):
+            state.log_event(event_id=msg.message_id, decision="drop", reason="duplicate")
+            return 200
+        state.conversations.feedback(
+            "comment",
+            value=feedback.group(1).strip(),
+            message_id=msg.parent_id or "",
+            bot=bot,
+            app=app.name,
+            chat_id=msg.chat_id,
+            user_open_id=sender_open_id,
+            user_email=(result.identity or {}).get("email") or "",
+        )
+        platform_io.send_or_reply_text(
+            app.app_id, app.app_secret, chat_id=msg.chat_id, message_id=msg.message_id, text=FEEDBACK_ACK_TEXT
+        )
+        state.log_event(event_id=msg.message_id, decision="feedback_comment", bot=bot, app=app.name)
+        return 200
     if msg.attachment:
         return _dispatch_attachment(state, msg, bot, result.identity, session_id, app)
     if _is_crm_bot(state, bot) and not effective_text:
@@ -1316,6 +1712,10 @@ def dispatch_message_to_openmausbot(
             return 200
         with state.history.lock(bot, session_id):
             state.history.clear(bot, session_id)
+        state.conversations.feedback(
+            "reset", bot=bot, app=app.name, chat_id=msg.chat_id,
+            user_open_id=sender_open_id, user_email=(result.identity or {}).get("email") or "",
+        )
         platform_io.send_or_reply_text(
             app.app_id,
             app.app_secret,
@@ -1339,6 +1739,7 @@ def dispatch_message_to_openmausbot(
     threading.Thread(
         target=_run_message_forward,
         args=(state, msg, bot, effective_text, result.identity, session_id, app),
+        kwargs={"from_peer": from_peer},
         daemon=True,
     ).start()
     return 200
@@ -1426,6 +1827,8 @@ def handle_message_event(
     if state.seen.contains(state.seen_key(app, msg.message_id)):
         state.log_event(event_id=msg.message_id, decision="drop", reason="duplicate")
         return 200
+    if state.bot_dialog is not None:
+        state.bot_dialog.learn(app, state.apps, msg)
     decision = route_message(
         msg,
         bot_open_id=app.bot_open_id,
@@ -1435,6 +1838,7 @@ def handle_message_event(
         allow_all=app.allow_all,
         namespace=app.namespace,
         allow_files=bool(state.config.file_intake and app.fixed_bot),
+        accept_bots=state.bot_dialog is not None,
     )
     if decision.action == "route":
         if state.config.forward_to_openmausbot:
@@ -1651,6 +2055,7 @@ def handle_card_action(
             bot=bot,
             instruction_extra="\n".join(b for b in blocks if b),
             app=app,
+            identity=result.identity,
         )
         return
     # Phase 6 (final, F6 hardening — structural checks first, before
@@ -1856,6 +2261,10 @@ def _handle_frame_card_action(
             target = bot
         text = f"[Bấm nút] {choice}"
         extra = {"chat_type": "", "sender": {"open_id": open_id}, "target_bot": target, "via": "card_button"}
+        state.conversations.feedback(
+            "button", value=choice, message_id=card_message_id, bot=target, app=app.name,
+            chat_id=chat_id, user_open_id=open_id, user_email=(identity or {}).get("email") or "",
+        )
         state.log_event(decision="crm_choice", app=app.name, bot=target)
         if _is_crm_bot(state, target) and not app.fixed_bot:
             _forward_crm_handoff(
@@ -1877,6 +2286,60 @@ def _handle_frame_card_action(
         crm_actions.handle_access_answer(
             state, app, action=action_name, value=value, card_message_id=card_message_id, open_id=open_id
         )
+
+
+def handle_reaction_event(
+    state: FrameState,
+    app: LarkApp,
+    *,
+    message_id: str,
+    emoji_type: str,
+    open_id: str,
+    action: str,
+    operator_type: str = "user",
+) -> None:
+    """Router call: an emoji added/removed on a message -> feedback.
+
+    Only people count (the bot's own typing reaction is an app operator);
+    the conversation log keeps it only when the message is a logged bot
+    answer (bot_messages), so reactions elsewhere in a group are ignored.
+    """
+    log = state.conversations
+    if not log.enabled or not message_id or not emoji_type or not open_id:
+        return
+    if operator_type and operator_type != "user":
+        return
+    email = ""
+    if action == "added":
+        try:
+            email = state.sender_profile(open_id, app).get("email") or ""
+        except Exception:  # noqa: BLE001 — feedback without email is still feedback
+            email = ""
+    log.feedback(
+        "reaction",
+        value=emoji_type,
+        message_id=message_id,
+        app=app.name,
+        user_open_id=open_id,
+        user_email=email,
+        removed=action == "removed",
+    )
+    state.log_event(decision="feedback_reaction", app=app.name, emoji=emoji_type, action=action)
+
+
+def _reaction_from_webhook(body: dict) -> dict | None:
+    """Router call: webhook reaction event -> handle_reaction_event kwargs."""
+    action = REACTION_EVENTS.get((body.get("header") or {}).get("event_type") or "")
+    if action is None:
+        return None
+    event = body.get("event") or {}
+    return {
+        "message_id": str(event.get("message_id") or ""),
+        "emoji_type": str((event.get("reaction_type") or {}).get("emoji_type") or ""),
+        "open_id": str((event.get("user_id") or {}).get("open_id") or ""),
+        "operator_type": str(event.get("operator_type") or "user"),
+        "action": action,
+    }
 
 
 def dispatch_card_action(
@@ -1947,6 +2410,11 @@ def _serve_health(handler, state: FrameState) -> bool:
                     for app in state.apps
                 },
                 "awing_base": _awing_base_health(state),
+                # Per OpenMausBot bot: turns handed off now / waiting in line.
+                "bot_queue": {
+                    "limit": state.bot_turns.max_inflight,
+                    "bots": state.bot_turns.snapshot(),
+                },
             },
         )
         return True
@@ -2053,6 +2521,11 @@ def make_handler(state: FrameState):
                 if body.get("type") != "event_callback":
                     self._send_json(200, {})
                     return
+                reaction = _reaction_from_webhook(body)
+                if reaction is not None:
+                    handle_reaction_event(state, app, **reaction)
+                    self._send_json(200, {})
+                    return
                 if header.get("event_type") != "im.message.receive_v1":
                     state.log_event(
                         decision="drop",
@@ -2132,6 +2605,7 @@ def run_webhook(state: FrameState) -> None:
             "webhook mode — without them event verification is fail-open"
         )
     state.ensure_all_bot_open_ids()
+    state.start_bot_limit_sync()
     if state.crm_app:
         state.staff.start()  # feed the CRM authorization center (user-service)
     if state.crm_app and not (

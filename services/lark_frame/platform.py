@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import threading
@@ -24,6 +25,31 @@ _tenant_tokens_lock = threading.Lock()
 
 class PlatformError(Exception):
     """The platform call failed (timeout / HTTP error / bad body)."""
+
+
+# message_ids of the chat messages this thread sends while a capture is
+# open (conversation log: tie the bot's Lark messages to the turn). Sends
+# by email (ops alerts, admin cards) are not chat replies and are skipped.
+_sent_capture = threading.local()
+
+
+@contextlib.contextmanager
+def capture_sent():
+    """Service call: collect message_ids sent to chats in this thread."""
+    previous = getattr(_sent_capture, "ids", None)
+    ids: list[str] = []
+    _sent_capture.ids = ids
+    try:
+        yield ids
+    finally:
+        _sent_capture.ids = previous
+
+
+def _note_sent(data: dict | None) -> None:
+    ids = getattr(_sent_capture, "ids", None)
+    mid = (data or {}).get("message_id") if isinstance(data, dict) else None
+    if ids is not None and mid:
+        ids.append(str(mid))
 
 
 def _post_json(
@@ -232,6 +258,7 @@ def send_lark_text(
             "Lark send failed: HTTP %s code=%s", status, body.get("code")
         )
         return False
+    _note_sent(body.get("data"))
     return True
 
 
@@ -268,6 +295,7 @@ def reply_lark_text(
             "Lark reply failed: HTTP %s code=%s", status, body.get("code")
         )
         return False
+    _note_sent(body.get("data"))
     return True
 
 
@@ -338,9 +366,14 @@ def fetch_lark_contact(app_id: str, app_secret: str, *, open_id: str) -> dict:
 
 def fetch_bot_open_id(app_id: str, app_secret: str) -> str | None:
     """The bot's own open_id, via GET /open-apis/bot/v3/info."""
+    return fetch_bot_info(app_id, app_secret).get("open_id") or None
+
+
+def fetch_bot_info(app_id: str, app_secret: str) -> dict:
+    """{"open_id", "app_name"} of the app's bot ({} on failure)."""
     token = _tenant_access_token(app_id, app_secret)
     if token is None:
-        return None
+        return {}
     try:
         status, body = _get_json(
             f"{LARK_DOMAIN}/open-apis/bot/v3/info",
@@ -349,16 +382,18 @@ def fetch_bot_open_id(app_id: str, app_secret: str) -> str | None:
         )
     except PlatformError as exc:
         logger.warning("Lark bot info fetch failed: %s", exc)
-        return None
+        return {}
     if status != 200 or body.get("code") != 0:
         logger.warning(
             "Lark bot info failed: HTTP %s code=%s", status, body.get("code")
         )
-        return None
+        return {}
     data = body.get("data") or {}
-    bot = data.get("bot") or data
-    open_id = bot.get("open_id") or bot.get("openid") or ""
-    return open_id or None
+    bot = body.get("bot") or data.get("bot") or data
+    return {
+        "open_id": bot.get("open_id") or bot.get("openid") or "",
+        "app_name": bot.get("app_name") or "",
+    }
 
 
 # ---------------------------------------------------------------- rich messages
@@ -423,7 +458,7 @@ def send_message(
     content: dict,
 ) -> dict | None:
     """POST im/v1/messages -> message data (message_id, chat_id) or None."""
-    return _lark_call(
+    data = _lark_call(
         app_id,
         app_secret,
         "POST",
@@ -435,6 +470,9 @@ def send_message(
         },
         "send",
     )
+    if receive_id_type == "chat_id":
+        _note_sent(data)
+    return data
 
 
 def reply_message(
@@ -449,7 +487,7 @@ def reply_message(
     """POST im/v1/messages/:id/reply -> message data or None."""
     if not message_id:
         return None
-    return _lark_call(
+    data = _lark_call(
         app_id,
         app_secret,
         "POST",
@@ -461,6 +499,8 @@ def reply_message(
         },
         "reply",
     )
+    _note_sent(data)
+    return data
 
 
 def send_or_reply_card(

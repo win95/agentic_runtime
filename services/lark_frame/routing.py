@@ -19,6 +19,22 @@ REFUSAL_TEXT = (
 RATE_LIMIT_TEXT = "Bạn nhắn quá nhanh, thử lại sau ít phút."
 PLATFORM_DOWN_TEXT = "Hệ thống đang bận, thử lại sau ít phút."
 ROUTER_ERROR_TEXT = "Tôi gặp lỗi khi xử lý tin này, bạn thử lại sau nhé."
+USER_QUEUE_WAIT_TEXT = (
+    "Mình đang trả lời câu trước của bạn, câu này sẽ được xử lý ngay sau đó."
+)
+USER_QUEUE_FULL_TEXT = (
+    "Bạn đang có nhiều câu chưa xong, đợi bot trả lời rồi hỏi tiếp nhé."
+)
+BOT_QUEUE_WAIT_TEXT = (
+    "Bot đang bận, câu của bạn đang đứng thứ {position}, mình sẽ trả lời ngay khi tới lượt."
+)
+BOT_QUEUE_FULL_TEXT = "Hệ thống đang quá tải, bạn thử lại sau ít phút nhé."
+BOT_QUEUE_TIMEOUT_TEXT = (
+    "Bot đang quá bận nên câu này chưa được xử lý, bạn gửi lại giúp mình nhé."
+)
+USER_QUEUE_TIMEOUT_TEXT = (
+    "Câu trước của bạn chạy lâu quá nên câu này chưa được xử lý, bạn gửi lại giúp mình nhé."
+)
 # Phase 3 (F6): a card action whose mission runtime cannot be
 # determined (no mission configured for the card) is refused instead
 # of enqueued — the user is told to describe the work instead.
@@ -79,6 +95,9 @@ class NormalizedMessage:
     mention_owner: dict = field(default_factory=dict)
     # File / image sent in the chat: {"kind": "file"|"image", "key", "name"}.
     attachment: dict = field(default_factory=dict)
+    # open_id -> display name of each mention; open_ids Lark flags as bots.
+    mention_names: dict = field(default_factory=dict)
+    mention_bots: list = field(default_factory=list)
 
 
 @dataclass
@@ -168,6 +187,99 @@ class RateLimiter:
             300,
             PLATFORM_DOWN_NOTICE_PER_5MIN,
         )
+
+
+class UserTurnGate:
+    """Per-key FIFO gate: at most ``max_inflight`` turns run, ``max_queued`` wait.
+
+    A key is one user on one bot. ``admit`` says whether a turn runs now,
+    must wait (it gets a place in line) or is refused because the line is
+    full; ``wait`` blocks until that place is served or the timeout passes;
+    ``release`` frees the slot of a finished turn. ``max_inflight <= 0``
+    turns the gate off.
+    """
+
+    RUN = "run"
+    WAIT = "wait"
+    FULL = "full"
+
+    def __init__(self, max_inflight: int = 1, max_queued: int = 3) -> None:
+        self.max_inflight = max_inflight
+        self.max_queued = max(0, max_queued)
+        self._cond = threading.Condition()
+        self._keys: dict[str, dict] = {}  # key -> {"running": n, "line": [tokens]}
+
+    @property
+    def enabled(self) -> bool:
+        return self.max_inflight > 0
+
+    def admit(self, key: str) -> tuple[str, object | None]:
+        """(RUN, None) | (WAIT, place) | (FULL, None)."""
+        with self._cond:
+            entry = self._keys.setdefault(key, {"running": 0, "line": []})
+            if entry["running"] < self.max_inflight and not entry["line"]:
+                entry["running"] += 1
+                return self.RUN, None
+            if len(entry["line"]) >= self.max_queued:
+                self._forget_if_idle(key)
+                return self.FULL, None
+            place = object()
+            entry["line"].append(place)
+            return self.WAIT, place
+
+    def wait(self, key: str, place: object, timeout: float) -> bool:
+        """Block until ``place`` may run (True) or ``timeout`` passes (False)."""
+        deadline = time.monotonic() + max(0.0, timeout)
+        with self._cond:
+            entry = self._keys[key]
+            while not (entry["line"][0] is place and entry["running"] < self.max_inflight):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    entry["line"].remove(place)
+                    self._forget_if_idle(key)
+                    self._cond.notify_all()
+                    return False
+                self._cond.wait(remaining)
+            entry["line"].pop(0)
+            entry["running"] += 1
+            return True
+
+    def position(self, key: str, place: object) -> int:
+        """1-based place in line (0 when no longer waiting)."""
+        with self._cond:
+            line = (self._keys.get(key) or {}).get("line") or []
+            for index, item in enumerate(line):
+                if item is place:
+                    return index + 1
+            return 0
+
+    def set_limit(self, max_inflight: int) -> None:
+        """Change how many may run at once; waiting turns re-check at once."""
+        with self._cond:
+            self.max_inflight = max_inflight
+            self._cond.notify_all()
+
+    def snapshot(self) -> dict[str, dict[str, int]]:
+        """{key: {"running": n, "waiting": n}} for health output."""
+        with self._cond:
+            return {
+                key: {"running": entry["running"], "waiting": len(entry["line"])}
+                for key, entry in self._keys.items()
+            }
+
+    def release(self, key: str) -> None:
+        with self._cond:
+            entry = self._keys.get(key)
+            if entry is None:
+                return
+            entry["running"] = max(0, entry["running"] - 1)
+            self._forget_if_idle(key)
+            self._cond.notify_all()
+
+    def _forget_if_idle(self, key: str) -> None:
+        entry = self._keys.get(key)
+        if entry is not None and not entry["running"] and not entry["line"]:
+            del self._keys[key]
 
 
 def _broker_url(redis_url: str | None, broker_redis_url: str | None) -> str | None:
@@ -325,6 +437,7 @@ def route_message(
     allow_all: bool = False,
     namespace: str = "",
     allow_files: bool = False,
+    accept_bots: bool = False,
 ) -> RouteDecision:
     """Decide what the frame does with one inbound message."""
     # Files / images only in 1-1 chats (they cannot @-mention the bot) and
@@ -338,7 +451,24 @@ def route_message(
     if msg.msg_type != "text" and not is_file:
         return RouteDecision("drop", "not_text", message=msg)
     if msg.sender_type == "app":
-        return RouteDecision("drop", "own_message", message=msg)
+        # LARK_BOT_DIALOG: another bot @-mentioning this one in a group is a
+        # dialog turn (the caller checks it belongs to a human's chain).
+        if not (
+            accept_bots
+            and msg.chat_type in ("group", "topic")
+            and bot_open_id
+            and bot_open_id in (msg.mentions or [])
+            and (msg.sender_id or {}).get("open_id") != bot_open_id
+        ):
+            return RouteDecision("drop", "own_message", message=msg)
+        return RouteDecision(
+            "route",
+            "peer_bot",
+            session_id=session_id_for(
+                msg.chat_id, f"dialog:{msg.root_id or msg.message_id}", mission_id, namespace
+            ),
+            message=msg,
+        )
     open_id = (msg.sender_id or {}).get("open_id") or ""
     if not open_id:
         return RouteDecision("drop", "no_sender_open_id", message=msg)

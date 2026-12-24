@@ -143,6 +143,20 @@ def load_config() -> FrameConfig:
         openmausbot_reply_timeout=int(
             _env("OPENMAUSBOT_REPLY_TIMEOUT", "180") or 180
         ),
+        openmausbot_deliver_timeout=float(
+            _env("OPENMAUSBOT_DELIVER_TIMEOUT", "30") or 30
+        ),
+        openmausbot_deliver_attempts=int(
+            _env("OPENMAUSBOT_DELIVER_ATTEMPTS", "3") or 3
+        ),
+        user_max_inflight=int(_env("LARK_USER_MAX_INFLIGHT", "1") or 1),
+        user_max_queued=int(_env("LARK_USER_MAX_QUEUED", "3") or 3),
+        user_queue_timeout=float(_env("LARK_USER_QUEUE_TIMEOUT", "300") or 300),
+        rate_limit_per_minute=int(_env("LARK_RATE_LIMIT_PER_MINUTE", "10") or 10),
+        bot_max_inflight=int(_env("LARK_BOT_MAX_INFLIGHT", "5") or 5),
+        bot_max_queued=int(_env("LARK_BOT_MAX_QUEUED", "20") or 20),
+        bot_queue_timeout=float(_env("LARK_BOT_QUEUE_TIMEOUT", "300") or 300),
+        handler_threads=int(_env("LARK_HANDLER_THREADS", "32") or 32),
         openmausbot_routes=openmausbot_routes,
         user_service_url=_env("USER_SERVICE_URL"),
         user_service_api_key=_env("USER_SERVICE_API_KEY"),
@@ -157,6 +171,8 @@ def load_config() -> FrameConfig:
         ),
         history_max_chars=int(_env("LARK_HISTORY_MAX_CHARS", "7000") or 7000),
         history_ttl_seconds=int(_env("LARK_HISTORY_TTL_SECONDS", "86400") or 86400),
+        conversation_log_url=_env("LARK_CONVERSATION_LOG_URL", "").strip(),
+        conversation_log_retention_days=int(_env("LARK_CONVERSATION_LOG_RETENTION_DAYS", "180") or 0),
         crm_app_id=crm_app_id,
         crm_app_secret=crm_app_secret,
         crm_bot_name=_env("LARK_CRM_BOT_NAME", "Agent_CRM") or "Agent_CRM",
@@ -169,6 +185,9 @@ def load_config() -> FrameConfig:
         friendly_errors=_flag("LARK_FRIENDLY_ERRORS"),
         ops_alert_emails=_csv("LARK_OPS_ALERT_EMAILS"),
         handoff=_flag("LARK_HANDOFF"),
+        bot_dialog=_flag("LARK_BOT_DIALOG"),
+        bot_dialog_max_turns=int(_env("LARK_BOT_DIALOG_MAX_TURNS", "6") or 6),
+        bot_dialog_peers=_env("LARK_BOT_DIALOG_PEERS", "").strip(),
         crm_buttons=_flag("LARK_CRM_BUTTONS"),
         access_request=_flag("LARK_ACCESS_REQUEST"),
         crm_admin_emails=_csv("LARK_CRM_ADMIN_EMAILS"),
