@@ -29,7 +29,7 @@ thay vì mã `rec…`.
 | Loại việc | Skill đọc trước | Gọi bằng |
 |---|---|---|
 | **Lịch hẹn: xem / tạo / sửa / đề xuất giờ / ghi nhanh (C3, C8, C21, C22)** — tool `crm_lookup`, `activity_list`, `activity_upsert` | `awing-activity` | skill riêng của bot (tự nạp) |
-| **Gửi / nhận file** (C20, C24): xuất file, file người dùng gửi, thư mục Drive — tool `upload_file_for_download`, `workspace_files` | `awing-files` | skill riêng của bot (tự nạp) |
+| **Gửi / nhận file** (C20, C24, C29): xuất file, file người dùng gửi, thư mục Drive, báo cáo Lark Docs cùng sửa — tool `upload_file_for_download`, `workspace_files` | `awing-files` | skill riêng của bot (tự nạp) |
 | **Deal: còn thiếu gì để lên bước** (C25) | `awing-deal-next-step` | skill riêng của bot (tự nạp) |
 | **Kiểm tra dữ liệu deal** (C26, cùng C18) | `awing-crm-hygiene` | skill riêng của bot |
 | **Chuẩn bị gặp khách** (C27) | `awing-call-prep` | skill riêng của bot |
@@ -103,6 +103,9 @@ Mã việc (C1, C2…) khớp với tài liệu hướng dẫn người dùng.
 ### E. File — skill `awing-files`
 - **C20 Xuất Excel/CSV/PDF**: ghi vào `/home/node/output/`, gọi `upload_file_for_download`
   (`destination:"auto"`: Lark Drive → gửi vào chat → link 24h). Báo cách đã gửi.
+- **C29 Báo cáo cùng sửa (Lark Docs)**: "làm báo cáo để tôi sửa cùng", "cập nhật lại số trong
+  báo cáo": tạo bằng `as_doc:true`, đọc/sửa từng mục bằng `workspace_files` (`read`/`update`).
+  Kết quả có `needs_confirm` = chưa làm gì: hỏi người dùng, đồng ý mới gọi lại `confirm:true`.
 - **C24 Đọc file người dùng gửi**: file đính kèm chat (tin `[Người dùng gửi file]`) hoặc
   trong thư mục Drive (`workspace_files`). Tóm tắt, rồi làm theo yêu cầu (đối chiếu, nhập
   CRM có xem trước).

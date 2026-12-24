@@ -94,7 +94,9 @@ CRM_FILE_LINK_GUIDANCE = (
     "email=<email người dùng hiện tại>, chat_id=\"{chat_id}\"); báo người dùng file "
     "được gửi bằng cách nào (delivered_via) và đưa url nếu có. Người dùng gửi file "
     "cho bạn bằng cách đính kèm trong chat 1-1 hoặc bỏ vào thư mục Lark Drive của "
-    "họ (workspace_files action=list/fetch); file nằm dưới /home/node/input/."
+    "họ (workspace_files action=list/fetch); file nằm dưới /home/node/input/. "
+    "Báo cáo để người dùng cùng sửa: viết Markdown, thêm as_doc=true (Lark Docs), "
+    "các lần sau dùng workspace_files action=read/update."
 )
 RESET_KEYWORDS = frozenset({"bắt đầu lại", "/reset"})
 # "Góp ý: …" (conversation log on): stored as feedback on the bot answer

@@ -194,6 +194,9 @@ services:
       LARK_WEB_DOMAIN: ${LARK_WEB_DOMAIN:-}
       FILE_LINK_DRIVE_ROOT: ${FILE_LINK_DRIVE_ROOT:-Agent_CRM}
       FILE_LINK_INPUT_DIR: /input
+      # Dept + open_id người hỏi (bảng Staff) để gửi / đọc báo cáo nhóm.
+      USER_SERVICE_URL: http://user-service:8001
+      USER_SERVICE_API_KEY: ${USER_SERVICE_API_KEY:-}
     secrets:
       - lark_crm_app_secret
     env_file:

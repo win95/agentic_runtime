@@ -4,7 +4,7 @@ The CRM Lark app (tenant token, LARK_CRM_APP_ID / LARK_CRM_APP_SECRET[_FILE])
 owns one folder tree in its own Drive space, created on first use:
 
     Agent_CRM/
-      Nhóm - <team>/        shared (edit) with the people the bot names
+      Nhóm - <team>/        never shared itself; each file only with its recipients
       Cá nhân/<email>/      shared (edit) with that user only
 
 Users see the folders under "Shared with me" and can drop files in them;
@@ -23,6 +23,7 @@ import re
 import threading
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 import urllib3
 
@@ -36,7 +37,7 @@ DRIVE_MAX_BYTES = 20 * 1024 * 1024  # upload_all limit
 CHAT_MAX_BYTES = 30 * 1024 * 1024  # im/v1/files limit
 EXPORT_EXT = {"sheet": "xlsx", "bitable": "xlsx", "docx": "docx", "doc": "docx"}
 
-_http = urllib3.PoolManager(timeout=urllib3.Timeout(connect=5.0, read=60.0), retries=False)
+_http = urllib3.PoolManager(maxsize=8, timeout=urllib3.Timeout(connect=5.0, read=60.0), retries=False)
 _lock = threading.Lock()
 _token: dict = {}
 _folders: dict[str, str] = {}  # path -> folder token (process cache)
@@ -143,7 +144,7 @@ def _clean(name: str) -> str:
 
 
 def share(token: str, email: str, perm: str = "edit", kind: str = "folder") -> None:
-    """Grant one user (by email) access; idempotent per process."""
+    """Grant one user (by email) access; folder grants are cached per process."""
     email = (email or "").strip().lower()
     if not email or (token, email) in _shared:
         return
@@ -156,18 +157,67 @@ def share(token: str, email: str, perm: str = "edit", kind: str = "folder") -> N
     except LarkError as exc:
         if "1063003" not in str(exc) and "already" not in str(exc).lower():  # already a member
             raise
-    _shared.add((token, email))
+        if kind != "folder" and perm == "edit":  # may have had view only
+            _call(
+                "PUT",
+                f"/open-apis/drive/v1/permissions/{token}/members/{quote(email)}?type={kind}&need_notification=false",
+                json_body={"member_type": "email", "perm": perm, "type": "user"},
+            )
+    if kind == "folder":
+        _shared.add((token, email))
 
 
-def folder_for(*, folder: str, email: str = "", team: str = "", share_with: list[str] | None = None) -> dict:
-    """The personal or team folder (created and shared on first use)."""
+def grant_only(token: str, kind: str, owner: str, editors: list[str] | None = None) -> dict:
+    """Make a new file open only to ``owner`` and ``editors`` (emails).
+
+    Lark's default lets everyone in the company who has the link read a new
+    file. When that cannot be closed, or the owner gets no access, the file is
+    deleted. Returns ``{email: reason}`` for editors that could not be added.
+    """
+    try:
+        _call(
+            "PATCH",
+            f"/open-apis/drive/v2/permissions/{token}/public?type={kind}",
+            json_body={
+                "link_share_entity": "closed",
+                "external_access_entity": "closed",
+                "manage_collaborator_entity": "collaborator_can_edit",
+            },
+        )
+        share(token, owner, kind=kind)
+    except Exception as exc:
+        try:
+            _call("DELETE", f"/open-apis/drive/v1/files/{token}?type={kind}")
+        except Exception as again:  # noqa: BLE001 — say it, someone must remove it
+            raise LarkError(f"không đặt được quyền và CHƯA xóa được file {token} ({again})") from exc
+        raise LarkError(f"không đặt được quyền của file nên đã xóa ({exc})") from exc
+    failed = {}
+    for person in editors or []:
+        try:
+            share(token, person, kind=kind)
+        except LarkError as exc:
+            failed[person] = str(exc)[:200]
+    return failed
+
+
+def access(token: str, kind: str, open_id: str, email: str) -> str:
+    """This person's own permission on a file now (``""`` = none)."""
+    items = _call("GET", f"/open-apis/drive/v1/permissions/{token}/members?type={kind}").get("items") or []
+    ids = {i.lower() for i in (open_id, email) if i}
+    perms = {str(i.get("perm")) for i in items if str(i.get("member_id") or "").lower() in ids}
+    return next((p for p in ("full_access", "edit", "view") if p in perms), "")
+
+
+def folder_for(*, folder: str, email: str = "", team: str = "") -> dict:
+    """The personal folder (shared with its user) or a team folder.
+
+    A team folder is the bot's own: sharing it would open every report in it,
+    so people only get the files sent to them (``grant_only``)."""
     root = _root()
     if folder == "team":
         if not team:
             raise LarkError("folder=team cần tên team (ví dụ Dept: GBP)")
         token = _child_folder(root, TEAM_PREFIX + _clean(team))
-        for member in [email, *(share_with or [])]:
-            share(token, member)
         label = TEAM_PREFIX + _clean(team)
     else:
         if "@" not in (email or ""):
@@ -186,7 +236,8 @@ def folder_url(token: str) -> str:
 # ---------------------------------------------------------------- files
 
 
-def upload(path: Path, folder_token: str) -> dict:
+def upload(path: Path, folder_token: str, owner: str, editors: list[str] | None = None) -> dict:
+    """Upload a file that only ``owner`` and ``editors`` can open."""
     data = path.read_bytes()
     if len(data) > DRIVE_MAX_BYTES:
         raise LarkError(f"file {len(data)} bytes, quá giới hạn Drive 20MB")
@@ -202,7 +253,8 @@ def upload(path: Path, folder_token: str) -> dict:
         },
     )
     token = up["file_token"]
-    return {"file_token": token, "url": file_url(token)}
+    failed = grant_only(token, "file", owner, editors)
+    return {"file_token": token, "url": file_url(token), "share_failed": failed}
 
 
 def file_url(token: str) -> str:
