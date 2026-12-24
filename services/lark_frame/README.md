@@ -149,7 +149,7 @@ A turn refused at either line is written to the conversation log with status `qu
 
 | Var | Effect |
 | --- | --- |
-| `LARK_RICH_REPLIES=1` | Markdown answers go out as Card 2.0: bold/lists render, GFM tables become card tables, long answers split over several cards. Off: plain text, split at ~3800 chars (never cut). |
+| `LARK_RICH_REPLIES=1` | Markdown answers go out as Card 2.0: bold/lists render, GFM tables become card tables, a fenced `chart` block (`type: bar\|line\|pie`, `title: …`, then `label \| value` or `label \| series \| value` lines) becomes a chart, or a table when a line does not fit; long answers split over several cards. Off: plain text, split at ~3800 chars (never cut). |
 | `LARK_TYPING_REACTION=OnIt` | Emoji on the user's message while the bot works, removed when it answers. Needs the reaction scope on each app. |
 | `LARK_FRIENDLY_ERRORS=1` + `LARK_OPS_ALERT_EMAILS` | Runtime failures ("This run didn't finish…", no output, deliver error, awing-base down) become one Vietnamese line for the user and a DM to the admins (one per kind per 15 min). |
 | `LARK_HANDOFF=1` | Lark_Assistant answers `[[CHUYEN_CRM]]` for CRM questions; the frame asks Agent_CRM and replies in the same chat ("Agent_CRM trả lời:"). Needs the matching Lark_Assistant soul. |

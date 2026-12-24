@@ -178,6 +178,8 @@ def deliver_reply(
         text = f"{text}\n\n{lark_cards.ACCESS_REQUEST_FALLBACK}".strip()
     if prefix:
         text = f"{prefix}\n\n{text}".strip()
+    if not cfg.rich_replies:
+        text = lark_cards.charts_as_text(text)
     if not text and not footer_buttons:
         return False
 
@@ -202,7 +204,7 @@ def deliver_reply(
             return True
         logger.warning("Card reply failed — falling back to text")
     ok = False
-    for part in lark_cards.split_text(text):
+    for part in lark_cards.split_text(lark_cards.charts_as_text(text)):
         ok = platform_io.send_or_reply_text(
             app.app_id, app.app_secret, chat_id=chat_id, message_id=message_id, text=part
         ) or ok
