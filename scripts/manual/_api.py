@@ -67,12 +67,6 @@ def _ensure_dotenv_loaded() -> None:
     load_dotenv()
 
 
-def reset_dotenv_state_for_tests() -> None:
-    """Allow tests to re-exercise lazy ``.env`` loading."""
-    global _DOTENV_ATTEMPTED
-    _DOTENV_ATTEMPTED = False
-
-
 _SENSITIVE_HEADER_NAMES = frozenset(
     {
         "authorization",
@@ -174,13 +168,6 @@ def execution_id_from_path(path_or_url: str) -> str | None:
         path = "/" + path.split("://", 1)[-1].split("/", 1)[-1]
     match = _EXEC_ID_RE.search(path)
     return match.group(1) if match else None
-
-
-def reset_turn_log_state_for_tests() -> None:
-    global _PENDING_QUESTION
-    _Q_BY_EXECUTION.clear()
-    _EXEC_STATUS.clear()
-    _PENDING_QUESTION = None
 
 
 def truncate_log_text(text: str, *, limit: int | None = None) -> str:

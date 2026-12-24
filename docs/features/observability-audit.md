@@ -22,8 +22,7 @@ agent / model.
   (`make mlflow-report`), đầu ra dưới `reports/` (git-ignored).
 - **Eval:** `scripts/eval_mission.py` (`make eval`, `eval-real`,
   `eval-genai`, `eval-adversarial`) — experiment
-  `agentic-runtime-eval`; `scripts/eval_retrieval_live.py`
-  (`make eval-retrieval-live`); `training/` (`make eval-tool-use`,
+  `agentic-runtime-eval`; `training/` (`make eval-tool-use`,
   `eval-retrieval`).
 
 ## Chạy / test

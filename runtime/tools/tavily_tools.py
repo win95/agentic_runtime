@@ -1,4 +1,4 @@
-"""Tavily web-search tools (Layer 5) — for agent_lark_worker web research."""
+"""Tavily web-search tools (Layer 5)."""
 
 from __future__ import annotations
 

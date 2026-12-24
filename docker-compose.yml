@@ -4,7 +4,7 @@
 # EXCEPTION: API_KEY and JWT_SECRET have NO default — compose refuses to
 # start without them, so the platform never runs with auth disabled or
 # with the publicly known dev JWT secret. Put both in your .env.
-# One build for the platform image (api, worker, worker-lark, beat,
+# One build for the platform image (api, worker, beat,
 # seed). appuser runs with the host user's uid/gid (APP_UID / APP_GID,
 # default 1000 — the first Linux user) so it can read the bind-mounted
 # ~/.aws below, which the AWS CLI writes mode 600.
@@ -295,6 +295,23 @@ services:
       # In-network MinIO for MLflow artifact uploads (boto3); overrides
       # .env's host value (localhost:9000), which is wrong in a container.
       MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+      # Lark send/reply (runtime/integrations/lark_client.py) and the
+      # opt-in failure notifier (runtime/integrations/lark_notify.py)
+      # run inside the worker; LARK_APP_SECRET comes from the
+      # lark_app_secret Docker secret (x-lark-app-secret-file).
+      LARK_APP_ID: ${LARK_APP_ID:-}
+      # Lark READ tools come from the official MCP server (mcp-tools
+      # service below); the tool map lives in .env
+      # (LARK_MCP_TOOL_CAPABILITIES). This URL wins over any .env value.
+      LARK_MCP_SERVER_URL: http://mcp-tools:3000/mcp
+      # AWING Base MCP server: runs on the host, outside this compose
+      # file, and must listen on an address the docker bridge reaches
+      # (0.0.0.0 or the bridge IP), not 127.0.0.1. The tool map stays
+      # in .env (AWING_BASE_MCP_TOOL_CAPABILITIES).
+      AWING_BASE_MCP_SERVER_URL: ${AWING_BASE_MCP_SERVER_URL_IN_CONTAINER:-http://host.docker.internal:8008/mcp}
+      # Same user-service URL as the api; localhost here would be the
+      # worker container itself. The key comes from .env.
+      USER_SERVICE_URL: http://user-service:8001
       NO_PROXY: 127.0.0.1,localhost,host.docker.internal
       no_proxy: 127.0.0.1,localhost,host.docker.internal
     extra_hosts:
@@ -316,93 +333,6 @@ services:
         condition: service_healthy
       rag-mcp-server:
         condition: service_started
-
-  # Dedicated worker for agent_lark_me only — consumes queue `lark`
-  # (see docs/worker-per-agent.md). Same image/env as the shared worker,
-  # except: the
-  # agent's own Lark credentials and LARK_MCP_SERVER_URL (P1: the
-  # agent's READ tools come from the mcp-tools service); it loads only
-  # its own mission's harness via load_mission_harness, so its log is
-  # not flooded by other missions' harness errors.
-  # NOTE: every service here also reads .env via env_file — the live
-  # LARK_MCP_TOOL_CAPABILITIES map comes from there (see .env.example);
-  # the explicit LARK_MCP_SERVER_URL below wins over any .env value
-  # for this worker. If the map is empty, the adapter denies the MCP
-  # tools and the agent has no read tools.
-  worker-lark:
-    build: *app-build
-    command: celery -A app.worker.celery_app worker -Q lark --loglevel=info
-    environment:
-      <<: *lark-app-secret-file
-      # Required: compose fails fast without it, so the
-      # platform never starts with API-key auth disabled.
-      API_KEY: ${API_KEY:?API_KEY must be set}
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-agentic_runtime}
-      CELERY_BROKER_URL: redis://redis:6379/0
-      CELERY_RESULT_BACKEND: redis://redis:6379/1
-      RAG_SERVICE_URL: http://rag-mcp-server:8002
-      RAG_MCP_SERVER_URL: http://rag-mcp-server:8002/mcp
-      RAG_MCP_TRANSPORT: streamable_http
-      MINIO_ENDPOINT: minio:9000
-      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
-      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
-      MINIO_BUCKET: ${MINIO_BUCKET:-agentic-runtime}
-      MINIO_REPORTS_BUCKET: ${MINIO_REPORTS_BUCKET:-reports}
-      MINIO_PRESIGN_ENDPOINT: ${MINIO_PRESIGN_ENDPOINT:-localhost:9000}
-      MINIO_PRESIGN_SECURE: ${MINIO_PRESIGN_SECURE:-false}
-      MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS: ${MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS:-86400}
-      MLFLOW_TRACKING_URI: http://mlflow:5000
-      # Sandbox server = the opensandbox-server service. Overrides
-      # .env's host-run values (a LAN IP / localhost); the server sits in
-      # a different network from the sandboxes, so go through its proxy.
-      SANDBOX_DOMAIN: opensandbox-server:8080
-      SANDBOX_USE_SERVER_PROXY: "true"
-      # In-network MinIO for MLflow artifact uploads (boto3); overrides
-      # .env's host value (localhost:9000), which is wrong in a container.
-      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
-      # Lark tools (runtime/integrations/lark_client.py) + failure
-      # notifier (runtime/integrations/lark_notify.py) run inside the
-      # worker, so it needs the agent's own Custom App credentials.
-      # Same app as the frame; LARK_APP_SECRET comes from the
-      # lark_app_secret Docker secret (x-lark-app-secret-file).
-      LARK_APP_ID: ${LARK_APP_ID:?}
-      # P1: the agent's READ tools come from the official MCP server
-      # (mcp-tools service in this compose file) — worker-lark points
-      # at it; the map lives in .env (LARK_MCP_TOOL_CAPABILITIES).
-      LARK_MCP_SERVER_URL: http://mcp-tools:3000/mcp
-      # AWING Base MCP server (agent_manager_crm, crm_read/crm_write):
-      # runs on the host, outside this compose file. The server must
-      # listen on an address the docker bridge reaches (0.0.0.0 or the
-      # bridge IP), not 127.0.0.1. The tool map stays in .env
-      # (AWING_BASE_MCP_TOOL_CAPABILITIES); this explicit URL wins over
-      # any .env value, like LARK_MCP_SERVER_URL above.
-      AWING_BASE_MCP_SERVER_URL: ${AWING_BASE_MCP_SERVER_URL_IN_CONTAINER:-http://host.docker.internal:8008/mcp}
-      # Worker-side calls to the user service use the same URL
-      # the api service uses; localhost here would be the worker
-      # container itself. The key comes from .env
-      # (USER_SERVICE_API_KEY) via env_file below, like the api.
-      USER_SERVICE_URL: http://user-service:8001
-      NO_PROXY: 127.0.0.1,localhost,host.docker.internal
-      no_proxy: 127.0.0.1,localhost,host.docker.internal
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    volumes: *aws-config-volumes
-    secrets:
-      - lark_app_secret
-    env_file:
-      - path: .env
-        required: false  # optional: create from .env.example to inject secrets
-      - path: .env.worker-lark
-        required: false
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      minio:
-        condition: service_healthy
-      rag-mcp-server:
-        condition: service_started
       mcp-tools:
         condition: service_started
 
@@ -410,14 +340,13 @@ services:
   # server (@larksuiteoapi/lark-mcp@0.5.1, MIT, Beta). NOT custom code:
   # the image only installs the pinned official package at build time
   # (services/mcp_tools/Dockerfile); the command below is the official
-  # CLI. Since P1, worker-lark uses it: LARK_MCP_SERVER_URL points
-  # here, so the agent's 7 READ tools come from this server. Host
+  # CLI. The worker's LARK_MCP_SERVER_URL points here, so the
+  # agent's 7 READ tools come from this server. Host
   # port 3003 (api already publishes host 8000).
   # NOTE: -t lists the 7 APIs the server serves in tenant-token
   # mode — task.v2.task.list (global task list) is user-token-only
   # upstream and is silently dropped in this mode, so lark_list_tasks
-  # has no MCP equivalent; the remind/task flows read per tasklist
-  # instead (lark_list_tasks deleted in P1).
+  # has no MCP equivalent (read tasks per tasklist instead).
   mcp-tools:
     build:
       context: .

@@ -27,8 +27,8 @@ DEFAULT_STOP_MAX_CONTINUES = 3
 # budget (RETRIEVAL_TOKENS = 4,096 tokens x ~4 chars).
 DEFAULT_RETRIEVAL_SOURCES = ["documents"]
 DEFAULT_RETRIEVAL_MAX_CHARS = retrieval_max_chars()
-# One shared default with infra/qdrant_client.search_documents and
-# the fault_analysis knowledge node (runtime/retrieval_weights.py).
+# One shared default with infra/qdrant_client.search_documents
+# (runtime/retrieval_weights.py).
 DEFAULT_RETRIEVAL_DOC_LIMIT = DEFAULT_DOC_LIMIT
 # Per-section line caps: the block is a briefing, not a dump. Faults
 # and relations are one line each; sensor rows are summarized per

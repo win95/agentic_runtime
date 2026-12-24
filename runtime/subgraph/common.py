@@ -91,7 +91,7 @@ class ToolCallCap(AgentMiddleware):
                     f"You already called '{name}' with these exact arguments "
                     f"and it failed ({self._failed[key]}). Do not repeat it — "
                     f"call a different tool, use different arguments, or ask "
-                    f"the guest for the missing information first."
+                    f"the user for the missing information first."
                 ),
                 tool_call_id=tool_call_id,
                 status="error",
@@ -101,7 +101,7 @@ class ToolCallCap(AgentMiddleware):
                 content=(
                     f"You already called '{name}' with these exact arguments "
                     f"successfully in this flow. Use that prior result and "
-                    f"conclude your guest reply — do not call it again.\n"
+                    f"conclude your reply to the user — do not call it again.\n"
                     f"Prior result: {self._success_snippet[key]}"
                 ),
                 tool_call_id=tool_call_id,

@@ -42,10 +42,10 @@ def validate_execution_input(mission: Mission, input_data: dict) -> list[str]:
 
 
 # Queue routing (one worker per agent, see docs/worker-per-agent.md):
-# worker-lark consumes queue "lark" (the only worker with the Lark app
-# credentials), the shared worker consumes "celery". An agent whose runs
-# answer in Lark maps to "lark" in AGENT_QUEUE_MAP; MISSION_QUEUE_MAP is
-# an explicit per-mission override, checked first. Unmapped -> default.
+# the shared worker consumes "celery". To give an agent its own worker,
+# add a compose service consuming a new queue and map the agent to it in
+# AGENT_QUEUE_MAP; MISSION_QUEUE_MAP is an explicit per-mission override,
+# checked first. Unmapped -> default. Both maps are empty today.
 DEFAULT_QUEUE = "celery"
 AGENT_QUEUE_MAP: dict[str, str] = {}
 MISSION_QUEUE_MAP: dict[str, str] = {}

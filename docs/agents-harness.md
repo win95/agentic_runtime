@@ -180,9 +180,9 @@ Notes:
 - **Seed validation is STRICT:** `seeds/load_missions.py` fails the
   seed when a `max_calls` key names no tool — a misspelled key would
   otherwise silently cap nothing. A key is valid when it is a builtin
-  registry tool or an MCP tool (in a configured
-  `<NAME>_MCP_TOOL_CAPABILITIES` map, or in the known-MCP fallback
-  list in `runtime/tools/mcp_adapter.py`).
+  registry tool or an MCP tool in a configured
+  `<NAME>_MCP_TOOL_CAPABILITIES` map (the seed reads the same `.env`,
+  so the map is the single list of MCP tool names).
 
 ## Tool timeout / retry (`ToolEntry`)
 

@@ -1054,7 +1054,7 @@ def worker_max_tokens(mission: dict | None = None) -> int:
 #
 # Declared types = the mission's ``execution.subagents`` (each entry's
 # ``name`` — what the model passes, e.g. ``"lark-worker"`` — plus its
-# ``agent_id`` as an alias, e.g. ``"agent_lark_worker"``) plus the
+# ``agent_id`` as an alias, e.g. ``"my_worker"``) plus the
 # framework's built-in ``"general-purpose"`` subagent, which
 # ``build_deep_agent`` always adds alongside the worker
 # (``runtime/deep_agent.py::_subagents_inherit_main_middleware``).

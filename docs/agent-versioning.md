@@ -91,8 +91,10 @@ agent", không phải "không chạy Deep Agent". Agent vẫn tra lại được
 
 ## Quan hệ với MLflow Prompt Registry
 
-`scripts/register_prompts.py` vẫn là nơi đăng ký text prompt lên
-MLflow (để review/rollback prompt riêng lẻ). AgentVersion ghi lại
+`scripts/register_prompts.py --prompt <agent_id>` vẫn là nơi đăng ký
+text prompt lên MLflow (để review/rollback prompt riêng lẻ): nó đọc
+`system_prompt` trong `seeds/agents/<agent_id>.yaml` và đăng ký dưới
+tên prompt = agent id. AgentVersion ghi lại
 `prompt_registry_version` của prompt đó (best-effort, chỉ khi chạy
 CLI với `--register-prompt`). **Runtime không bao giờ lookup MLflow
 để lấy prompt** — kể cả khi không có version nào active, prompt chạy

@@ -1,4 +1,4 @@
-"""MinIO upload tool (Layer 5) — for the agent_lark_worker agent."""
+"""MinIO upload tool (Layer 5)."""
 
 from __future__ import annotations
 

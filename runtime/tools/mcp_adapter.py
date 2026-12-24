@@ -465,48 +465,10 @@ def _capability_map(server: str) -> dict[str, _ToolMapping]:
     return mapping
 
 
-# Names the live MCP servers are known to serve, as registered in
-# our registry (the "as" rename when present, else the served name).
-# Used ONLY as a seed-time fallback in
-# seeds/load_missions.py::_validate_tool_budget_max_calls: when a
-# server's capability map is unconfigured in .env, its tools are
-# still legitimate max_calls keys — a missing env entry must not
-# turn a real MCP cap into a seed failure. Keep in sync with
-# LARK_MCP_TOOL_CAPABILITIES / RAG_MCP_TOOL_CAPABILITIES /
-# AWING_BASE_MCP_TOOL_CAPABILITIES in .env.example.
-KNOWN_MCP_TOOL_NAMES = frozenset(
-    {
-        # Lark server (LARK_MCP_TOOL_CAPABILITIES, "as" names).
-        "lark_list_tasklists",
-        "lark_list_tasklist_tasks",
-        "lark_get_task",
-        "lark_get_group",
-        "lark_get_history",
-        "lark_list_base_tables",
-        "lark_search_base_records",
-        # RAG server (RAG_MCP_TOOL_CAPABILITIES).
-        "search_worker_documents",
-        "rag_hybrid_search",
-        "rag_vector_search",
-        # AWING Base server (AWING_BASE_MCP_TOOL_CAPABILITIES).
-        "base_skill",
-        "base_manager_skill",
-        "base_inventory",
-        "base_cbc_guide",
-        "base_schema",
-        "base_explore",
-        "base_record_read",
-        "base_record_relations",
-        "base_analytics",
-        "base_record_mutate",
-        "base_record_delete",
-    }
-)
-
-
 def known_mcp_tool_names() -> set[str]:
-    """Every MCP tool name a mission may legitimately cap."""
-    names = set(KNOWN_MCP_TOOL_NAMES)
+    """Every MCP tool name a mission may legitimately cap: the "as" (or
+    served) names in each server's <NAME>_MCP_TOOL_CAPABILITIES map."""
+    names: set[str] = set()
     for server in _MCP_SERVERS:
         for served_name, mapping in _capability_map(server).items():
             names.add(mapping.rename or served_name)

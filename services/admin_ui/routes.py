@@ -952,7 +952,6 @@ def list_settings() -> dict[str, Any]:
         (".env.admin-ui", settings.admin_ui_env_path),
         (".env.api", settings.root / ".env.api"),
         (".env.worker", settings.root / ".env.worker"),
-        (".env.worker-lark", settings.root / ".env.worker-lark"),
         (".env.beat", settings.root / ".env.beat"),
         (".env.seed", settings.root / ".env.seed"),
         (".env.mcp-tools", settings.root / ".env.mcp-tools"),

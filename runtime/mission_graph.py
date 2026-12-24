@@ -103,7 +103,7 @@ async def capability_node(state: MissionState) -> dict:
     # (asset_relations) need their capability declared on the mission
     # or the agent never receives them, even though the agent lists
     # all six tools in allowed_tools. Aliases map to the same
-    # fault_analysis subgraph (deduped by `ran` below), so declaring
+    # subgraph (deduped by `ran` below), so declaring
     # them costs no extra subgraph run. Builders live in the
     # capability registry (runtime/agents/registry.py) — a new
     # capability registers itself instead of editing this file.
@@ -247,7 +247,7 @@ class _LazyWorkerSubagent:
 async def _build_worker_subagent(
     mission, state, context, hook_middleware, registry, runtime_info=None
 ):
-    """Compile the declared worker subagent (agent_lark_worker, B3)."""
+    """Compile the declared worker subagent (B3)."""
     from runtime.deep_agent import (
         WORKER_RESPONSE_FORMAT,
         WORKER_SUBAGENT_DESCRIPTION,
@@ -483,7 +483,7 @@ async def _build_worker_subagent(
             "llm_model": worker_version.model,
             "llm_temperature": worker_version.temperature,
             # Per-agent provider — same mechanism as version_cfg above
-            # (2026-12-08, direct Anthropic for agent_lark_worker).
+            # (2026-12-08, e.g. direct Anthropic for the worker).
             # getattr: version doubles may not carry provider yet.
             "agent_llm_provider": getattr(worker_version, "provider", "") or "",
         }
@@ -760,7 +760,7 @@ async def deep_agent_node(state: MissionState) -> dict:
         if agent_version is not None:
             context["allowed_tools"] = list(agent_version.allowed_tools or [])
 
-        # Phase 2 (guest scope): the agent object travels in the
+        # Phase 2 (agent scope): the agent object travels in the
         # execution context, so the registry can apply the agent's own
         # scope policy when it builds the tool list. Resolved here so
         # both the flow branch and the free-form branch share one
@@ -768,10 +768,10 @@ async def deep_agent_node(state: MissionState) -> dict:
         # compile below).
         agent_obj = resolve_agent(agent_id, mission, agent_version)
         context["agent"] = agent_obj
-        # Lark scope (agent_lark_me): the agent instance carries this
-        # run's input so its scope policy (LarkAgent.scope_tool) can
-        # check tool calls against the input's chat_id. Fresh instance
-        # per run (resolve_agent), so no state leaks across runs.
+        # The agent instance carries this run's input so a subclass
+        # scope policy (scope_tool) can check tool calls against it
+        # (e.g. the input's chat_id). Fresh instance per run
+        # (resolve_agent), so no state leaks across runs.
         agent_obj.execution_input = context.get("input") or {}
 
         # Layer 4: MCP tools go through the registry permission check
@@ -1210,11 +1210,11 @@ async def deep_agent_node(state: MissionState) -> dict:
             harness=_run_harness,
         )
         # Part 1 (b): the per-run middleware list. For missions that
-        # must not see any built-in tool (hotel only), append the
-        # exclusion middleware — it hides the 9 deepagents built-ins
+        # deny built-in tools (harness builtin_tools.deny), append the
+        # exclusion middleware — it hides the deepagents built-ins
         # from the model request and rejects them at the call boundary.
-        # Other missions keep the default list (fault_analysis needs
-        # `execute` in its sandbox). See
+        # Other missions keep the default list (a sandbox mission needs
+        # `execute`). See
         # runtime/deep_agent.py::builtin_tools_exclusion.
         hook_middleware.task_context_block = _task_context
         middleware = [hook_middleware]
@@ -1228,8 +1228,8 @@ async def deep_agent_node(state: MissionState) -> dict:
             middleware.append(exclusion)
         # Direction C: flow agents get their own hook middleware whose
         # registry excludes stop_completion — a flow agent that stops
-        # without tools is usually asking the guest a question (dates
-        # missing at booking), not failing to gather evidence, so
+        # without tools is usually asking the user a question (missing
+        # details), not failing to gather evidence, so
         # forcing extra turns wastes calls and risks forced tool use.
         # A shallow copy shares the events list (flow hook events still
         # appear in the run's hook_events) but keeps its own counters;
@@ -1295,7 +1295,7 @@ async def deep_agent_node(state: MissionState) -> dict:
         if use_flow:
             flow_hook_middleware.sandbox_backend = hook_middleware.sandbox_backend
             flow_hook_middleware.export_run_started_at = export_run_started_at
-        # Worker subagent (agent_lark_worker, B3): compiled LAZILY
+        # Worker subagent (B3): compiled LAZILY
         # (phase 2, §C3) — the holder below builds at most once per
         # run, only when something actually needs the worker. The flow
         # branch hands the holder to the subgraph, which resolves it
@@ -1336,8 +1336,8 @@ async def deep_agent_node(state: MissionState) -> dict:
                     "llm_model": agent_version.model,
                     "llm_temperature": agent_version.temperature,
                     # Per-agent provider (2026-12-08, direct Anthropic):
-                    # the version's seeded provider (e.g. "anthropic"
-                    # for agent_lark_me) selects the factory path; the
+                    # the version's seeded provider (e.g. "anthropic")
+                    # selects the factory path; the
                     # legacy "openai" label maps back to the global
                     # provider in effective_llm_provider. getattr: test
                     # doubles / older version shapes may not carry a
@@ -1358,14 +1358,13 @@ async def deep_agent_node(state: MissionState) -> dict:
             from runtime.harness.registry import resolve_no_version_system_prompt
 
             # No-version fallback: the agent class's own fallback
-            # prompt (BaseAgent reads the seed YAML, AdminAgent returns
-            # its text) — never MLflow (docs/agent-versioning.md).
+            # prompt (BaseAgent reads the seed YAML) — never MLflow (docs/agent-versioning.md).
             base_prompt_text = resolve_no_version_system_prompt(mission.get("agent_id"))
-        # The authenticated user, when known (guest API / JWT runs):
+        # The authenticated user, when known (JWT / Lark-synced runs):
         # the agent must know who it is talking to, so it never treats
         # another user's data as this user's. One line in the system
         # prompt reaches every path (free-form, node and flow agents all
-        # build from base_prompt_text). Never guest-supplied — it comes
+        # build from base_prompt_text). Never client-supplied — it comes
         # from the execution row via run_mission.
         # The line is readable when the user service has a profile for
         # the user (Lark sync: name, contact email, role, Lark open_id
@@ -2253,7 +2252,10 @@ def _to_libpq_dsn(url: str) -> str:
         from sqlalchemy.engine import make_url
 
         parsed = make_url(url)
-        if parsed.drivername.startswith("postgresql+"):
+        if parsed.drivername.startswith("postgresql"):
+            timeout = settings.db_connect_timeout_seconds
+            if timeout > 0 and "connect_timeout" not in parsed.query:
+                parsed = parsed.update_query_dict({"connect_timeout": str(timeout)})
             return parsed.set(drivername="postgresql").render_as_string(hide_password=False)
     except Exception:  # noqa: BLE001 — fall back to the original URL
         logger.debug("Could not convert database URL to a libpq DSN: %r", url)

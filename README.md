@@ -111,7 +111,6 @@ thì hành vi y hệt trước đây — chỉ load `.env`).
 | `.env.api` | `api` | `APP_NAME` |
 | `.env.user-service` | `user-service` | `USER_SERVICE_DATABASE_URL`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` |
 | `.env.worker` | `worker` | `INGEST_INBOX_DIR`, `INGEST_USE_MINIO` |
-| `.env.worker-lark` | `worker-lark` | — (chỉ comment, không có biến riêng) |
 | `.env.mcp-tools` | `mcp-tools` | — (chỉ comment) |
 | `.env.beat` | `beat` | — (chỉ comment) |
 | `.env.seed` | `seed` (`make seed`) | `WORKER_LLM_MODEL`, `WORKER_LLM_TEMPERATURE`, `ADMIN_LLM_MODEL` (placeholder `${...}` cho YAML agent; hiện không YAML nào dùng) |
@@ -219,14 +218,12 @@ quả phân tích không có căn cứ — hệ thống không tự bịa dữ l
 ### Bước 4: chạy thử end-to-end
 
 ```bash
-make demo
+make demo MISSION=<mission_id> [REQUEST="..."]
 ```
 
 Script `scripts/smoke_e2e.py` kiểm tra 4 biến LiteLLM, tạo một execution
-`fault_analysis` cho O21 (01–31/10/2026), poll tới khi xong (tối đa 300s)
-rồi in ra. **Lưu ý (2026-12-23):** mission `fault_analysis` không còn
-trong repo, nên `make demo` chỉ chạy được khi bạn tự nạp lại một
-mission cùng id (hoặc sửa `mission_id` trong script). **Một lần chạy
+cho mission đã nạp ở Bước 3 với input `{"request": ...}` (mặc định
+`ping`), poll tới khi xong (tối đa 300s) rồi in ra. **Một lần chạy
 thành công in ra:**
 
 ```
@@ -325,8 +322,8 @@ make test             # pytest -q
 make lint             # ruff check app runtime infra ingest tests seeds scripts
 make eval             # eval mock LLM, offline, không cần key/proxy
 make eval-real        # eval với model thật (cần 4 biến LiteLLM)
-make demo             # smoke test end-to-end qua API (cần 4 biến LiteLLM)
-python scripts/register_prompts.py   # đăng prompt fault_investigator lên MLflow (cần MLflow server chạy)
+make demo MISSION=<mission_id>   # smoke test end-to-end qua API (cần 4 biến LiteLLM)
+python scripts/register_prompts.py --prompt <agent_id>   # đăng system_prompt của agent lên MLflow (cần MLflow server chạy)
 ```
 
 > `make eval` ghi kết quả lên MLflow server ở `MLFLOW_TRACKING_URI`
@@ -353,7 +350,7 @@ python scripts/register_prompts.py   # đăng prompt fault_investigator lên MLf
 | Test / lint | `make test` / `make lint` |
 | Eval mock (offline) | `make eval` |
 | Eval + demo thật | `make eval-real` / `make demo` |
-| Đăng prompt lên MLflow | `python scripts/register_prompts.py` |
+| Đăng prompt lên MLflow | `python scripts/register_prompts.py --prompt <agent_id>` |
 
 ### Troubleshooting
 
@@ -445,13 +442,13 @@ YAML seed). Sửa prompt trên MLflow mà không re-seed / tạo version mới
 thì run vẫn dùng text cũ.
 
 ```bash
-python scripts/register_prompts.py            # đăng ký version mới + gắn alias production
-python scripts/register_prompts.py --alias staging   # gắn alias khác
+python scripts/register_prompts.py --prompt <agent_id>                  # đăng system_prompt trong seeds/agents/<agent_id>.yaml, alias production
+python scripts/register_prompts.py --prompt <agent_id> --alias staging  # gắn alias khác
 ```
 
-Muốn đổi prompt thật: sửa YAML agent + hằng số trong
-`runtime/deep_agent.py`, chạy script trên (đăng ký bản sao mới), rồi
-re-seed hoặc `scripts/register_agent_version.py` để thành version mới.
+Muốn đổi prompt thật: sửa `system_prompt` trong YAML agent, chạy script
+trên (đăng ký bản sao mới), rồi re-seed hoặc
+`scripts/register_agent_version.py` để thành version mới.
 
 ### Eval
 
@@ -504,6 +501,7 @@ cuối ghi rõ thuộc `.env.seed`:
 | Biến | Mặc định | Ghi chú |
 | ---- | -------- | ------- |
 | `DATABASE_URL` | postgres local | PostgreSQL cho mission/execution |
+| `DB_CONNECT_TIMEOUT_SECONDS` | `10` | Chờ mở kết nối Postgres tối đa bấy nhiêu giây (engine sync/async + checkpointer); DB không tới được thì lỗi thay vì treo. `0` = không giới hạn. |
 | `CELERY_BROKER_URL` / `CELERY_RESULT_BACKEND` | redis local | Queue + result backend |
 | `API_KEY` | *(trống)* | Trống = tắt auth (chỉ dev). Production **bắt buộc** đặt. |
 | `LLM_API_BASE` / `LLM_API_KEY` / `LLM_MODEL` / `LLM_TEMPERATURE` | `http://localhost:4000` / *(trống)* / `claude-haiku-5-5` / `0.2` | Provider global (mặc định LiteLLM proxy chuẩn OpenAI) cho agent không khai `provider: anthropic` + embedding. `LLM_MODEL` trong `.env.example` hiện là `claude-haiku-5-5` — dùng cho agent Anthropic trực tiếp, không đi qua proxy (xem `docs/anthropic-direct.md`). |
@@ -534,7 +532,7 @@ cuối ghi rõ thuộc `.env.seed`:
 | Có cần tự xây Trace không? | Không, dùng MLflow 3.x làm observability chính (trace + eval + prompt); LangSmith giữ lại để debug dev |
 | Execution có cần state riêng không? | Có, mỗi execution có state riêng |
 | Có dùng Celery không? | Có, cho async dispatch |
-| Execution lỗi có tự retry không? | Không (2026-12-23): `run_execution` có `max_retries=0` — một run không idempotent (tool có thể đã gửi tin / ghi dữ liệu), nên lỗi được ghi `FAILED` và muốn chạy lại thì dispatch execution mới |
+| Execution lỗi có tự retry không? | Không (2026-12-23): `run_execution` có `max_retries=0` — một run không idempotent (tool có thể đã gửi tin / ghi dữ liệu), nên lỗi được ghi `FAILED` và muốn chạy lại thì dispatch execution mới. Execution kẹt `RUNNING` quá `EXECUTION_STALE_RUNNING_SECONDS` (worker chết giữa chừng) cũng bị đánh `FAILED` — cả beat `reap_stale_executions` lẫn worker nhận lại task đó — không chạy lại (2026-12-24) |
 | Có cần conversation memory không? | Có, theo session (Option B, 2026-11-11): `session_id` tùy chọn, agent đọc lại các turn trước của cùng agent + mission; không có session thì mỗi execution độc lập như trước |
 | Skill map được thực thi thế nào? | **Flow subgraph** — biên dịch map thành LangGraph con, một agent riêng mỗi flow, router chọn flow từ dòng `FLOW:` (mission bật `flow_subgraph`); mission chưa lên subgraph chạy agent tự do với map làm plan prose (tư vấn, không có gate — plan gate đã xóa 2026-11-16) |
 | Eval chấm thế nào? | State verifier trước (trạng thái cuối + ý nghĩa), trajectory chỉ chẩn đoán, LLM judge chỉ cho phần code không chấm được (judge chưa chọn model) |
@@ -794,8 +792,8 @@ còn lại, và giới hạn thiệt hại.
   thật — thuộc Bước lớn 2 và 3 của roadmap, cần 3 quyết định đang chờ
   (phương thức đăng nhập, hosting, trần chi phí LLM mỗi user).
 
-Sau khi đổi system prompt trong code, chạy lại
-`python scripts/register_prompts.py` để đăng ký phiên bản mới lên
+Sau khi đổi system prompt trong YAML agent, chạy lại
+`python scripts/register_prompts.py --prompt <agent_id>` để đăng ký phiên bản mới lên
 MLflow Prompt Registry (cần MLflow server đang chạy), rồi re-seed
 hoặc `scripts/register_agent_version.py` để text mới thành version
 mới — chỉ đăng ký lên registry thì run vẫn dùng text cũ.
@@ -807,8 +805,8 @@ file JSON thả vào inbox (`ingest/inbox/` local, hoặc bucket MinIO
 `ingest-inbox`), một loại một file: `faults`, `maintenance`,
 `sensor_readings` → Postgres; `documents` → Qdrant (embed qua LiteLLM);
 `relations` → ontology canonical (PostgreSQL), rồi projection sang
-Neo4j (MERGE). Beat chạy
-`app.worker.tasks.run_ingest_batch` mỗi `INGEST_INTERVAL_SECONDS`
+Neo4j (MERGE). Ingest thuộc rag service: `rag-beat` chạy
+`rag_mcp_server.worker.tasks.run_ingest_batch` mỗi `INGEST_INTERVAL_SECONDS`
 (mặc định 1800 = 30 phút); chạy tay bằng `make ingest`, kiểm tra
 định dạng bằng `make ingest-dry-run`.
 
@@ -1122,8 +1120,10 @@ Ngày 2026-11-14 toàn bộ fake bị xoá (option B của user):
 `runtime/retrieval_blurred.py`,
 `scripts/eval_retrieval.py`,
 `scripts/eval_retrieval_phase1..4.py` và các target
-`make eval-retrieval-phase0..4` đã bị xoá; eval duy nhất còn
-lại là `make eval-retrieval-live`. Các số fake-setup cũ
+`make eval-retrieval-phase0..4` đã bị xoá; eval còn lại là
+`make eval-retrieval-live` — cũng đã gỡ 2026-12-24 (import gãy từ khi
+tách RAG, golden set mặc định đã xoá; logic eval còn trong
+`services/rag_mcp_server/rag/runtime/retrieval_harness.py`). Các số fake-setup cũ
 (link recall 0,762, intent accuracy 0,500, downstream nDCG@6
 không đổi trên setup blurred) chỉ còn là số liệu lịch sử,
 không chạy lại được. Đã wire live qua 2 seam (`docs/hybrid-retrieval.md`

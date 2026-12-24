@@ -57,27 +57,17 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
                     execution_id,
                 )
                 return {"execution_id": execution_id, "status": "RUNNING"}
-            execution.status = "QUEUED"
-            execution.error = "stale RUNNING — reclaiming for retry"
-            execution.started_at = None
-            execution.finished_at = None
-            execution.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+            # A redelivered task found a run its worker never finished.
+            # Never re-run it (same reason as max_retries=0): mark it
+            # FAILED like the stale reaper does; a rerun is a new dispatch.
+            now = datetime.now(timezone.utc).replace(tzinfo=None)
+            execution.status = "FAILED"
+            execution.error = "stale RUNNING — worker did not finish (not re-run)"
+            execution.finished_at = now
+            execution.updated_at = now
             db.commit()
-            execution = db.get(Execution, execution_id)
-            if execution is None:
-                return {"execution_id": execution_id, "status": "FAILED"}
-
-        if (
-            execution.status == "FAILED"
-            and execution.error
-            and "reclaiming" in (execution.error or "")
-        ):
-            execution.status = "QUEUED"
-            execution.started_at = None
-            execution.finished_at = None
-            execution.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
-            db.commit()
-            execution = db.get(Execution, execution_id)
+            logger.warning("Execution %s was stale RUNNING; marked FAILED", execution_id)
+            return {"execution_id": execution_id, "status": "FAILED"}
 
         claimed = exec_svc.try_claim_execution(db, execution_id)
         if claimed is None:

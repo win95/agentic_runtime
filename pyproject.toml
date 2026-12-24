@@ -46,12 +46,12 @@ dependencies = [
     "opensandbox>=1.2,<2",
     "langchain-mcp-adapters>=0.1,<1",
     "langsmith>=0.2,<1",
-    # tavily-python: Tavily web search/extract for agent_lark_worker
+    # tavily-python: Tavily web search/extract tools
     # (runtime/tools/tavily_tools.py). Free tier works; the key
     # comes from TAVILY_API_KEY in .env (see .env.example).
     "tavily-python>=0.8,<1",
-    # lark-oapi: official Lark/Feishu Python SDK for agent_lark_me
-    # (runtime/integrations/lark_client.py + the Lark tools). 1.9.0 is
+    # lark-oapi: official Lark/Feishu Python SDK
+    # (runtime/integrations/lark_client.py). 1.9.0 is
     # the version verified against (2026-11-26). It caps websockets at
     # <16, so requirements.txt pins websockets==15.0.1 (was 17.4) —
     # langgraph_sdk still imports fine on 15.0.1 (checked 2026-11-26).

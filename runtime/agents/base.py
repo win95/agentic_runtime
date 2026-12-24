@@ -31,9 +31,9 @@ class BaseAgent:
     # deepagents built-in tool names this agent never uses and that
     # are hidden from its model (and rejected at the call boundary).
     # Default empty = every built-in stays visible, so agents that
-    # rely on them (e.g. fault_analysis's sandbox ``execute``) are
-    # unchanged. Per agent CLASS, not per mission harness: it needs
-    # no reseed, and ``builtin_tools.deny`` (hotel) still hides all.
+    # rely on them (e.g. a sandbox ``execute``) are unchanged. Per
+    # agent CLASS, not per mission harness: it needs no reseed, and a
+    # harness ``builtin_tools.deny`` still hides all.
     hidden_builtin_tools: frozenset[str] = frozenset()
 
     def __init__(self, agent_id: str, mission: dict, agent_version: Any = None):
@@ -42,8 +42,8 @@ class BaseAgent:
         self.agent_version = agent_version
         # This run's execution input (set by the Mission Graph right
         # after resolve_agent, before the tool list is built). Agents
-        # whose scope policy needs the input — LarkAgent checks tool
-        # calls against input["chat_id"] — read it here. Empty until
+        # whose scope policy needs the input (e.g. checking tool calls
+        # against input["chat_id"]) read it here. Empty until
         # the graph sets it; a policy that needs input must treat an
         # empty input as "nothing is in scope" (fail-closed).
         self.execution_input: dict = {}
@@ -108,7 +108,7 @@ class BaseAgent:
             ("interrupt_on", definition.interrupt_on),
             ("checkpointer", definition.checkpointer),
             ("response_format", definition.response_format),
-            # Worker subagent (agent_lark_worker, B3): a CompiledSubAgent
+            # Worker subagent (B3): a CompiledSubAgent
             # rides in definition.subagents; forwarded only when a worker
             # is declared, so missions without one keep the old call shape.
             ("extra_subagents", definition.subagents),
@@ -120,8 +120,8 @@ class BaseAgent:
     # -- Override points (Phase 2 + 3) -----------------------------------
     # The default is "no policy": the agent does not scope tools and
     # its write pipelines are the generic engine as-is. Subclasses
-    # override the pieces that are theirs (hotel scope, room rates,
-    # guest-facing wording) — the core never names them.
+    # override the pieces that are theirs (data scope, pipeline
+    # wording) — the core never names them.
 
     def scope_tool(self, tool, session_id: str, mission_id: str = ""):
         """Wrap one tool with this agent's data-scope policy."""
@@ -130,8 +130,8 @@ class BaseAgent:
     def reconcile_outcome(self, outcome: dict) -> str | None:
         """Align the run's answer with what was actually delivered.
 
-        Agents whose replies go out through their own tools (LarkAgent)
-        override this so the stored answer — and so the session history
+        Agents whose replies go out through their own tools (e.g. a
+        chat-send tool) override this so the stored answer — and so the session history
         — is what the user received, not what the model claims. The
         default changes nothing and returns no note.
         """

@@ -19,7 +19,7 @@ the server serves exactly these 5 tools (snake-case names):
 | `im_v1_message_list` | `lark_get_history` | lark_messaging |
 
 Since then the `-t` list also serves the two Lark Base (bitable) reads
-(worker-lark inventory 2026-12-07: 7 served):
+(worker inventory 2026-12-07: 7 served):
 
 | Served name | Our registry name | Capability |
 | --- | --- | --- |
@@ -133,7 +133,7 @@ A plain `GET /mcp` answers `405 Method Not Allowed` immediately
   add one line to `LARK_MCP_TOOL_CAPABILITIES` in `.env` (served name
   → capability, plus `"as"` if our registry name differs), then
   restart the server and recreate the services that read `.env`
-  (`up -d --force-recreate api worker worker-lark` — `env_file` is
+  (`up -d --force-recreate api worker` — `env_file` is
   read at container creation, a plain restart keeps the old map); no
   re-seed. The agent
   also needs the tool's capability in the mission's `capabilities`.
@@ -152,7 +152,7 @@ A plain `GET /mcp` answers `405 Method Not Allowed` immediately
   Static (no MCP call). `CONFIG_DRIFT_STRICT=true` fails startup on
   drift; `CONFIG_DRIFT_CHECK=false` turns it off.
 - **Credentials:** the server uses the same `LARK_APP_ID` /
-  `LARK_APP_SECRET` as worker-lark / lark-frame. Rotate both places together;
+  `LARK_APP_SECRET` as the worker / lark-frame. Rotate both places together;
   a secret that only matches one side fails tenant-token auth.
 - **Server down:** the adapter logs a warning and the run proceeds
   without the MCP tools — the agent then has no read tools and the

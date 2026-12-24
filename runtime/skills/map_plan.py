@@ -50,7 +50,7 @@ class SkillMap:
     start: str
     nodes: list[MapNode] = field(default_factory=list)
     pipelines: list[WritePipeline] = field(default_factory=list)
-    # Tool names that constitute a guest-facing reply for this skill (map
+    # Tool names that constitute a user-facing reply for this skill (map
     # data — the flow compiler ends the turn after a terminal flow when
     # one succeeds, instead of re-running the router).
     reply_tools: list[str] = field(default_factory=list)

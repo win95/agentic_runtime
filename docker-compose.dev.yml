@@ -206,9 +206,9 @@ services:
   # server (@larksuiteoapi/lark-mcp@0.5.1, MIT, Beta). NOT custom code:
   # the image only installs the pinned official package at build time
   # (services/mcp_tools/Dockerfile); the command below is the official
-  # CLI. This dev compose has no worker-lark (the host-run platform
-  # does), so nothing here points at the server yet — it only serves
-  # direct MCP clients; the P1 switch lives on the main compose.
+  # CLI. This dev compose has no worker (the platform runs on the
+  # host), so it only serves direct MCP clients such as the host-run
+  # worker through localhost:3003.
   # Host port 3003 (the host-run platform already uses 8000).
   # NOTE: -t lists the 7 APIs the server serves in tenant-token
   # mode — task.v2.task.list (global task list) is user-token-only
@@ -284,7 +284,7 @@ services:
   # the main compose publishes its own postgres / minio containers, so
   # the same database and bucket (experiments, traces, artifacts) are
   # served from either setup. Same compose project name and network as
-  # the main compose, so its api / worker / worker-lark / beat reach this
+  # the main compose, so its api / worker / beat reach this
   # server as http://mlflow:5000. Start just this (plus its one-shot
   # minio-setup) with:
   #   docker compose -f docker-compose.dev.yml up -d mlflow

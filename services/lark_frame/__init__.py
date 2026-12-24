@@ -1,4 +1,4 @@
-"""Lark frame — the webhook / WebSocket front door for agent_lark_me."""
+"""Lark frame — the webhook / WebSocket front door for the Lark bots."""
 
 from services.lark_frame.webhook import FrameConfig, FrameState
 

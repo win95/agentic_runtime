@@ -1,4 +1,4 @@
-"""Outbound HTTP for the Lark frame (agent_lark_me, Step 2)."""
+"""Outbound HTTP for the Lark frame (Step 2)."""
 
 from __future__ import annotations
 

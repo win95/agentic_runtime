@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     jwt_secret: str = ""
 
     # User service (services/user_service) — for the Lark user sync
-    # (POST /lark/users/sync, agent_lark_me D-LARK-11). The platform
+    # (POST /lark/users/sync, D-LARK-11). The platform
     # calls the service's admin identity endpoints with a shared
     # service key (X-Service-Key), NOT a minted admin JWT: the user
     # service requires a JWT sub to be an existing User row, and the
@@ -32,6 +32,9 @@ class Settings(BaseSettings):
 
     # PostgreSQL (missions, agents, tools, executions, results)
     database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/agentic_runtime"
+    # Seconds to wait for a new Postgres connection before failing, so an
+    # unreachable DB fails a call instead of hanging it (0 = no timeout).
+    db_connect_timeout_seconds: int = 10
 
     # Celery + Redis
     celery_broker_url: str = "redis://localhost:6379/0"
@@ -94,7 +97,7 @@ class Settings(BaseSettings):
     # The MLflow LLM judge has its OWN provider/model, independent of
     # LLM_PROVIDER (which the router and other roles depend on).
     # Empty = follow the evaluated mission's agent: its active version's
-    # provider and model (agent_lark_me -> anthropic / LLM_MODEL).
+    # provider and model.
     # "anthropic" runs the judge via MLflow's anthropic:/<model> URI with
     # ANTHROPIC_API_KEY; any other value uses the global
     # OpenAI-compatible provider (LLM_API_BASE / Cloudflare).
@@ -119,8 +122,8 @@ class Settings(BaseSettings):
     # "anthropic": Anthropic Messages API DIRECT (no proxy) via
     # langchain-anthropic — needs ANTHROPIC_API_KEY below. The global
     # switch is rarely anthropic itself: per-agent provider overrides
-    # (agent_llm_provider) are how agent_lark_me / agent_lark_worker
-    # run Claude while the rest of the runtime stays on the global
+    # (agent_llm_provider) are how an agent with provider: anthropic
+    # runs Claude while the rest of the runtime stays on the global
     # provider. See docs/anthropic-direct.md.
     llm_provider: str = "litellm"
     cloudflare_account_id: str = ""
@@ -172,7 +175,7 @@ class Settings(BaseSettings):
     qdrant_url: str = "http://localhost:6333"
     qdrant_api_key: str = ""
     qdrant_collection: str = "technical_documents"
-    # Dedicated RAG collection for the agent_lark_worker (B3, D6):
+    # Dedicated RAG collection for the worker subagent (B3, D6):
     # Lark Base / Lark Docs / manually uploaded documents ingested
     # for the worker live here, never in the technical corpus above.
     # The lark_me mission declares it as execution.retrieval.collection
@@ -231,7 +234,7 @@ class Settings(BaseSettings):
     rag_mcp_server_url: str = ""
     rag_mcp_transport: str = "streamable_http"
     rag_mcp_tool_capabilities: str = ""
-    # AWING Base MCP server (Sales CRM on Lark Base, agent_manager_crm):
+    # AWING Base MCP server (Sales CRM on Lark Base):
     # streamable-http on the host (127.0.0.1:8008/mcp outside Docker;
     # host.docker.internal:8008/mcp inside Docker — 127.0.0.1 in a
     # container is the container itself, not the host).
@@ -385,7 +388,7 @@ class Settings(BaseSettings):
     execution_timeout_seconds: int = 3600
     # Celery: must exceed worst-case task runtime so unacked work is not redelivered early.
     celery_visibility_timeout_seconds: int = 0  # 0 => execution_timeout + 600
-    # Mark RUNNING executions stale after this many seconds (reaper / reclaim).
+    # Mark RUNNING executions stale (FAILED, never re-run) after this many seconds.
     execution_stale_running_seconds: int = 7200
     # Flow subgraph: each flow may run multiple model+tool steps; 80 is
     # above the historical 50 default to tolerate multi-tool flows

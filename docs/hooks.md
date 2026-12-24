@@ -27,16 +27,18 @@ chính thức nằm trong trang nghiên cứu Hooks v2 đã gửi tran.
 | `Stop` | `HookMiddleware.after_model` + `@hook_config(can_jump_to=["model"])` | `runtime/mission_graph.py` (deep_agent_node) + agent loop: agent muốn dừng mà chưa gọi tool nào thì bị buộc chạy thêm 1 turn (nudge HumanMessage + `jump_to="model"`), tối đa `stop_max_continues` (mặc định 3, cấu hình theo mission). Đã kiểm chứng qua graph thật với fake model (33 test). |
 | `SubagentStart` / `SubagentStop` | Đã định nghĩa event, **chưa nối dây** | Không tác dụng — chưa có subagent nào (chỉ 1 deep agent). Khi thêm subagent thì nối vào đây. |
 
-## 11 hook built-in (`runtime/hooks/builtin.py`)
+## 13 hook built-in (`runtime/hooks/builtin.py`)
 
 | Tên | Event | Tác dụng |
 |---|---|---|
 | `audit` | SessionStart, SessionEnd, Notification, SubagentStart, SubagentStop | Chỉ ghi log. Không đổi hành vi. |
 | `enforce_layer` | PreToolUse | L2 (2026-11-13): cổng chặn theo tầng lúc gọi tool — deny khi tool không có trong registry, capability không thuộc mission, hoặc tool ghi (`read_only=False`) không nằm trong `allowed_tools` đã pin. Tool đọc không bao giờ bị deny ở đây (đọc mở, dữ liệu chặn theo phạm vi). Built-in deepagents được bỏ qua (do `deny_builtin_tools` / sandbox quản). |
+| `enforce_write_preconditions` | PreToolUse | Deny tool ghi khi args không qua kiểm tra schema của tool (`runtime/tool_preconditions.py`) — chung cho mọi tool, không theo agent. |
 | `block_dangerous_tool_call` | PreToolUse | Chặn tool call có pattern phá hoại trong args. |
 | `guard_destructive_target` | PreToolUse | Chặn tool có `destructive_target_args` (registry) khi id đích không xuất hiện nguyên văn trong execution input. |
 | `request_permission` | PreToolUse | Human approval (Option C): chặn tool có `destructive_target_args` + `requires_approval` cho tới khi người duyệt qua API `/permissions` (approve → chạy lại execution gốc; deny → không chạy lại). Fail-closed: lỗi đọc approval store cũng deny. `dispatch_execution` không nằm trong diện này (tạo execution, đã audit + `allowed_tools`-gated). |
 | `deny_builtin_tools` | PreToolUse | Part 1: chặn 8 tool built-in của deepagents (`ls`, `read_file`, `write_file`, `edit_file`, `delete`, `glob`, `grep`, `task`) + `execute` — chỉ khi harness của mission bật `builtin_tools.deny: true` (thông báo deny lấy từ `deny_message_template`); không đọc được harness của một mission đã biết thì fallback đóng: built-in bị deny (`fallback_harness`, `runtime/harness/registry.py`). |
+| `limit_large_report_write` | PreToolUse | Chỉ khi harness bật `output_files.required`: deny `write_file` ghi file `.html` / `.md` / `.csv` dài hơn 8.000 ký tự, buộc agent sinh file báo cáo bằng cách khác thay vì dán nguyên nội dung. |
 | `injection_feedback` | PostToolUse | Báo agent khi tool output chứa text giống chỉ thị. |
 | `tool_error_feedback` | PostToolUseFailure | Nhắc agent báo lỗi thay vì bịa dữ liệu. |
 | `stop_completion` | Stop | Buộc chạy tiếp khi agent dừng mà chưa gọi tool nào (cap 3). |

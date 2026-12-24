@@ -33,18 +33,20 @@ Rebuild the Docker image (or mount ``seeds/`` and ``skills/``) after scaffolding
 
 | Script | What it does |
 |---|---|
-| `skill_map_check.py` | Confirms the skill-map feature through the real LLM. `map` case: throwaway autonomous mission with `skills=["data-access"]`; validates `plan_trace["data-access"]` against `skills/data-access/SKILL.md` (visited/skipped partition the nodes, tools belong to their node, deviations are outside the map, every successful action is traced). `mapless` case: `skills=["fault-investigation"]` must produce **no** `plan_trace`. `--strict` also requires the agent to visit every tool-bearing node in map order with no deviations. Cleans up unless `--keep`. **Broken since 2026-12-23:** the `data-access` and `fault-investigation` skills it uses were removed; recreate a mapped skill before running it. |
 | `agent_config_check.py` | Asserts that runs use the config pinned in the active `AgentVersion` of `--mission <mission_id>` (required). Static: seed YAML ↔ `agents` row ↔ version snapshot, tool-manifest drift, `allowed_tools` in the registry, mission skills/hooks resolve, session limits parse. Live (2 turns, one fresh session): both runs record the version + no drift, `llm_usage` model matches, and the MLflow trace shows the system prompt **starts with** the pinned text, the pinned model/temperature, all `allowed_tools` at the model call (no registry tool leaks), the selected skills, and turn 2's session-history header with the agent's limits. `--no-trace` skips the MLflow assertions; `--cleanup` deletes the runs. |
 | `mlflow_report.py` | Read-only analysis of the manual runs left in MLflow (one agent via `--agent`, all agents when omitted, + `--session-prefix`): discovers the experiment, joins runs↔traces on `mlflow.sourceRun`, classifies each trace (scenario, turn index, status/version/drift, latency, tokens, contract vs built-in tools, hook failures, derailed prose), then writes a Markdown report + one-row-per-trace CSV. The contract comes from the agent YAML's `allowed_tools` (`--contract-tools` overrides). No API/worker/MCP needed; re-run after any test run or DB cleanup. Defaults: experiment `agentic-runtime`, session prefix `lark-`, no memory-recall scenario unless `--memory-code-regex` is given, outputs `reports/<agent>-mlflow-report.md` + `-traces.csv`. |
-| `documents_ingest.py` | Covers the two features added in `0da4e6a`. **Document Management** through the real API: multipart upload (v1), metadata/list/download, immutable v2/v3 in MinIO, filename sanitisation, and the fail-closed ACL rules (owner vs grant, write implies read, service key sees only service-owned docs, every denial is a leak-free 404 — never 403). **Ingest + `DOCUMENTED_BY`**: one batch from a temp inbox with one document linked to `O21` and one unlinked; asserts both rows land in the four stores, the Qdrant payload carries `asset_id`, the canonical `(Asset, O21) —DOCUMENTED_BY→ (Document, id)` edge exists (L1), the projection queue drains, `neighbors(O21)` / `linked_documents(O21)` see it in Neo4j, and a forced re-run replays instead of duplicating. `--documents-only` / `--ingest-only` split the halves; `--keep` leaves the rows/objects/points. Needs the live stack (API, Postgres, MinIO, Qdrant, Neo4j, embeddings); the JWT half is SKIPped when `JWT_SECRET` is empty. |
-| `ingest_batch.py` | Batch-ingest pipeline end to end, no API needed. **Dry-run** all five row types (faults, maintenance, sensor_readings, documents, relations) and assert nothing is written — including a bad row, malformed JSON, a non-array file and an unknown type. **Real batch**: all 9 rows land in Postgres/Qdrant/canonical, DOCUMENTED_BY is derived (linked vs plain doc), the projection queue drains and Neo4j sees the component, doc and edges. **Watermark + force**: a re-run skips SUCCEEDED files, a forced replay duplicates no rows/edges/versions/points. **PARTIAL + quarantine**: one good + one bad fault row → PARTIAL, the file is re-processed (not skipped), the quarantined rows are fixed in place and `retry_quarantine` loads them. **File failures**: malformed/unknown files record FAILED runs with errors and no quarantine. **MinIO inbox** (`MinioInboxSource`, object stays put, next pass skipped), the **`ingest_service` wrapper** (beat task path, settings override), and the **worker task** `app.worker.tasks.run_ingest_batch` executed inside the running container (SKIP if docker/worker is unavailable). Cleanup removes every tagged row/object/point/canonical version/Neo4j node, then compares Postgres/Qdrant/Neo4j totals with a baseline captured after the projection queue is settled. `--keep` leaves the artifacts. |
-| `verify_retrieval_live.py` | Runs real questions through the **combined** path — a QueryPlan first (`build_query_plan`), then the hybrid retriever with that plan — against the real Qdrant + Neo4j + LiteLLM embeddings. No API/worker needed; talks to the stores directly. Default: 6 sample questions from the golden set. `--question` runs one ad-hoc question, `--golden-set` runs all 36, `--no-compare` skips the without-plan comparison, `--output` writes the verdicts JSON. Preflight fails fast with exit 2 when the embedding config or Qdrant is missing (same as `make eval-retrieval-live`). See "Notes from the retrieval + QU check" below for what it touches and how to read the output. |
+| `agent_check.py` | On-demand live check of missions through the real mission graph + real LLM, logged to MLflow (`make agent-check MISSIONS=<mission_id>`; see `docs/agent-check-pipeline.md`). Its case list is empty since 2026-12-23 — add a case for a new mission first. |
+| `lark_worker_ingest.py` | Operator run: pull Lark sources into the RAG service's worker collection over HTTP. |
+| `probe_llm.py` | Smoke-test chat (and `--embed` embeddings) through `runtime/llm_factory` with the `.env` config. |
+| `probe_sandbox.py` | Probe OpenSandbox with the worker's settings: create + ls + execute. |
+| `bedrock_enable_models.sh` | Enable Bedrock models from the CLI (first-time use + marketplace agreement). |
+
 `_api.py` is the shared helper (`.env` loading, JSON calls,
 poll-until-terminal). By default every HTTP call logs `>>> METHOD URL` with
 a redacted JSON body and `<<< HTTP status (elapsed)` with the response
 (secrets such as `Authorization`, `X-API-Key`, and `password`/`token`
-fields print as `***`). Set `MANUAL_LOG=0` or pass `--quiet` on scripts
-that support it (e.g. `documents_ingest.py`) to disable. Truncate long
+fields print as `***`). Set `MANUAL_LOG=0` (or call `set_quiet(True)` in a
+script) to disable. Truncate long
 bodies with `MANUAL_LOG_MAX_CHARS` (default `4000`). Polling in
 `wait_for()` logs the first poll, status changes only, and the final
 terminal response. User turns print as `=== Q:` (full text) before the
@@ -54,12 +56,6 @@ terminal response. User turns print as `=== Q:` (full text) before the
 ## Examples
 
 ```bash
-# Skill maps: plan_trace contract + a mapless skill (real LLM, auto-cleanup)
-.venv/bin/python scripts/manual/skill_map_check.py
-
-# Same, but exit 1 unless the agent follows the plan (all tool nodes, in order)
-.venv/bin/python scripts/manual/skill_map_check.py --case map --strict
-
 # Config check: seeds → agents row → version → the prompt/model/tools the LLM saw
 # (--mission is required since 2026-12-23: there is no default mission)
 .venv/bin/python scripts/manual/agent_config_check.py --mission <mission_id>
@@ -79,34 +75,16 @@ make mlflow-report AGENT=<agent_id>
 # MLflow report: print to stdout, no files
 .venv/bin/python scripts/manual/mlflow_report.py --out "" --csv ""
 
-# Retrieval + QU: 6 sample questions through plan + hybrid, live stores
-.venv/bin/python scripts/manual/verify_retrieval_live.py
-
-# Retrieval + QU: one ad-hoc question (no gold expectation)
-.venv/bin/python scripts/manual/verify_retrieval_live.py --question "O21 quá nhiệt?"
-
-# Retrieval + QU: all 36 golden-set cases
-.venv/bin/python scripts/manual/verify_retrieval_live.py --golden-set
-
-# Retrieval + QU: skip the without-plan comparison, save verdicts
-.venv/bin/python scripts/manual/verify_retrieval_live.py --no-compare \
-    --output reports/retrieval.json
-
-# Documents + ingest: full run (API ACL checks + ingest DOCUMENTED_BY + drain)
-.venv/bin/python scripts/manual/documents_ingest.py
-
-# Documents + ingest: one half only, or keep the rows for inspection
-.venv/bin/python scripts/manual/documents_ingest.py --documents-only
-.venv/bin/python scripts/manual/documents_ingest.py --ingest-only --keep
-
 # Batch ingest: all row types, dry-run/watermark/quarantine/MinIO + worker task
 .venv/bin/python scripts/manual/ingest_batch.py
 .venv/bin/python scripts/manual/ingest_batch.py --keep   # leave artifacts
 ```
 
 > The notes below are a dated log. Several refer to scripts, agents and
-> missions removed on 2026-12-23 (`admin_bot.py`, `fault_investigator.py`,
-> `agent_turns.py`, `session_conversation.py`, `system_admin`,
+> missions removed on 2026-12-23/24 (`admin_bot.py`, `fault_investigator.py`,
+> `agent_turns.py`, `session_conversation.py`, `skill_map_check.py`,
+> `verify_retrieval_live.py`, `documents_ingest.py`, `ingest_batch.py`,
+> `system_admin`,
 > `fault_analysis`, the hotel agent); they are kept as history.
 
 ## Notes from the manual test session (2026-11-10)

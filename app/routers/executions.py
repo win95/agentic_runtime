@@ -55,7 +55,7 @@ async def create_execution(
     require_mission_for_role(user, payload.mission_id)
     # Owner: a JWT user's own sub always wins (a JWT user cannot assert
     # someone else's id); a service-key call may assert an owner via
-    # payload.user_id (agent_lark_me sync, D-LARK-11) — None means the
+    # payload.user_id (Lark user sync, D-LARK-11) — None means the
     # run stays a service-principal run, as before.
     asserted_user_id = payload.user_id if user is None else None
     try:

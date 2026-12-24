@@ -1,4 +1,4 @@
-"""Webhook frame for agent_lark_me (Step 2, D-LARK-04/19)."""
+"""Webhook frame for the Lark bots (Step 2, D-LARK-04/19)."""
 
 from __future__ import annotations
 

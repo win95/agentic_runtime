@@ -21,7 +21,7 @@ COMPOSE_FILES = ("docker-compose.yml", "docker-compose.dev.yml")
 SECRET_FILE = "/run/secrets/lark_app_secret"
 # Every service that reads the Lark app secret.
 CONSUMERS = {
-    "docker-compose.yml": {"worker", "worker-lark", "mcp-tools"},
+    "docker-compose.yml": {"worker", "mcp-tools"},
     "docker-compose.dev.yml": {"lark-frame", "mcp-tools"},
 }
 
