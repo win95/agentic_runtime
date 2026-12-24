@@ -5,12 +5,16 @@ from __future__ import annotations
 from celery import Celery
 from celery.signals import worker_init
 
+from app.runtime_ports import install_runtime_ports
 from infra.config import settings
 from infra.langsmith_setup import setup_langsmith
 from infra.mlflow_setup import setup_mlflow_tracing
 
 setup_langsmith()
 setup_mlflow_tracing()
+# The worker runs the mission graph: hand the runtime its platform
+# services (runtime/ports.py).
+install_runtime_ports()
 
 celery_app = Celery(
     "agentic_runtime",

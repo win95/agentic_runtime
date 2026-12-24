@@ -94,6 +94,7 @@ import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app.main import create_app  # noqa: E402
+from app.runtime_ports import install_runtime_ports  # noqa: E402
 from infra.db import SessionLocal, engine, get_db  # noqa: E402
 from infra.models import Base  # noqa: E402
 
@@ -191,6 +192,11 @@ def _block_external_network():
         socket.socket.connect = real_connect
         socket.socket.connect_ex = real_connect_ex
         socket.getaddrinfo = real_getaddrinfo
+
+
+# Runtime tests call graph nodes directly, without create_app(): the
+# platform services must be installed for them too.
+install_runtime_ports()
 
 
 def pytest_configure(config):

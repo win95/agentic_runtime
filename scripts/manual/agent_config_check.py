@@ -718,6 +718,9 @@ def cleanup(session_id: str) -> None:
 
 
 def main() -> int:
+    from app.runtime_ports import install_runtime_ports
+
+    install_runtime_ports()
     parser = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,

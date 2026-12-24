@@ -6,6 +6,7 @@ import logging
 from dataclasses import dataclass
 
 from infra.config import settings
+from runtime import ports
 
 logger = logging.getLogger(__name__)
 
@@ -23,8 +24,8 @@ async def resolve_agent_version_async(
         return None, False, False
     agent_version = None
     try:
-        from app.services import agent_version_service
         from infra.db import AsyncSessionLocal
+        agent_version_service = ports.agent_versions()
 
         _db = AsyncSessionLocal()
         try:
@@ -38,8 +39,7 @@ async def resolve_agent_version_async(
         return None, False, False
     drift = False
     try:
-        from app.services import agent_version_service
-
+        agent_version_service = ports.agent_versions()
         _, live_digest = agent_version_service.compute_tool_manifest()
         drift = live_digest != agent_version.manifest_sha256
         if drift:
@@ -69,8 +69,8 @@ def ungated_version_note(agent_id: str, resolution_failed: bool) -> str:
 async def _load_version_async(agent_id: str, version: int) -> object | None:
     """One AgentVersion by number, or None when it cannot be read."""
     try:
-        from app.services import agent_version_service
         from infra.db import AsyncSessionLocal
+        agent_version_service = ports.agent_versions()
 
         _db = AsyncSessionLocal()
         try:
@@ -142,12 +142,12 @@ async def load_agent_session_limits_async(agent_id: str) -> dict | None:
     if not agent_id:
         return None
     try:
-        from app.repositories.async_agent_repository import AsyncAgentRepository
         from infra.db import AsyncSessionLocal
+        from infra.models.mission import Agent
 
         _db = AsyncSessionLocal()
         try:
-            agent = await AsyncAgentRepository(_db).get(agent_id)
+            agent = await _db.get(Agent, agent_id)
             if agent is None or not agent.session_history:
                 return None
             return dict(agent.session_history)

@@ -9,6 +9,8 @@ import logging
 from langchain_core.messages import AIMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from runtime import ports
+
 logger = logging.getLogger(__name__)
 
 
@@ -19,8 +21,7 @@ async def aresolve_version_model(
     if db is None or not agent_id:
         return None, None
     try:
-        from app.services import agent_version_service
-
+        agent_version_service = ports.agent_versions()
         if isinstance(db, AsyncSession):
             version = await agent_version_service.get_active_version_async(
                 db, agent_id

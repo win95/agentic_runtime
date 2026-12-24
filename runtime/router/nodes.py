@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from runtime import ports
 from runtime.router.catalog import catalog_flow_executable
 from runtime.router.errors import RouterDispatchError, RouterValidationError
 from runtime.router.model import ainvoke_router_model
@@ -110,13 +111,7 @@ async def fast_answer_node_async(state: dict, deps) -> dict:
 def _schedule_flush_real(
     mission_id: str, session_id: str, user_id: str | None, countdown: int
 ) -> None:
-    from app.worker.tasks import flush_router_pending
-
-    flush_router_pending.apply_async(
-        args=[mission_id, session_id, user_id],
-        countdown=countdown,
-        queue="celery",
-    )
+    ports.schedule_router_flush(mission_id, session_id, user_id, countdown)
 
 
 async def hold_node_async(state: dict, deps) -> dict:
@@ -253,8 +248,7 @@ def _fit_merged_input(merged: dict) -> dict:
 
 async def execute_node_async(state: dict, deps) -> dict:
     """Async twin of :func:`execute_node` (Phase E, R4a)."""
-    from app.services import execution_service
-
+    execution_service = ports.executions()
     try:
         pending = await asyncio.to_thread(
             read_turns,

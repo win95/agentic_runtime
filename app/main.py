@@ -25,6 +25,7 @@ from app.routers import (
     threads,
     tools,
 )
+from app.runtime_ports import install_runtime_ports
 from app.schemas.misc import HealthResponse
 from infra.config import settings
 from infra.db import init_db
@@ -64,6 +65,7 @@ async def lifespan(app: FastAPI):
 
 
 def create_app() -> FastAPI:
+    install_runtime_ports()
     app = FastAPI(title="Agentic Runtime", version=__version__, lifespan=lifespan)
 
     @app.get("/health", response_model=HealthResponse, tags=["health"])

@@ -6,6 +6,8 @@ import asyncio
 import logging
 import time
 
+from runtime import ports
+
 logger = logging.getLogger(__name__)
 
 
@@ -20,8 +22,8 @@ async def resolve_sandbox_backend_async(
     in-memory backend.
     """
     try:
-        from app.services import sandbox_service
         from infra.db import AsyncSessionLocal
+        sandbox_service = ports.sandboxes()
 
         _sdb = AsyncSessionLocal()
         try:

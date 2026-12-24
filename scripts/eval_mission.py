@@ -702,6 +702,9 @@ def run_adversarial(mission: dict, eval_set: dict, cases: list[dict]) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from app.runtime_ports import install_runtime_ports
+
+    install_runtime_ports()
     parser = argparse.ArgumentParser(
         description="Evaluate a mission on its eval set and log to MLflow."
     )

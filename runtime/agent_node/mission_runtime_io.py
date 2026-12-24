@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 
+from runtime import ports
+
 logger = logging.getLogger(__name__)
 
 
@@ -36,12 +38,13 @@ async def load_run_runtime_async(state: dict, mission: dict, input_data: dict) -
     if not (state.get("session_id") and state.get("mission_id")):
         return run
     try:
-        from app.services import mission_runtime_service as service
         from runtime.mission_runtime import (
             normalize_work_state,
             resolve_run_mission_runtime,
             setup_todos_from_mission,
         )
+
+        service = ports.mission_runtimes()
 
         run_runtime = resolve_run_mission_runtime(mission, state, input_data)
         resolved, outcome = await service.resolve_runtime_for_turn_async(
@@ -88,8 +91,7 @@ async def persist_todos_async(
     if not run.runtime_id:
         return persisted, summary
     try:
-        from app.services import mission_runtime_service as service
-
+        service = ports.mission_runtimes()
         summary = await service.sync_todos_from_agent_async(
             run.runtime_id,
             agent_todos,
@@ -124,8 +126,7 @@ async def save_work_state_async(state: dict, run: RunRuntime, result: dict, summ
     if not run.runtime_id:
         return
     try:
-        from app.services import mission_runtime_service as service
-
+        service = ports.mission_runtimes()
         await service.save_work_state_async(
             run.runtime_id,
             artifacts=list(result.get("files") or []),

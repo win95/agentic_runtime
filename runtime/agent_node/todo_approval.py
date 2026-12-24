@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from runtime import ports
 from runtime.state import MissionState
 
 
@@ -16,8 +17,7 @@ async def apply_todo_approval(
         return {"errors": [f"Invalid todo approval decision {decision!r}"]}
     if resolve_run_mission_runtime(mission, state, input_data) is None:
         return {"errors": ["Todo approval without a determined mission runtime — refusing"]}
-    from app.services import mission_runtime_service as service
-
+    service = ports.mission_runtimes()
     raw_ids = approval.get("approval_ids") or []
     if not raw_ids:
         # Phase 6 (F6 hardening): a card tap that names no approval

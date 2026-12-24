@@ -536,6 +536,9 @@ def _model_name() -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from app.runtime_ports import install_runtime_ports
+
+    install_runtime_ports()
     parser = argparse.ArgumentParser(
         description="On-demand live-agent check (real LLM, MLflow experiment "
         f"'{EXPERIMENT}'). No cron/hook/CI — runs only when invoked."
