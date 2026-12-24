@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from services.user_service.db import Base
@@ -135,3 +135,37 @@ class CrmStaffLeader(Base):
     leader_open_id: Mapped[str] = mapped_column(String(255), primary_key=True)
 
     __table_args__ = (Index("ix_crm_staff_leaders_leader_open_id", "leader_open_id"),)
+
+
+class CrmRole(Base):
+    """One advanced-permission role of the CRM Base (migration 0008).
+
+    ``config`` is the role's rules as Lark returns them (JSON text:
+    table_rule_map, dashboard_rule_map, base_rule_map). Synced by lark-frame
+    (PUT /admin/crm/roles); role_id ``full_access`` = the Base admins.
+    """
+
+    __tablename__ = "crm_roles"
+
+    role_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    # custom_role | editor | reader | full_access
+    role_type: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    config: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    synced_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow)
+
+
+class CrmRoleMember(Base):
+    """One member of a role: a person (open_id), a chat, a department, ..."""
+
+    __tablename__ = "crm_role_members"
+
+    role_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("crm_roles.role_id", ondelete="CASCADE"), primary_key=True
+    )
+    # user | chat | department | workspace | app | other
+    member_type: Mapped[str] = mapped_column(String(32), primary_key=True)
+    member_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+
+    __table_args__ = (Index("ix_crm_role_members_member_id", "member_id"),)

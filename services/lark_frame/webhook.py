@@ -242,6 +242,10 @@ class FrameConfig:
     access_request: bool = False
     crm_admin_emails: tuple = ()
     crm_staff_url: str = ""
+    # LARK_CRM_SCOPE: tell Agent_CRM what the person's Base roles allow. Turn
+    # on together with AWING_AUTHZ_ENFORCE=1 on awing-base: before the roles
+    # have members, the line makes the bot refuse everybody.
+    crm_scope: bool = False
     # awing-base MCP, for the awing_base flag in /healthz. Empty = off.
     awing_base_mcp_url: str = ""
     # LARK_FILE_INTAKE: a file / image sent 1-1 to the CRM bot is saved to
@@ -1529,6 +1533,8 @@ def _forward_turn(
         if dialog_root:
             blocks.append(BotDialog.guidance(app, state.apps))
         crm = _is_crm_bot(state, bot)
+        if crm and not from_peer:
+            blocks.insert(1, _scope_block(state, identity, extra))
         blocks.append(CRM_FILE_LINK_GUIDANCE.format(chat_id=chat_id) if crm else _assistant_guidance(state))
         output = forward_to_openmausbot(
             state,
@@ -1571,11 +1577,25 @@ def _forward_turn(
         )
 
 
+def _scope_block(state, identity: dict | None, extra: dict | None) -> str:
+    """Service call: "Phạm vi dữ liệu CRM …" for Agent_CRM, from user-service.
+
+    Lets the bot refuse an over-scope question at once; awing-base enforces
+    the same scope on every tool call. "" when LARK_CRM_SCOPE is off or
+    user-service cannot answer."""
+    if not state.config.crm_scope:
+        return ""
+    email = str((identity or {}).get("email") or "")
+    open_id = str(((extra or {}).get("sender") or {}).get("open_id") or "")
+    return state.crm_authz.scope_line(email=email, open_id=open_id)
+
+
 def _forward_crm_handoff(state, *, app, bot, chat_id, message_id, text, identity, session_id, extra) -> None:
     """Service call: answer a handed-off question as Agent_CRM."""
     with state.history.lock(bot, session_id):
         blocks = [
             identity_block(identity),
+            _scope_block(state, identity, extra),
             state.history.load_block(bot, session_id),
             CRM_FILE_LINK_GUIDANCE.format(chat_id=chat_id),
         ]
@@ -2029,6 +2049,7 @@ def handle_card_action(
         if not _is_crm_bot(state, bot):
             blocks.append(_assistant_guidance(state))
         else:
+            blocks.append(_scope_block(state, result.identity, {"sender": {"open_id": open_id}}))
             blocks.append(CRM_FILE_LINK_GUIDANCE.format(chat_id=chat_id))
         forward_to_openmausbot(
             state,

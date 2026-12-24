@@ -96,16 +96,38 @@ data a person may see or edit. The rules live in `crm_authz.py` only.
   (`crm_lookup(kind=staff)`) at start and every 10 minutes, and replaces the copy
   here with `PUT /admin/crm/staff` (tables `crm_staff`, `crm_staff_leaders`).
   An empty list is refused (409) while rows are stored.
-- **Rules** (`POST /authz/crm/check`, `action`):
-  - `use_bot`: the person is in Staff.
+- **Base permission roles** (migration 0008, tables `crm_roles`, `crm_role_members`):
+  the advanced-permission roles set on the CRM Base are the source of the CRM data
+  rules. lark-frame copies them with the Staff table (`crm_lookup(kind=roles)` →
+  `PUT /admin/crm/roles`): each role's rules as Lark returns them (JSON) and its
+  members (person, chat, department, …). System roles take the Base collaborators
+  (`edit` → Editor, `view` → Reader); `full_access` collaborators are the role
+  `full_access`. An empty list is refused (409); roles missing from a read that
+  reported `errors` are kept. `GET /admin/crm/roles` lists them.
+- **Data rules** (`GET /authz/crm/scope?email=&open_id=`, `crm_role_rules.py`): the
+  roles naming the person (directly; chats and departments are not expanded yet),
+  merged per Lark table: `tables` (rules of listed tables) and `defaults` (system
+  roles: Editor edits, Reader reads, `full_access` manages every unlisted table).
+  Each rule keeps Lark's meaning: `perm`, `read_all` / `read` (filter groups),
+  `edit_all` / `edit`, `ops` (add / delete), `field_mode` / `fields`, `views`;
+  a person-column filter without values is marked `me`. `me` carries the person's
+  open_id, email and names (Staff and Lark names, for lookups showing a name).
+  Several roles = union. No role = no data. Also Vietnamese texts: `summary` (the
+  bot's "Phạm vi dữ liệu CRM" line), `read_denied`, `write_denied`, `blocked`.
+  awing-base applies the rules to rows on the Agent_CRM server
+  (`AWING_AUTHZ_ENFORCE=1`); nobody gets more through the bot than Lark Base gives.
+- **Checks** (`POST /authz/crm/check`, `action`), from the Staff copy:
+  - `use_bot`: the person is in Staff (lark-frame door gate).
   - `access_person`: own data; or the requester is a BU Leader and the owner is in
     the same `Dept` or lists that leader in `CRM · Leader BU`.
   - `dept_summary`: a BU Leader, for their own `Dept`.
+  The last two serve the activity tools only where the role rules are not enforced.
   `reason` is a Vietnamese sentence the bot shows as is.
 - **Callers:** lark-frame (`GET /authz/crm/subject`, door gate
   `LARK_USER_GATE=staff`, "Đã thêm xong") lets people through when this service
-  does not answer. awing-base (`AWING_USER_SERVICE_URL` / `AWING_USER_SERVICE_API_KEY`)
-  then allows only the requester's own data.
+  does not answer, and puts `summary` into each Agent_CRM turn. awing-base
+  (`AWING_USER_SERVICE_URL` / `AWING_USER_SERVICE_API_KEY`) asks `scope` and refuses
+  everything when it gets no answer.
 
 Manage (inside the container):
 
@@ -115,6 +137,8 @@ docker exec agentic_runtime-user-service-1 python -m services.user_service.manag
 docker exec agentic_runtime-user-service-1 python -m services.user_service.manage revoke a@awing.vn ops_alert
 docker exec agentic_runtime-user-service-1 python -m services.user_service.manage staff
 docker exec agentic_runtime-user-service-1 python -m services.user_service.manage check leader@awing.vn member@awing.vn
+docker exec agentic_runtime-user-service-1 python -m services.user_service.manage scope member@awing.vn   # rules per table
+docker exec agentic_runtime-user-service-1 python -m services.user_service.manage roles [member@awing.vn]
 ```
 
 API (service key): `GET /admin/permissions`, `GET /admin/permissions/{p}`,

@@ -192,6 +192,7 @@ def load_config() -> FrameConfig:
         access_request=_flag("LARK_ACCESS_REQUEST"),
         crm_admin_emails=_csv("LARK_CRM_ADMIN_EMAILS"),
         crm_staff_url=_env("LARK_CRM_STAFF_URL", "").strip(),
+        crm_scope=_flag("LARK_CRM_SCOPE"),
         file_intake=_flag("LARK_FILE_INTAKE"),
         file_intake_dir=_env("LARK_FILE_INTAKE_DIR", "/input") or "/input",
         file_intake_max_bytes=int(_env("LARK_FILE_INTAKE_MAX_BYTES", str(20 * 1024 * 1024)) or 20 * 1024 * 1024),

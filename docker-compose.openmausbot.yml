@@ -314,6 +314,7 @@ services:
       LARK_CRM_BUTTONS: ${LARK_CRM_BUTTONS:-}
       LARK_ACCESS_REQUEST: ${LARK_ACCESS_REQUEST:-}
       LARK_CRM_ADMIN_EMAILS: ${LARK_CRM_ADMIN_EMAILS:-}
+      LARK_CRM_SCOPE: ${LARK_CRM_SCOPE:-}
       AWING_BASE_MCP_URL: ${AWING_BASE_MCP_URL:-http://host.docker.internal:8008/mcp}
       # File/ảnh người dùng gửi 1-1 cho Agent_CRM -> /input (bot đọc ở /home/node/input).
       LARK_FILE_INTAKE: ${LARK_FILE_INTAKE:-}

@@ -123,6 +123,30 @@ class CrmStaffSync(BaseModel):
     items: list[CrmStaffItem] = Field(default_factory=list, max_length=5000)
 
 
+class CrmRoleMemberItem(BaseModel):
+    type: str = ""
+    id: str = ""
+    name: str = ""
+
+
+class CrmRoleItem(BaseModel):
+    """One Base role as crm_lookup(kind=roles) returns it."""
+
+    role_id: str
+    name: str = ""
+    role_type: str = ""
+    config: dict = Field(default_factory=dict)
+    members: list[CrmRoleMemberItem] = Field(default_factory=list, max_length=5000)
+
+
+class CrmRolesSync(BaseModel):
+    """Replace all Base roles. ``errors``: roles that could not be read this
+    time; with any error, roles missing from ``items`` are kept, not removed."""
+
+    items: list[CrmRoleItem] = Field(default_factory=list, max_length=200)
+    errors: list[str] = Field(default_factory=list)
+
+
 class CrmPersonRef(BaseModel):
     email: str = Field(default="", max_length=255)
     open_id: str = Field(default="", max_length=255)
