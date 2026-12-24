@@ -507,7 +507,7 @@ def test_apply_todo_approval_empty_ids_refused():
     """Đường graph cũng từ chối todo_approval không id (defense in depth)."""
     import asyncio as _asyncio
 
-    from runtime.mission_graph import _apply_todo_approval
+    from runtime.agent_node.todo_approval import apply_todo_approval
 
     state = {
         "mission": _mission_dict(),
@@ -521,7 +521,7 @@ def test_apply_todo_approval_empty_ids_refused():
         "mission_id": MISSION_ID,
     }
     result = _asyncio.run(
-        _apply_todo_approval(
+        apply_todo_approval(
             state,
             _mission_dict(),
             state["input"],

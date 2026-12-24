@@ -70,7 +70,7 @@ chạm Qdrant/Neo4j — RAG đi qua `rag-mcp-server` (`:8002/mcp`,
 (`runtime/hooks/builtin.py` → `runtime/rag_mcp_client.py`,
 `arag_hybrid_search` / `arag_vector_search`) và tool
 `search_worker_documents` của worker (capability `worker_rag`, xem
-`runtime/mission_graph.py`) đều là tool MCP do rag service phục vụ.
+`runtime/agent_node/worker.py`) đều là tool MCP do rag service phục vụ.
 Chỉ `rag-mcp-server` (và `rag-worker` / `rag-beat`) mới nói chuyện
 trực tiếp với Qdrant `:6333` / Neo4j `:7687`; tên collection
 `lark_worker_documents` do rag service sở hữu

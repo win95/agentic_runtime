@@ -543,7 +543,8 @@ cuối ghi rõ thuộc `.env.seed`:
 ```
 app/                  FastAPI platform (main, config, models, schemas, routers,
                       services, core/db + security, worker/celery_app + tasks)
-runtime/              LangGraph runtime: state, mission_graph, deep_agent,
+runtime/              LangGraph runtime: state, mission_graph, agent_node/ (node
+                      deep agent tách theo bước), deep_agent,
                       llm_factory (LiteLLM / Cloudflare / Bedrock / Anthropic trực tiếp, chọn theo provider từng agent), report (Markdown), prompts
                       (MLflow Prompt Registry),
                       subgraph/ (biên dịch map thành đồ thị: flow.py là

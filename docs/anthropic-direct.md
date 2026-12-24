@@ -36,7 +36,7 @@ provider khác.
   `AgentVersion.provider`) → snapshot so sánh provider nên đổi YAML
   + re-seed tự tạo version mới.
 - Runtime **không** đọc `agent.provider` trực tiếp để chọn model.
-  `runtime/mission_graph.py` copy `Settings` qua `model_copy` và set
+  `runtime/agent_node/version.py` (`version_model_config`) copy `Settings` qua `model_copy` và set
   field riêng `agent_llm_provider` từ `agent_version.provider`
   (main agent) / `worker_version.provider` (worker). Factory tính
   provider hiệu dụng = `agent_llm_provider` (nếu có) else

@@ -26,7 +26,7 @@ measurements that were still in estimate units moved to real tokens,
 because the history trimmer already counts real tokens — the
 route-instruction residual (`flow.py`: the non-history part, the
 history-intro and the shrink-loop guard), the reserved-history
-estimate in `mission_graph.py`, and the router history slice in
+estimate in `runtime/agent_node/middleware.py`, and the router history slice in
 `runtime/router/prompt.py` (now trimmed by whole turns, not by lines).
 So `ROUTE_INSTRUCTION_TOKENS` and `ROUTER_HISTORY_TOKENS` now mean
 real tokens where they bound a history slice; the slices are ~half the

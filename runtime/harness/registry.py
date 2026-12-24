@@ -272,7 +272,7 @@ def user_runnable_mission_ids() -> frozenset[str]:
 
 
 def resolve_no_version_system_prompt(agent_id: str | None) -> str:
-    """Gọi từ: runtime/mission_graph.py::deep_agent_node"""
+    """Gọi từ: runtime/agent_node/node.py::deep_agent_node"""
     from runtime.deep_agent import DEFAULT_SYSTEM_PROMPT
 
     if not agent_id or not _AGENT_ID_RE.match(agent_id):

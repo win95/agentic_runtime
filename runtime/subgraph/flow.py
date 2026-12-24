@@ -803,7 +803,7 @@ def build_flow_subgraph(
     extra_subagents: list | None = None,
     # Phase 2 (§C3): lazy worker provider — an object with
     # ``await resolve() -> (worker, backend, export_started_at, note)``
-    # (see runtime/mission_graph._LazyWorkerSubagent). The subgraph
+    # (see runtime/agent_node/worker.LazyWorkerSubagent). The subgraph
     # resolves it only when a routed flow lists `task`; other flows
     # never trigger a build. When set, ``extra_subagents`` is ignored
     # (legacy direct callers without a provider keep passing it).

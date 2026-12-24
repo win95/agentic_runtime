@@ -166,7 +166,7 @@ to confirm a sandbox was ever created.
 - `app/services/sandbox_service.py` — resolve / destroy / reap over
   the `session_sandboxes` rows.
 - `app/models.py` (`SessionSandbox`) + `alembic/versions/0007_*`.
-- `runtime/mission_graph.py` (`deep_agent_node`) — resolves the
+- `runtime/agent_node/` (`deep_agent_node`, `sandbox.py`) — resolves the
   backend per run and passes it to `build_deep_agent(backend=...)`;
   `runtime/deep_agent.py` — `backend=None` means the default
   `StateBackend`.

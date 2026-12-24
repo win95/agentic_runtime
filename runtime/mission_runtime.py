@@ -950,7 +950,7 @@ def setup_items_to_refresh(
 # max_result_tokens}``); the global config below is the fallback.
 #
 # The cap is per worker middleware instance, i.e. per RUN (one
-# ``_build_worker_subagent`` per run, cached by ``_LazyWorkerSubagent``):
+# ``build_worker_subagent`` per run, cached by ``LazyWorkerSubagent``):
 # every ``task`` invocation in the same run draws from the same pool.
 # A round (phase 5) is one run, so the cap is also per round.
 
