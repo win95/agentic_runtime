@@ -16,7 +16,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool as langchain_tool
 from pydantic import Field
 
-from app.config import Settings
+from infra.config import Settings
 from runtime import deep_agent as deep_agent_module
 from runtime.llm_factory import (
     build_chat_model,

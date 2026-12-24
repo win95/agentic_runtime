@@ -8,8 +8,6 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app import __version__
-from app.config import settings
-from app.core.db import init_db
 from app.routers import (
     agent_versions,
     agents,
@@ -28,6 +26,8 @@ from app.routers import (
     tools,
 )
 from app.schemas.misc import HealthResponse
+from infra.config import settings
+from infra.db import init_db
 from infra.langsmith_setup import setup_langsmith
 from infra.mlflow_setup import setup_mlflow_tracing
 

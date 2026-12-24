@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 
-from app.config import settings
+from infra.config import settings
 from runtime.tools import mcp_adapter
 from runtime.tools.mcp_adapter import mcp_connection
 
@@ -35,7 +35,7 @@ def test_other_servers_never_get_the_rag_key(monkeypatch):
 
 
 def test_rag_key_falls_back_to_api_key(monkeypatch):
-    from app.config import Settings
+    from infra.config import Settings
 
     monkeypatch.delenv("RAG_SERVICE_API_KEY", raising=False)
     monkeypatch.setenv("API_KEY", "shared-key")

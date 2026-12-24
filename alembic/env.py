@@ -1,9 +1,9 @@
 """Alembic environment — migrations for the platform's PostgreSQL schema.
 
 The database URL comes from the app settings (``DATABASE_URL`` env var,
-see ``app/config.py``), never from alembic.ini — the ini file's
+see ``infra/config.py``), never from alembic.ini — the ini file's
 ``sqlalchemy.url`` is only a placeholder. ``target_metadata`` is the
-SQLAlchemy metadata from ``app.models`` so autogenerate sees every
+SQLAlchemy metadata from ``infra.models`` so autogenerate sees every
 table.
 
 Two commands matter:
@@ -32,8 +32,8 @@ from alembic import context
 # resolves when alembic runs from anywhere.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from app.config import settings  # noqa: E402
-from app.models import Base  # noqa: E402
+from infra.config import settings  # noqa: E402
+from infra.models import Base  # noqa: E402
 
 config = context.config
 

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from app.models.session import SessionSandbox
 from app.repositories.base import BaseRepository
+from infra.models.session import SessionSandbox
 
 
 class SessionSandboxRepository(BaseRepository):

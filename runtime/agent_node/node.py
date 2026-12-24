@@ -12,7 +12,7 @@ import logging
 
 from langgraph.errors import GraphInterrupt
 
-from app.config import settings
+from infra.config import settings
 from runtime.agent_node.context_blocks import build_context_blocks_async
 from runtime.agent_node.execute import (
     RunAborted,

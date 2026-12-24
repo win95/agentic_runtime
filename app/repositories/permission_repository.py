@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from app.models.execution import PermissionRequest
 from app.repositories.base import BaseRepository
+from infra.models.execution import PermissionRequest
 
 
 class PermissionRequestRepository(BaseRepository):

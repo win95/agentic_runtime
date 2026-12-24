@@ -24,7 +24,7 @@ def broker_redis():
     """Broker Redis client (same server as Celery)."""
     import redis
 
-    from app.config import settings
+    from infra.config import settings
 
     return redis.Redis.from_url(settings.celery_broker_url, decode_responses=True)
 

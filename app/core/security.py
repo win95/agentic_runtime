@@ -8,7 +8,7 @@ import secrets
 import jwt
 from fastapi import Header, HTTPException
 
-from app.config import settings
+from infra.config import settings
 
 logger = logging.getLogger(__name__)
 _warned = False

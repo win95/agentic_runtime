@@ -12,12 +12,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.db import get_async_db
 from app.core.exceptions import raise_mapped
 from app.core.rate_limit import check_router_rate_limit
 from app.core.security import require_api_key
 from app.dependencies import get_mission_service, get_router_service
 from app.services import execution_service, mission_service
+from infra.db import get_async_db
 from runtime.harness.registry import effective_harness_async
 from runtime.router import RouterDeps, build_router_graph, initial_state
 from runtime.router.errors import RouterDispatchError, RouterValidationError

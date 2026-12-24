@@ -417,7 +417,7 @@ SENSOR_READINGS = _sensor_readings()
 
 def seed_postgres_demo(db) -> dict:
     """Upsert demo fault + maintenance + sensor rows (idempotent by fixed ids)."""
-    from app.models import FaultHistory, MaintenanceRecord, SensorReading
+    from infra.models import FaultHistory, MaintenanceRecord, SensorReading
 
     for row in FAULTS:
         db.merge(FaultHistory(**row))
@@ -441,7 +441,7 @@ def seed_tools_demo(db) -> dict:
     """Mirror the code registry into the `tools` table (idempotent)."""
     # Lazy import: importing the tool modules registers them.
     import runtime.tools  # noqa: F401
-    from app.models import Tool
+    from infra.models import Tool
     from runtime.tools.registry import registry
 
     count = 0
@@ -479,7 +479,7 @@ def seed_tools_demo(db) -> dict:
 def seed_policies_demo(db) -> dict:
     """Seed one default tenant policy (idempotent)."""
     import runtime.tools  # noqa: F401
-    from app.models import Policy
+    from infra.models import Policy
     from runtime.tools.registry import registry
 
     capabilities = sorted({e.capability for e in registry.list()})

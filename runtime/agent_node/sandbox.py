@@ -20,8 +20,8 @@ async def resolve_sandbox_backend_async(
     in-memory backend.
     """
     try:
-        from app.core.db import AsyncSessionLocal
         from app.services import sandbox_service
+        from infra.db import AsyncSessionLocal
 
         _sdb = AsyncSessionLocal()
         try:

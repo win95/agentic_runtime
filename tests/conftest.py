@@ -4,7 +4,7 @@ Tests run against an in-memory SQLite DB (no Postgres/Redis needed) and
 with API-key auth disabled. Celery dispatch is monkeypatched per test, so
 no broker is needed either.
 
-No test reaches a real external service (AR-21). ``app.config.Settings``
+No test reaches a real external service (AR-21). ``infra.config.Settings``
 reads ``.env``, but process env wins over ``.env`` in pydantic-settings,
 so every endpoint / credential a dev ``.env`` may hold is overridden
 here BEFORE the first app import: LLM, embeddings, Cloudflare, Neo4j,
@@ -93,9 +93,9 @@ if not LIVE_TESTS:
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app.core.db import SessionLocal, engine, get_db  # noqa: E402
 from app.main import create_app  # noqa: E402
-from app.models import Base  # noqa: E402
+from infra.db import SessionLocal, engine, get_db  # noqa: E402
+from infra.models import Base  # noqa: E402
 
 # --- external network guard (AR-21) ---------------------------------------
 
@@ -258,7 +258,7 @@ def _disable_mcp(monkeypatch):
     dropped. Tests that exercise MCP opt in by monkeypatching these two
     settings themselves.
     """
-    from app.config import settings
+    from infra.config import settings
 
     for server in ("lark", "rag"):
         monkeypatch.setattr(settings, f"{server}_mcp_server_url", "")
@@ -299,6 +299,7 @@ def demo_gazetteer():
     cache links nothing) is not polluted by an earlier refresh.
     """
     from runtime.retrieval_graph import clear_gazetteer_codes
+
     from tests.retrieval_stubs import refresh_demo_gazetteer
 
     refresh_demo_gazetteer()

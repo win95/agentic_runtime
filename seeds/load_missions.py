@@ -9,11 +9,11 @@ import re
 
 import yaml
 
-from app import models
-from app.config import settings
-from app.core.db import SessionLocal, init_db
 from app.services import schedule_service
 from app.services.mission_service import upsert_mission
+from infra import models
+from infra.config import settings
+from infra.db import SessionLocal, init_db
 
 logger = logging.getLogger(__name__)
 BASE = pathlib.Path(__file__).resolve().parent

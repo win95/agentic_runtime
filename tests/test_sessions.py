@@ -10,8 +10,8 @@ tests/test_skill_maps.py). No LLM, no live services.
 from datetime import datetime, timedelta, timezone
 
 import seeds.load_missions as load_missions
-from app import models
 from app.services import execution_service, session_service
+from infra import models
 
 # The fault_analysis / fault_investigator seeds were removed (PR #20);
 # the seeded missions are system_admin (admin_bot) and
@@ -172,7 +172,7 @@ def test_load_session_history_uses_agent_limits(db_session):
     instead of the global 10-turn cap keeping all 5. The agent row
     is created directly: the seed files for the old agents no longer
     exist in the tree (PR #20), so the test must not depend on them."""
-    from app.models.mission import Agent
+    from infra.models.mission import Agent
 
     db_session.add(
         Agent(

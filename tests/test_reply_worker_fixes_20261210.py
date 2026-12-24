@@ -101,7 +101,7 @@ def _tool(worker, name="minio_upload_file"):
 
 
 def test_d_extract_offset_reads_a_later_window(monkeypatch):
-    from app.config import settings
+    from infra.config import settings
     from runtime.tools.tavily_tools import tavily_extract
 
     monkeypatch.setenv("TAVILY_API_KEY", "test-key")
@@ -170,7 +170,7 @@ def _tavily_client(raw):
 
 
 def test_d_extract_without_query_keeps_full_page_up_to_cap(monkeypatch):
-    from app.config import settings
+    from infra.config import settings
     from runtime.tools.tavily_tools import tavily_extract
 
     monkeypatch.setenv("TAVILY_API_KEY", "test-key")
@@ -382,7 +382,7 @@ def _resp_cache(input_tokens, output_tokens, *, details=None, top=None):
 
 
 def test_extract_page_default_is_10000_in_config_and_env_example():
-    from app.config import Settings
+    from infra.config import Settings
 
     assert Settings.model_fields["tavily_extract_page_chars"].default == 10000
     text = open(".env.example", encoding="utf-8").read()

@@ -7,8 +7,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.config import settings
-from app.models.base import Base
+from infra.config import settings
+from infra.models.base import Base
 
 # In-memory SQLite database name shared by the sync and async engines
 # (Phase 5b). Shared-cache databases are per-process: two processes

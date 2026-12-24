@@ -234,8 +234,8 @@ def request_permission(context: HookContext) -> HookDecision | None:
     if not target:
         return None
     try:
-        from app.core.db import SessionLocal
         from app.services import permission_service
+        from infra.db import SessionLocal
 
         db = SessionLocal()
         try:
@@ -294,8 +294,8 @@ async def request_permission_async(context: HookContext) -> HookDecision | None:
     if not target:
         return None
     try:
-        from app.core.db import AsyncSessionLocal
         from app.services import permission_service
+        from infra.db import AsyncSessionLocal
 
         db = AsyncSessionLocal()
         try:

@@ -132,7 +132,7 @@ def test_trim_text_to_token_budget_drops_oldest_lines_first():
 
 
 def test_build_chat_model_sets_output_reserve():
-    from app.config import Settings
+    from infra.config import Settings
     from runtime.llm_factory import build_chat_model
 
     cfg = Settings(

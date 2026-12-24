@@ -7,7 +7,7 @@ from unittest.mock import patch
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
 
-from app.config import Settings
+from infra.config import Settings
 from runtime.deep_agent import _subagents_inherit_main_middleware
 from runtime.hooks import HookMiddleware, default_registry
 from runtime.hooks.middleware import builtin_subagent_hook_names

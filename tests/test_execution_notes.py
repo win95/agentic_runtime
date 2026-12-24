@@ -8,8 +8,8 @@ never showed the sandbox note (`Sandbox backend: <id>` /
 
 from __future__ import annotations
 
-from app import models
 from app.worker.tasks import run_execution
+from infra import models
 
 
 def test_run_execution_persists_notes(db_session, monkeypatch):

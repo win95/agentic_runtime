@@ -204,7 +204,7 @@ def collect_drift(
 def check_config_drift(missions_dir: pathlib.Path | None = None,
                        skills_dir: pathlib.Path | None = None) -> DriftReport:
     """Build a :class:`DriftReport` from the shipped seeds/skills and the"""
-    from app.config import settings
+    from infra.config import settings
     from runtime.skills.loader import load_skills
 
     tools, fields = available_tools()
@@ -228,7 +228,7 @@ def check_config_drift(missions_dir: pathlib.Path | None = None,
 
 def run_startup_config_check(component: str) -> DriftReport | None:
     """Entry point for process startup (API lifespan, Celery worker_init)."""
-    from app.config import settings
+    from infra.config import settings
 
     if not settings.config_drift_check:
         return None

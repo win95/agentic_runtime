@@ -8,7 +8,7 @@ import time
 
 import redis
 
-from app.config import settings
+from infra.config import settings
 
 logger = logging.getLogger(__name__)
 

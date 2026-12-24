@@ -46,7 +46,7 @@ def cost_table() -> dict[str, dict[str, float]]:
     """Price table: built-in defaults + LLM_COST_TABLE_JSON overrides."""
     table = {model: dict(rates) for model, rates in DEFAULT_COST_TABLE.items()}
     try:
-        from app.config import settings
+        from infra.config import settings
 
         raw = (getattr(settings, "llm_cost_table_json", "") or "").strip()
         if not raw:
@@ -160,7 +160,7 @@ LEDGER = CostLedger()
 def _cost_caps() -> tuple[int, int, int]:
     """(execution, mission-day, account-day) caps in USD cents."""
     try:
-        from app.config import settings
+        from infra.config import settings
 
         execution = float(getattr(settings, "cost_cap_execution_usd", 0.50) or 0.50)
         mission_day = float(getattr(settings, "cost_cap_mission_day_usd", 5.0) or 5.0)
@@ -182,7 +182,7 @@ def execution_cost_cap_cents() -> int:
 def degraded_worker_budget_ratio() -> float:
     """Worker-budget multiplier for degraded interactive runs."""
     try:
-        from app.config import settings
+        from infra.config import settings
 
         ratio = float(
             getattr(settings, "cost_cap_degraded_worker_budget_ratio", 0.5) or 0.5

@@ -14,8 +14,8 @@ import sys
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from app import models
 from app.services import execution_service, mission_service
+from infra import models
 from runtime.mission_graph import route_after_capability
 from runtime.security import wrap_data
 from runtime.tools.registry import registry

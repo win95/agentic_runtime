@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-from app.config import settings
+from infra.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -23,8 +23,8 @@ async def resolve_agent_version_async(
         return None, False, False
     agent_version = None
     try:
-        from app.core.db import AsyncSessionLocal
         from app.services import agent_version_service
+        from infra.db import AsyncSessionLocal
 
         _db = AsyncSessionLocal()
         try:
@@ -69,8 +69,8 @@ def ungated_version_note(agent_id: str, resolution_failed: bool) -> str:
 async def _load_version_async(agent_id: str, version: int) -> object | None:
     """One AgentVersion by number, or None when it cannot be read."""
     try:
-        from app.core.db import AsyncSessionLocal
         from app.services import agent_version_service
+        from infra.db import AsyncSessionLocal
 
         _db = AsyncSessionLocal()
         try:
@@ -142,8 +142,8 @@ async def load_agent_session_limits_async(agent_id: str) -> dict | None:
     if not agent_id:
         return None
     try:
-        from app.core.db import AsyncSessionLocal
         from app.repositories.async_agent_repository import AsyncAgentRepository
+        from infra.db import AsyncSessionLocal
 
         _db = AsyncSessionLocal()
         try:

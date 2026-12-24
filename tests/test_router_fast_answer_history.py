@@ -8,8 +8,8 @@ router and agent see it via ``load_session_history``.
 
 from langchain_core.messages import AIMessage
 
-from app import models
 from app.services import execution_service
+from infra import models
 
 MISSION_ID = "router_fast_history_mission"
 

@@ -117,9 +117,9 @@ def test_jwt_user_cannot_assert_another_user_id(db_session, monkeypatch):
     from fastapi.testclient import TestClient
 
     import app.services.execution_service as svc
-    from app.core.db import get_db
     from app.core.security import get_current_user
     from app.main import create_app
+    from infra.db import get_db
 
     captured: dict = {}
 

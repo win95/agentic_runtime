@@ -528,7 +528,7 @@ def _print_table(results: list[dict]) -> None:
 
 def _model_name() -> str:
     try:
-        from app.config import settings
+        from infra.config import settings
 
         return settings.llm_model
     except Exception:  # noqa: BLE001 — config import must not block the check
@@ -612,9 +612,9 @@ def main(argv: list[str] | None = None) -> int:
     if failures:
         print(f"Seed failures (continuing with what seeded): {failures}", flush=True)
 
-    from app import models
-    from app.core.db import SessionLocal
     from app.services import mission_service
+    from infra import models
+    from infra.db import SessionLocal
 
     db = SessionLocal()
     model = _model_name()

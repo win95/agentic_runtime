@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.core.db import SessionLocal, init_db  # noqa: E402
+from infra.db import SessionLocal, init_db  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
@@ -19,7 +19,7 @@ BASE = Path(__file__).resolve().parents[1] / "seeds" / "agents"
 
 def _upsert_agent_from_yaml(db, agent_id: str):
     """Re-read the agent YAML into the agents table. Returns the row."""
-    from app import models
+    from infra import models
     from seeds.load_missions import load_agent_file
 
     path = BASE / f"{agent_id}.yaml"

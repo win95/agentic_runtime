@@ -4,8 +4,8 @@ Main-feature coverage only: publish is a no-op without Redis, the
 stream endpoint emits the terminal event and closes.
 """
 
-from app import models
 from app.services import execution_service
+from infra import models
 from runtime import events
 
 MISSION_PAYLOAD = {

@@ -9,7 +9,6 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.db import get_async_db
 from app.core.exceptions import (
     execution_problems_http,
     raise_mapped,
@@ -29,6 +28,7 @@ from app.services.execution_stream import (
     execution_event_stream,
     execution_to_read,
 )
+from infra.db import get_async_db
 from runtime.events import HEARTBEAT_INTERVAL_SECONDS, MAX_STREAM_SECONDS
 
 router = APIRouter(

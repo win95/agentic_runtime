@@ -6,7 +6,7 @@ import argparse
 import logging
 import sys
 
-from app.core.db import SessionLocal, init_db
+from infra.db import SessionLocal, init_db
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 logger = logging.getLogger(__name__)

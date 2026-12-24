@@ -203,7 +203,7 @@ Bảng limits gộp — **array row phẳng**, mỗi row đủ 9 trường:
   `ADAPTIVE_WORKER_BUDGET_CEILING_TOKENS` (600000),
   `ROUTER_LLM_MAX_TOKENS` (512), `AGENT_LLM_MAX_TOKENS` (4000),
   `WORKER_LLM_MAX_TOKENS` (8192) — `default` là default của code
-  (`app/config.py` Settings), hiện cả khi biến chưa đặt ở đâu.
+  (`infra/config.py` Settings), hiện cả khi biến chưa đặt ở đâu.
 - Nhóm `context_budget`: tỉ lệ cửa sổ từ `runtime/context_budget.py`
   (share × `MAX_CONTEXT_TOKENS` hiện tại) + fixed caps
   (`ROUTER_PROMPT_TOKENS=1024`, `ROUTER_HISTORY_TOKENS=307`, ...);

@@ -25,15 +25,15 @@ from sqlalchemy import update as sa_update
 from sqlalchemy.exc import IntegrityError
 
 import runtime.mission_graph as mission_graph
-from app import models
-from app.config import settings
-from app.models.mission_runtime import (
+from app.services import mission_runtime_service as service
+from app.services import session_service
+from infra import models
+from infra.config import settings
+from infra.models.mission_runtime import (
     RUNTIME_STATUS_ACTIVE,
     RUNTIME_STATUS_EXPIRED,
     MissionRuntimeRow,
 )
-from app.services import mission_runtime_service as service
-from app.services import session_service
 from runtime.interrupt import agent_thread_id
 from runtime.mission_runtime import (
     artifact_from_result_file,
@@ -329,7 +329,7 @@ async def _load_histories_async(tmp_path, seed, runtime_ids):
     runtime filter (same rows, different filters — the D8 proof)."""
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from app.models.base import Base
+    from infra.models.base import Base
 
     engine = _async_engine(tmp_path)
     try:

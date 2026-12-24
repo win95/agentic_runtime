@@ -552,7 +552,7 @@ gated only (low-confidence / no-exact-match, ≤3 variants), HyDE
 + decomposition deferred except the gated decomposition in
 Phase 3. Embedding model is the configured EMBEDDING_MODEL with
 per-part overrides (already built — do not modify
-`app/config.py`, `runtime/llm_factory.py`, or the embedding paths
+`infra/config.py`, `runtime/llm_factory.py`, or the embedding paths
 in `infra/qdrant_client.py`).
 
 ## 11. Live-verification checklist (user's machine)

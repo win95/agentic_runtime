@@ -11,10 +11,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from app.models.schedule import Schedule
 from app.repositories.async_schedule_repository import AsyncScheduleRepository
 from app.services import execution_service, mission_service
 from app.services._sync_compat import run_sync_service
+from infra.models.schedule import Schedule
 
 logger = logging.getLogger(__name__)
 

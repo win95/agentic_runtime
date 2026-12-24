@@ -200,7 +200,7 @@ LiteLLM proxy để embedding tài liệu (thiếu key/proxy thì phần Qdrant
 demo bằng dữ liệu thật của bạn:
 
 - PostgreSQL: ghi lỗi vào bảng `fault_history`, bảo trì vào
-  `maintenance_records` (schema trong `app/models.py`).
+  `maintenance_records` (schema trong `infra/models/`).
 - Qdrant: index tài liệu kỹ thuật thật vào collection
   `technical_documents` (vector dim được đo từ probe embedding của model
   bạn cấu hình, không hardcode 1536/3072).
@@ -660,7 +660,7 @@ ghi log không bao giờ làm hỏng execution. Đọc số liệu bằng helper
 `get_usage_totals`, `get_audit_for_execution`, `get_tool_call_counts`):
 
 ```python
-from app.core.db import SessionLocal
+from infra.db import SessionLocal
 from runtime.middleware import get_usage_totals, get_audit_for_execution
 
 db = SessionLocal()

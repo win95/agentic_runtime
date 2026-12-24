@@ -13,7 +13,7 @@ agent / model.
   (`infra/langsmith_setup.py`).
 - **Bảng DB:** `executions`, `execution_results`, `audit_logs` (1 dòng /
   tool call agent thấy, có `resolved_args`, `upstream_tool`),
-  `llm_usage`, `long_term_memories` (`app/models.py`).
+  `llm_usage`, `long_term_memories` (`infra/models/`).
 - **Agent check theo yêu cầu:** `scripts/manual/agent_check.py`
   (`make agent-check`) — chạy mission thật với LLM thật, ghi experiment
   `agent-check`; chỉ chạy khi được yêu cầu (không cron / CI). Chi tiết:

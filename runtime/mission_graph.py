@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from langgraph.graph import END, START, StateGraph
 
-from app.config import settings
+from infra.config import settings
 from infra.mlflow_setup import setup_mlflow_tracing
 from runtime.agent_node import deep_agent_node
 from runtime.agent_node.version import resolve_agent_version_async, ungated_version_note
@@ -538,7 +538,7 @@ async def run_mission_async(
             graph = (
                 build_mission_graph(checkpointer=checkpointer) if checkpointer else mission_graph
             )
-            from app.config import settings as app_settings
+            from infra.config import settings as app_settings
 
             config: dict = {
                 "metadata": trace_metadata,

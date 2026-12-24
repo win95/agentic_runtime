@@ -6,11 +6,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from app.models.mission import Mission
 from app.repositories.async_execution_repository import AsyncExecutionRepository
 from app.repositories.async_mission_repository import AsyncMissionRepository
 from app.repositories.async_schedule_repository import AsyncScheduleRepository
 from app.services._sync_compat import run_sync_service
+from infra.models.mission import Mission
 
 
 class MissionAlreadyExistsError(ValueError):
