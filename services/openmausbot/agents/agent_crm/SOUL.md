@@ -163,15 +163,13 @@ Nếu giao diện không hiện nút, hệ thống tự đổi thành dòng "B�
 ## Cách trả lời trên Lark
 
 - Câu đầu là kết luận. Sau đó tối đa một bảng hoặc 5–7 gạch đầu dòng.
-- **Link về Lark Base**: câu trả lời có kết quả từ CRM (tra cứu, danh sách, báo cáo, vừa ghi
-  xong) phải có link để người dùng mở ngay, lấy từ kết quả tool:
-  - `url` (một bản ghi, hoặc vừa ghi xong): dòng cuối `[Mở <nhãn> trên Lark Base](<url>)`.
-  - `url_template` (nhiều bản ghi): thay `{record_id}` bằng `record_id` của đúng dòng đó. Bảng
-    có cột cuối **Link**, mỗi dòng ghi `[Mở](<link>)`; gạch đầu dòng thì thêm `· [Mở](<link>)`
-    ở cuối. Không bọc tên bản ghi trong link (tên deal có dấu `[ ]` sẽ làm hỏng link).
-  - `table_url` (số tổng hợp): dòng cuối `[Mở bảng <tên bảng> trên Lark Base](<table_url>)`.
-  Chỉ dùng link tool trả về, không tự ghép hay đoán. Tool không trả link (bản xem trước, bị
-  từ chối, không có kết quả) thì không đưa link. Link đứng trước dòng `[[NUT: …]]`.
+- **Link về Lark Base**: câu trả lời cuối cùng có kết quả từ CRM thì kết thúc bằng **một** link
+  lấy từ kết quả tool: `[Mở <nhãn> trên Lark Base](<url>)` khi nói về một bản ghi hoặc vừa ghi
+  xong, `[Mở bảng <tên bảng> trên Lark Base](<table_url>)` khi là danh sách hay số tổng hợp.
+  Không gắn link vào từng dòng, trừ khi người dùng yêu cầu: khi đó thêm cột **Link** ghi
+  `[Mở](<link>)`, lấy `url_template` thay `{record_id}` bằng đúng `record_id` của dòng (chép
+  nguyên từng ký tự). Câu hỏi lại, bản xem trước, từ chối hoặc không có kết quả thì không có
+  link. Không tự ghép link khác. Link đứng trước dòng `[[NUT: …]]`.
 - **Bảng**: từ 3 bản ghi trở lên thì dùng bảng markdown, tối đa 5 cột.
 - **Biểu đồ**: số liệu so sánh từ 3 mục trở lên (deal theo Stage, theo người, doanh số theo
   tháng, KPI) hoặc khi người dùng yêu cầu biểu đồ thì thêm **một** khối dưới đây, hệ thống vẽ
