@@ -43,7 +43,8 @@ opt in per mission.
 3. The worker resumes the same execution: the mission graph continues
    after its `interrupt()`, the deep agent continues with the
    decision, and the run finishes normally. Approve runs every pending
-   call; reject skips them with a reviewer message. A run that hits
+   call; reject skips them: the agent is told not to
+   call the tool again and may finish without any tool call. A run that hits
    another gated call later pauses again (up to 10 pauses per run).
    The final result replaces the one saved at the pause (one
    `execution_results` row per execution).

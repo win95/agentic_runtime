@@ -538,12 +538,12 @@ async def run_mission_async(
             graph = (
                 build_mission_graph(checkpointer=checkpointer) if checkpointer else mission_graph
             )
-            from infra.config import settings as app_settings
-
             config: dict = {
                 "metadata": trace_metadata,
                 "tags": trace_tags,
-                "recursion_limit": app_settings.graph_recursion_limit,
+                # Not a working limit: the run budget (runtime/llm_cost.py)
+                # stops a run. Same value deepagents sets on its graph.
+                "recursion_limit": 9_999,
             }
             resume = False
             prior_turn_on_thread = False

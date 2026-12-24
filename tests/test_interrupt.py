@@ -17,6 +17,7 @@ from runtime import deep_agent as deep_agent_module
 from runtime.deep_agent import build_deep_agent, run_deep_agent
 from runtime.interrupt import (
     ALLOWED_DECISIONS,
+    REJECT_MESSAGE,
     build_resume_command,
     extract_interrupt_requests,
     interrupt_payload,
@@ -87,7 +88,7 @@ def test_build_resume_command_approve_and_reject():
     }
     reject = build_resume_command("reject", 1)
     assert reject.resume == {
-        "decisions": [{"type": "reject", "message": "Rejected by human reviewer"}]
+        "decisions": [{"type": "reject", "message": REJECT_MESSAGE}]
     }
     with pytest.raises(ValueError):
         build_resume_command("edit", 1)

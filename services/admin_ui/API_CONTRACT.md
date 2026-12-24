@@ -191,16 +191,16 @@ Bảng limits gộp — **array row phẳng**, mỗi row đủ 9 trường:
 - Nhóm `worker_budget`: YAML có `execution.worker_budget` thì lấy đó;
   không có thì lấy `.env` `MISSION_RUNTIME_WORKER_MAX_*` + note "chưa được tran quyết".
 - Nhóm `env`: `MISSION_RUNTIME_*`, `HARNESS_*`, `EXECUTION_*`,
-  `GRAPH_RECURSION_LIMIT`, `CHECKPOINT_ENABLED`, `LLM_REQUEST_*`,
+  `CHECKPOINT_ENABLED`, `LLM_REQUEST_*`,
   `MAX_CONTEXT_TOKENS` — giá trị live từ env, fallback `.env.example`;
   `change_where` = sửa `.env`, `effective_when` = sau restart.
   Nhóm env còn có các cap mới (nhóm 1/2/3/4/6/7, 2026-12-10/11):
   `MISSION_RUNTIME_ACTIVE_NO_PROGRESS_LIMIT` (3 round),
-  `COST_CAP_EXECUTION_USD` (0.50), `COST_CAP_MISSION_DAY_USD` (5.0),
+  `COST_CAP_EXECUTION_USD` (0.50),
+  `COST_CAP_EXECUTION_UNPRICED_TOKENS` (300000), `COST_CAP_MISSION_DAY_USD` (5.0),
   `COST_CAP_ACCOUNT_DAY_USD` (20.0), `COST_CAP_DEGRADED_WORKER_BUDGET_RATIO` (0.5),
   `FRESHNESS_WORK_STATE_MAX_AGE_DAYS` (1.0),
   `ADAPTIVE_WORKER_BUDGET_FACTOR` (1.5),
-  `ADAPTIVE_WORKER_BUDGET_CEILING_TOKENS` (600000),
   `ROUTER_LLM_MAX_TOKENS` (512), `AGENT_LLM_MAX_TOKENS` (4000),
   `WORKER_LLM_MAX_TOKENS` (8192) — `default` là default của code
   (`infra/config.py` Settings), hiện cả khi biến chưa đặt ở đâu.
@@ -236,7 +236,7 @@ Chi phí LLM hôm nay (UTC) so với cap — đọc counter Redis, chỉ đọc.
 
 - `account`: `null` khi chưa có chi phí nào hôm nay (key chưa tồn tại là
   bình thường). `missions`: rỗng khi chưa có gì hôm nay.
-- Counter chi phí là USD cents (`INCRBY` mỗi execution, nhóm 1).
+- Counter chi phí là USD cents, có phần lẻ (`INCRBYFLOAT` mỗi lần gọi model).
   Chỉ key của đúng ngày hôm nay (UTC) mới được tính. (Cap DM Lark và
   counter DM đã gỡ cùng tool Lark tự viết.)
 - Redis vắng → `account: null`, `missions: []` + `unavailable`

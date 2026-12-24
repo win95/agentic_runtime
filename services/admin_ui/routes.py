@@ -560,15 +560,15 @@ def cost_view() -> dict[str, Any]:
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     caps = cost_view_caps(settings)
 
-    def _usd(cents: int | None) -> float | None:
-        return round(cents / 100, 2) if cents is not None else None
+    def _usd(cents: float | None) -> float | None:
+        return round(cents / 100, 4) if cents is not None else None
 
     def _pct(spent: float | None, cap: Any) -> float | None:
         if spent is None or not isinstance(cap, (int, float)) or not cap:
             return None
         return round(spent / float(cap) * 100, 1)
 
-    # Cost counters are integer USD cents (INCRBY per execution, group 1).
+    # Cost counters are fractional USD cents, added per model call.
     account: dict[str, Any] | None = None
     missions: list[dict[str, Any]] = []
     cost_raw, cost_error = store.redis_scan_values(settings.redis_url, "llm:cost:*")
@@ -579,7 +579,7 @@ def cost_view() -> dict[str, Any]:
         for entry in cost_raw:
             key = str(entry.get("key") or "")
             try:
-                cents = int(str(entry.get("value")))
+                cents = round(float(str(entry.get("value"))), 4)
             except (TypeError, ValueError):
                 skipped += 1
                 continue

@@ -763,53 +763,29 @@ def freshness_work_state_max_age_days() -> float:
         return 1.0
 
 
-def adaptive_worker_budget_factor() -> float:
-    """Group 7: budget multiplier for a productive cap-hit (default 1.5x)."""
-    try:
-        from infra.config import settings
+def adaptive_budget_scale(work_state: dict | None, todo_id: object, cycle: int) -> float:
+    """Group 7: run-budget multiplier for one todo's round this cycle.
 
-        return float(getattr(settings, "adaptive_worker_budget_factor", 1.5) or 1.5)
-    except Exception:  # noqa: BLE001 — config unreadable: safe default
-        return 1.5
-
-
-def adaptive_worker_budget_ceiling_tokens() -> int:
-    """Group 7: ceiling for the adaptive worker budget (default 600k)."""
-    try:
-        from infra.config import settings
-
-        return int(getattr(settings, "adaptive_worker_budget_ceiling_tokens", 600000) or 600000)
-    except Exception:  # noqa: BLE001 — config unreadable: safe default
-        return 600000
-
-
-def adaptive_worker_max_tokens(
-    work_state: dict | None, todo_id: object, cycle: int, base_tokens: int
-) -> int:
-    """Group 7: the worker token cap for one todo's round this cycle.
-
-    A todo that hit the budget cap LAST cycle while still making
-    progress (no stagnant streak recorded for it that cycle) earns a
-    higher budget this cycle — base x factor, never above the ceiling.
-    The raise applies while the last recorded stop is from the
-    previous cycle: a fresh stop this cycle consumes it (the budget
-    returns to base instead of escalating mid-cycle), and a stagnant
-    todo never earns it (the no-progress stop already handles it).
+    A todo that hit the budget LAST cycle while still making progress
+    (no stagnant streak recorded for it that cycle) earns a higher
+    budget this cycle. The raise applies while the last recorded stop is
+    from the previous cycle: a fresh stop this cycle consumes it, and a
+    stagnant todo never earns it (the no-progress stop handles it).
     """
-    if todo_id is None or int(cycle or 0) <= 0 or int(base_tokens or 0) <= 0:
-        return int(base_tokens or 0)
+    if todo_id is None or int(cycle or 0) <= 0:
+        return 1.0
     stops = normalize_work_state(work_state).get("budget_stops") or {}
     entry = stops.get(str(todo_id))
-    if not isinstance(entry, dict):
-        return int(base_tokens)
-    if int(entry.get("cycle") or -1) != int(cycle) - 1:
-        return int(base_tokens)
-    if int(entry.get("count") or 0) < 1:
-        return int(base_tokens)
-    if no_progress_count(work_state, todo_id, int(cycle) - 1) > 0:
-        return int(base_tokens)
-    raised = int(int(base_tokens) * adaptive_worker_budget_factor())
-    return min(raised, adaptive_worker_budget_ceiling_tokens())
+    if (
+        not isinstance(entry, dict)
+        or int(entry.get("cycle") or -1) != int(cycle) - 1
+        or int(entry.get("count") or 0) < 1
+        or no_progress_count(work_state, todo_id, int(cycle) - 1) > 0
+    ):
+        return 1.0
+    from infra.config import settings
+
+    return max(1.0, float(settings.adaptive_worker_budget_factor))
 
 
 def active_tick_lock_key(runtime_id: str) -> str:
@@ -935,19 +911,13 @@ def setup_items_to_refresh(
 # ``HookMiddleware.for_subagent(worker_budget=...)``): two separate
 # pools, enforced at the same middleware point as the layer-2 gate.
 #
-# Tran 2026-12-10: the real bound is TOKENS. ``max_tool_calls``
-# (default 100) is only a runaway-loop ceiling; ``max_tokens``
-# (default 300000) caps the cumulative input+output tokens of the
-# worker's model calls in one run, read from each response's real
-# usage metadata (estimated from the prompt/reply text only when a
-# response carries no usage — see HookMiddleware.wrap_model_call).
-# At ~90% the worker is told to write its file, upload and return; at
-# 100% its tool calls are denied and the run returns the partial
-# result plus the stop reason. ``max_result_tokens`` (default 0 = off)
-# still caps the tool-RESULT tokens charged into the worker pool.
+# ``max_tool_calls`` (default 100) is only a runaway-loop ceiling; the
+# real bound is the run budget (runtime/llm_cost.py), one pool the worker
+# shares with the main agent. ``max_result_tokens`` (default 0 = off)
+# caps the tool-RESULT tokens charged into the worker pool.
 # Per-mission override lives in the mission YAML
-# (``execution.worker_budget: {max_tool_calls, max_tokens,
-# max_result_tokens}``); the global config below is the fallback.
+# (``execution.worker_budget: {max_tool_calls, max_result_tokens}``);
+# the global config below is the fallback.
 #
 # The cap is per worker middleware instance, i.e. per RUN (one
 # ``build_worker_subagent`` per run, cached by ``LazyWorkerSubagent``):
@@ -955,14 +925,6 @@ def setup_items_to_refresh(
 # A round (phase 5) is one run, so the cap is also per round.
 
 DEFAULT_WORKER_MAX_TOOL_CALLS = 100
-DEFAULT_WORKER_MAX_TOKENS = 300_000
-# Fraction of max_tokens at which the "budget nearly exhausted" notice
-# is injected into the worker's next model call.
-WORKER_TOKEN_WARN_RATIO = 0.9
-# The near-cap notice also fires early when the calls left (at the last
-# call's size — each call re-sends the whole context, so calls grow)
-# are no more than it takes to finish: write the file, upload it, return.
-WORKER_FINISH_CALLS = 3
 
 # Budget-stop circuit breaker (item 5, tran 2026-12-10): after this many
 # CONSECUTIVE budget-stops on the same todo within one cycle, the todo
@@ -980,7 +942,6 @@ class WorkerBudget:
 
     max_tool_calls: int = DEFAULT_WORKER_MAX_TOOL_CALLS
     max_result_tokens: int = 0
-    max_tokens: int = DEFAULT_WORKER_MAX_TOKENS
 
     @classmethod
     def from_mission(cls, mission: dict | None) -> "WorkerBudget":
@@ -988,7 +949,6 @@ class WorkerBudget:
         return cls(
             max_tool_calls=worker_max_tool_calls(mission),
             max_result_tokens=worker_max_result_tokens(mission),
-            max_tokens=worker_max_tokens(mission),
         )
 
 
@@ -1030,16 +990,6 @@ def worker_max_result_tokens(mission: dict | None = None) -> int:
         "max_result_tokens",
         "mission_runtime_worker_max_result_tokens",
         0,
-    )
-
-
-def worker_max_tokens(mission: dict | None = None) -> int:
-    """The worker's model-token cap (input+output per run): YAML, else config."""
-    return _worker_budget_value(
-        mission,
-        "max_tokens",
-        "mission_runtime_worker_max_tokens",
-        DEFAULT_WORKER_MAX_TOKENS,
     )
 
 

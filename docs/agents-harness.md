@@ -216,7 +216,8 @@ them with env vars. The following were previously hard to discover
 
 | Env var | Default | Meaning |
 |---------|---------|---------|
-| `GRAPH_RECURSION_LIMIT` | `80` | LangGraph recursion cap per flow (`recursion_limit` in `mission_graph.py`); 80 is above the historical 50 default to tolerate multi-tool flows |
+| `COST_CAP_EXECUTION_USD` | `0.50` | The run budget: one pool for the main agent and its subagents (`runtime/llm_cost.py`). Near it every model call carries a notice to finish; at it a subagent returns its partial result and the main agent gets one last call to answer. Kept in Redis, so a run resumed after a pause continues its spend. `0` = off |
+| `COST_CAP_EXECUTION_UNPRICED_TOKENS` | `300000` | Same budget for a model with no USD price (not in the built-in table or `LLM_COST_TABLE_JSON`): uncached input + output tokens. `0` = off |
 | `LLM_REQUEST_TIMEOUT_SECONDS` | `120` | Timeout (seconds) per LLM request |
 | `LLM_REQUEST_MAX_RETRIES` | `2` | Retries per LLM request |
 | `HARNESS_INDEX_TTL_SECONDS` | `30` | How long the cached harness index is trusted (safety bound on the `(updated_at,)` / `(mtime_ns, version)` cache key) |

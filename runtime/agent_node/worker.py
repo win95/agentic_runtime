@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import logging
 
 from runtime.agent_node.sandbox import begin_run_export_async, resolve_sandbox_backend_async
@@ -25,9 +24,8 @@ class LazyWorkerSubagent:
     (None, ..., note) and the run proceeds without the worker.
     """
 
-    def __init__(self, mission, state, context, hook_middleware, registry, runtime_info=None):
+    def __init__(self, mission, state, context, hook_middleware, registry):
         self._args = (mission, state, context, hook_middleware, registry)
-        self._runtime_info = runtime_info
         self._resolved = False
         self.worker = None
         self.backend = None
@@ -50,13 +48,7 @@ class LazyWorkerSubagent:
             return self.worker, self.backend, self.export_started_at, self.note
         self._resolved = True
         try:
-            # runtime_info rides only when the node supplied it — the
-            # bare 5-arg call keeps fakes that replace
-            # build_worker_subagent working.
-            if self._runtime_info is None:
-                outcome = await build_worker_subagent(*self._args)
-            else:
-                outcome = await build_worker_subagent(*self._args, runtime_info=self._runtime_info)
+            outcome = await build_worker_subagent(*self._args)
             self.worker, self.backend, self.export_started_at, self.note = outcome
         except Exception as exc:  # noqa: BLE001 — worker never breaks a run
             logger.warning("Worker agent could not be built: %s", exc)
@@ -65,62 +57,6 @@ class LazyWorkerSubagent:
             self.export_started_at = None
             self.note = f"Worker could not be built ({exc}) — running without the worker."
         return self.worker, self.backend, self.export_started_at, self.note
-
-
-def _worker_budget(mission, state, hook_middleware, runtime_info):
-    """The worker's own budget pool for this run.
-
-    WorkerBudget comes from the mission YAML, else the global defaults.
-    A todo that hit the cap last cycle while still making progress gets
-    a higher token budget (bounded by the ceiling); an interactive run
-    whose daily cost cap is tripped gets it scaled down afterwards, so
-    the cost cap wins over the productivity raise.
-    """
-    from runtime.mission_runtime import WorkerBudget
-
-    worker_budget = WorkerBudget.from_mission(mission)
-    try:
-        from runtime.mission_runtime import adaptive_worker_max_tokens, round_target_todo_id
-
-        target = round_target_todo_id(hook_middleware.input_data or {})
-        if target is not None and isinstance(runtime_info, dict):
-            base_tokens = worker_budget.max_tokens
-            raised = adaptive_worker_max_tokens(
-                runtime_info.get("work_state"),
-                target,
-                int(runtime_info.get("cycles_completed") or 0),
-                base_tokens,
-            )
-            if raised != base_tokens:
-                worker_budget = dataclasses.replace(worker_budget, max_tokens=raised)
-                logger.info(
-                    "Worker budget raised %d -> %d tokens for todo %s (productive cap-hit)",
-                    base_tokens,
-                    raised,
-                    target,
-                )
-    except Exception:  # noqa: BLE001 — adaptive raise never breaks a build
-        pass
-    try:
-        from runtime.hooks.middleware import SCHEDULED_ACTIVE_MODES
-        from runtime.llm_cost import cost_degraded, degraded_worker_budget_ratio
-
-        mode = (hook_middleware.input_data or {}).get("mode")
-        if mode not in SCHEDULED_ACTIVE_MODES and cost_degraded(state.get("mission_id") or ""):
-            ratio = degraded_worker_budget_ratio()
-            if worker_budget.max_tokens > 0:
-                worker_budget = dataclasses.replace(
-                    worker_budget,
-                    max_tokens=max(1, int(worker_budget.max_tokens * ratio)),
-                )
-                logger.warning(
-                    "Worker budget halved for degraded interactive run (mission=%s, ratio=%s)",
-                    state.get("mission_id") or "",
-                    ratio,
-                )
-    except Exception:  # noqa: BLE001 — degraded check never breaks a build
-        pass
-    return worker_budget
 
 
 def _bind_upload_tool(worker_tools, worker_backend, *, agent_id, session_id, execution_id):
@@ -166,7 +102,7 @@ def _attach_auto_uploader(hook_middleware, worker_tools, worker_backend, started
 
 
 async def build_worker_subagent(
-    mission, state, context, hook_middleware, registry, runtime_info=None
+    mission, state, context, hook_middleware, registry
 ):
     """Compile the declared worker subagent.
 
@@ -180,6 +116,7 @@ async def build_worker_subagent(
         build_deep_agent,
     )
     from runtime.hooks.middleware import HookMiddleware
+    from runtime.mission_runtime import WorkerBudget
 
     subs = (mission.get("execution") or {}).get("subagents") or []
     decl = next((s for s in subs if isinstance(s, dict) and s.get("agent_id")), None)
@@ -255,7 +192,7 @@ async def build_worker_subagent(
         hook_middleware,
         extra_capabilities=WORKER_EXTRA_CAPABILITIES,
         allowed_tools=list(worker_version.allowed_tools or []),
-        worker_budget=_worker_budget(mission, state, hook_middleware, runtime_info),
+        worker_budget=WorkerBudget.from_mission(mission),
     )
     # The run's notes report the worker's spend from this meter.
     try:

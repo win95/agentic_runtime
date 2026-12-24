@@ -65,8 +65,8 @@ def _worker_meter(plan: RunPlan):
 def _worker_spend_note(meter) -> str:
     budget = meter.worker_budget
     note = (
-        f"Worker budget: {meter.worker_tokens_used} counted tokens "
-        f"(uncached input + output; cap {getattr(budget, 'max_tokens', 0)}; "
+        f"Worker spend: ${meter.cost_usd_cents / 100:.4f}, "
+        f"{meter.worker_tokens_used} tokens (uncached input + output; "
         f"raw {meter.worker_raw_tokens}, cached "
         f"{meter.worker_cached_tokens}) over "
         f"{meter.worker_model_calls} model call(s)"
@@ -93,7 +93,7 @@ def _worker_usage(meter) -> dict:
         "estimated_calls": meter.worker_estimated_calls,
         "tool_calls": meter.shared_counters.snapshot_tool_calls(),
         "stop_reason": meter.worker_stop_reason,
-        "cost_usd": round(meter.cost_usd_cents / 100, 4),
+        "cost_usd": round(meter.cost_usd_cents / 100, 6),
     }
 
 
@@ -229,13 +229,16 @@ async def build_state_update_async(
         if meter.worker_uploaded_files:
             result["worker_files"] = list(meter.worker_uploaded_files)
         result["worker_usage"] = _worker_usage(meter)
+    # The main agent itself was stopped (run budget, repeated calls).
+    if plan.middleware.hook.worker_stop_reason:
+        result["stop_reason"] = plan.middleware.hook.worker_stop_reason
     # The whole run's metered USD cost (main agent + worker).
     try:
         from runtime.llm_cost import LEDGER
 
         exec_cost = LEDGER.total_cents(state.get("execution_id") or "")
         if exec_cost > 0:
-            result["cost_usd"] = round(exec_cost / 100, 4)
+            result["cost_usd"] = round(exec_cost / 100, 6)
     except Exception:  # noqa: BLE001 — cost reporting never breaks a run
         pass
     state_evidence = list(state.get("evidence") or [])

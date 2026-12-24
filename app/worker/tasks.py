@@ -318,7 +318,8 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
                 db,
                 execution,
                 status,
-                worker_stop_reason=(output.get("worker_usage") or {}).get("stop_reason"),
+                worker_stop_reason=(output.get("worker_usage") or {}).get("stop_reason")
+                or output.get("stop_reason"),
                 # No-progress signals for this round: a plan change
                 # (stashed by the graph) or files this run produced.
                 round_progress={

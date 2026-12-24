@@ -41,7 +41,7 @@ chính thức nằm trong trang nghiên cứu Hooks v2 đã gửi tran.
 | `limit_large_report_write` | PreToolUse | Chỉ khi harness bật `output_files.required`: deny `write_file` ghi file `.html` / `.md` / `.csv` dài hơn 8.000 ký tự, buộc agent sinh file báo cáo bằng cách khác thay vì dán nguyên nội dung. |
 | `injection_feedback` | PostToolUse | Báo agent khi tool output chứa text giống chỉ thị. |
 | `tool_error_feedback` | PostToolUseFailure | Nhắc agent báo lỗi thay vì bịa dữ liệu. |
-| `stop_completion` | Stop | Buộc chạy tiếp khi agent dừng mà chưa gọi tool nào (cap 3). |
+| `stop_completion` | Stop | Buộc chạy tiếp khi agent dừng mà chưa gọi tool nào (cap 3). Không nhắc khi người duyệt vừa từ chối một tool call (`interrupt_on`). |
 | `validate_input` | UserPromptSubmit | Chạy Layer 1 validation trong graph. |
 | `retrieval_context` | SessionStart | Pre-retrieval: đọc `execution.retrieval` của mission, kéo dữ liệu thật của asset (faults, maintenance, documents, relations, sensors) thành một block có provenance, inject làm system message trước lượt model đầu tiên. Chỉ chạy khi mission khai báo `retrieval:` và input có `asset_id`. |
 

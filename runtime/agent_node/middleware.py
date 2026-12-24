@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import copy
+import logging
 from dataclasses import dataclass
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -26,6 +29,36 @@ class RunMiddleware:
                 hook.export_run_started_at = export_started_at
 
 
+def open_run_budget(state: dict, input_data: dict, runtime_info: dict | None) -> float:
+    """Load what the run already spent; return the multiplier on its budget.
+
+    A todo that hit the budget last cycle while still making progress
+    gets more; an interactive run past the daily cost cap gets less.
+    """
+    from runtime.hooks.middleware import SCHEDULED_ACTIVE_MODES
+    from runtime.llm_cost import LEDGER, cost_degraded, degraded_worker_budget_ratio
+    from runtime.mission_runtime import adaptive_budget_scale, round_target_todo_id
+
+    scale = 1.0
+    try:
+        LEDGER.open(state.get("execution_id") or "")
+        info = runtime_info or {}
+        scale = adaptive_budget_scale(
+            info.get("work_state"),
+            round_target_todo_id(input_data or {}),
+            int(info.get("cycles_completed") or 0),
+        )
+        mission_id = state.get("mission_id") or ""
+        mode = (input_data or {}).get("mode")
+        if mode not in SCHEDULED_ACTIVE_MODES and cost_degraded(mission_id):
+            scale *= degraded_worker_budget_ratio()
+    except Exception as exc:  # noqa: BLE001 — the scale never breaks a run
+        logger.warning("Run budget scale failed open: %s", exc)
+    if scale != 1.0:
+        logger.info("Run budget x%.2f (execution %s)", scale, state.get("execution_id"))
+    return scale
+
+
 def build_run_middleware(
     *,
     state: dict,
@@ -38,6 +71,7 @@ def build_run_middleware(
     task_context: str,
     run_runtime,
     use_flow: bool,
+    budget_scale: float = 1.0,
 ) -> RunMiddleware:
     """One hook middleware per run, over the registry the node dispatched on.
 
@@ -90,6 +124,7 @@ def build_run_middleware(
         harness=harness,
     )
     hook.task_context_block = task_context
+    hook.budget_scale = budget_scale
     main = [hook]
     # Missions that deny built-in tools (harness builtin_tools.deny)
     # get the exclusion middleware; others keep the default list (a
