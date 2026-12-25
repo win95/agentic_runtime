@@ -1,0 +1,36 @@
+# Web research with a cited report, started by lark-frame for Lark_Assistant
+# and run on the worker (runtime/research.py). Needs TAVILY_API_KEY.
+mission_id: lark_research
+version: 1
+name: Lark_Research
+objective: >
+  Nghiên cứu một đề bài trên web và viết báo cáo có đánh số nguồn. Chỉ biết
+  đề bài: không đọc tin nhắn, file hay dữ liệu Lark.
+
+input_schema:
+  type: object
+  properties:
+    topic:
+      type: string
+  required:
+    - topic
+
+execution:
+  mode: research
+  agent_id: lark_research
+  sandbox: false
+
+capabilities:
+  - web_research
+
+output_schema:
+  type: object
+  properties:
+    title:
+      type: string
+    summary:
+      type: string
+    report:
+      type: string
+    sources:
+      type: array

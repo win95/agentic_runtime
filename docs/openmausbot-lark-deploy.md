@@ -355,6 +355,28 @@ Lark Docs edited together, meeting summaries, tables, charts and buttons.
   app version: `drive:drive`, `docx:document`, `drive:export:readonly`. Without them
   Drive folders and Lark Docs fail, and exported files are sent into the chat instead.
 
+### Web search and research
+
+Both use Tavily: set `TAVILY_API_KEY` in the platform's `.env`. To try them in a
+terminal without Docker or Lark: `python scripts/try_lark_assistant.py`.
+
+- **Web search** is part of the chat turn (capability `web_research`): up to 4
+  searches, no page opened. The model cites results by number and the code writes the
+  source list (`runtime/web_sources.py`), so every link was really found.
+- **Research** takes 1–5 minutes, so it is a mission on the worker
+  (`runtime/research.py`): plan, up to 3 researchers in parallel, one check for gaps,
+  report. It costs about $0.02–0.05 on Haiku 5.5 and is bound by
+  `COST_CAP_EXECUTION_USD`. Only the topic is sent; it never sees chats, files or Lark
+  data. To turn it on:
+
+  1. `docker compose up -d worker`
+  2. `docker compose exec api python -m seeds.load_missions --agent lark_research --mission lark_research`
+  3. In `.env.lark-frame`: `LARK_RESEARCH_MISSION=lark_research` and
+     `FILES_MCP_SERVER_URL=http://assistant-files:8005/mcp`, then recreate `lark-frame`.
+
+  Search terms and topics leave the company. The bot is told to keep customer names
+  and internal data out of them; that is an instruction, not a filter.
+
 To go back to OpenMausBot, remove `LARK_RUNTIME_BOTS` and recreate
 `lark-frame`. The bot's instructions are in `seeds/agents/lark_assistant.yaml`
 here and in its soul on OpenMausBot; keep both in step while both are in use.

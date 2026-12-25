@@ -20,6 +20,7 @@ from services.lark_frame import openmausbot as omb_io
 from services.lark_frame import platform as platform_io
 from services.lark_frame import chat_welcome
 from services.lark_frame import crm_actions
+from services.lark_frame import deep_research
 from services.lark_frame import lark_cards
 from services.lark_frame import reply_delivery
 from services.lark_frame.bot_dialog import BotDialog
@@ -204,6 +205,12 @@ class FrameConfig:
     # LARK_RUNTIME_BOTS: bot name -> mission id. These bots are answered by
     # the agent runtime (POST {platform_base_url}/chat), not by OpenMausBot.
     runtime_bots: dict = field(default_factory=dict)
+    # LARK_RESEARCH_MISSION: web research on the worker for those bots
+    # (deep_research.py); empty = off. Reports become Lark Docs through the
+    # file service (FILES_MCP_SERVER_URL); without it they go to the chat.
+    research_mission: str = ""
+    files_mcp_url: str = ""
+    files_mcp_token: str = ""
     # Routing rules JSON: default bot + prefix/chat/sender routes.
     openmausbot_routes: dict = field(default_factory=dict)
     # Identity enrichment via user_service (fail-open; empty = skipped).
@@ -976,7 +983,11 @@ def forward_to_openmausbot(state: FrameState, *, identity: dict | None = None, *
     Same arguments as ``_forward_to_openmausbot``; every turn (whatever its
     outcome) is also written to the conversation log with ``identity``.
     """
-    turn = {"status": "", "run_id": "", "output": None, "email": (identity or {}).get("email") or ""}
+    turn = {
+        "status": "", "run_id": "", "output": None,
+        "email": (identity or {}).get("email") or "",
+        "name": (identity or {}).get("display_name") or "",
+    }
     started = time.monotonic()
     user_key = _user_turn_key(state, kwargs)
     if user_key and not _enter_user_turn(state, user_key, kwargs, turn):
@@ -1162,6 +1173,7 @@ def _forward_to_openmausbot(
     app: LarkApp | None = None,
     dialog_root: str = "",
     from_peer: bool = False,
+    session_id: str = "",
 ) -> str | None:
     """Service call: one event -> the bot -> Lark reply; output or None.
 
@@ -1188,12 +1200,13 @@ def _forward_to_openmausbot(
     extra = payload_extra or {}
     # Lark shows bubbles only under the latest message of a 1-1 chat, so such
     # an answer goes into the chat itself, not into a thread under the question.
-    may_suggest = (
-        cfg.follow_ups and bot in cfg.runtime_bots
-        and extra.get("chat_type") == "p2p" and not extra.get("thread_id")
-    )
+    plain_p2p = extra.get("chat_type") == "p2p" and not extra.get("thread_id")
+    may_suggest = cfg.follow_ups and bot in cfg.runtime_bots and plain_p2p
     if may_suggest:
         instruction = f"{instruction}\n{chat_welcome.FOLLOW_UP_GUIDANCE}"
+    may_research = deep_research.enabled(state, bot) and not from_peer
+    if may_research:
+        instruction = f"{instruction}\n{deep_research.GUIDANCE}"
     if bot in cfg.runtime_bots:
         output = _ask_runtime(
             state, app, turn=turn, bot=bot, text=text, context=instruction,
@@ -1215,6 +1228,15 @@ def _forward_to_openmausbot(
         turn["status"] = "bot_dialog"
         return lark_cards.parse_directives(output).text or output
     d = lark_cards.parse_directives(output)
+    if may_research and d.research:
+        notice = deep_research.start(
+            state, app, topic=d.research, bot=bot, session_id=session_id,
+            chat_id=chat_id, message_id=message_id, in_thread=not plain_p2p,
+            asker=str((extra.get("sender") or {}).get("open_id") or ""),
+            email=turn.get("email") or "", name=turn.get("name") or "",
+        )
+        output = turn["output"] = f"{d.text}\n\n{notice}".strip()
+        d = lark_cards.parse_directives(output)
     suggest = may_suggest and d.follow_ups and not d.buttons
     if not reply_delivery.deliver_reply(
         state,
@@ -1660,6 +1682,7 @@ def _forward_turn(
             identity=identity,
             dialog_root=dialog_root,
             from_peer=from_peer,
+            session_id=session_id,
         )
         if output:
             state.history.store(
@@ -2713,6 +2736,7 @@ def run_webhook(state: FrameState) -> None:
         )
     state.ensure_all_bot_open_ids()
     state.start_bot_limit_sync()
+    deep_research.resume(state)
     if state.crm_app:
         state.staff.start()  # feed the CRM authorization center (user-service)
     if state.crm_app and not (

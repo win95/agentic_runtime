@@ -20,7 +20,7 @@ from lark_oapi.channel import FeishuChannel  # noqa: E402
 from lark_oapi.channel.config import InboundConfig  # noqa: E402
 from lark_oapi.event.dispatcher_handler import EventDispatcherHandler  # noqa: E402
 
-from services.lark_frame import chat_welcome  # noqa: E402
+from services.lark_frame import chat_welcome, deep_research  # noqa: E402
 from services.lark_frame.routing import (
     NormalizedMessage,
 )
@@ -428,6 +428,7 @@ async def run_channel(state: FrameState) -> None:
         apps = state.apps
     state.ensure_all_bot_open_ids()
     state.start_bot_limit_sync()
+    deep_research.resume(state)
     if state.crm_app:
         state.staff.start()  # feed the CRM authorization center (user-service)
     threads = [

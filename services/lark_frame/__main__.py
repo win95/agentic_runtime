@@ -180,6 +180,9 @@ def load_config() -> FrameConfig:
         handler_threads=int(_env("LARK_HANDLER_THREADS", "32") or 32),
         openmausbot_routes=openmausbot_routes,
         runtime_bots=runtime_bots,
+        research_mission=_env("LARK_RESEARCH_MISSION", "").strip(),
+        files_mcp_url=_env("FILES_MCP_SERVER_URL", "").strip(),
+        files_mcp_token=_env("FILE_LINK_MCP_TOKEN"),
         user_service_url=_env("USER_SERVICE_URL"),
         user_service_api_key=_env("USER_SERVICE_API_KEY"),
         # 1/on = identity gate; staff = CRM Staff table. "permission" (the

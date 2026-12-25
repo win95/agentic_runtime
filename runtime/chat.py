@@ -14,6 +14,10 @@ this module's own:
 - tools of ``execution.chat.user_capabilities`` (the user's own files) may
   write, but whose files is not the model's choice: the person and the chat are
   filled in here and their arguments are hidden from it.
+
+Web search (capability ``web_research``) searches only: this agent sees people's
+messages and files, and an opened address could carry them out. The answer cites
+results by number and the source list is written here (``runtime/web_sources.py``).
 """
 
 from __future__ import annotations
@@ -25,6 +29,8 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from zoneinfo import ZoneInfo
+
+from runtime.web_sources import SourceBook, WebTools, cite, source_list
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +46,8 @@ CHAT_HOOKS = (
     "injection_feedback",
     "tool_error_feedback",
 )
+# Web searches of one turn.
+MAX_SEARCHES = 4
 TOOLS_DOWN_NOTE = "Công cụ đọc dữ liệu Lark đang không kết nối được."
 FILES_DOWN_NOTE = "Công cụ gửi và đọc file đang không dùng được."
 # Arguments of the file tools the model neither sees nor sets.
@@ -131,7 +139,7 @@ async def _turn_tools(mission: dict, version, chat: dict, user_email: str) -> tu
     capabilities = [c for c in mission.get("capabilities") or [] if c]
     user_caps = list(((mission.get("execution") or {}).get("chat") or {}).get("user_capabilities") or [])
     entries, connected = await _load_tools(capabilities, version, chat, mission_id)
-    tools = [e.tool for e in entries if e.read_only]
+    tools = [e.tool for e in entries if e.read_only and e.name != "tavily_extract"]
     notes = [] if connected else [TOOLS_DOWN_NOTE]
     if user_caps:
         entries, connected = (
@@ -173,7 +181,7 @@ def _content(text: str, attachments: list[dict]) -> str | list:
     return [*blocks, {"type": "text", "text": text}]
 
 
-def _answer(messages: list) -> str:
+def final_text(messages: list) -> str:
     """The last model message as text, marked when the output cap cut it."""
     from runtime.router.prompt import message_text
 
@@ -183,6 +191,28 @@ def _answer(messages: list) -> str:
     if text and (meta.get("stop_reason") or meta.get("finish_reason")) in ("max_tokens", "length"):
         text = f"{text}\n\n{CUT_NOTE}"
     return text
+
+
+def _with_sources(text: str, book: SourceBook, turn: str, messages: list) -> str:
+    """The answer with its web sources, when the turn searched the web."""
+    if not book.by_url:
+        return text
+    from langchain_core.messages import ToolMessage
+
+    # Links from the person or from Lark stay; a link only a web page gave does not.
+    web_calls = {
+        call["id"]
+        for m in messages
+        for call in getattr(m, "tool_calls", None) or []
+        if call["name"] == "tavily_search"
+    }
+    seen = turn + "".join(
+        str(m.content)
+        for m in messages
+        if isinstance(m, ToolMessage) and m.tool_call_id not in web_calls
+    )
+    text, sources = cite(text, book, keep_link=lambda url: url in seen)
+    return f"{text}\n\nNguồn:\n{source_list(sources)}" if sources else text
 
 
 async def run_chat(
@@ -208,6 +238,7 @@ async def run_chat(
     run_id = f"chat_{uuid.uuid4().hex[:12]}"
     mission_id = mission.get("mission_id") or ""
     chat = {"message": message, "chat_id": chat_id}
+    book = SourceBook()
     started = time.monotonic()
     try:
         async with asyncio.timeout(timeout_seconds):
@@ -221,15 +252,19 @@ async def run_chat(
                 input_data=chat,
                 allowed_tools=list(version.allowed_tools or []),
                 capabilities=capabilities,
+                tool_budget_tools=frozenset({"tavily_search"}),
+                tool_budget_max_calls={"tavily_search": MAX_SEARCHES},
             )
             agent = create_agent(
                 build_chat_model(version_model_config(version), role="agent"),
                 tools=tools,
                 system_prompt=version.prompt_text,
-                middleware=[hook],
+                middleware=[hook, WebTools(book)],
             )
-            turn = _content(_turn_text(message, context, chat_id, notes), attachments or [])
-            state = await agent.ainvoke({"messages": [HumanMessage(content=turn)]})
+            turn = _turn_text(message, context, chat_id, notes)
+            state = await agent.ainvoke(
+                {"messages": [HumanMessage(content=_content(turn, attachments or []))]}
+            )
     except TimeoutError as exc:
         logger.warning("Chat %s (%s) stopped after %.0fs", run_id, mission_id, timeout_seconds)
         raise ChatTimeout(f"no answer after {timeout_seconds:.0f}s") from exc
@@ -238,7 +273,7 @@ async def run_chat(
         raise ChatError(str(exc)[:300]) from exc
     messages = state.get("messages") or []
     reply = ChatReply(
-        text=_answer(messages),
+        text=_with_sources(final_text(messages), book, turn, messages),
         run_id=run_id,
         tools_used=[
             call["name"]

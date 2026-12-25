@@ -22,6 +22,7 @@ from runtime.agents.registry import (
 )
 from runtime.evidence import substantive_evidence_count
 from runtime.execution_diagnostics import execution_diagnostic_errors
+from runtime.research import research_node
 from runtime.security import detect_injection_signals
 from runtime.state import MissionState
 
@@ -269,6 +270,8 @@ def route_after_understand(state: MissionState) -> str:
     mode = state.get("mode", "hybrid")
     if mode == "autonomous":
         return "deep_agent"
+    if mode == "research":
+        return "research"
     return "capability"  # deterministic and hybrid both start with capability
 
 
@@ -286,17 +289,19 @@ def build_mission_graph(checkpointer=None):
     graph.add_node("understand", understand_mission)
     graph.add_node("capability", capability_node)
     graph.add_node("deep_agent", deep_agent_node)
+    graph.add_node("research", research_node)
     graph.add_node("validate", validate_results)
     graph.add_edge(START, "understand")
     graph.add_conditional_edges(
         "understand",
         route_after_understand,
-        {"capability": "capability", "deep_agent": "deep_agent"},
+        {"capability": "capability", "deep_agent": "deep_agent", "research": "research"},
     )
     graph.add_conditional_edges(
         "capability", route_after_capability, {"deep_agent": "deep_agent", "validate": "validate"}
     )
     graph.add_edge("deep_agent", "validate")
+    graph.add_edge("research", "validate")
     graph.add_edge("validate", END)
     return graph.compile(checkpointer=checkpointer)
 

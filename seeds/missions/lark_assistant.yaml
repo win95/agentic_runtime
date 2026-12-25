@@ -6,7 +6,8 @@ version: 1
 name: Lark_Assistant
 objective: >
   Trả lời câu hỏi chung của nhân viên Awing trên Lark và đọc giúp tin nhắn
-  nhóm, Lark Task, Lark Base (không phải CRM); đọc file người dùng gửi, xuất
+  nhóm, Lark Task, Lark Base (không phải CRM); tìm thông tin công khai trên
+  web; đọc file người dùng gửi, xuất
   Excel/CSV, làm báo cáo Lark Docs cùng sửa. Không làm việc CRM.
 
 input_schema:
@@ -27,11 +28,13 @@ execution:
     user_capabilities:
       - user_files
 
-# Tools behind these names: LARK_MCP_TOOL_CAPABILITIES in .env.
+# Tools behind the lark_* names: LARK_MCP_TOOL_CAPABILITIES in .env.
+# web_research: search only in a chat (runtime/chat.py); needs TAVILY_API_KEY.
 capabilities:
   - lark_messaging
   - lark_tasks
   - lark_base
+  - web_research
 
 harness:
   builtin_tools:

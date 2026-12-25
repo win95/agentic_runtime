@@ -93,7 +93,7 @@ def _get_json(url: str, headers: dict, timeout: float) -> tuple[int, dict]:
             body = json.loads(exc.read().decode("utf-8"))
         except Exception:  # noqa: BLE001 — body is not JSON
             body = {"detail": exc.reason}
-        raise PlatformError(f"{url} -> HTTP {exc.code}: {body}") from exc
+        raise PlatformError(f"{url} -> HTTP {exc.code}: {body}", exc.code) from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise PlatformError(f"{url} -> {exc}") from exc
 
@@ -133,11 +133,11 @@ def enqueue(
     *,
     mission_id: str,
     input_data: dict,
-    session_id: str,
+    session_id: str | None,
     user_id: str | None,
     timeout: float = _TIMEOUT_SECONDS,
 ) -> dict:
-    """POST /executions — enqueue one run. Returns the execution record."""
+    """POST /executions — enqueue one run (no ``session_id`` = a session of its own)."""
     payload: dict = {
         "mission_id": mission_id,
         "input": input_data,
@@ -154,6 +154,21 @@ def enqueue(
     if status not in (200, 202):
         raise PlatformError(f"/executions -> HTTP {status}: {body}")
     return body
+
+
+def execution(base_url: str, api_key: str, execution_id: str, part: str = "") -> dict:
+    """GET /executions/{id}, or its ``result``."""
+    path = f"/executions/{execution_id}" + (f"/{part}" if part else "")
+    _, body = _get_json(f"{base_url.rstrip('/')}{path}", {"X-API-Key": api_key}, _TIMEOUT_SECONDS)
+    return body
+
+
+def cancel_execution(base_url: str, api_key: str, execution_id: str) -> None:
+    """POST /executions/{id}/cancel."""
+    _post_json(
+        f"{base_url.rstrip('/')}/executions/{execution_id}/cancel", {}, {"X-API-Key": api_key},
+        _TIMEOUT_SECONDS,
+    )
 
 
 def chat(

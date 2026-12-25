@@ -25,7 +25,7 @@ class MissionState(TypedDict, total=False):
     # in the execution context. Never a client-supplied value — it comes
     # from the execution row, which the API sets from the JWT.
     user_id: str | None
-    # "deterministic" | "hybrid" | "autonomous" (from mission.execution.mode)
+    # "deterministic" | "hybrid" | "autonomous" | "research" (from mission.execution.mode)
     mode: str
     # Option C: the AgentVersion that ran this execution (None when no
     # version was active or the mission names no agent), and whether

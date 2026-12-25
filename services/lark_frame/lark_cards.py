@@ -11,6 +11,7 @@ Bots may end a reply with directives that the frame turns into UI:
   "Hủy"/"Không" choice = danger). A tap is sent back to the bot as text.
 - ``[[GOI_Y: A | B]]``   up to three suggested next messages (1-1 chats, no
   buttons in the same answer); shown as Lark follow-up bubbles.
+- ``[[NGHIEN_CUU: …]]``   start a web research on this topic (deep_research.py).
 - ``[[XIN_QUYEN]]``       a "Gửi yêu cầu cấp quyền" button (user not in Staff).
 
 A fenced ``chart`` block becomes a card chart (see ``parse_chart``):
@@ -44,7 +45,7 @@ MAX_PER_CARD = 5
 MAX_CHART_POINTS = 60
 CHART_TYPES = ("bar", "line", "pie")
 
-_DIRECTIVE = re.compile(r"\[\[\s*(NUT|XIN_QUYEN|HOI_BOT|GOI_Y)\s*(?::([^\]]*))?\]\]", re.IGNORECASE)
+_DIRECTIVE = re.compile(r"\[\[\s*(NUT|XIN_QUYEN|HOI_BOT|GOI_Y|NGHIEN_CUU)\s*(?::([^\]]*))?\]\]", re.IGNORECASE)
 _TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
 _CHART = re.compile(r"^[ \t]*```[ \t]*chart[ \t]*\n(.*?)^[ \t]*```[ \t]*$", re.MULTILINE | re.DOTALL | re.IGNORECASE)
 _HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.*)$")
@@ -62,6 +63,7 @@ class Directives:
     # [[HOI_BOT: …]] (LARK_BOT_DIALOG): request for the other bot in the group.
     ask_bot: str = ""
     follow_ups: list[str] = field(default_factory=list)
+    research: str = ""
 
 
 def parse_directives(output: str) -> Directives:
@@ -80,6 +82,8 @@ def parse_directives(output: str) -> Directives:
             found.ask_bot = arg.strip()[:1500]
         elif kind == "GOI_Y":
             found.follow_ups += [t.strip()[:80] for t in (arg or "").split("|") if t.strip()]
+        elif kind == "NGHIEN_CUU" and (arg or "").strip():
+            found.research = " ".join(arg.split())
     found.follow_ups = found.follow_ups[:3]
     found.buttons = found.buttons[:MAX_BUTTONS]
     found.text = re.sub(r"\n{3,}", "\n\n", _DIRECTIVE.sub("", output or "")).strip()
