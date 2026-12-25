@@ -209,6 +209,8 @@ def load_config() -> FrameConfig:
         bot_dialog=_flag("LARK_BOT_DIALOG"),
         bot_dialog_max_turns=int(_env("LARK_BOT_DIALOG_MAX_TURNS", "6") or 6),
         bot_dialog_peers=_env("LARK_BOT_DIALOG_PEERS", "").strip(),
+        welcome=_flag("LARK_WELCOME"),
+        follow_ups=_flag("LARK_FOLLOW_UPS"),
         crm_buttons=_flag("LARK_CRM_BUTTONS"),
         access_request=_flag("LARK_ACCESS_REQUEST"),
         crm_admin_emails=_csv("LARK_CRM_ADMIN_EMAILS"),

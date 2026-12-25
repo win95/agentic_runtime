@@ -156,6 +156,7 @@ def deliver_reply(
     message_id: str,
     output: str,
     bot: str = "",
+    in_thread: bool = True,
 ) -> bool:
     """Service call: one bot answer -> Lark (cards or text). True if sent."""
     cfg = state.config
@@ -190,7 +191,8 @@ def deliver_reply(
         reply_to = message_id
         for doc in cards:
             mid = platform_io.send_or_reply_card(
-                app.app_id, app.app_secret, chat_id=chat_id, card=doc, message_id=reply_to
+                app.app_id, app.app_secret, chat_id=chat_id, card=doc, message_id=reply_to,
+                in_thread=in_thread,
             )
             if mid:
                 sent_any = True
@@ -203,6 +205,7 @@ def deliver_reply(
     ok = False
     for part in lark_cards.split_text(lark_cards.charts_as_text(text)):
         ok = platform_io.send_or_reply_text(
-            app.app_id, app.app_secret, chat_id=chat_id, message_id=message_id, text=part
+            app.app_id, app.app_secret, chat_id=chat_id, message_id=message_id, text=part,
+            in_thread=in_thread,
         ) or ok
     return ok

@@ -345,6 +345,12 @@ Lark Docs edited together, meeting summaries, tables, charts and buttons.
   shares the `openmausbot-input` volume with `lark-frame`.
 - Frame flags: `LARK_FILE_INTAKE=1`, `LARK_RICH_REPLIES=1`, `LARK_CRM_BUTTONS=1`.
   Buttons apply to both bots and need card callbacks on the Lark app.
+- Greeting and suggestions: `LARK_WELCOME=1`, `LARK_FOLLOW_UPS=1`. In the Lark
+  Developer Console of the default app, under *Events & Callbacks*, add
+  `im.chat.access_event.bot_p2p_chat_entered_v1` and `im.chat.member.bot.added_v1`.
+- Bot menu (no code): *Bot > Custom menu*, each item with the action **send a text
+  message**, e.g. "Bạn làm được gì?", "Thư mục file của tôi ở đâu?", "Bắt đầu lại".
+- Publish a new app version after console changes.
 - Lark permissions of the default app, as **tenant** (bot) scopes, then publish a new
   app version: `drive:drive`, `docx:document`, `drive:export:readonly`. Without them
   Drive folders and Lark Docs fail, and exported files are sent into the chat instead.

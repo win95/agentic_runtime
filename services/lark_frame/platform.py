@@ -56,6 +56,12 @@ def _note_sent(data: dict | None) -> None:
         ids.append(str(mid))
 
 
+def last_sent() -> str:
+    """Service call: the last message_id of this thread's open capture."""
+    ids = getattr(_sent_capture, "ids", None)
+    return ids[-1] if ids else ""
+
+
 def _post_json(
     url: str, payload: dict, headers: dict, timeout: float
 ) -> tuple[int, dict]:
@@ -339,10 +345,12 @@ def send_or_reply_text(
     chat_id: str,
     text: str,
     message_id: str | None = None,
+    in_thread: bool = True,
 ) -> bool:
     """The frame's one outbound path: reply in thread when the asker's"""
     if message_id and reply_lark_text(
-        app_id, app_secret, message_id=message_id, text=text
+        app_id, app_secret, message_id=message_id, text=text,
+        **({} if in_thread else {"reply_in_thread": False}),
     ):
         return True
     if not chat_id:
@@ -543,12 +551,14 @@ def send_or_reply_card(
     chat_id: str,
     card: dict,
     message_id: str | None = None,
+    in_thread: bool = True,
 ) -> str | None:
     """Reply with a card in the asker's thread, else post it; -> message_id."""
     data = None
     if message_id:
         data = reply_message(
-            app_id, app_secret, message_id=message_id, msg_type="interactive", content=card
+            app_id, app_secret, message_id=message_id, msg_type="interactive", content=card,
+            reply_in_thread=in_thread,
         )
     if data is None and chat_id:
         data = send_message(
@@ -560,6 +570,18 @@ def send_or_reply_card(
             content=card,
         )
     return (data or {}).get("message_id") if data is not None else None
+
+
+def push_follow_ups(app_id: str, app_secret: str, *, message_id: str, texts: list[str]) -> bool:
+    """Suggestion bubbles under a bot message (1-1 chats, its latest message)."""
+    items = [{"content": t[:200]} for t in texts if t.strip()][:3]
+    if not message_id or not items:
+        return False
+    return _lark_call(
+        app_id, app_secret, "POST",
+        f"/open-apis/im/v1/messages/{message_id}/push_follow_up",
+        {"follow_ups": items}, "follow-up bubbles",
+    ) is not None
 
 
 def send_card_to_email(

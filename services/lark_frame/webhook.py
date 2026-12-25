@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 
 from services.lark_frame import openmausbot as omb_io
 from services.lark_frame import platform as platform_io
+from services.lark_frame import chat_welcome
 from services.lark_frame import crm_actions
 from services.lark_frame import lark_cards
 from services.lark_frame import reply_delivery
@@ -255,6 +256,10 @@ class FrameConfig:
     bot_dialog: bool = False
     bot_dialog_max_turns: int = 6
     bot_dialog_peers: str = ""
+    # LARK_WELCOME / LARK_FOLLOW_UPS: greeting and suggestion bubbles of a bot
+    # on the agent runtime (chat_welcome.py).
+    welcome: bool = False
+    follow_ups: bool = False
     # LARK_CRM_BUTTONS: [[NUT: A | B]] -> one-tap buttons.
     crm_buttons: bool = False
     # LARK_ACCESS_REQUEST: [[XIN_QUYEN]] -> "request access" button that
@@ -618,6 +623,9 @@ def normalize_message_event(event: dict) -> NormalizedMessage | None:
         attachment = {"kind": "file", "key": content["file_key"], "name": content.get("file_name") or "file"}
     elif isinstance(content, dict) and msg_type == "image" and content.get("image_key"):
         attachment = {"kind": "image", "key": content["image_key"], "name": f"anh-{content['image_key'][-8:]}.png"}
+    images = []
+    if isinstance(content, dict) and msg_type == "post":
+        text, images = chat_welcome.post_content(content)
     mentions = []
     mention_tokens = []
     mention_owner = {}
@@ -637,6 +645,10 @@ def normalize_message_event(event: dict) -> NormalizedMessage | None:
                 mention_tokens.append(token)
                 if open_id:
                     mention_owner[token] = open_id
+    if msg_type == "post":  # names, as the SDK gives them in plain text
+        for m in message.get("mentions") or []:
+            if (m or {}).get("key") and m.get("name"):
+                text = re.sub(re.escape(m["key"]) + r"(?!\d)", f"@{m['name']}", text)
     message_id = message.get("message_id") or ""
     if not message_id or not message.get("chat_id"):
         return None
@@ -661,6 +673,7 @@ def normalize_message_event(event: dict) -> NormalizedMessage | None:
         attachment=attachment,
         mention_names=mention_names,
         mention_bots=mention_bots,
+        images=images,
     )
 
 
@@ -1172,11 +1185,20 @@ def _forward_to_openmausbot(
         )
     if instruction_extra:
         instruction = f"{instruction}\n{instruction_extra}"
+    extra = payload_extra or {}
+    # Lark shows bubbles only under the latest message of a 1-1 chat, so such
+    # an answer goes into the chat itself, not into a thread under the question.
+    may_suggest = (
+        cfg.follow_ups and bot in cfg.runtime_bots
+        and extra.get("chat_type") == "p2p" and not extra.get("thread_id")
+    )
+    if may_suggest:
+        instruction = f"{instruction}\n{chat_welcome.FOLLOW_UP_GUIDANCE}"
     if bot in cfg.runtime_bots:
         output = _ask_runtime(
             state, app, turn=turn, bot=bot, text=text, context=instruction,
             chat_id=chat_id, message_id=message_id,
-            attachment=(payload_extra or {}).get("attachment"),
+            attachments=extra.get("attachments") or [],
         )
     else:
         output = _ask_openmausbot(
@@ -1192,6 +1214,8 @@ def _forward_to_openmausbot(
     ):
         turn["status"] = "bot_dialog"
         return lark_cards.parse_directives(output).text or output
+    d = lark_cards.parse_directives(output)
+    suggest = may_suggest and d.follow_ups and not d.buttons
     if not reply_delivery.deliver_reply(
         state,
         app,
@@ -1199,6 +1223,7 @@ def _forward_to_openmausbot(
         message_id=message_id,
         output=output,
         bot=bot or "",
+        in_thread=not suggest,
     ):
         state.log_event(
             event_id=message_id,
@@ -1208,6 +1233,10 @@ def _forward_to_openmausbot(
         turn["status"] = "reply_failed"
         return None
     turn["status"] = "replied"
+    if suggest:
+        platform_io.push_follow_ups(
+            app.app_id, app.app_secret, message_id=platform_io.last_sent(), texts=d.follow_ups
+        )
     state.log_event(
         event_id=message_id,
         decision="openmausbot_replied",
@@ -1215,13 +1244,11 @@ def _forward_to_openmausbot(
         chat_id=chat_id,
     )
     # History keeps the answer without UI directives.
-    return lark_cards.parse_directives(output).text or output
+    return d.text or output
 
 
-def _model_attachment(attachment: dict | None) -> list[dict]:
+def _model_attachment(attachment: dict) -> list[dict]:
     """Router call: a picture or PDF the model can look at itself, else []."""
-    if not attachment:
-        return []
     data = Path(attachment["path"]).read_bytes()
     mime = next((m for magic, m in _MODEL_MIME.items() if data.startswith(magic)), "")
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
@@ -1232,7 +1259,7 @@ def _model_attachment(attachment: dict | None) -> list[dict]:
 
 
 def _ask_runtime(
-    state, app, *, turn, bot, text, context, chat_id, message_id, attachment=None
+    state, app, *, turn, bot, text, context, chat_id, message_id, attachments=()
 ) -> str | None:
     """Service call: one turn on the agent runtime; None = the user was told why not."""
     cfg = state.config
@@ -1253,11 +1280,12 @@ def _ask_runtime(
             cfg.platform_base_url,
             cfg.platform_api_key,
             mission_id=cfg.runtime_bots[bot],
-            message=text,
+            # "@bot" alone, or pictures without words.
+            message=text.strip() or ("Xem ảnh này." if attachments else "[Người dùng chỉ gọi tên bạn]"),
             context=context,
             chat_id=chat_id,
             user_email=turn.get("email") or "",
-            attachments=_model_attachment(attachment),
+            attachments=[m for a in attachments for m in _model_attachment(a)],
             timeout=cfg.openmausbot_reply_timeout,
         )
     except Exception as exc:  # noqa: BLE001 — bridge must not kill the frame
@@ -1557,11 +1585,13 @@ def _fixed_bot_text(text: str, mention_tokens=()) -> str:
 
 
 def _run_message_forward(
-    state, msg, bot, effective_text, identity, session_id, app=None, from_peer=False, attachment=None
+    state, msg, bot, effective_text, identity, session_id, app=None, from_peer=False, attachments=()
 ) -> None:
     """Service call: history load -> forward -> store, serialized per session."""
     app = app or state.default_app
     with reply_delivery.typing_reaction(state, app, msg.message_id):
+        if msg.images and state.config.file_intake:
+            attachments = [*attachments, *_post_images(state, app, msg, identity)]
         _forward_turn(
             state,
             app=app,
@@ -1579,7 +1609,7 @@ def _run_message_forward(
                 "thread_id": msg.thread_id or "",
                 "message_type": msg.msg_type,
                 "target_bot": bot,
-                **({"attachment": attachment} if attachment else {}),
+                **({"attachments": list(attachments)} if attachments else {}),
             },
             dialog_root=(
                 (msg.root_id or msg.message_id)
@@ -1803,6 +1833,39 @@ FILE_INTAKE_FAILED_TEXT = (
 _SAFE_NAME = re.compile(r"[^\w.@-]+", re.UNICODE)
 
 
+def _save_attachment(state, app, msg, identity, att) -> tuple[Path, int]:
+    """Service call: download one file/image into the sender's intake folder."""
+    cfg = state.config
+    who = (identity or {}).get("email") or (msg.sender_id or {}).get("open_id") or "unknown"
+    name = _SAFE_NAME.sub("-", att.get("name") or "file").strip("-")[:120] or "file"
+    data = platform_io.download_message_resource(
+        app.app_id,
+        app.app_secret,
+        message_id=msg.message_id,
+        key=att["key"],
+        kind=att["kind"],
+        max_bytes=cfg.file_intake_max_bytes,
+    )
+    folder = Path(cfg.file_intake_dir) / "chat" / _SAFE_NAME.sub("-", who.lower()) / time.strftime("%Y%m%d")
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"{time.strftime('%H%M%S')}-{name}"
+    target.write_bytes(data)
+    return target, len(data)
+
+
+def _post_images(state, app, msg, identity) -> list[dict]:
+    """Service call: pictures inside a rich-text message; a failed one is skipped."""
+    out = []
+    for key in msg.images:
+        name = f"anh-{key[-8:]}.png"
+        try:
+            path, _ = _save_attachment(state, app, msg, identity, {"kind": "image", "key": key, "name": name})
+            out.append({"path": str(path), "name": name})
+        except Exception as exc:  # noqa: BLE001 — answer the text anyway
+            state.log_event(event_id=msg.message_id, decision="file_intake_failed", error=str(exc)[:200])
+    return out
+
+
 def _dispatch_attachment(state, msg, bot, identity, session_id, app) -> int:
     """Router call: save a file/image sent 1-1, then tell the bot where it is."""
     cfg = state.config
@@ -1810,22 +1873,8 @@ def _dispatch_attachment(state, msg, bot, identity, session_id, app) -> int:
         state.log_event(event_id=msg.message_id, decision="drop", reason="duplicate")
         return 200
     att = msg.attachment
-    who = (identity or {}).get("email") or (msg.sender_id or {}).get("open_id") or "unknown"
-    name = _SAFE_NAME.sub("-", att.get("name") or "file").strip("-")[:120] or "file"
-    rel = Path("chat") / _SAFE_NAME.sub("-", who.lower()) / time.strftime("%Y%m%d")
     try:
-        data = platform_io.download_message_resource(
-            app.app_id,
-            app.app_secret,
-            message_id=msg.message_id,
-            key=att["key"],
-            kind=att["kind"],
-            max_bytes=cfg.file_intake_max_bytes,
-        )
-        folder = Path(cfg.file_intake_dir) / rel
-        folder.mkdir(parents=True, exist_ok=True)
-        target = folder / f"{time.strftime('%H%M%S')}-{name}"
-        target.write_bytes(data)
+        target, size = _save_attachment(state, app, msg, identity, att)
     except Exception as exc:  # noqa: BLE001 — tell the user, never crash
         state.log_event(event_id=msg.message_id, decision="file_intake_failed", error=str(exc)[:200])
         platform_io.send_or_reply_text(
@@ -1836,22 +1885,23 @@ def _dispatch_attachment(state, msg, bot, identity, session_id, app) -> int:
             text=FILE_INTAKE_FAILED_TEXT.format(reason=str(exc)[:120]),
         )
         return 200
-    bot_path = f"/home/node/input/{rel.as_posix()}/{target.name}"
+    name = target.name
+    bot_path = f"/home/node/input/{target.relative_to(cfg.file_intake_dir).as_posix()}"
     kind = "ảnh" if att["kind"] == "image" else "file"
     on_runtime = bot in cfg.runtime_bots
     examples = "đối chiếu, báo cáo" if on_runtime else "nhập vào CRM, đối chiếu, báo cáo"
     text = (
         f"[Người dùng gửi {kind}] {att.get('name')}\n"
-        f"Đã lưu tại {bot_path} ({len(data)} bytes). Đọc file này. Nếu tin nhắn "
+        f"Đã lưu tại {bot_path} ({size} bytes). Đọc file này. Nếu tin nhắn "
         "trước của người dùng đã nói cần làm gì với file thì làm luôn; nếu chưa, "
         f"tóm tắt ngắn nội dung file và hỏi người dùng muốn làm gì (ví dụ {examples})."
     )
-    state.log_event(event_id=msg.message_id, decision="file_intake", kind=att["kind"], size=len(data), app=app.name)
+    state.log_event(event_id=msg.message_id, decision="file_intake", kind=att["kind"], size=size, app=app.name)
     threading.Thread(
         target=_run_message_forward,
         args=(state, msg, bot, text, identity, session_id, app),
         # Only the runtime takes the file itself; OpenMausBot reads the path.
-        kwargs={"attachment": {"path": str(target), "name": att.get("name") or name}} if on_runtime else {},
+        kwargs={"attachments": [{"path": str(target), "name": att.get("name") or name}]} if on_runtime else {},
         daemon=True,
     ).start()
     return 200
@@ -1861,9 +1911,7 @@ def _takes_files(state: FrameState, app: LarkApp) -> bool:
     """Router call: may users send this app files 1-1 (LARK_FILE_INTAKE)?
 
     The CRM app, and the default app once its default bot is on the runtime."""
-    cfg = state.config
-    default_bot = str((cfg.openmausbot_routes or {}).get("default") or "")
-    return cfg.file_intake and bool(app.fixed_bot or default_bot in cfg.runtime_bots)
+    return state.config.file_intake and bool(app.fixed_bot or chat_welcome.on_runtime(state, app))
 
 
 def handle_message_event(
@@ -1902,7 +1950,10 @@ def handle_message_event(
         namespace=app.namespace,
         allow_files=_takes_files(state, app),
         accept_bots=state.bot_dialog is not None,
+        allow_post=chat_welcome.on_runtime(state, app),
     )
+    if decision.reason == "not_text" and state.seen.mark_if_absent(state.seen_key(app, msg.message_id)):
+        chat_welcome.notice_unread(state, app, msg)
     if decision.action == "route":
         if state.config.forward_to_openmausbot:
             return dispatch_message_to_openmausbot(state, msg, decision, app)
