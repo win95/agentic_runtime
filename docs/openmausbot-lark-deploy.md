@@ -237,8 +237,8 @@ presigned URL (TTL `MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS`, default 24h).
 The frame serves a **second Lark Custom App** wired 1:1 to the
 `Agent_CRM` MausBot bot. Users pick the bot in the Lark chat list: the
 existing bot is `Lark_Assistant`, the new bot is `Agent_CRM`. There is
-no `/crm` prefix routing; `Lark_Assistant`'s instruction points CRM
-requests at the `Agent_CRM` bot.
+no `/crm` prefix routing; `Lark_Assistant` refuses CRM requests and
+never forwards them to `Agent_CRM`.
 
 Create the app in the Lark Developer Console:
 

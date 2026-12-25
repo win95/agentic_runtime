@@ -81,12 +81,13 @@ CRM_APP_GUIDANCE_TEXT = (
     "ví dụ: báo cáo pipeline tuần này."
 )
 HISTORY_RESET_TEXT = "Đã xóa lịch sử hội thoại với {bot}. Bạn bắt đầu lại nhé."
-# One Lark bot per MausBot bot: CRM requests go to the separate
-# Agent_CRM Lark bot (there is no /crm prefix routing any more).
+# One Lark bot per MausBot bot, 1:1. Lark_Assistant refuses CRM requests:
+# nothing forwards them to Agent_CRM.
 ASSISTANT_CRM_GUIDANCE = (
-    "Nếu yêu cầu liên quan CRM (khách hàng, deal, lịch hẹn, pipeline, "
-    "báo cáo bán hàng), hãy hướng dẫn người dùng nhắn cho bot Agent_CRM "
-    "trong danh sách chat Lark (hoặc @Agent_CRM trong nhóm) để được xử lý."
+    "Nếu yêu cầu cần dữ liệu hoặc thao tác CRM bán hàng (khách hàng, deal, "
+    "lịch hẹn sale, pipeline, KPI, báo cáo bán hàng): từ chối bằng một câu "
+    "ngắn rằng bạn không hỗ trợ việc CRM. Không đoán số liệu, không nhắc "
+    "tới bot khác."
 )
 CRM_FILE_LINK_GUIDANCE = (
     "File: tạo file cho người dùng thì ghi vào /home/node/output/ rồi gọi "
@@ -228,9 +229,6 @@ class FrameConfig:
     # the user + alert to LARK_OPS_ALERT_EMAILS.
     friendly_errors: bool = False
     ops_alert_emails: tuple = ()
-    # LARK_HANDOFF: Lark_Assistant's [[CHUYEN_CRM]] forwards the question
-    # to Agent_CRM and answers in the same chat.
-    handoff: bool = False
     # LARK_BOT_DIALOG (experiment): the two bots @-call each other in a
     # group ([[HOI_BOT: …]]); see bot_dialog.py.
     bot_dialog: bool = False
@@ -297,14 +295,6 @@ class LarkApp:
 CONTACT_CACHE_SECONDS = 24 * 3600.0
 CONTACT_RETRY_SECONDS = 3600.0
 BOT_ID_RETRY_SECONDS = 60.0
-# Returned by forward_to_openmausbot when Lark_Assistant hands off.
-HANDOFF = "__handoff_to_crm__"
-HANDOFF_PREFIX = "**Agent_CRM trả lời:**"
-ASSISTANT_HANDOFF_GUIDANCE = (
-    "Nếu yêu cầu thuộc CRM (khách hàng, deal, lịch hẹn, pipeline, KPI, báo "
-    "cáo bán hàng), chỉ trả lời đúng một dòng [[CHUYEN_CRM]]: hệ thống sẽ "
-    "chuyển câu hỏi sang Agent_CRM."
-)
 
 
 class FrameState:
@@ -1113,7 +1103,6 @@ def _log_turn(state, args: dict, identity: dict | None, turn: dict, sent: list, 
             user_email=ident.get("email"),
             user_name=ident.get("display_name"),
             from_peer=args.get("from_peer"),
-            handoff_from=extra.get("handoff_from"),
             question=args.get("text") or "",
             answer=turn.get("output"),
             run_id=turn.get("run_id"),
@@ -1136,20 +1125,15 @@ def _forward_to_openmausbot(
     bot: str | None = None,
     instruction_extra: str = "",
     app: LarkApp | None = None,
-    reply_prefix: str = "",
-    allow_handoff: bool = False,
-    delivery_key: str = "",
     dialog_root: str = "",
     from_peer: bool = False,
 ) -> str | None:
     """Service call: one event -> OpenMausBot -> Lark reply; output or None.
 
-    Returns HANDOFF (nothing sent) when ``allow_handoff`` and the bot asked
-    to hand the question to Agent_CRM. ``turn`` gets status/run_id/output.
-    """
+    ``turn`` gets status/run_id/output."""
     cfg = state.config
     app = app or state.default_app
-    delivery_id = f"lark:{delivery_key or message_id or uuid.uuid4().hex}"
+    delivery_id = f"lark:{message_id or uuid.uuid4().hex}"
     if bot and _is_crm_bot(state, bot):
         # CRM answers carry reports, schedules and write previews: let the
         # bot's soul decide length, only forbid process narration.
@@ -1271,11 +1255,6 @@ def _forward_to_openmausbot(
             text=reply_delivery.FRIENDLY_ERROR_TEXT,
         )
         return None
-    if allow_handoff and cfg.handoff and state.crm_app is not None:
-        if lark_cards.parse_directives(output).handoff:
-            state.log_event(event_id=message_id, decision="handoff_to_crm", run_id=run_id)
-            turn["status"] = "handoff"
-            return HANDOFF
     if dialog_root and _bot_dialog_send(
         state, app, chat_id=chat_id, message_id=message_id, output=output,
         dialog_root=dialog_root, from_peer=from_peer, run_id=run_id,
@@ -1288,7 +1267,6 @@ def _forward_to_openmausbot(
         chat_id=chat_id,
         message_id=message_id,
         output=output,
-        prefix=reply_prefix,
         bot=bot or "",
     ):
         state.log_event(
@@ -1396,10 +1374,8 @@ def _send_gate_refusal(state: FrameState, app, *, chat_id: str, message_id: str)
 
 
 def _assistant_guidance(state: FrameState) -> str:
-    """Service call: CRM guidance — hand off, or point at the Agent_CRM bot."""
-    if not state.crm_app:
-        return ""
-    return ASSISTANT_HANDOFF_GUIDANCE if state.config.handoff else ASSISTANT_CRM_GUIDANCE
+    """Service call: refuse CRM requests ("" without a CRM app)."""
+    return ASSISTANT_CRM_GUIDANCE if state.crm_app else ""
 
 
 def _resolve_identity(
@@ -1526,7 +1502,7 @@ def _forward_turn(
     dialog_root="",
     from_peer=False,
 ) -> None:
-    """Service call: one user turn with history; hands off to CRM if asked."""
+    """Service call: one user turn with history."""
     with state.history.lock(bot, session_id):
         blocks = [
             identity_block(identity),
@@ -1549,11 +1525,10 @@ def _forward_turn(
             instruction_extra="\n".join(b for b in blocks if b),
             app=app,
             identity=identity,
-            allow_handoff=not crm,
             dialog_root=dialog_root,
             from_peer=from_peer,
         )
-        if output and output != HANDOFF:
+        if output:
             state.history.store(
                 bot,
                 session_id,
@@ -1561,22 +1536,6 @@ def _forward_turn(
                 text=text,
                 reply=output,
             )
-    if output == HANDOFF:
-        # Lark_Assistant judged this a CRM question: Agent_CRM answers in
-        # the same chat (the CRM bot may not be a member of it), with its
-        # own history for this chat/user.
-        crm_bot = state.crm_app.fixed_bot if state.crm_app else state.config.crm_bot_name
-        _forward_crm_handoff(
-            state,
-            app=app,
-            bot=crm_bot,
-            chat_id=chat_id,
-            message_id=message_id,
-            text=text,
-            identity=identity,
-            session_id=session_id,
-            extra={**(extra or {}), "target_bot": crm_bot, "handoff_from": bot},
-        )
 
 
 def _scope_block(state, identity: dict | None, extra: dict | None) -> str:
@@ -1590,39 +1549,6 @@ def _scope_block(state, identity: dict | None, extra: dict | None) -> str:
     email = str((identity or {}).get("email") or "")
     open_id = str(((extra or {}).get("sender") or {}).get("open_id") or "")
     return state.crm_authz.scope_line(email=email, open_id=open_id)
-
-
-def _forward_crm_handoff(state, *, app, bot, chat_id, message_id, text, identity, session_id, extra) -> None:
-    """Service call: answer a handed-off question as Agent_CRM."""
-    with state.history.lock(bot, session_id):
-        blocks = [
-            identity_block(identity),
-            _scope_block(state, identity, extra),
-            state.history.load_block(bot, session_id),
-            CRM_FILE_LINK_GUIDANCE.format(chat_id=chat_id),
-        ]
-        output = forward_to_openmausbot(
-            state,
-            text=text,
-            chat_id=chat_id,
-            message_id=message_id,
-            delivery_key=f"{message_id}:crm",
-            event="lark.message.receive_v1",
-            payload_extra=extra,
-            bot=bot,
-            instruction_extra="\n".join(b for b in blocks if b),
-            app=app,
-            identity=identity,
-            reply_prefix=HANDOFF_PREFIX,
-        )
-        if output:
-            state.history.store(
-                bot,
-                session_id,
-                sender=(identity or {}).get("display_name") or "",
-                text=text,
-                reply=output,
-            )
 
 
 def dispatch_message_to_openmausbot(
@@ -2278,28 +2204,20 @@ def _handle_frame_card_action(
             state, app, card_message_id=card_message_id, choice=choice
         ):
             return
-        target = str(value.get("bot") or "") or bot
-        crm_name = state.crm_app.fixed_bot if state.crm_app else cfg.crm_bot_name
-        if target not in (bot, crm_name):
-            target = bot
+        # Always the bot behind the tapped app: the card's own "bot" value
+        # must not route Lark_Assistant's users to Agent_CRM.
         text = f"[Bấm nút] {choice}"
-        extra = {"chat_type": "", "sender": {"open_id": open_id}, "target_bot": target, "via": "card_button"}
+        extra = {"chat_type": "", "sender": {"open_id": open_id}, "target_bot": bot, "via": "card_button"}
         state.conversations.feedback(
-            "button", value=choice, message_id=card_message_id, bot=target, app=app.name,
+            "button", value=choice, message_id=card_message_id, bot=bot, app=app.name,
             chat_id=chat_id, user_open_id=open_id, user_email=(identity or {}).get("email") or "",
         )
-        state.log_event(decision="crm_choice", app=app.name, bot=target)
-        if _is_crm_bot(state, target) and not app.fixed_bot:
-            _forward_crm_handoff(
-                state, app=app, bot=target, chat_id=chat_id, message_id=card_message_id,
-                text=text, identity=identity, session_id=session_id, extra=extra,
-            )
-        else:
-            _forward_turn(
-                state, app=app, bot=target, chat_id=chat_id, message_id=card_message_id,
-                text=text, identity=identity, session_id=session_id, extra=extra,
-                event="lark.card_action",
-            )
+        state.log_event(decision="crm_choice", app=app.name, bot=bot)
+        _forward_turn(
+            state, app=app, bot=bot, chat_id=chat_id, message_id=card_message_id,
+            text=text, identity=identity, session_id=session_id, extra=extra,
+            event="lark.card_action",
+        )
         return
     if not cfg.access_request:
         return

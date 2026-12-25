@@ -155,7 +155,6 @@ def deliver_reply(
     chat_id: str,
     message_id: str,
     output: str,
-    prefix: str = "",
     bot: str = "",
 ) -> bool:
     """Service call: one bot answer -> Lark (cards or text). True if sent."""
@@ -176,8 +175,6 @@ def deliver_reply(
         text = lark_cards.text_fallback(lark_cards.Directives(text=text, buttons=d.buttons))
     if d.access_request and not access_on:
         text = f"{text}\n\n{lark_cards.ACCESS_REQUEST_FALLBACK}".strip()
-    if prefix:
-        text = f"{prefix}\n\n{text}".strip()
     if not cfg.rich_replies:
         text = lark_cards.charts_as_text(text)
     if not text and not footer_buttons:

@@ -10,7 +10,6 @@ Bots may end a reply with directives that the frame turns into UI:
 - ``[[NUT: A | B | C]]``  one-tap choice buttons (first = primary, a "Huỷ"/
   "Hủy"/"Không" choice = danger). A tap is sent back to the bot as text.
 - ``[[XIN_QUYEN]]``       a "Gửi yêu cầu cấp quyền" button (user not in Staff).
-- ``[[CHUYEN_CRM]]``      Lark_Assistant hands the question to Agent_CRM.
 
 A fenced ``chart`` block becomes a card chart (see ``parse_chart``):
 
@@ -43,7 +42,7 @@ MAX_PER_CARD = 5
 MAX_CHART_POINTS = 60
 CHART_TYPES = ("bar", "line", "pie")
 
-_DIRECTIVE = re.compile(r"\[\[\s*(NUT|XIN_QUYEN|CHUYEN_CRM|HOI_BOT)\s*(?::([^\]]*))?\]\]", re.IGNORECASE)
+_DIRECTIVE = re.compile(r"\[\[\s*(NUT|XIN_QUYEN|HOI_BOT)\s*(?::([^\]]*))?\]\]", re.IGNORECASE)
 _TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
 _CHART = re.compile(r"^[ \t]*```[ \t]*chart[ \t]*\n(.*?)^[ \t]*```[ \t]*$", re.MULTILINE | re.DOTALL | re.IGNORECASE)
 _HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.*)$")
@@ -58,7 +57,6 @@ class Directives:
     text: str
     buttons: list[str] = field(default_factory=list)
     access_request: bool = False
-    handoff: bool = False
     # [[HOI_BOT: …]] (LARK_BOT_DIALOG): request for the other bot in the group.
     ask_bot: str = ""
 
@@ -75,8 +73,6 @@ def parse_directives(output: str) -> Directives:
                     found.buttons.append(label)
         elif kind == "XIN_QUYEN":
             found.access_request = True
-        elif kind == "CHUYEN_CRM":
-            found.handoff = True
         elif kind == "HOI_BOT" and (arg or "").strip() and not found.ask_bot:
             found.ask_bot = arg.strip()[:1500]
     found.buttons = found.buttons[:MAX_BUTTONS]

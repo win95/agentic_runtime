@@ -184,7 +184,6 @@ def load_config() -> FrameConfig:
         typing_reaction=_env("LARK_TYPING_REACTION", "").strip(),
         friendly_errors=_flag("LARK_FRIENDLY_ERRORS"),
         ops_alert_emails=_csv("LARK_OPS_ALERT_EMAILS"),
-        handoff=_flag("LARK_HANDOFF"),
         bot_dialog=_flag("LARK_BOT_DIALOG"),
         bot_dialog_max_turns=int(_env("LARK_BOT_DIALOG_MAX_TURNS", "6") or 6),
         bot_dialog_peers=_env("LARK_BOT_DIALOG_PEERS", "").strip(),
