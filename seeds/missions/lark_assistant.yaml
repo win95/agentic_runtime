@@ -1,11 +1,13 @@
-# Mission of Lark_Assistant: which tools the bot may read with. Chat turns come
-# through POST /chat, which only ever binds read-only tools.
+# Mission of Lark_Assistant. Chat turns come through POST /chat: tools of
+# ``capabilities`` are bound only when they just read; ``user_capabilities``
+# are the asking person's own files, with the person filled in by code.
 mission_id: lark_assistant
 version: 1
 name: Lark_Assistant
 objective: >
   Trả lời câu hỏi chung của nhân viên Awing trên Lark và đọc giúp tin nhắn
-  nhóm, Lark Task, Lark Base (không phải CRM). Chỉ đọc, không ghi.
+  nhóm, Lark Task, Lark Base (không phải CRM); đọc file người dùng gửi, xuất
+  Excel/CSV, làm báo cáo Lark Docs cùng sửa. Không làm việc CRM.
 
 input_schema:
   type: object
@@ -21,6 +23,9 @@ execution:
   mode: autonomous
   agent_id: lark_assistant
   sandbox: false
+  chat:
+    user_capabilities:
+      - user_files
 
 # Tools behind these names: LARK_MCP_TOOL_CAPABILITIES in .env.
 capabilities:

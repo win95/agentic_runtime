@@ -158,12 +158,21 @@ def chat(
     message: str,
     context: str,
     chat_id: str,
+    user_email: str = "",
+    attachments: list[dict] | None = None,
     timeout: float,
 ) -> dict:
     """POST /chat — one turn, answered in the same request."""
     _, body = _post_json(
         f"{base_url.rstrip('/')}/chat",
-        {"mission_id": mission_id, "message": message, "context": context, "chat_id": chat_id},
+        {
+            "mission_id": mission_id,
+            "message": message,
+            "context": context,
+            "chat_id": chat_id,
+            "user_email": user_email,
+            "attachments": attachments or [],
+        },
         {"X-API-Key": api_key},
         timeout,
     )

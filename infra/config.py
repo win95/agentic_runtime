@@ -241,6 +241,20 @@ class Settings(BaseSettings):
     awing_base_mcp_server_url: str = ""
     awing_base_mcp_transport: str = "streamable_http"
     awing_base_mcp_tool_capabilities: str = ""
+    # File MCP server (services/file_link_mcp): deliver files to a user, read
+    # and co-edit files with them. Its tools act on one person's files, so only
+    # POST /chat binds them, with that person's email filled in by code
+    # (runtime/chat.py) — do not list ``user_files`` in a mission's
+    # ``capabilities``.
+    files_mcp_server_url: str = ""
+    files_mcp_transport: str = "streamable_http"
+    files_mcp_tool_capabilities: str = (
+        '{"upload_file_for_download": {"capability": "user_files", "read_only": false, '
+        '"requires_approval": false, "timeout_seconds": 120}, '
+        '"workspace_files": {"capability": "user_files", "read_only": false, '
+        '"requires_approval": false, "timeout_seconds": 90}}'
+    )
+    file_link_mcp_token: str = ""
     # Service API key the rag server checks (X-API-Key) on its REST
     # routes and its /mcp endpoint; the MCP adapter and the RAG MCP
     # client send it on every rag connection. Same lookup as the rag

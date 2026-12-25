@@ -261,6 +261,9 @@ services:
       # Shared with the user service — must match its JWT_SECRET, or
       # Bearer tokens fail verification.
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set}
+      # File tools of POST /chat (assistant-files below, own profile). Not
+      # running = the bot says files are unavailable and answers the rest.
+      FILES_MCP_SERVER_URL: http://assistant-files:8005/mcp
     env_file:
       - *dotenv
       - path: .env.api
@@ -410,6 +413,41 @@ services:
       test: ["CMD", "node", "-e", "fetch('http://localhost:3000/mcp').then(r=>process.exit(r.status===405?0:1)).catch(()=>process.exit(1))"]
       start_period: 20s
 
+  # File tools of Lark_Assistant: the same image as file-link-mcp of
+  # docker-compose.openmausbot.yml, but acting as the DEFAULT Lark app (a bot
+  # can only post into its own chats) and with its own Drive folder. The code
+  # names its app LARK_CRM_APP_*; here they carry the default app. Start with
+  #   docker compose --profile assistant-files up -d assistant-files
+  assistant-files:
+    <<: *defaults
+    profiles: ["assistant-files"]
+    build:
+      context: .
+      dockerfile: services/file_link_mcp/Dockerfile
+    environment:
+      <<: *lark-app-secret-file
+      LARK_CRM_APP_ID: ${LARK_APP_ID:-}
+      LARK_CRM_APP_SECRET_FILE: /run/secrets/lark_app_secret
+      LARK_WEB_DOMAIN: ${LARK_WEB_DOMAIN:-}
+      FILE_LINK_DRIVE_ROOT: Lark_Assistant
+      FILE_LINK_INPUT_DIR: /input
+      # Required: empty = every call is refused (401). The api sends it.
+      FILE_LINK_MCP_TOKEN: ${FILE_LINK_MCP_TOKEN:-}
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      MINIO_BUCKET: ${MINIO_BUCKET:-agentic-runtime}
+      MINIO_PRESIGN_ENDPOINT: ${MINIO_PRESIGN_ENDPOINT:-localhost:9000}
+      MINIO_PRESIGN_SECURE: ${MINIO_PRESIGN_SECURE:-false}
+    secrets:
+      - lark_app_secret
+    volumes:
+      # Files people send the bot in a 1-1 chat, saved by lark-frame.
+      - openmausbot-input:/input
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8005/health')"]
+
   # OpenSandbox lifecycle server (the Deep Agent's per-session sandboxes,
   # docs/sandbox.md). Sandboxes are sibling containers created through the
   # host Docker socket. Config is the user's ~/.sandbox.toml, mounted
@@ -535,6 +573,11 @@ volumes:
   neo4j-data:
   minio-data:
   opensandbox-data:
+  # Owned by docker-compose.openmausbot.yml (external: `down -v` here must not
+  # delete it). Without that stack: docker volume create agentic_runtime_openmausbot-input
+  openmausbot-input:
+    external: true
+    name: ${OPENMAUSBOT_INPUT_VOLUME:-agentic_runtime_openmausbot-input}
 
 secrets:
   # Value of LARK_APP_SECRET from the project .env (compose's own

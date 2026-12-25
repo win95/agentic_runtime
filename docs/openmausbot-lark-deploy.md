@@ -309,11 +309,14 @@ Behaviour notes:
 change.
 
 ```text
-Lark -> lark-frame -> POST http://api:8000/chat -> model + read-only Lark tools
+Lark -> lark-frame -> POST http://api:8000/chat -> model + Lark and file tools
 ```
 
 The turn runs inside the API request (`runtime/chat.py`): no execution row, no
-Celery worker. `/chat` only binds read-only tools, whatever the mission lists.
+Celery worker. Tools of the mission's `capabilities` are bound only when they
+just read. The file tools (`execution.chat.user_capabilities`) may write, but
+code pins them to the person asking and to this chat; the model cannot choose
+another person. Nothing here reaches the CRM.
 A turn is stopped after `CHAT_TIMEOUT_SECONDS` (170) and by the per-run cost
 cap (`COST_CAP_EXECUTION_USD`).
 
@@ -330,6 +333,21 @@ cap (`COST_CAP_EXECUTION_USD`).
    PLATFORM_BASE_URL=http://api:8000
    PLATFORM_API_KEY=<API_KEY of the platform>
    ```
+
+### Files, reports, buttons and charts
+
+These work as on `Agent_CRM`: files and pictures sent 1-1, Excel/CSV export,
+Lark Docs edited together, meeting summaries, tables, charts and buttons.
+
+- Start the file service: `docker compose --profile assistant-files up -d assistant-files`.
+  It is the `file-link-mcp` image acting as the **default** Lark app, with its own
+  Drive folder `Lark_Assistant/`. `FILE_LINK_MCP_TOKEN` must be set in `.env`. It
+  shares the `openmausbot-input` volume with `lark-frame`.
+- Frame flags: `LARK_FILE_INTAKE=1`, `LARK_RICH_REPLIES=1`, `LARK_CRM_BUTTONS=1`.
+  Buttons apply to both bots and need card callbacks on the Lark app.
+- Lark permissions of the default app, as **tenant** (bot) scopes, then publish a new
+  app version: `drive:drive`, `docx:document`, `drive:export:readonly`. Without them
+  Drive folders and Lark Docs fail, and exported files are sent into the chat instead.
 
 To go back to OpenMausBot, remove `LARK_RUNTIME_BOTS` and recreate
 `lark-frame`. The bot's instructions are in `seeds/agents/lark_assistant.yaml`

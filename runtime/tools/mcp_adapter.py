@@ -409,6 +409,11 @@ _MCP_SERVERS: dict[str, tuple[str, str, str]] = {
         "awing_base_mcp_transport",
         "awing_base_mcp_tool_capabilities",
     ),
+    "files": (
+        "files_mcp_server_url",
+        "files_mcp_transport",
+        "files_mcp_tool_capabilities",
+    ),
 }
 
 
@@ -417,6 +422,7 @@ _MCP_SERVERS: dict[str, tuple[str, str, str]] = {
 # without auth headers (lark: unchanged).
 _MCP_SERVER_AUTH: dict[str, tuple[str, str]] = {
     "rag": ("X-API-Key", "rag_service_api_key"),
+    "files": ("X-API-Key", "file_link_mcp_token"),
 }
 
 

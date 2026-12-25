@@ -71,6 +71,15 @@ OPENMAUSBOT_DOWN_TEXT = (
 )
 # Bots answered by the agent runtime (LARK_RUNTIME_BOTS) instead of OpenMausBot.
 RUNTIME_MAX_MESSAGE_CHARS = 20_000  # app/schemas/chat.py
+# Pictures and PDFs go to the model as they are; it reads other files, and
+# bigger PDFs, through its file tool.
+MODEL_ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024
+_MODEL_MIME = {
+    b"\x89PNG": "image/png",
+    b"\xff\xd8\xff": "image/jpeg",
+    b"GIF8": "image/gif",
+    b"%PDF": "application/pdf",
+}
 RUNTIME_DOWN_TEXT = "Mình chưa trả lời được lúc này, bạn thử lại sau ít phút nhé."
 RUNTIME_TIMEOUT_TEXT = (
     "Câu này mất nhiều thời gian quá nên mình phải dừng lại. "
@@ -260,7 +269,8 @@ class FrameConfig:
     crm_scope: bool = False
     # awing-base MCP, for the awing_base flag in /healthz. Empty = off.
     awing_base_mcp_url: str = ""
-    # LARK_FILE_INTAKE: a file / image sent 1-1 to the CRM bot is saved to
+    # LARK_FILE_INTAKE: a file / image sent 1-1 to the CRM bot, or to a bot
+    # on the agent runtime, is saved to
     # file_intake_dir (shared volume, /home/node/input in OpenMausBot) and
     # the bot is told where it is.
     file_intake: bool = False
@@ -953,7 +963,7 @@ def forward_to_openmausbot(state: FrameState, *, identity: dict | None = None, *
     Same arguments as ``_forward_to_openmausbot``; every turn (whatever its
     outcome) is also written to the conversation log with ``identity``.
     """
-    turn = {"status": "", "run_id": "", "output": None}
+    turn = {"status": "", "run_id": "", "output": None, "email": (identity or {}).get("email") or ""}
     started = time.monotonic()
     user_key = _user_turn_key(state, kwargs)
     if user_key and not _enter_user_turn(state, user_key, kwargs, turn):
@@ -1166,6 +1176,7 @@ def _forward_to_openmausbot(
         output = _ask_runtime(
             state, app, turn=turn, bot=bot, text=text, context=instruction,
             chat_id=chat_id, message_id=message_id,
+            attachment=(payload_extra or {}).get("attachment"),
         )
     else:
         output = _ask_openmausbot(
@@ -1207,7 +1218,22 @@ def _forward_to_openmausbot(
     return lark_cards.parse_directives(output).text or output
 
 
-def _ask_runtime(state, app, *, turn, bot, text, context, chat_id, message_id) -> str | None:
+def _model_attachment(attachment: dict | None) -> list[dict]:
+    """Router call: a picture or PDF the model can look at itself, else []."""
+    if not attachment:
+        return []
+    data = Path(attachment["path"]).read_bytes()
+    mime = next((m for magic, m in _MODEL_MIME.items() if data.startswith(magic)), "")
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        mime = "image/webp"
+    if not mime or len(data) > MODEL_ATTACHMENT_MAX_BYTES:
+        return []
+    return [{"name": attachment["name"][:255], "mime": mime, "data": base64.b64encode(data).decode("ascii")}]
+
+
+def _ask_runtime(
+    state, app, *, turn, bot, text, context, chat_id, message_id, attachment=None
+) -> str | None:
     """Service call: one turn on the agent runtime; None = the user was told why not."""
     cfg = state.config
 
@@ -1230,6 +1256,8 @@ def _ask_runtime(state, app, *, turn, bot, text, context, chat_id, message_id) -
             message=text,
             context=context,
             chat_id=chat_id,
+            user_email=turn.get("email") or "",
+            attachments=_model_attachment(attachment),
             timeout=cfg.openmausbot_reply_timeout,
         )
     except Exception as exc:  # noqa: BLE001 — bridge must not kill the frame
@@ -1529,7 +1557,7 @@ def _fixed_bot_text(text: str, mention_tokens=()) -> str:
 
 
 def _run_message_forward(
-    state, msg, bot, effective_text, identity, session_id, app=None, from_peer=False
+    state, msg, bot, effective_text, identity, session_id, app=None, from_peer=False, attachment=None
 ) -> None:
     """Service call: history load -> forward -> store, serialized per session."""
     app = app or state.default_app
@@ -1551,6 +1579,7 @@ def _run_message_forward(
                 "thread_id": msg.thread_id or "",
                 "message_type": msg.msg_type,
                 "target_bot": bot,
+                **({"attachment": attachment} if attachment else {}),
             },
             dialog_root=(
                 (msg.root_id or msg.message_id)
@@ -1809,20 +1838,32 @@ def _dispatch_attachment(state, msg, bot, identity, session_id, app) -> int:
         return 200
     bot_path = f"/home/node/input/{rel.as_posix()}/{target.name}"
     kind = "ảnh" if att["kind"] == "image" else "file"
+    on_runtime = bot in cfg.runtime_bots
+    examples = "đối chiếu, báo cáo" if on_runtime else "nhập vào CRM, đối chiếu, báo cáo"
     text = (
         f"[Người dùng gửi {kind}] {att.get('name')}\n"
         f"Đã lưu tại {bot_path} ({len(data)} bytes). Đọc file này. Nếu tin nhắn "
         "trước của người dùng đã nói cần làm gì với file thì làm luôn; nếu chưa, "
-        "tóm tắt ngắn nội dung file và hỏi người dùng muốn làm gì (ví dụ nhập vào CRM, "
-        "đối chiếu, báo cáo)."
+        f"tóm tắt ngắn nội dung file và hỏi người dùng muốn làm gì (ví dụ {examples})."
     )
     state.log_event(event_id=msg.message_id, decision="file_intake", kind=att["kind"], size=len(data), app=app.name)
     threading.Thread(
         target=_run_message_forward,
         args=(state, msg, bot, text, identity, session_id, app),
+        # Only the runtime takes the file itself; OpenMausBot reads the path.
+        kwargs={"attachment": {"path": str(target), "name": att.get("name") or name}} if on_runtime else {},
         daemon=True,
     ).start()
     return 200
+
+
+def _takes_files(state: FrameState, app: LarkApp) -> bool:
+    """Router call: may users send this app files 1-1 (LARK_FILE_INTAKE)?
+
+    The CRM app, and the default app once its default bot is on the runtime."""
+    cfg = state.config
+    default_bot = str((cfg.openmausbot_routes or {}).get("default") or "")
+    return cfg.file_intake and bool(app.fixed_bot or default_bot in cfg.runtime_bots)
 
 
 def handle_message_event(
@@ -1859,7 +1900,7 @@ def handle_message_event(
         mission_id=state.config.mission_id,
         allow_all=app.allow_all,
         namespace=app.namespace,
-        allow_files=bool(state.config.file_intake and app.fixed_bot),
+        allow_files=_takes_files(state, app),
         accept_bots=state.bot_dialog is not None,
     )
     if decision.action == "route":

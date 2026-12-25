@@ -1,14 +1,19 @@
 """One chat turn, answered in the calling process — no execution, no worker.
 
-For chat bots whose every tool only reads: the model answers straight away or
-calls a tool and goes on, all inside one awaited call. Nothing is stored: the
+For chat bots: the model answers straight away or calls a tool and goes on, all
+inside one awaited call. Nothing is stored: the
 caller owns the conversation and sends what the turn needs as ``context``.
-Work that writes, waits for approval, needs a sandbox or must survive a
-restart belongs to ``/executions`` and the worker; the read-only rule below
-keeps it out of here.
+Work that waits for approval, needs a sandbox or must survive a restart belongs
+to ``/executions`` and the worker.
 
 Policy is the worker's: the capability map picks the tools, and
-``HookMiddleware`` checks each call and meters the run budget.
+``HookMiddleware`` checks each call and meters the run budget. Two rules are
+this module's own:
+
+- tools of the mission's ``capabilities`` are bound only when they just read;
+- tools of ``execution.chat.user_capabilities`` (the user's own files) may
+  write, but whose files is not the model's choice: the person and the chat are
+  filled in here and their arguments are hidden from it.
 """
 
 from __future__ import annotations
@@ -36,6 +41,13 @@ CHAT_HOOKS = (
     "tool_error_feedback",
 )
 TOOLS_DOWN_NOTE = "Công cụ đọc dữ liệu Lark đang không kết nối được."
+FILES_DOWN_NOTE = "Công cụ gửi và đọc file đang không dùng được."
+# Arguments of the file tools the model neither sees nor sets.
+_HIDDEN_FILE_ARGS = ("email", "chat_id", "folder", "team")
+_CONFIRM_FIRST = (
+    "CHƯA làm gì: cần người dùng đồng ý ở tin nhắn sau. Cho họ xem nội dung sẽ "
+    "thay đổi hoặc người sẽ xem được file, hỏi rồi dừng lượt này."
+)
 CUT_NOTE = "(Câu trả lời bị cắt vì quá dài.)"
 
 _tools_loaded_at: dict[frozenset[str], float] = {}
@@ -58,12 +70,11 @@ class ChatReply:
     cost_usd: float = 0.0
 
 
-async def _read_only_tools(mission: dict, version, chat: dict) -> tuple[list, bool]:
-    """(tools this turn may use, whether the MCP servers answered)."""
+async def _load_tools(capabilities: list[str], version, chat: dict, mission_id: str) -> tuple[list, bool]:
+    """(registry entries behind the capabilities, whether their servers answered)."""
     from runtime.tools.mcp_adapter import load_mcp_tools_async, mission_uses_mcp_tools
     from runtime.tools.registry import registry
 
-    capabilities = [c for c in mission.get("capabilities") or [] if c]
     connected = True
     if mission_uses_mcp_tools(capabilities):
         key = frozenset(capabilities)
@@ -77,28 +88,89 @@ async def _read_only_tools(mission: dict, version, chat: dict) -> tuple[list, bo
         "capabilities": capabilities,
         "allowed_tools": list(version.allowed_tools or []),
         "input": chat,
-        "mission_id": mission.get("mission_id") or "",
+        "mission_id": mission_id,
     }
-    tools = [
-        tool
-        for tool in registry.get_langchain_tools(context)
-        if (entry := registry.get(tool.name)) is not None and entry.read_only
-    ]
-    return tools, connected
+    return [e for e in registry.list_for_context(context) if e.tool is not None], connected
 
 
-def _turn_text(message: str, context: str, chat_id: str, connected: bool) -> str:
+def _user_tool(tool, *, email: str, chat_id: str):
+    """A file tool acting for ``email`` only, asking before it shares or overwrites."""
+    from langchain_core.tools import StructuredTool
+
+    schema = tool.args_schema if isinstance(tool.args_schema, dict) else tool.args_schema.model_json_schema()
+    shown = {k: v for k, v in (schema.get("properties") or {}).items() if k not in _HIDDEN_FILE_ARGS}
+    fixed = {"email": email, "folder": "personal"}
+    if "chat_id" in (schema.get("properties") or {}):
+        fixed["chat_id"] = chat_id
+    asked = False
+
+    async def _call(**kwargs):
+        nonlocal asked
+        args = {k: v for k, v in kwargs.items() if k in shown}
+        if asked and args.get("confirm"):
+            return _CONFIRM_FIRST  # the user has not answered yet
+        result = await tool.ainvoke({**args, **fixed})
+        asked = asked or "needs_confirm" in str(result)
+        return result
+
+    return StructuredTool.from_function(
+        coroutine=_call,
+        name=tool.name,
+        description=tool.description,
+        args_schema={
+            **schema,
+            "properties": shown,
+            "required": [k for k in schema.get("required") or [] if k in shown],
+        },
+    )
+
+
+async def _turn_tools(mission: dict, version, chat: dict, user_email: str) -> tuple[list, list[str], list[str]]:
+    """(tools, their capabilities, notes for the model on what is missing)."""
+    mission_id = mission.get("mission_id") or ""
+    capabilities = [c for c in mission.get("capabilities") or [] if c]
+    user_caps = list(((mission.get("execution") or {}).get("chat") or {}).get("user_capabilities") or [])
+    entries, connected = await _load_tools(capabilities, version, chat, mission_id)
+    tools = [e.tool for e in entries if e.read_only]
+    notes = [] if connected else [TOOLS_DOWN_NOTE]
+    if user_caps:
+        entries, connected = (
+            await _load_tools(user_caps, version, chat, mission_id) if "@" in user_email else ([], False)
+        )
+        # Only the file server knows an ``email`` argument to pin.
+        entries = [e for e in entries if e.origin == "mcp:files"]
+        tools += [_user_tool(e.tool, email=user_email, chat_id=chat.get("chat_id") or "") for e in entries]
+        if not entries or not connected:
+            notes.append(FILES_DOWN_NOTE)
+    return tools, [*capabilities, *user_caps], notes
+
+
+def _turn_text(message: str, context: str, chat_id: str, notes: list[str]) -> str:
     from infra.config import settings
 
     now = datetime.now(ZoneInfo(settings.agent_timezone)).strftime("%H:%M %d/%m/%Y")
     lines = [f"Thời gian hiện tại: {now} ({settings.agent_timezone}); chỉ nhắc tới khi câu hỏi cần."]
     if chat_id:
         lines.append(f"chat_id của cuộc trò chuyện này: {chat_id}")
-    if not connected:
-        lines.append(TOOLS_DOWN_NOTE)
+    lines += notes
     if context.strip():
         lines.append(context.strip())
     return "\n".join(lines) + f"\n\nTin nhắn của người dùng:\n{message}"
+
+
+def _content(text: str, attachments: list[dict]) -> str | list:
+    """The turn as model input: text, after any picture or PDF."""
+    if not attachments:
+        return text
+    blocks = [
+        {
+            "type": "image" if a["mime"].startswith("image/") else "file",
+            "base64": a["data"],
+            "mime_type": a["mime"],
+        }
+        for a in attachments
+    ]
+    return [*blocks, {"type": "text", "text": text}]
 
 
 def _answer(messages: list) -> str:
@@ -120,6 +192,8 @@ async def run_chat(
     message: str,
     context: str = "",
     chat_id: str = "",
+    user_email: str = "",
+    attachments: list[dict] | None = None,
     timeout_seconds: float = 170.0,
 ) -> ChatReply:
     """Answer one message as the mission's agent (``version`` = its AgentVersion)."""
@@ -137,7 +211,7 @@ async def run_chat(
     started = time.monotonic()
     try:
         async with asyncio.timeout(timeout_seconds):
-            tools, connected = await _read_only_tools(mission, version, chat)
+            tools, capabilities, notes = await _turn_tools(mission, version, chat, user_email)
             hook = HookMiddleware(
                 default_registry().with_only(list(CHAT_HOOKS)),
                 execution_id=run_id,
@@ -146,7 +220,7 @@ async def run_chat(
                 mission=mission,
                 input_data=chat,
                 allowed_tools=list(version.allowed_tools or []),
-                capabilities=list(mission.get("capabilities") or []),
+                capabilities=capabilities,
             )
             agent = create_agent(
                 build_chat_model(version_model_config(version), role="agent"),
@@ -154,7 +228,7 @@ async def run_chat(
                 system_prompt=version.prompt_text,
                 middleware=[hook],
             )
-            turn = _turn_text(message, context, chat_id, connected)
+            turn = _content(_turn_text(message, context, chat_id, notes), attachments or [])
             state = await agent.ainvoke({"messages": [HumanMessage(content=turn)]})
     except TimeoutError as exc:
         logger.warning("Chat %s (%s) stopped after %.0fs", run_id, mission_id, timeout_seconds)

@@ -42,6 +42,8 @@ async def chat(
             message=req.message,
             context=req.context,
             chat_id=req.chat_id,
+            user_email=req.user_email,
+            attachments=[a.model_dump() for a in req.attachments],
             timeout_seconds=settings.chat_timeout_seconds,
         )
     except ChatTimeout as exc:
