@@ -372,6 +372,9 @@ class Settings(BaseSettings):
     # times, the "current date" line handed to the worker). IANA name.
     agent_timezone: str = "Asia/Saigon"
     execution_timeout_seconds: int = 3600
+    # POST /chat (runtime/chat.py): one turn is stopped after this many
+    # seconds. Keep it below lark-frame's OPENMAUSBOT_REPLY_TIMEOUT (180).
+    chat_timeout_seconds: float = 170.0
     # Celery: must exceed worst-case task runtime so unacked work is not redelivered early.
     celery_visibility_timeout_seconds: int = 0  # 0 => execution_timeout + 600
     # Mark RUNNING executions stale (FAILED, never re-run) after this many seconds.

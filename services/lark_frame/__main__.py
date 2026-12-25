@@ -40,6 +40,26 @@ def load_env_file(path: Path | None = None) -> Path | None:
     return env_path
 
 
+def _runtime_bots() -> dict:
+    """LARK_RUNTIME_BOTS: {"<bot name>": "<mission id>"} answered by the agent runtime."""
+    raw = _env("LARK_RUNTIME_BOTS", "").strip()
+    if not raw:
+        return {}
+    try:
+        bots = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"LARK_RUNTIME_BOTS is not valid JSON: {exc}") from exc
+    if not isinstance(bots, dict) or not all(isinstance(v, str) and v for v in bots.values()):
+        raise SystemExit('LARK_RUNTIME_BOTS must look like {"<bot name>": "<mission id>"}')
+    if bots and not _env("PLATFORM_API_KEY"):
+        logger.error(
+            "PLATFORM_API_KEY is not set — %s cannot reach the agent runtime "
+            "and will answer every message with an error notice",
+            ", ".join(bots),
+        )
+    return bots
+
+
 def load_config() -> FrameConfig:
     app_id = _env("LARK_APP_ID")
     app_secret = _env("LARK_APP_SECRET")
@@ -86,6 +106,7 @@ def load_config() -> FrameConfig:
         if not isinstance(parsed_routes, dict):
             raise SystemExit("LARK_OPENMAUSBOT_ROUTES must be a JSON object")
         openmausbot_routes = parsed_routes
+    runtime_bots = _runtime_bots()
     if transport == "webhook" and (not verification_token or not encrypt_key):
         # Fail-fast (P0-1): without these the webhook signature /
         # token checks have nothing to verify against and the frame
@@ -158,6 +179,7 @@ def load_config() -> FrameConfig:
         bot_queue_timeout=float(_env("LARK_BOT_QUEUE_TIMEOUT", "300") or 300),
         handler_threads=int(_env("LARK_HANDLER_THREADS", "32") or 32),
         openmausbot_routes=openmausbot_routes,
+        runtime_bots=runtime_bots,
         user_service_url=_env("USER_SERVICE_URL"),
         user_service_api_key=_env("USER_SERVICE_API_KEY"),
         # 1/on = identity gate; staff = CRM Staff table. "permission" (the

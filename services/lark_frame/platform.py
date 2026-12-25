@@ -26,6 +26,10 @@ _tenant_tokens_lock = threading.Lock()
 class PlatformError(Exception):
     """The platform call failed (timeout / HTTP error / bad body)."""
 
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status  # HTTP status, None when there was no answer
+
 
 # message_ids of the chat messages this thread sends while a capture is
 # open (conversation log: tie the bot's Lark messages to the turn). Sends
@@ -68,7 +72,7 @@ def _post_json(
             body = json.loads(exc.read().decode("utf-8"))
         except Exception:  # noqa: BLE001 — body is not JSON
             body = {"detail": exc.reason}
-        raise PlatformError(f"{url} -> HTTP {exc.code}: {body}") from exc
+        raise PlatformError(f"{url} -> HTTP {exc.code}: {body}", exc.code) from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise PlatformError(f"{url} -> {exc}") from exc
 
@@ -143,6 +147,26 @@ def enqueue(
     )
     if status not in (200, 202):
         raise PlatformError(f"/executions -> HTTP {status}: {body}")
+    return body
+
+
+def chat(
+    base_url: str,
+    api_key: str,
+    *,
+    mission_id: str,
+    message: str,
+    context: str,
+    chat_id: str,
+    timeout: float,
+) -> dict:
+    """POST /chat — one turn, answered in the same request."""
+    _, body = _post_json(
+        f"{base_url.rstrip('/')}/chat",
+        {"mission_id": mission_id, "message": message, "context": context, "chat_id": chat_id},
+        {"X-API-Key": api_key},
+        timeout,
+    )
     return body
 
 

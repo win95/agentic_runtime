@@ -69,6 +69,14 @@ MISSION_ID = DEFAULT_LARK_MISSION_ID
 OPENMAUSBOT_DOWN_TEXT = (
     "OpenMausBot chưa trả lời được lúc này, bạn thử lại sau ít phút."
 )
+# Bots answered by the agent runtime (LARK_RUNTIME_BOTS) instead of OpenMausBot.
+RUNTIME_MAX_MESSAGE_CHARS = 20_000  # app/schemas/chat.py
+RUNTIME_DOWN_TEXT = "Mình chưa trả lời được lúc này, bạn thử lại sau ít phút nhé."
+RUNTIME_TIMEOUT_TEXT = (
+    "Câu này mất nhiều thời gian quá nên mình phải dừng lại. "
+    "Bạn thử hỏi gọn hơn nhé."
+)
+RUNTIME_TOO_LONG_TEXT = "Tin nhắn dài quá, bạn gửi giúp mình dưới 20.000 ký tự nhé."
 CRM_GATE_REFUSAL_TEXT = (
     "Bạn chưa có quyền dùng Agent_CRM. Liên hệ admin để được cấp "
     "tài khoản rồi thử lại nhé."
@@ -87,7 +95,8 @@ ASSISTANT_CRM_GUIDANCE = (
     "Nếu yêu cầu cần dữ liệu hoặc thao tác CRM bán hàng (khách hàng, deal, "
     "lịch hẹn sale, pipeline, KPI, báo cáo bán hàng): từ chối bằng một câu "
     "ngắn rằng bạn không hỗ trợ việc CRM. Không đoán số liệu, không nhắc "
-    "tới bot khác."
+    "tới bot khác. Ngoại lệ: người dùng bảo đích danh bạn gọi một bot trong "
+    "nhóm và có hướng dẫn cách gọi thì cứ gọi."
 )
 CRM_FILE_LINK_GUIDANCE = (
     "File: tạo file cho người dùng thì ghi vào /home/node/output/ rồi gọi "
@@ -182,6 +191,9 @@ class FrameConfig:
     # Worker threads per Lark app event loop (each turn holds one while it
     # waits for OpenMausBot; the Python default is only CPU count + 4).
     handler_threads: int = 32
+    # LARK_RUNTIME_BOTS: bot name -> mission id. These bots are answered by
+    # the agent runtime (POST {platform_base_url}/chat), not by OpenMausBot.
+    runtime_bots: dict = field(default_factory=dict)
     # Routing rules JSON: default bot + prefix/chat/sender routes.
     openmausbot_routes: dict = field(default_factory=dict)
     # Identity enrichment via user_service (fail-open; empty = skipped).
@@ -1128,12 +1140,12 @@ def _forward_to_openmausbot(
     dialog_root: str = "",
     from_peer: bool = False,
 ) -> str | None:
-    """Service call: one event -> OpenMausBot -> Lark reply; output or None.
+    """Service call: one event -> the bot -> Lark reply; output or None.
 
-    ``turn`` gets status/run_id/output."""
+    The bot runs on OpenMausBot, or on the agent runtime when it is listed in
+    ``runtime_bots``. ``turn`` gets status/run_id/output."""
     cfg = state.config
     app = app or state.default_app
-    delivery_id = f"lark:{message_id or uuid.uuid4().hex}"
     if bot and _is_crm_bot(state, bot):
         # CRM answers carry reports, schedules and write previews: let the
         # bot's soul decide length, only forbid process narration.
@@ -1150,6 +1162,97 @@ def _forward_to_openmausbot(
         )
     if instruction_extra:
         instruction = f"{instruction}\n{instruction_extra}"
+    if bot in cfg.runtime_bots:
+        output = _ask_runtime(
+            state, app, turn=turn, bot=bot, text=text, context=instruction,
+            chat_id=chat_id, message_id=message_id,
+        )
+    else:
+        output = _ask_openmausbot(
+            state, app, turn=turn, bot=bot, text=text, instruction=instruction,
+            chat_id=chat_id, message_id=message_id, event=event, payload_extra=payload_extra,
+        )
+    if output is None:
+        return None
+    run_id = turn["run_id"]
+    if dialog_root and _bot_dialog_send(
+        state, app, chat_id=chat_id, message_id=message_id, output=output,
+        dialog_root=dialog_root, from_peer=from_peer, run_id=run_id,
+    ):
+        turn["status"] = "bot_dialog"
+        return lark_cards.parse_directives(output).text or output
+    if not reply_delivery.deliver_reply(
+        state,
+        app,
+        chat_id=chat_id,
+        message_id=message_id,
+        output=output,
+        bot=bot or "",
+    ):
+        state.log_event(
+            event_id=message_id,
+            decision="openmausbot_reply_failed",
+            run_id=run_id,
+        )
+        turn["status"] = "reply_failed"
+        return None
+    turn["status"] = "replied"
+    state.log_event(
+        event_id=message_id,
+        decision="openmausbot_replied",
+        run_id=run_id,
+        chat_id=chat_id,
+    )
+    # History keeps the answer without UI directives.
+    return lark_cards.parse_directives(output).text or output
+
+
+def _ask_runtime(state, app, *, turn, bot, text, context, chat_id, message_id) -> str | None:
+    """Service call: one turn on the agent runtime; None = the user was told why not."""
+    cfg = state.config
+
+    def fail(status: str, notice: str, error: str = "") -> None:
+        turn["status"] = status
+        state.log_event(event_id=message_id, decision=f"runtime_{status}", bot=bot, error=error[:200])
+        if error and cfg.friendly_errors:
+            state.ops.alert(state, f"runtime_{status}", f"bot={bot} {error}")
+        platform_io.send_or_reply_text(
+            app.app_id, app.app_secret, chat_id=chat_id, message_id=message_id, text=notice
+        )
+
+    if len(text) > RUNTIME_MAX_MESSAGE_CHARS:
+        return fail("too_long", RUNTIME_TOO_LONG_TEXT)
+    try:
+        answer = platform_io.chat(
+            cfg.platform_base_url,
+            cfg.platform_api_key,
+            mission_id=cfg.runtime_bots[bot],
+            message=text,
+            context=context,
+            chat_id=chat_id,
+            timeout=cfg.openmausbot_reply_timeout,
+        )
+    except Exception as exc:  # noqa: BLE001 — bridge must not kill the frame
+        if getattr(exc, "status", None) == 504:
+            return fail("timeout", RUNTIME_TIMEOUT_TEXT, str(exc))
+        return fail("error", RUNTIME_DOWN_TEXT, str(exc))
+    turn["run_id"] = str(answer.get("run_id") or "")
+    turn["output"] = str(answer.get("reply") or "")
+    if not turn["output"]:
+        return fail("no_output", RUNTIME_DOWN_TEXT, "empty reply")
+    state.log_event(
+        event_id=message_id, decision="runtime_run", bot=bot, run_id=turn["run_id"],
+        tools=answer.get("tools_used"), cost_usd=answer.get("cost_usd"),
+    )
+    return turn["output"]
+
+
+def _ask_openmausbot(
+    state, app, *, turn, bot, text, instruction, chat_id, message_id, event, payload_extra
+) -> str | None:
+    """Service call: one turn on OpenMausBot; None = the user was told why not."""
+    cfg = state.config
+    delivery_id = f"lark:{message_id or uuid.uuid4().hex}"
     payload = {
         "event": event,
         "chat_id": chat_id,
@@ -1255,36 +1358,7 @@ def _forward_to_openmausbot(
             text=reply_delivery.FRIENDLY_ERROR_TEXT,
         )
         return None
-    if dialog_root and _bot_dialog_send(
-        state, app, chat_id=chat_id, message_id=message_id, output=output,
-        dialog_root=dialog_root, from_peer=from_peer, run_id=run_id,
-    ):
-        turn["status"] = "bot_dialog"
-        return lark_cards.parse_directives(output).text or output
-    if not reply_delivery.deliver_reply(
-        state,
-        app,
-        chat_id=chat_id,
-        message_id=message_id,
-        output=output,
-        bot=bot or "",
-    ):
-        state.log_event(
-            event_id=message_id,
-            decision="openmausbot_reply_failed",
-            run_id=run_id,
-        )
-        turn["status"] = "reply_failed"
-        return None
-    turn["status"] = "replied"
-    state.log_event(
-        event_id=message_id,
-        decision="openmausbot_replied",
-        run_id=run_id,
-        chat_id=chat_id,
-    )
-    # History keeps the answer without UI directives.
-    return lark_cards.parse_directives(output).text or output
+    return output
 
 
 def _bot_dialog_send(state, app, *, chat_id, message_id, output, dialog_root, from_peer, run_id) -> bool:

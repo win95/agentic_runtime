@@ -302,6 +302,39 @@ Behaviour notes:
 - Card actions on the CRM bot go to `Agent_CRM`; cards on the default
   bot keep the chat/sender routing rules.
 
+## 10) Lark_Assistant on the agent runtime (optional)
+
+`Lark_Assistant` can be answered by the agent runtime instead of OpenMausBot.
+`Agent_CRM` stays on OpenMausBot and `docker-compose.openmausbot.yml` does not
+change.
+
+```text
+Lark -> lark-frame -> POST http://api:8000/chat -> model + read-only Lark tools
+```
+
+The turn runs inside the API request (`runtime/chat.py`): no execution row, no
+Celery worker. `/chat` only binds read-only tools, whatever the mission lists.
+A turn is stopped after `CHAT_TIMEOUT_SECONDS` (170) and by the per-run cost
+cap (`COST_CAP_EXECUTION_USD`).
+
+1. In the platform stack: `docker compose up -d postgres redis mcp-tools api`
+   (compose also starts what `api` depends on; `worker` is not needed). Set
+   `MCP_TOOLS_PORT` when 3003 is taken. A new database needs
+   `docker compose exec api python -m alembic upgrade head` first.
+2. `docker compose exec api python -m seeds.load_missions --agent lark_assistant --mission lark_assistant`.
+   Run it again after editing `seeds/agents/lark_assistant.yaml`.
+3. In `.env.lark-frame`, then recreate `lark-frame`:
+
+   ```env
+   LARK_RUNTIME_BOTS={"Lark_Assistant":"lark_assistant"}
+   PLATFORM_BASE_URL=http://api:8000
+   PLATFORM_API_KEY=<API_KEY of the platform>
+   ```
+
+To go back to OpenMausBot, remove `LARK_RUNTIME_BOTS` and recreate
+`lark-frame`. The bot's instructions are in `seeds/agents/lark_assistant.yaml`
+here and in its soul on OpenMausBot; keep both in step while both are in use.
+
 ## Operations / caveats
 
 - **Single consumer rule:** never run this `lark-frame` and the legacy
