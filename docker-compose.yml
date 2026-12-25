@@ -114,6 +114,10 @@ x-upstream-env: &upstream-env
   RAG_SERVICE_URL: http://rag-mcp-server:8002
   RAG_MCP_SERVER_URL: http://rag-mcp-server:8002/mcp
   RAG_MCP_TRANSPORT: streamable_http
+  # Lark READ tools, from the official MCP server (mcp-tools below): the
+  # worker's agents and the api's POST /chat. The tool map lives in .env
+  # (LARK_MCP_TOOL_CAPABILITIES).
+  LARK_MCP_SERVER_URL: http://mcp-tools:3000/mcp
 
 # rag-mcp-server, rag-worker, rag-beat.
 x-rag-env: &rag-env
@@ -269,6 +273,8 @@ services:
       <<: *needs-core
       rag-mcp-server:
         condition: service_started
+      mcp-tools:
+        condition: service_started
     healthcheck:
       <<: *probe
       test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
@@ -286,9 +292,6 @@ services:
       # Lark send/reply (runtime/integrations/lark_client.py) and the
       # opt-in failure notifier (lark_notify.py) run inside the worker.
       LARK_APP_ID: ${LARK_APP_ID:-}
-      # Lark READ tools come from the official MCP server (mcp-tools
-      # below); the tool map lives in .env (LARK_MCP_TOOL_CAPABILITIES).
-      LARK_MCP_SERVER_URL: http://mcp-tools:3000/mcp
       # AWING Base MCP server: runs on the host, outside this compose
       # file, and must listen on an address the docker bridge reaches
       # (0.0.0.0 or the bridge IP), not 127.0.0.1. The tool map stays

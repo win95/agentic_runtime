@@ -91,7 +91,7 @@ def _turn_text(message: str, context: str, chat_id: str, connected: bool) -> str
     from infra.config import settings
 
     now = datetime.now(ZoneInfo(settings.agent_timezone)).strftime("%H:%M %d/%m/%Y")
-    lines = [f"Thời gian hiện tại: {now} ({settings.agent_timezone})."]
+    lines = [f"Thời gian hiện tại: {now} ({settings.agent_timezone}); chỉ nhắc tới khi câu hỏi cần."]
     if chat_id:
         lines.append(f"chat_id của cuộc trò chuyện này: {chat_id}")
     if not connected:
