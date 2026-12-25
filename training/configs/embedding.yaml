@@ -1,6 +1,6 @@
 # Embedding fine-tune config (track A).
 # Model name is a PLACEHOLDER — replace with the real embedding model
-# (see docs/fine-tuning-lifecycle.md, open decision 1) before training.
+# (see training/README.md) before training.
 
 base_model: "PLACEHOLDER-EMBEDDING-MODEL"
 data: "training/data/synthetic_embedding.jsonl"

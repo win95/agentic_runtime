@@ -671,8 +671,8 @@ def render_work_state_block(
 
 #
 # An active runtime is a beat-driven CYCLE loop, NOT a ``while True``
-# in a Celery task — see docs/mission-runtime.md §"Triển khai pha 5
-# (chu kỳ)" for the runner choice and the per-tick order.
+# in a Celery task — see docs/mission-runtime.md §"Chế độ
+# active" for the runner choice and the per-tick order.
 #
 # One cycle: the worker chains rounds (one todo per round) until the
 # todo list is empty, then the cycle completes (recorded output only,

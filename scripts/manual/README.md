@@ -1,427 +1,89 @@
-# Manual API test scripts
+# Manual scripts
 
-Small scripts used to drive the running stack through the real API (not
-mock LLM, not the eval harness). By default each `POST /executions` is a
-**new execution / new conversation** — agents keep no memory between
-calls, so name exact ids in the request text. Passing a shared
-`session_id` is the exception: those executions form one conversation
-and later runs see the prior turns (`docs/sessions.md`).
+Small scripts to check a running stack by hand. They use the real API and the real
+LLM, so they cost money; none of them run automatically. Run them from the repo root
+with the project venv.
 
-## Prerequisites
-
-- Docker backing services up (`postgres`, `redis`, `qdrant`, `neo4j`, `minio`, `mlflow`).
-- API on `http://localhost:8000` and a Celery worker consuming the queue.
-- Only **one** worker should consume the `celery` queue. A leftover
-  docker-compose `worker` container runs the image's old code (it fails
-  today with `KeyError: app.worker.tasks.run_due_schedules` and old
-  FalkorDB settings) and steals executions from the local worker. Stop it
-  with `docker compose stop worker` before manual runs.
-- Run from the repo root with the project venv: `.venv/bin/python ...`
-- `API_KEY` and `API_BASE_URL` are read from the repo-root `.env`
-  (existing environment variables win; `API_BASE_URL` defaults to
-  `http://localhost:8000`).
-
-## Adding a new agent
-
-Use the declarative harness flow (``docs/agents-harness.md``): ``make
-new-agent NAME=…``, edit the generated YAML, ``make seed-agent AGENT=…
-MISSION=…``, then ``agent_config_check.py --static-only`` to validate harness +
-pinning. **~5 steps** vs ~12–15 (estimate) Python/YAML touchpoints before harness.
-Rebuild the Docker image (or mount ``seeds/`` and ``skills/``) after scaffolding.
+To try Lark_Assistant's chat and research without Docker or Lark, use
+`scripts/try_lark_assistant.py` instead. It only needs `ANTHROPIC_API_KEY` and
+`TAVILY_API_KEY`.
 
 ## Scripts
 
-| Script | What it does |
-|---|---|
-| `agent_config_check.py` | Asserts that runs use the config pinned in the active `AgentVersion` of `--mission <mission_id>` (required). Static: seed YAML ↔ `agents` row ↔ version snapshot, tool-manifest drift, `allowed_tools` in the registry, mission skills/hooks resolve, session limits parse. Live (2 turns, one fresh session): both runs record the version + no drift, `llm_usage` model matches, and the MLflow trace shows the system prompt **starts with** the pinned text, the pinned model/temperature, all `allowed_tools` at the model call (no registry tool leaks), the selected skills, and turn 2's session-history header with the agent's limits. `--no-trace` skips the MLflow assertions; `--cleanup` deletes the runs. |
-| `mlflow_report.py` | Read-only analysis of the manual runs left in MLflow (one agent via `--agent`, all agents when omitted, + `--session-prefix`): discovers the experiment, joins runs↔traces on `mlflow.sourceRun`, classifies each trace (scenario, turn index, status/version/drift, latency, tokens, contract vs built-in tools, hook failures, derailed prose), then writes a Markdown report + one-row-per-trace CSV. The contract comes from the agent YAML's `allowed_tools` (`--contract-tools` overrides). No API/worker/MCP needed; re-run after any test run or DB cleanup. Defaults: experiment `agentic-runtime`, session prefix `lark-`, no memory-recall scenario unless `--memory-code-regex` is given, outputs `reports/<agent>-mlflow-report.md` + `-traces.csv`. |
-| `agent_check.py` | On-demand live check of missions through the real mission graph + real LLM, logged to MLflow (`make agent-check MISSIONS=<mission_id>`; see `docs/agent-check-pipeline.md`). Its case list is empty since 2026-12-23 — add a case for a new mission first. |
-| `lark_worker_ingest.py` | Operator run: pull Lark sources into the RAG service's worker collection over HTTP. |
-| `probe_llm.py` | Smoke-test chat (and `--embed` embeddings) through `runtime/llm_factory` with the `.env` config. |
-| `probe_sandbox.py` | Probe OpenSandbox with the worker's settings: create + ls + execute. |
-| `bedrock_enable_models.sh` | Enable Bedrock models from the CLI (first-time use + marketplace agreement). |
+| Script | What it does | Needs |
+|---|---|---|
+| `agent_config_check.py` | Checks that runs use the config pinned in the active `AgentVersion`: seed YAML, agent row, version, tools, skills, hooks. Then runs two turns in one session and compares the MLflow trace with the pinned prompt, model and tools | Database; also API, worker and MLflow for the two turns |
+| `agent_check.py` | Runs chosen missions through the mission graph with the real LLM on an in-memory database, and logs the verdicts to MLflow | LLM key, MLflow |
+| `mlflow_report.py` | Read-only report on past runs in MLflow: status, latency, tokens, tools, hook failures. Writes `reports/<agent>-mlflow-report.md` and a CSV | MLflow |
+| `lark_worker_ingest.py` | Loads Lark Bases, docs or a wiki space into the RAG service's worker collection | RAG service |
+| `probe_llm.py` | One chat call (and one embedding with `--embed`) through `runtime/llm_factory.py` | LLM key |
+| `probe_sandbox.py` | Creates an OpenSandbox sandbox, lists files, runs a command | Sandbox server |
+| `bedrock_enable_models.sh` | Enables Bedrock models from the CLI | AWS login |
 
-`_api.py` is the shared helper (`.env` loading, JSON calls,
-poll-until-terminal). By default every HTTP call logs `>>> METHOD URL` with
-a redacted JSON body and `<<< HTTP status (elapsed)` with the response
-(secrets such as `Authorization`, `X-API-Key`, and `password`/`token`
-fields print as `***`). Set `MANUAL_LOG=0` (or call `set_quiet(True)` in a
-script) to disable. Truncate long
-bodies with `MANUAL_LOG_MAX_CHARS` (default `4000`). Polling in
-`wait_for()` logs the first poll, status changes only, and the final
-terminal response. User turns print as `=== Q:` (full text) before the
-`>>>` block; `GET .../result` adds `=== A [execution_id]:` with
-`actions_taken` and terminal `status` after the `<<<` block.
+`_api.py` is the shared helper (`.env` loading, API calls, polling).
 
-## Examples
+## Run
 
 ```bash
-# Config check: seeds → agents row → version → the prompt/model/tools the LLM saw
-# (--mission is required since 2026-12-23: there is no default mission)
-.venv/bin/python scripts/manual/agent_config_check.py --mission <mission_id>
+# Config check. --static-only skips the two live turns.
+.venv/bin/python scripts/manual/agent_config_check.py --mission <mission_id> --static-only
 .venv/bin/python scripts/manual/agent_config_check.py --mission <mission_id> --cleanup
-.venv/bin/python scripts/manual/agent_config_check.py --mission <mission_id> --no-trace   # no MLflow
+.venv/bin/python scripts/manual/agent_config_check.py --mission <mission_id> --no-trace   # without MLflow
 
-# MLflow report: regenerate from everything the manual runs left behind
-# (no default agent since 2026-12-23: omit --agent for all agents)
-.venv/bin/python scripts/manual/mlflow_report.py --agent <agent_id>
+# Mission check
+make agent-check MISSIONS=<mission_id>
+
+# MLflow report. Without AGENT: all agents.
 make mlflow-report AGENT=<agent_id>
+.venv/bin/python scripts/manual/mlflow_report.py --since <YYYY-MM-DD> --session-prefix <prefix>
+.venv/bin/python scripts/manual/mlflow_report.py --out "" --csv ""   # print only
 
-# MLflow report: one day only, or a different experiment / session prefix
-.venv/bin/python scripts/manual/mlflow_report.py --since 2026-11-12
-.venv/bin/python scripts/manual/mlflow_report.py --agent <agent_id> \
-    --experiment agentic-runtime --session-prefix <prefix>
+# Lark sources into RAG
+.venv/bin/python scripts/manual/lark_worker_ingest.py --base <app_token> --dry-run
 
-# MLflow report: print to stdout, no files
-.venv/bin/python scripts/manual/mlflow_report.py --out "" --csv ""
-
-# Batch ingest: all row types, dry-run/watermark/quarantine/MinIO + worker task
-.venv/bin/python scripts/manual/ingest_batch.py
-.venv/bin/python scripts/manual/ingest_batch.py --keep   # leave artifacts
+# Probes: exit code 0 = works
+.venv/bin/python scripts/manual/probe_llm.py --embed "hello"
+.venv/bin/python scripts/manual/probe_sandbox.py
 ```
 
-> The notes below are a dated log. Several refer to scripts, agents and
-> missions removed on 2026-12-23/24 (`admin_bot.py`, `fault_investigator.py`,
-> `agent_turns.py`, `session_conversation.py`, `skill_map_check.py`,
-> `verify_retrieval_live.py`, `documents_ingest.py`, `ingest_batch.py`,
-> `system_admin`,
-> `fault_analysis`, the hotel agent); they are kept as history.
+- The API scripts read `API_KEY` and `API_BASE_URL` (default `http://localhost:8000`)
+  from `.env`; shell variables win.
+- Every API call is logged with secrets masked. `MANUAL_LOG=0` turns this off;
+  `MANUAL_LOG_MAX_CHARS` (4000) cuts long bodies.
+- Only one worker may consume the `celery` queue during a check. If you run a local
+  worker, stop the container first: `docker compose stop worker`.
+- The live turns of `agent_config_check.py` go through `POST /executions`, so they do
+  not show how `lark_assistant` answers in `POST /chat`. For that mission use
+  `--static-only`.
+- `mlflow_report.py` only counts sessions whose id starts with `lark-` unless
+  `--session-prefix` says otherwise.
 
-## Notes from the manual test session (2026-11-10)
+## Mission check: cases and verdicts
 
-- Hybrid `fault_analysis` never calls the LLM: it stops in the
-  deterministic capability graph. Use `fault_autonomous.py` (or
-  `make eval-real` for the eval harness) to exercise the agent loop.
-- `scripts/eval_mission.py` sets `mission["execution_mode"]`, but
-  `run_mission` reads `mission["execution"]["mode"]` — so all classic
-  eval cases currently run hybrid, including the one named `autonomous`.
-- Autonomous `fault_analysis` now ends SUCCEEDED: `deep_agent_node`
-  fills the declared output-schema keys from the agent outcome (Option A,
-  2026-11-11). Earlier it failed with
-  `Result missing output-schema keys: ['root_causes', 'recommendations']`.
-- Capability-only executions keep `agent_version = NULL` (Option C
-  version resolution happens in `deep_agent_node`), so the API cannot
-  say which agent config ran for a hybrid run that never escalated.
-- `delete_mission` refuses when the mission has executions or schedules
-  (`deleted: false, refused: true`) — the API returns 409 in that case.
-- Cancelling an already-finished execution keeps its status
-  (`cancelled: false`); small models may still claim "successfully
-  cancelled" — check `actions_taken` and the DB status, not the prose.
+`agent_check.py` runs the cases in its `CASES` dict, which is **empty**: until a case
+is added, `make agent-check` exits with code 2. Add one per mission:
 
-## Notes from the skill-map check (2026-11-11)
+```python
+CASES = {"<mission_id>": {"name": "<case name>", "input": {...}}}
+```
 
-- `skill_map_check.py` separates two questions. **Structural** checks
-  (always enforced) prove the trace is a faithful function of the run's
-  tool calls: `visited`/`skipped` partition the map nodes, `tools_by_node`
-  only names each node's declared tools, deviations are tools outside the
-  map, and every successful `actions_taken` entry appears in the trace.
-  **Conformance** (reported, enforced only with `--strict`) asks whether
-  the agent actually followed the map.
-- `identify` and `synthesize` declare no tools, so they can never appear
-  in `visited` — the trace is computed from tool calls. They are
-  reasoning-only steps and always show under `skipped`; that is by design,
-  not evidence that the agent skipped them.
-- With the local `qwen2.5-3b` model the pilot run called all five
-  tool-bearing `data-access` nodes (`search_fault_history`,
-  `get_maintenance_records`, `get_sensor_data`,
-  `query_asset_relationships`, `search_technical_documents`) but started
-  at maintenance instead of faults and also called
-  `calculate_failure_rate` (a deviation). So the structural contract
-  passes while `--strict` fails on purpose — this is a model-quality
-  signal, not a feature bug.
-- The mapless case must SUCCEED with no `plan_trace` key: the map-less
-  `fault-investigation` skill behaves exactly as before the feature.
-- Hybrid `fault_analysis` never reaches the Deep Agent with the seed data
-  (the capability graph already yields enough evidence), so both cases
-  here create `mode=autonomous` missions; the map is exercised only on
-  the autonomous path.
+It seeds the missions into SQLite in memory and never touches Postgres. Before the
+cases it checks each configured MCP server and lists the tools that have no
+capability mapping.
 
-## Notes from the multi-turn check (2026-11-11)
+| Verdict | Meaning |
+|---|---|
+| PASS | The run succeeded |
+| LIMIT | Explained by missing Lark or Tavily credentials |
+| FAIL | Anything else |
 
-- `agent_turns.py` measures the agent loop **inside one execution**
-  using the middleware rows as evidence. Conversation memory **across**
-  executions is now Option B sessions (`docs/sessions.md`): executions
-  sharing a `session_id` are one conversation and later runs are shown
-  the prior turns; without a `session_id` a run is still its own
-  one-turn session, exactly as before. Use `session_conversation.py`
-  to exercise that.
-- `llm_usage.created_at` is written at `on_llm_end` (model call finished)
-  and `audit_logs.created_at` when the tool starts, so sorting both gives
-  `model turn 1 -> its tools -> model turn 2 -> ...`. A tool row belongs
-  to the latest model call at or before it.
-- With the local `qwen2.5-3b` model, a request needing four admin tools
-  reliably produces **2 model calls** and **4 tool calls**: the model
-  emits all four tool calls in one assistant message, then answers from
-  their results. That passes the default checks, but `--strict` fails
-  with `only 1 tool-bearing turn` because the tools were not split over
-  two turns. This is a model-behaviour signal, not a runtime bug — do not
-  treat `--strict` as the default gate.
-- The final answer can still hallucinate details the tools never returned
-  (e.g. inventing an `execution_id`), so check `actions_taken` and the
-  audit rows, not the prose. A request that explicitly says "call one
-  tool at a time" does not change qwen's batching.
-- `--cleanup` removes `ExecutionResult`, `LLMUsage`, `AuditLog`, then the
-  `Execution`; without it the run stays in the admin history like any
-  other `system_admin` execution.
+Exit code: 0 = no FAIL, 1 = at least one FAIL, 2 = wrong arguments or nothing to run.
+Results go to the MLflow experiment `agent-check`. Without an MLflow server, add
+`TRACKING_URI=sqlite:////tmp/mlruns-agent-check/mlflow.db` (MLflow 3 refuses
+`file://`).
 
-## Notes from the session conversation check (2026-11-11)
+## New agent
 
-- `session_conversation.py` proves the session memory end to end: turn 2
-  answers with the random code from turn 1, turn 3 carries it across two
-  prior turns, and `GET /sessions/{id}` lists the three executions oldest
-  first with `agent_id=admin_bot`, `mission_id=system_admin`.
-- The `--control` run asks the same recall question in a fresh session;
-  it must not know the code. That is the isolation check — without
-  `session_id` there is no history to read.
-- Each turn names a tool on purpose. `system_admin` declares the
-  `stop_completion` hook: if the agent tries to finish with zero tool
-  calls, the hook forces another model turn with a "gather evidence"
-  nudge. `qwen2.5-3b` then calls `system_health` (the only no-arg tool)
-  and its long output can drown out the recall. Naming a tool keeps the
-  turn deterministic while still requiring the model to read history.
-- Session history is the prior **input** + a result summary (answer,
-  root causes/recommendations) + an evidence **count**, not the full
-  evidence. The rerun therefore proves the stored turns are enough for
-  continuity without re-reading the live stores.
-- A session is bound to one agent + mission: joining it with a different
-  pair is rejected with 422 (`docs/sessions.md`).
-- `--cleanup` deletes the demo session's `ExecutionResult`/`LLMUsage`/
-  `AuditLog`/`Execution` rows (and the control session when `--control`
-  is set). Without it the conversation stays in the DB for inspection.
-
-## Notes from the agent config check (2026-11-11)
-
-- `agent_config_check.py` closes the "config vs. what ran" gap: a run can
-  succeed while the prompt/model/tools the model saw differ from the
-  active `AgentVersion` (edit the YAML without re-seeding, edit the
-  `agents` row without creating a version, or point the runtime at a
-  different model). The script asserts all four layers instead of only
-  the execution status.
-- **Prompt prefix** is read from the MLflow trace's `CHAT_MODEL` span,
-  not reconstructed locally: the system prompt the model received must
-  `startswith` the pinned `prompt_text`. The skills index and the
-  session-history block are appended after it by design, so the check is
-  a prefix, not equality.
-- **Model/temperature** come from the same span (`mlflow.llm.model`,
-  `invocation_params.temperature`), and `llm_usage.model` in Postgres is
-  checked as the runtime's own record.
-- **`allowed_tools`** must all be offered at the model call, and no
-  *registry* tool outside the list may leak through the gate. The 8
-  deepagents built-ins (`ls`, `read_file`, `write_file`, `edit_file`,
-  `glob`, `grep`, `task`, `delete`) are not in the registry gate; the
-  script reports them as a warning, not a failure (known behaviour, see
-  `docs/agent-versioning.md`).
-- **Session limits** are asserted on turn 2 of a fresh session: the
-  header must name the agent's own caps (`limited to N turn(s) / M
-  tokens for agent X`) and exactly one `<data source="session_history">`
-  block must be present. This proves the agent/version limits are the
-  ones applied, not the globals.
-- Traces are found by `execution_id`: search the experiment's runs for
-  `tags.execution_id`, then `search_traces(run_id=...)` (the autolog
-  trace links to the run via `metadata["mlflow.sourceRun"]`). The script
-  polls up to `--trace-wait` seconds because the tracking server can lag
-  the execution's SUCCEEDED state.
-- `--no-trace` runs the static + DB checks without MLflow (useful on a
-  stack without tracing); the prompt/model/tools checks are then
-  reported as skipped, not passed.
-
-## Notes from the MLflow report pipeline (2026-11-12)
-
-`mlflow_report.py` turns the post-run analysis into a repeatable command.
-It only reads MLflow, so it can run long after the API, worker and mock MCP
-server are gone — and after `hotel_reception.py --cleanup` deleted the
-Postgres rows (traces are the source of truth; cleanup never touches them).
-
-Stages, one function each:
-
-1. **discover** — resolve the experiment by name or id, list its runs and
-   every trace (`--max-traces` caps both searches).
-2. **join** — keep runs whose `tags.session_id` starts with
-   `--session-prefix`, link each trace to its run via
-   `mlflow.sourceRun`, and de-duplicate on `(run_id, execution_id)`.
-3. **classify** — per trace: scenario (session suffix after the random
-   id, with `-qN` retry suffixes removed), turn index inside the session,
-   status / `agent_version` / drift, latency, tokens, span names split
-   into contract vs built-in tools, `PostToolUseFailure` hook events,
-   nested tool spans, model tool fan-out, derailed prose, explicit vs
-   natural prompt, and the planted `HOTEL-*` memory code.
-4. **aggregate** — per-scenario table, latency, tokens, tool usage, file
-   tool noise, fan-out distribution, booking quote/confirm gate, memory
-   recall, slowest/biggest outliers.
-5. **render** — `reports/hotel-mlflow-report.md` plus
-   `reports/hotel-mlflow-traces.csv` (one row per trace, all raw columns,
-   including excluded scenarios).
-
-Scope and definitions worth remembering:
-
-- **Stat scope is the suite.** `adhoc` (exploratory probes) and `probe`
-  (one-off wiring checks) are excluded from every statistic via
-  `--exclude-scenarios` (default `adhoc,probe`); they still appear in the
-  CSV and in the "toàn bộ" rows of section 1. Use
-  `--exclude-scenarios ""` to analyse everything.
-- **derail** is prose-only: the answer contains `tool_error_feedback`,
-  `does not exist`, `deviation:`, `subagent`, or `plan nodes visited:`.
-  It is a model-quality signal, not an execution failure.
-- **hook feedback** counts traces with a `PostToolUseFailure` event whose
-  decisions include `feedback`, i.e. the failure was fed back to the model.
-- **nhiễu file** counts traces that called deepagents built-ins
-  (`read_file`/`write_file`/…), which are outside the MCP capability gate.
-- **booking** splits the first turn of each session (quote: clean if it
-  only calls `check_room_availability`/`get_room_rates`, early write if it
-  calls a write tool) from the remaining turns (confirm: did it call
-  `create_booking`). Sessions are retried as `-qN`, so each attempt is its
-  own session and is counted.
-- **memory** plants the code in the first turn of a session and checks
-  recall in the later turns' prose, in the rendered
-  `<data source="session_history">` block, and per session.
-- **nested tool spans** are instrumentation (`ToolNode` span → registered
-  wrapper → inner tool): one MCP call yields two nested spans with the same
-  `tool_call_id` and therefore two `audit_logs` rows. Section 12 reports
-  them as a reading note, not as double execution.
-- Numbers are data-derived, so a re-run after new tests changes them;
-  the report prints the generation time, tracking URI, experiment and
-  filters at the top so two reports can be compared honestly.
-
-## Notes from the retrieval + QU check (2026-11-14)
-
-`verify_retrieval_live.py` is the only runner that exercises the new
-retrieval **together with** Question Understanding on the live
-stores. `make eval-retrieval-live` runs the same golden set through
-the retriever WITHOUT a plan.
-
-What the new retrieval + QU touches, and what it does not:
-
-- TOUCHED (library + live seams): `runtime/retrieval_*.py` (hybrid,
-  fusion, PPR, expansion, query plan, intent, decompose, graph,
-  linking, context, metrics, harness); `infra/qdrant_client.py`
-  (the vector arm plus the live helpers `count_documents_per_node`,
-  `get_document_links`, `get_document_payloads`);
-  `ontology/knowledge/graph_query.py` (the graph arm: `neighbors`
-  for live expansion / adjacency, `list_entity_keys` for the
-  dynamic gazetteer); `scripts/eval_retrieval_live.py` (golden-set
-  eval, retriever without a plan); `scripts/golden_set_fault_analysis.json`
-  (the 36-case golden set).
-- NOT TOUCHED: no mission, agent, API route, worker task or session
-  code calls the hybrid retriever or builds a QueryPlan. The
-  `fault_analysis` capability and the `retrieval_context` hook still
-  use plain `repositories.search_documents` (vector only). The
-  opt-in wiring (`execution.retrieval.hybrid` / `query_plan` on
-  `fault_analysis`) is NOT done — see `docs/hybrid-retrieval.md`
-  section 12. Until that lands, the new retrieval changes nothing
-  in production behaviour; it is only reachable through this script
-  and the live eval.
-
-How to read the output:
-
-- Preflight checks: Qdrant collection readable and non-empty, the
-  embedding query model resolved, Neo4j reachable (a WARN, never a
-  hard fail — graph-missing is a legitimate live state), and a
-  non-empty gazetteer.
-- Per question the script prints the gazetteer seeds (plus the
-  plan's seeds when they differ), the graph-arm state (`ok` /
-  `no_seed` / `no_expansion` / `unreachable`), the expansion size
-  and adjacency source (`live` / `expansion-only` / `empty`), the
-  plan (intent, confidence, `gated_off`, fallback reason, linked
-  nodes, sub-questions, rewrite variants, gating), the top-6 with
-  vec / graph / exact / final scores, then the same question
-  WITHOUT a plan (`SAME` / `DIFFERS`) so the QU effect is visible.
-- With a golden-set question it also prints the gold intent
-  (`MATCH` / `MISMATCH`) and whether a gold chunk is in the top-6
-  (`HIT` / `MISS`), then the verdict checks.
-
-What FAILs the run (exit 1):
-
-- an ANSWERABLE question (non-empty `gold_chunk_ids`) missed every
-  gold chunk in the top-6;
-- the plan lost a gold hit that the no-plan path found (a QU
-  regression);
-- retrieval returned zero documents for a question;
-- `trace["graph_missing"]` disagrees with the seeds / expansion the
-  retrieval actually used (a trace/reporting bug);
-- a question raised (listed at the end);
-- an empty gazetteer while Neo4j is reachable (linking is dead);
-- intent accuracy below `--min-intent-accuracy`, only when that
-  flag is passed.
-
-What only WARNs (does not fail the run):
-
-- an UNANSWERABLE question (empty `gold_chunk_ids`) returned
-  documents — the retriever has no abstention layer;
-- a seeded question expanded to 0 graph nodes (`no_expansion`);
-- questions that linked no gazetteer seed at all (`no_seed`,
-  reported as one aggregate linking-coverage WARN);
-- intent accuracy as an observation (unless gated by the flag).
-
-Exit codes: 0 = all checks passed (WARNs allowed), 1 = at least one
-FAIL (labels listed at the end), 2 = preflight failed (missing
-embedding config or Qdrant). A gated-open question may call the LLM
-(live paraphrase / decomposition generators), so `--golden-set`
-costs real proxy calls; the 6-question default keeps that cheap.
-
-- `graph_missing` in the per-question output is the RETRIEVAL flag
-  (`not seeds or not expansion["nodes"]`,
-  `runtime/retrieval_hybrid.py`) — it does NOT mean Neo4j is down.
-  Use the `graph:` line's `state=` to tell them apart: `no_seed`
-  (linking found nothing), `no_expansion` (seeds have no usable
-  neighbours), `unreachable` (Neo4j down; preflight also warns).
-  Only preflight's `inventory["graph_missing"]` means "Neo4j
-  unreachable".
-
-## Notes from the Document Management + ingest check (2026-11-15)
-
-`documents_ingest.py` is the first runner for the two features in
-`0da4e6a` (migration `0012`). It talks to the live API for Document
-Management and to the stores directly for the ingest half — the same
-split as `verify_retrieval_live.py`, because neither feature is wired
-into a mission yet.
-
-What the run needs:
-
-- `alembic upgrade head` (→ `0012`) so `documents` / `document_acls`
-  exist; the script fails the preflight when they do not.
-- The `documents` bucket. Compose creates it in `minio-setup`
-  (`MINIO_DOCUMENTS_BUCKET`, default `documents`) — rerun that one-shot
-  service after changing buckets: `docker compose up -d --force-recreate
-  minio-setup`.
-- An API image built from a commit that mounts the `/documents` router;
-  the preflight reads `/openapi.json` and fails "documents router is
-  mounted" against an older image.
-- Real embeddings for the ingest half (`INGEST_USE_MINIO=false` +
-  `INGEST_INBOX_DIR` on the host come from `.env`).
-
-How the checks read:
-
-- **Storage is per version.** `docs/{doc_id}/v{n}/{filename}`; a new
-  upload is a new object, so the test re-downloads v1 after writing v2
-  and asserts the bytes are still v1's. `GET /documents/{id}` and
-  `/download` always follow the highest version.
-- **ACL is fail-closed and leak-free.** A JWT user reads a doc when they
-  own it or hold a grant (`write` implies `read`); a service-key call
-  sees only `owner_user_id IS NULL`. Denied and missing are the same
-  404 for every method — the script asserts 404 (never 403) on another
-  user's doc, on the service key against a user-owned doc, and on a
-  missing id, and that the denied doc is absent from `GET /documents`.
-- **`DOCUMENTED_BY` direction is Asset → Document** (`rel:DOCUMENTED_BY:
-  Asset:O21:Document:<doc_id>`), matching `seeds/demo_data.py` and the
-  retrieval graph arm. A doc without `asset_id` gets no edge and no
-  `asset_id` payload — the loader never invents a link; a doc whose
-  `asset_id` is filled from the grounded linking table does get one.
-- **Drain first, then read Neo4j.** Ingest writes canonical rows and a
-  `pending` row in `ontology_projection_state`; beat drains every
-  `PROJECTION_DRAIN_INTERVAL_SECONDS` (60s) or `python -m
-  scripts.project_ontology_queue`. The script drains in-process and
-  expects `status="synced"` with `projected_version ==
-  canonical_version` before it reads `neighbors(O21)` /
-  `linked_documents(O21)`. `neighbors` is undirected, so the edge shows
-  up on both endpoints.
-- **Replay is idempotent.** A forced re-run re-merges the canonical rows
-  (one edge, not two) and skips the existing Qdrant point ids (uuid5 of
-  `doc:<id>`), so the doc count does not grow. The ingest watermark
-  normally skips the file entirely; `force=True` is what makes the
-  repeat run exercise the loaders.
-- Cleanup deletes this run's MinIO objects, `documents` +
-  `document_acls` rows, Qdrant points, canonical Document endpoints /
-  edges / versions / projection rows, ingest runs and quarantine rows.
-  It never touches `O21` or the seeded corpus. Killed runs can leave
-  `manual-doc-*` residue behind; `--keep` is for inspecting it on
-  purpose.
+Follow [docs/agents-harness.md](../../docs/agents-harness.md): `make new-agent
+NAME=<name>`, edit the YAML, `make seed-agent AGENT=<agent_id> MISSION=<mission_id>`,
+then `agent_config_check.py --mission <mission_id> --static-only`.

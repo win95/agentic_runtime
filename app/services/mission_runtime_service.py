@@ -798,8 +798,8 @@ def apply_approval(
 # An active runtime runs in CYCLES, not rounds (2026-12-09): one
 # cycle chains rounds until the todo list is empty, then completes
 # (recorded output only) and rests until the next cycle; the cap
-# counts completed cycles. See docs/mission-runtime.md §"Triển khai
-# pha 5 (chu kỳ)" for the runner choice, the tick order, and the
+# counts completed cycles. See docs/mission-runtime.md §"Chế độ
+# active" for the runner choice, the tick order, and the
 # guards (Redis lock, in-flight check, F5 expiry without tick touch).
 #
 

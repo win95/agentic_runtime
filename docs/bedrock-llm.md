@@ -6,7 +6,7 @@
 
 1. `aws login --profile default` (or set `AWS_PROFILE`).
 2. Enable models in Bedrock console (Anthropic FTU if needed).
-3. File chung `.env`:
+3. Shared `.env`:
 
 ```env
 LLM_PROVIDER=bedrock

@@ -540,11 +540,10 @@ services:
   # technical documents as an inbox JSON file for the rag-beat batch
   # ingest. Run the `seed` service first, then:
   #   docker compose --profile seed-rag run --rm seed-rag
-  # See services/rag_mcp_server/README.md (seed profiles + verify).
+  # See services/rag_mcp_server/README.md ("Demo data").
   # NOTE: the inbox bind mount only drops documents.json into the repo
-  # checkout; a pure-compose rag-beat still reads its image-local
-  # inbox until the rag-beat side of the share is added (README §
-  # "Known gaps"). Host-run rag-beat reads the checkout dir directly.
+  # checkout; a pure-compose rag-worker still reads its image-local
+  # inbox (README, "Known limits"). A host-run rag-worker reads the checkout dir directly.
   seed-rag:
     profiles: ["seed-rag"]
     build: *app-build

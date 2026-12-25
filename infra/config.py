@@ -312,7 +312,7 @@ class Settings(BaseSettings):
     harness_index_db_timeout_seconds: float = 2.0
     # Runtime
     checkpoint_enabled: bool = False
-    # Mission runtime (docs/mission-runtime.md, pha 3, F5/F9/F10/F11):
+    # Mission runtime (docs/mission-runtime.md, "Cấu hình"):
     # config, never hard-coded in code. todo_max caps one runtime's
     # active todo list — a proposal past the cap waits for the F11
     # human approval instead of being added directly.

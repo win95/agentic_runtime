@@ -7,7 +7,7 @@ dispatcher fake (set_dispatcher) cho round execution — round chỉ
 được tạo (QUEUED) chứ không chạy graph thật. Beat thật, deactivate
 sau 5 round thật, refresh 1h thật và merge khi user nhắn cùng lúc
 round chạy cần verify live trên máy tran (xem docs/mission-runtime.md
-§"Triển khai pha 5").
+§"Chế độ active").
 """
 
 from __future__ import annotations

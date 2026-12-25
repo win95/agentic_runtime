@@ -49,10 +49,9 @@ Usage (repo root, project venv):
     make agent-check
     make agent-check MISSIONS=<mission_id> TRACKING_URI=sqlite:////tmp/mlruns-agent-check/mlflow.db
     # (MLflow 3.x here rejects the file:// backend — use sqlite, see
-    # docs/agent-check-pipeline.md.)
+    # scripts/manual/README.md.)
 
-See docs/agent-check-pipeline.md for the full quy trình (WHEN / HOW /
-WHAT / WHERE results live).
+See scripts/manual/README.md for how to add a case, verdicts and exit codes.
 """
 
 from __future__ import annotations
