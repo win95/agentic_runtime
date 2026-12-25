@@ -13,22 +13,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.models.base import Base, _utcnow
-
-
-class SessionGuestScope(Base):
-    """Legacy table of the removed guest channel (kept: no drop migration)."""
-
-    __tablename__ = "session_guest_scopes"
-
-    session_id: Mapped[str] = mapped_column(String(128), primary_key=True)
-    guest_id: Mapped[str] = mapped_column(String(128), nullable=False)
-    guest_phone: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    mission_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=_utcnow, onupdate=_utcnow
-    )
+from infra.models.base import Base, _utcnow
 
 
 class WriteIdempotencyResult(Base):

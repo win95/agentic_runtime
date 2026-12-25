@@ -180,9 +180,9 @@ Notes:
 - **Seed validation is STRICT:** `seeds/load_missions.py` fails the
   seed when a `max_calls` key names no tool — a misspelled key would
   otherwise silently cap nothing. A key is valid when it is a builtin
-  registry tool or an MCP tool (in a configured
-  `<NAME>_MCP_TOOL_CAPABILITIES` map, or in the known-MCP fallback
-  list in `runtime/tools/mcp_adapter.py`).
+  registry tool or an MCP tool in a configured
+  `<NAME>_MCP_TOOL_CAPABILITIES` map (the seed reads the same `.env`,
+  so the map is the single list of MCP tool names).
 
 ## Tool timeout / retry (`ToolEntry`)
 
@@ -210,13 +210,14 @@ removed, so a sync invoke fails loudly instead of skipping them):
 ## Global limits (Settings / `.env.example`)
 
 Limits that apply to **every** mission live in `Settings`
-(`app/config.py`), not in mission YAML, so the operator can change
+(`infra/config.py`), not in mission YAML, so the operator can change
 them with env vars. The following were previously hard to discover
 (they existed in `Settings` but had no line in `.env.example`):
 
 | Env var | Default | Meaning |
 |---------|---------|---------|
-| `GRAPH_RECURSION_LIMIT` | `80` | LangGraph recursion cap per flow (`recursion_limit` in `mission_graph.py`); 80 is above the historical 50 default to tolerate multi-tool flows |
+| `COST_CAP_EXECUTION_USD` | `0.50` | The run budget: one pool for the main agent and its subagents (`runtime/llm_cost.py`). Near it every model call carries a notice to finish; at it a subagent returns its partial result and the main agent gets one last call to answer. Kept in Redis, so a run resumed after a pause continues its spend. `0` = off |
+| `COST_CAP_EXECUTION_UNPRICED_TOKENS` | `300000` | Same budget for a model with no USD price (not in the built-in table or `LLM_COST_TABLE_JSON`): uncached input + output tokens. `0` = off |
 | `LLM_REQUEST_TIMEOUT_SECONDS` | `120` | Timeout (seconds) per LLM request |
 | `LLM_REQUEST_MAX_RETRIES` | `2` | Retries per LLM request |
 | `HARNESS_INDEX_TTL_SECONDS` | `30` | How long the cached harness index is trusted (safety bound on the `(updated_at,)` / `(mtime_ns, version)` cache key) |

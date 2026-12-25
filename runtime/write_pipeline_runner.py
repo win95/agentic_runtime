@@ -254,7 +254,7 @@ def try_automated_write(
         )
         return "", errors, None
     if status not in ("confirmed",):
-        detail = "guest confirmation required"
+        detail = "user confirmation required"
         if confirm_tool_name:
             detail += f" ({confirm_tool_name})"
         errors.append(
@@ -429,7 +429,7 @@ async def atry_automated_write(
         )
         return "", errors, None
     if status not in ("confirmed",):
-        detail = "guest confirmation required"
+        detail = "user confirmation required"
         if confirm_tool_name:
             detail += f" ({confirm_tool_name})"
         errors.append(

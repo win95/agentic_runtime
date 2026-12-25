@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 
+from runtime import ports
+
 logger = logging.getLogger(__name__)
 
 
@@ -35,8 +37,7 @@ def build_mission_catalog(
     if rows is None:
         if db is None:
             return []
-        from app.services import mission_service
-
+        mission_service = ports.missions()
         rows = mission_service.list_missions(db)
     return [mission_entry(row) for row in (rows or [])]
 

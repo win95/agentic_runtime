@@ -528,7 +528,7 @@ def _print_table(results: list[dict]) -> None:
 
 def _model_name() -> str:
     try:
-        from app.config import settings
+        from infra.config import settings
 
         return settings.llm_model
     except Exception:  # noqa: BLE001 — config import must not block the check
@@ -536,6 +536,9 @@ def _model_name() -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from app.runtime_ports import install_runtime_ports
+
+    install_runtime_ports()
     parser = argparse.ArgumentParser(
         description="On-demand live-agent check (real LLM, MLflow experiment "
         f"'{EXPERIMENT}'). No cron/hook/CI — runs only when invoked."
@@ -612,9 +615,9 @@ def main(argv: list[str] | None = None) -> int:
     if failures:
         print(f"Seed failures (continuing with what seeded): {failures}", flush=True)
 
-    from app import models
-    from app.core.db import SessionLocal
     from app.services import mission_service
+    from infra import models
+    from infra.db import SessionLocal
 
     db = SessionLocal()
     model = _model_name()

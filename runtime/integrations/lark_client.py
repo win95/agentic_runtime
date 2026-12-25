@@ -1,4 +1,4 @@
-"""Lark client for the worker side (agent_lark_me)."""
+"""Lark client for the worker side (send / update card / reply)."""
 
 from __future__ import annotations
 

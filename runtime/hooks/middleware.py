@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import threading
@@ -24,6 +25,7 @@ from runtime.context_budget import (
 )
 from runtime.hooks.events import HookContext, HookDecision, HookEvent
 from runtime.hooks.registry import HookRegistry
+from runtime.interrupt import rejected_since_last_prompt
 from runtime.long_term_memory import turn_text
 
 logger = logging.getLogger(__name__)
@@ -79,47 +81,55 @@ WORKER_BUDGET_EXHAUSTED_TEMPLATE = (
     "return what you have so far — do not retry the tool call."
 )
 
-# Worker token budget (tran 2026-12-10): the worker's real bound is the
-# cumulative input+output tokens of its MODEL calls in one run (real
-# usage metadata; a text estimate only when a response has none). Near
-# the cap the worker's next model call carries a notice to finish; at
-# the cap its tool calls are denied, it gets one last model call to
-# return, and a model that still asks for tools is stopped with the
-# partial result + the stop reason.
-WORKER_TOKENS_NEARLY_EXHAUSTED_TEMPLATE = (
-    "Worker budget nearly exhausted: {used} of {cap} model tokens used "
-    "in this run ({pct}%, about {calls_left} model call(s) left at the "
-    "current context size). Stop researching now: write the file into "
-    "output/, upload it with minio_upload_file and return the "
-    "structured result with what you already have."
-)
-WORKER_TOKENS_EXHAUSTED_TEMPLATE = (
-    "Worker token budget exhausted: this worker run already used "
-    "{used} model tokens (cap {cap} per run). Stop calling tools and "
-    "return the structured result with what you have so far — do not "
-    "retry the tool call."
-)
-WORKER_TOKEN_STOP_REASON_TEMPLATE = (
-    "worker token budget exhausted ({used}/{cap} model tokens)"
-)
-
-# Call-cap twin of the token stop reason: the worker stopped because its
-# tool-call budget ran out (recorded the same way, for the same breaker).
+# The worker stopped because its tool-call budget ran out (recorded like
+# a run-budget stop, for the same breaker).
 WORKER_CALL_STOP_REASON_TEMPLATE = (
     "worker tool budget exhausted ({used}/{cap} tool calls)"
 )
 
-# Execution cost cap (group 1, 2026-12-10): the run stops when its
-# metered USD spend reaches the per-execution cap — same stop shape
-# as the worker token budget, whichever hits first.
-COST_CAP_STOP_REASON_TEMPLATE = (
-    "execution cost budget exhausted (${spent:.2f}/${cap:.2f})"
+# Run budget (runtime/llm_cost.py): one pool per execution, shared by the
+# main agent and its subagents. Near the end every model call carries a
+# notice to finish; at the cap a subagent stops with its partial result
+# and the main agent gets one last call to answer.
+BUDGET_WARN_RATIO = 0.9
+# The notice also fires when the calls left, at the last call's cost, are
+# no more than it takes to finish: write the file, upload it, return.
+BUDGET_FINISH_CALLS = 3
+BUDGET_STOP_REASON_TEMPLATE = "run budget exhausted ({spent})"
+BUDGET_FINAL_NOTICE_TEMPLATE = (
+    "Run budget exhausted ({spent}). Do not call any more tools. Write your "
+    "final answer now from the evidence and results already gathered, and "
+    "note briefly that the run stopped early on budget."
 )
-COST_CAP_FINAL_NOTICE_TEMPLATE = (
-    "Execution cost budget exhausted (${spent:.2f} spent, cap ${cap:.2f}). "
-    "Do not call any more tools. Write your final answer now from the "
-    "evidence and results already gathered, and note briefly that the "
-    "run stopped early on cost."
+BUDGET_NEARLY_EXHAUSTED_TEMPLATE = (
+    "Run budget nearly exhausted: {spent}, about {calls_left} model call(s) "
+    "left at the current context size. Stop researching now and finish with "
+    "what you already have."
+)
+BUDGET_WORKER_FINISH = (
+    " Write the file into output/, upload it with minio_upload_file and "
+    "return the structured result."
+)
+
+# No-repeat rule, past the allowed identical calls: the first denied
+# repeat gets the saved result back plus the other ways forward (the
+# earlier one may be trimmed out of the model's context). A model that
+# still sends only the same calls is stuck: one final call to answer,
+# then stop — the same stop shape as the run budget.
+REPEAT_REPLAYED_KEY = "repeat_replayed"
+REPEAT_DENIED_KEY = "repeat_denied"
+REPEAT_REPLAY_TEMPLATE = (
+    "Tool '{tool}' was already called {count} times with these exact "
+    "arguments in this run, so it did not run again. Instead: use the "
+    "result below, call it with different arguments, use another tool, or "
+    "answer now and say what is missing.\n\nResult of the earlier call:\n{result}"
+)
+REPEAT_STOP_REASON = "stuck repeating the same tool call"
+REPEAT_FINAL_NOTICE = (
+    "You keep repeating tool calls that are denied because their results "
+    "are already in the conversation. Do not call any more tools. Write "
+    "your final answer now from the results already gathered, and note "
+    "what is missing."
 )
 
 # Group 7 measurement: search-tool calls per execution (the RAG /
@@ -195,6 +205,32 @@ def _identical_call_key(tool_name: str, tool_input: dict) -> str:
     return f"{tool_name}:{args_json}"
 
 
+def _stuck_repeating(messages) -> bool:
+    """Whether the model repeated a call right after getting its result back.
+
+    True when the last two tool turns brought nothing new and the last
+    one was denied outright. Read from the messages, not from a counter,
+    so parallel subagents that share a middleware instance and resumed
+    runs stay correct.
+    """
+    turns: list[list[dict]] = [[]]
+    for message in reversed(messages or []):
+        if isinstance(message, ToolMessage):
+            turns[-1].append(message.additional_kwargs)
+        elif isinstance(message, AIMessage) and turns[-1] and len(turns) < 2:
+            turns.append([])
+        else:
+            break
+    return (
+        len(turns) == 2
+        and all(turns)
+        and all(k.get(REPEAT_DENIED_KEY) for k in turns[0])
+        and all(
+            k.get(REPEAT_DENIED_KEY) or k.get(REPEAT_REPLAYED_KEY) for k in turns[1]
+        )
+    )
+
+
 def _cache_tokens(usage: dict) -> tuple[int, int]:
     """(cache read, cache write) tokens of one usage_metadata dict."""
     details = usage.get("input_token_details")
@@ -211,7 +247,11 @@ def _cache_tokens(usage: dict) -> tuple[int, int]:
         usage.get("cache_read_input_tokens"),
         usage.get("cache_read"),
     )
-    write = _num(
+    # langchain-anthropic reports writes per TTL and then zeroes the total.
+    write = _num(details.get("ephemeral_5m_input_tokens")) + _num(
+        details.get("ephemeral_1h_input_tokens")
+    )
+    write = write or _num(
         details.get("cache_creation"),
         usage.get("cache_creation_input_tokens"),
         usage.get("cache_creation"),
@@ -234,6 +274,8 @@ class SharedRunCounters:
         self.tool_budget_calls: dict[str, int] = {}
         # No-repeat rule: identical (tool, args) calls this run.
         self.repeat_calls: dict[str, int] = {}
+        # Last result of each (tool, args), given back on a denied repeat.
+        self.call_results: dict[str, str | list] = {}
 
     def count_identical_call(self, key: str) -> int:
         """Count one identical tool call, return its running total."""
@@ -366,22 +408,22 @@ class HookMiddleware(AgentMiddleware):
         # counts this instance's own tool calls (its own
         # SharedRunCounters — see for_subagent), never the caller's.
         self.worker_budget = worker_budget
-        # Worker token meter (tran 2026-12-10): cumulative input+output
-        # tokens of this worker instance's model calls in the run.
+        # This instance's model calls, for the report: uncached input +
+        # output tokens, the raw total and the cached part.
         self.worker_tokens_used = 0
-        # Raw input+output, and the cached part, for the report only
-        # (the cap counts worker_tokens_used = raw minus cache reads).
         self.worker_raw_tokens = 0
         self.worker_cached_tokens = 0
         self.worker_cache_creation_tokens = 0
         self.worker_model_calls = 0
         self.worker_estimated_calls = 0
         self.worker_stop_reason: str | None = None
-        # Execution cost meter (group 1): USD cents metered by THIS
-        # instance's model calls (the run-wide total lives in the
-        # process-local ledger in runtime/llm_cost.py).
-        self.cost_usd_cents = 0
-        self._cost_final_call_granted = False
+        # USD cents of THIS instance's model calls (the run's total, which
+        # the budget is checked against, is in runtime/llm_cost.py).
+        self.cost_usd_cents = 0.0
+        # Multiplier on the run's budget (runtime/agent_node/middleware.py).
+        self.budget_scale = 1.0
+        self._budget_final_call_granted = False
+        self._last_call_share = 0.0
         self._last_model_text = ""
         # Group 7 measurement: search-tool calls this instance made.
         self.search_tool_calls = 0
@@ -393,9 +435,6 @@ class HookMiddleware(AgentMiddleware):
         # upload_new() (runtime/worker_upload.py), run once each time a
         # `task` call to the worker returns.
         self.worker_shared: dict = {}
-        self._worker_final_call_granted = False
-        self._worker_last_text = ""
-        self._worker_last_call_tokens = 0
         # Re-dispatch context (tran 2026-12-10, D): a block the run
         # builds from session history (prior worker result + files +
         # current date — runtime/worker_context.py). Appended to every
@@ -429,7 +468,7 @@ class HookMiddleware(AgentMiddleware):
         allowed_tools: list[str] | None = None,
         # Phase 6 (final, W2): the worker's own budget. Pass a
         # WorkerBudget ONLY for the worker subagent (its single build
-        # site, ``runtime/mission_graph._build_worker_subagent``) — the
+        # site, ``runtime/agent_node/worker.build_worker_subagent``) — the
         # instance then gets FRESH SharedRunCounters (a separate pool
         # from the caller's) and its tool results charge that pool.
         # The GP subagent (``runtime/deep_agent._subagents_inherit_
@@ -450,7 +489,7 @@ class HookMiddleware(AgentMiddleware):
             # — the worker's single total cap (WorkerBudget) is the
             # bound, and a parent per-tool cap would double-count
             # across two pools.
-            return cls(
+            sub = cls(
                 sub_registry,
                 execution_id=parent.execution_id,
                 mission_id=parent.mission_id,
@@ -486,7 +525,9 @@ class HookMiddleware(AgentMiddleware):
                 mission_runtime=parent.mission_runtime,
                 worker_budget=worker_budget,
             )
-        return cls(
+            sub.budget_scale = parent.budget_scale
+            return sub
+        sub = cls(
             sub_registry,
             execution_id=parent.execution_id,
             mission_id=parent.mission_id,
@@ -519,6 +560,8 @@ class HookMiddleware(AgentMiddleware):
             # A GP spawned by the worker shares its pool (above) and cap.
             pool_call_cap=parent.pool_call_cap,
         )
+        sub.budget_scale = parent.budget_scale
+        return sub
 
     # -- helpers ------------------------------------------------------
     def _base_context(self) -> HookContext:
@@ -608,42 +651,12 @@ class HookMiddleware(AgentMiddleware):
         """Phase 6 (W2): deny a tool call past the worker's own cap."""
         if self.worker_budget is None and not self.pool_call_cap:
             return None
-        token_cap = self._worker_token_cap()
-        # Tools requested by a call that STARTED under the cap still run
-        # (the file write / upload the near-cap notice asked for); only
-        # the final call granted past the cap gets its tools denied.
-        if token_cap and self._worker_final_call_granted:
-            message = WORKER_TOKENS_EXHAUSTED_TEMPLATE.format(
-                used=self.worker_tokens_used, cap=token_cap
-            )
-            self.worker_stop_reason = WORKER_TOKEN_STOP_REASON_TEMPLATE.format(
-                used=self.worker_tokens_used, cap=token_cap
-            )
-            logger.info(
-                "Worker token budget denied tool call %s: %d/%d tokens "
-                "(execution=%s mission=%s)",
-                tool_name,
-                self.worker_tokens_used,
-                token_cap,
-                self.execution_id,
-                self.mission_id,
-            )
-            self._record(
-                HookEvent.PRE_TOOL_USE,
-                [HookDecision.deny(message)],
-                tool=tool_name,
-            )
-            return ToolMessage(
-                content=message,
-                tool_call_id=tool_call_id,
-                status="error",
-            )
         cap = self.pool_call_cap
         used = self.shared_counters.snapshot_tool_calls()
         if used < cap:
             return None
         message = WORKER_BUDGET_EXHAUSTED_TEMPLATE.format(used=used, cap=cap)
-        # Call-cap stop, same signal as the token-cap stop (service call).
+        # Same signal as a run-budget stop (service call).
         self.worker_stop_reason = WORKER_CALL_STOP_REASON_TEMPLATE.format(used=used, cap=cap)
         logger.info(
             "Worker budget denied tool call %s: %d/%d calls used "
@@ -665,15 +678,7 @@ class HookMiddleware(AgentMiddleware):
             status="error",
         )
 
-    # -- Worker token meter (tran 2026-12-10) ----------------------------
-    def _worker_token_cap(self) -> int:
-        if self.worker_budget is None:
-            return 0
-        try:
-            return max(0, int(getattr(self.worker_budget, "max_tokens", 0) or 0))
-        except (TypeError, ValueError):
-            return 0
-
+    # -- Run budget (runtime/llm_cost.py) --------------------------------
     @staticmethod
     def _response_messages(response) -> list:
         result = getattr(response, "result", None)
@@ -681,142 +686,103 @@ class HookMiddleware(AgentMiddleware):
             return [response] if response is not None else []
         return list(result or [])
 
-    def _count_worker_tokens(self, request, response) -> int:
-        """Charge one model call: real usage, else a text estimate."""
+    async def _meter_model_call(self, request, response) -> None:
+        """Charge one model call to the run: real usage, else a text estimate."""
         from runtime.context_budget import estimate_text_tokens
+        from runtime.llm_cost import LEDGER
 
-        # What the cap counts (tran 2026-12-10): input tokens NOT served
-        # from the prompt cache + output tokens. Each call re-sends the
-        # whole context, so counting cache hits at full price burned the
-        # cap on repeats (live run: >90% of input was cached). LangChain
         # usage_metadata.input_tokens already includes cache reads and
-        # cache writes; the cached part is in
-        # input_token_details.cache_read (or the provider's own
-        # cache_read_input_tokens). Cache WRITES are counted: those
-        # tokens are processed for the first time. A provider that
-        # reports no cache field has cached == 0, so everything counts.
-        real = 0
-        raw = 0
-        cached = 0
-        created = 0
+        # writes; a provider that reports no cache field has none.
+        in_tok = out_tok = read = write = 0
+        model = ""
         found = False
+        texts = []
         for msg in self._response_messages(response):
+            text = _plain_text(getattr(msg, "content", ""))
+            texts.append(text)
+            if text.strip():
+                self._last_model_text = text.strip()
+            meta = getattr(msg, "response_metadata", None) or {}
+            model = str(meta.get("model_name") or meta.get("model") or model)
             usage = getattr(msg, "usage_metadata", None)
             if isinstance(usage, dict) and (
                 "input_tokens" in usage or "output_tokens" in usage
             ):
                 found = True
-                in_tok = int(usage.get("input_tokens") or 0)
-                out_tok = int(usage.get("output_tokens") or 0)
-                read, write = _cache_tokens(usage)
-                read = min(read, in_tok)
-                raw += in_tok + out_tok
-                cached += read
-                created += write
-                real += (in_tok - read) + out_tok
-        if found:
-            charged = real
-            self.worker_raw_tokens += raw
-            self.worker_cached_tokens += cached
-            self.worker_cache_creation_tokens += created
-        else:
-            # Fallback ONLY when the provider returned no usage: estimate
-            # prompt (system + messages) + reply from their text.
+                msg_in = int(usage.get("input_tokens") or 0)
+                msg_read, msg_write = _cache_tokens(usage)
+                in_tok += msg_in
+                out_tok += int(usage.get("output_tokens") or 0)
+                read += min(msg_read, msg_in)
+                write += msg_write
+        if not model:
+            llm = getattr(request, "model", None)
+            model = str(getattr(llm, "model_name", None) or getattr(llm, "model", None) or "")
+        if not found:
+            # The provider returned no usage: estimate prompt (system +
+            # messages) and reply from their text.
             self.worker_estimated_calls += 1
-            parts = []
-            system = getattr(request, "system_message", None)
-            if system is not None:
-                parts.append(_plain_text(getattr(system, "content", "")))
-            for msg in getattr(request, "messages", None) or []:
-                parts.append(_plain_text(getattr(msg, "content", "")))
-            for msg in self._response_messages(response):
-                parts.append(_plain_text(getattr(msg, "content", "")))
-                for call in getattr(msg, "tool_calls", None) or []:
-                    parts.append(str(call.get("args") or ""))
-            charged = sum(estimate_text_tokens(p) for p in parts if p)
-            self.worker_raw_tokens += charged
-        self.worker_tokens_used += charged
-        self.worker_model_calls += 1
-        self._worker_last_call_tokens = charged
-        for msg in self._response_messages(response):
-            text = _plain_text(getattr(msg, "content", ""))
-            if text.strip():
-                self._worker_last_text = text.strip()
-        return charged
-
-    def _worker_budget_request(self, request):
-        """Add the near/at-cap notice to this model call (not persisted)."""
-        cap = self._worker_token_cap()
-        if not cap:
-            return request
-        from runtime.mission_runtime import WORKER_FINISH_CALLS, WORKER_TOKEN_WARN_RATIO
-
-        used = self.worker_tokens_used
-        last = self._worker_last_call_tokens
-        calls_left = (cap - used) // last if last else None
-        if used >= cap:
-            notice = WORKER_TOKENS_EXHAUSTED_TEMPLATE.format(used=used, cap=cap)
-        elif used >= cap * WORKER_TOKEN_WARN_RATIO or (
-            calls_left is not None and calls_left <= WORKER_FINISH_CALLS
-        ):
-            notice = WORKER_TOKENS_NEARLY_EXHAUSTED_TEMPLATE.format(
-                used=used,
-                cap=cap,
-                pct=int(used * 100 / cap),
-                calls_left=calls_left if calls_left is not None else "?",
+            prompt = [getattr(request, "system_message", None)]
+            prompt += getattr(request, "messages", None) or []
+            in_tok = sum(
+                estimate_text_tokens(_plain_text(getattr(m, "content", "")))
+                for m in prompt
+                if m is not None
             )
-        else:
-            return request
-        messages = [*list(getattr(request, "messages", None) or []), HumanMessage(content=notice)]
+            texts += [
+                str(call.get("args") or "")
+                for msg in self._response_messages(response)
+                for call in getattr(msg, "tool_calls", None) or []
+            ]
+            out_tok = sum(estimate_text_tokens(t) for t in texts if t)
+        self.worker_tokens_used += in_tok - read + out_tok
+        self.worker_raw_tokens += in_tok + out_tok
+        self.worker_cached_tokens += read
+        self.worker_cache_creation_tokens += write
+        self.worker_model_calls += 1
         try:
-            return request.override(messages=messages)
-        except Exception:  # noqa: BLE001 — a request double without override
+            before = self._budget_used()
+            # In a thread: the ledger also writes the Redis counters.
+            self.cost_usd_cents += await asyncio.to_thread(
+                LEDGER.add,
+                self.execution_id,
+                self.mission_id,
+                model,
+                in_tok,
+                out_tok,
+                read,
+                write,
+            )
+            self._last_call_share = self._budget_used() - before
+        except Exception as exc:  # noqa: BLE001 — metering never breaks a run
+            logger.warning("Cost metering failed for %s: %s", self.execution_id, exc)
+
+    def _budget_used(self) -> float:
+        """Share of the run budget spent by the whole run (1.0 = exhausted)."""
+        from runtime.llm_cost import LEDGER
+
+        return LEDGER.budget_used(self.execution_id, self.budget_scale)
+
+    def _budget_text(self) -> str:
+        from runtime.llm_cost import LEDGER
+
+        return LEDGER.budget_text(self.execution_id, self.budget_scale)
+
+    def _near_budget_request(self, request, used: float):
+        """Tell the model to finish when the run budget is nearly spent."""
+        last = self._last_call_share
+        calls_left = int((1 - used) / last) if last > 0 else None
+        if used < BUDGET_WARN_RATIO and (
+            calls_left is None or calls_left > BUDGET_FINISH_CALLS
+        ):
             return request
-
-    def _worker_stop_response(self):
-        """Partial result + stop reason once the token cap is spent."""
-        import json as _json
-
-        cap = self._worker_token_cap()
-        self.worker_stop_reason = WORKER_TOKEN_STOP_REASON_TEMPLATE.format(
-            used=self.worker_tokens_used, cap=cap
+        notice = BUDGET_NEARLY_EXHAUSTED_TEMPLATE.format(
+            spent=self._budget_text(),
+            calls_left=calls_left if calls_left is not None else "?",
         )
-        summary = f"Stopped: {self.worker_stop_reason}. Partial result."
-        if self._worker_last_text:
-            summary += " Last worker notes: " + self._worker_last_text[:2000]
-        payload = {
-            "files": list(self.worker_uploaded_files),
-            "summary": summary,
-            "stop_reason": self.worker_stop_reason,
-        }
-        from langchain.agents.middleware.types import ModelResponse
-
-        return ModelResponse(
-            result=[AIMessage(content=_json.dumps(payload, ensure_ascii=False))]
-        )
-
-    def _worker_should_hard_stop(self) -> bool:
-        cap = self._worker_token_cap()
-        if not cap or self.worker_tokens_used < cap:
-            return False
-        if not self._worker_final_call_granted:
-            # One last model call to return the structured result.
-            self._worker_final_call_granted = True
-            return False
-        return True
-
-    def _worker_after_call(self, request, response):
-        self._count_worker_tokens(request, response)
-        if getattr(response, "structured_response", None) is not None:
-            # The structured result is the return itself — keep it.
-            return response
-        cap = self._worker_token_cap()
-        if cap and self._worker_final_call_granted and any(
-            getattr(m, "tool_calls", None) for m in self._response_messages(response)
-        ) and self.worker_tokens_used >= cap:
-            # The last call still asked for tools: stop here.
-            return self._worker_stop_response()
-        return response
+        if self.worker_budget is not None:
+            notice += BUDGET_WORKER_FINISH
+        return self._with_notice(request, notice)
 
     def _note_worker_tool_result(self, tool_name: str, result) -> None:
         """Remember successful uploads for a partial result on stop."""
@@ -841,68 +807,9 @@ class HookMiddleware(AgentMiddleware):
                 }
             )
 
-    # -- Execution cost cap (group 1) ----------------------------------
-    def _cost_cap_cents(self) -> int:
-        """Per-execution USD cap in cents (0 = off)."""
-        try:
-            from runtime.llm_cost import execution_cost_cap_cents
-
-            return execution_cost_cap_cents()
-        except Exception:  # noqa: BLE001 — cost unreadable: cap off
-            return 0
-
-    def _cost_cap_tripped(self) -> bool:
-        """Whether this execution already spent its cost cap."""
-        if not self.execution_id:
-            return False
-        cap = self._cost_cap_cents()
-        if not cap:
-            return False
-        try:
-            from runtime.llm_cost import LEDGER
-
-            return LEDGER.total_cents(self.execution_id) >= cap
-        except Exception:  # noqa: BLE001 — ledger unreadable: not tripped
-            return False
-
-    def _meter_model_cost(self, response) -> None:
-        """Charge this model call's USD cost into the run ledger."""
-        try:
-            from runtime.llm_cost import LEDGER
-        except Exception:  # noqa: BLE001 — ledger unavailable: skip
-            return
-        for msg in self._response_messages(response):
-            usage = getattr(msg, "usage_metadata", None)
-            if not isinstance(usage, dict):
-                continue
-            in_tok = int(usage.get("input_tokens") or 0)
-            out_tok = int(usage.get("output_tokens") or 0)
-            if not in_tok and not out_tok:
-                continue
-            meta = getattr(msg, "response_metadata", None) or {}
-            model = str(meta.get("model") or "")
-            charged = LEDGER.add(self.execution_id, model, in_tok, out_tok)
-            self.cost_usd_cents += charged
-            text = _plain_text(getattr(msg, "content", ""))
-            if text.strip():
-                self._last_model_text = text.strip()
-
-    def _cost_spent_and_cap(self) -> tuple[float, float]:
-        """(spent USD, cap USD) for this execution, for messages."""
-        try:
-            from runtime.llm_cost import LEDGER, execution_cost_cap_cents
-
-            return (
-                LEDGER.total_cents(self.execution_id) / 100,
-                execution_cost_cap_cents() / 100,
-            )
-        except Exception:  # noqa: BLE001 — cap unreadable: plain reason
-            return 0.0, 0.0
-
-    def _cost_budget_request(self, request):
-        """Append the cost-exhausted notice to the one final model call."""
-        spent, cap = self._cost_spent_and_cap()
-        notice = COST_CAP_FINAL_NOTICE_TEMPLATE.format(spent=spent, cap=cap)
+    @staticmethod
+    def _with_notice(request, notice: str):
+        """Append a notice to this one model call (not persisted)."""
         messages = [
             *list(getattr(request, "messages", None) or []),
             HumanMessage(content=notice),
@@ -912,18 +819,20 @@ class HookMiddleware(AgentMiddleware):
         except Exception:  # noqa: BLE001 — a request double without override
             return request
 
-    def _cost_stop_response(self):
-        """Partial result once the execution cost cap is spent."""
+    def _budget_stop_response(self):
+        """Partial result once the run budget is spent."""
+        return self._stop_response(
+            BUDGET_STOP_REASON_TEMPLATE.format(spent=self._budget_text())
+        )
+
+    def _stop_response(self, reason: str):
+        """Partial result + stop reason, in place of a model response."""
         import json as _json
 
-        spent, cap = self._cost_spent_and_cap()
-        self.worker_stop_reason = COST_CAP_STOP_REASON_TEMPLATE.format(
-            spent=spent, cap=cap
-        )
+        self.worker_stop_reason = reason
         summary = f"Stopped: {self.worker_stop_reason}. Partial result."
-        last = self._worker_last_text or self._last_model_text
-        if last:
-            summary += " Last notes: " + last[:2000]
+        if self._last_model_text:
+            summary += " Last notes: " + self._last_model_text[:2000]
         from langchain.agents.middleware.types import ModelResponse
 
         if self.worker_budget is not None:
@@ -939,22 +848,17 @@ class HookMiddleware(AgentMiddleware):
         # Main-agent shape: plain text — this IS the user-visible answer.
         return ModelResponse(result=[AIMessage(content=summary)])
 
-    def _cost_cap_denial(self, tool_name: str, tool_call_id: str):  # -> ToolMessage | None
-        """Deny tool calls after the cost-cap final call (group 1)."""
-        if not self._cost_final_call_granted or not self._cost_cap_tripped():
+    def _budget_denial(self, tool_name: str, tool_call_id: str) -> ToolMessage | None:
+        """Deny tool calls after the run budget's final call."""
+        if not self._budget_final_call_granted:
             return None
-        spent, cap = self._cost_spent_and_cap()
-        message = (
-            f"Tool '{tool_name}' is blocked: the execution cost budget "
-            f"is exhausted (${spent:.2f} spent, cap ${cap:.2f}). Do not "
-            "call any more tools; write the final answer from the "
-            "results already gathered."
+        message = f"Tool '{tool_name}' is blocked. " + BUDGET_FINAL_NOTICE_TEMPLATE.format(
+            spent=self._budget_text()
         )
         logger.info(
-            "Cost cap denied tool call %s: $%.2f/$%.2f (execution=%s)",
+            "Run budget denied tool call %s: %s (execution=%s)",
             tool_name,
-            spent,
-            cap,
+            self._budget_text(),
             self.execution_id,
         )
         self._record(
@@ -968,49 +872,43 @@ class HookMiddleware(AgentMiddleware):
             status="error",
         )
 
-    def _flush_execution_cost(self) -> None:
-        """Record this run's metered USD cost to the daily counters."""
-        if not self.execution_id or not self.mission_id:
-            return
-        try:
-            from runtime.llm_cost import LEDGER, record_execution_cost
-
-            if LEDGER.is_flushed(self.execution_id):
-                return
-            total = LEDGER.total_cents(self.execution_id)
-            if total <= 0:
-                LEDGER.mark_flushed(self.execution_id)
-                return
-            record_execution_cost(self.mission_id, total)
-            LEDGER.mark_flushed(self.execution_id)
-        except Exception as exc:  # noqa: BLE001 — cost flush never breaks a run
-            logger.warning(
-                "Cost flush failed for execution %s: %s", self.execution_id, exc
-            )
-
     async def awrap_model_call(self, request, handler):
-        # Group 1: the execution cost cap is checked alongside the
-        # worker token budget — whichever hits first stops the run.
-        if self._cost_cap_tripped():
-            if self.worker_budget is not None:
-                # Worker: stop now with the partial result (the caller
-                # wraps up through its own final call).
-                return self._cost_stop_response()
-            if not self._cost_final_call_granted:
-                self._cost_final_call_granted = True
-                response = await handler(self._cost_budget_request(request))
-                self._meter_model_cost(response)
-                return response
-            return self._cost_stop_response()
-        if not self._worker_token_cap():
-            response = await handler(request)
-            self._meter_model_cost(response)
+        used = self._budget_used()
+        if used >= 1:
+            # A subagent stops now with its partial result; the main
+            # agent gets one last call to write the answer.
+            if self.worker_budget is not None or self._budget_final_call_granted:
+                return self._budget_stop_response()
+            self._budget_final_call_granted = True
+            response = await handler(
+                self._with_notice(
+                    request, BUDGET_FINAL_NOTICE_TEMPLATE.format(spent=self._budget_text())
+                )
+            )
+            await self._meter_model_call(request, response)
             return response
-        if self._worker_should_hard_stop():
-            return self._worker_stop_response()
-        response = await handler(self._worker_budget_request(request))
-        response = self._worker_after_call(request, response)
-        self._meter_model_cost(response)
+        stuck = _stuck_repeating(getattr(request, "messages", None))
+        if stuck:
+            request = self._with_notice(request, REPEAT_FINAL_NOTICE)
+        else:
+            request = self._near_budget_request(request, used)
+        response = await handler(request)
+        await self._meter_model_call(request, response)
+        if (
+            stuck
+            and getattr(response, "structured_response", None) is None
+            and any(
+                getattr(m, "tool_calls", None)
+                for m in self._response_messages(response)
+            )
+        ):
+            logger.warning(
+                "Agent stopped: %s (execution=%s mission=%s)",
+                REPEAT_STOP_REASON,
+                self.execution_id,
+                self.mission_id,
+            )
+            return self._stop_response(REPEAT_STOP_REASON)
         return response
 
     def _record(self, event: HookEvent, decisions, **extra) -> None:
@@ -1208,9 +1106,12 @@ class HookMiddleware(AgentMiddleware):
         return request, new_input
 
     def _deny_repeated_tool_call(
-        self, tool_name: str, tool_input: dict, tool_call_id: str
+        self, tool_name: str, tool_input: dict, tool_call_id: str, messages=()
     ) -> ToolMessage | None:
-        """Deny the 3rd+ identical tool call in this run (no-repeat rule)."""
+        """Deny the 3rd+ identical tool call in this run (no-repeat rule).
+
+        The first denial in a conversation gives the saved result back.
+        """
         from runtime.tool_call_enforcement import MAX_IDENTICAL_TOOL_CALLS_PER_RUN
 
         key = _identical_call_key(tool_name, tool_input)
@@ -1218,6 +1119,19 @@ class HookMiddleware(AgentMiddleware):
         if total <= MAX_IDENTICAL_TOOL_CALLS_PER_RUN:
             return None
         logger.info("No-repeat rule denied %s (identical call #%d)", tool_name, total)
+        saved = self.shared_counters.call_results.get(key)
+        if saved and not any(
+            isinstance(m, ToolMessage)
+            and m.additional_kwargs.get(REPEAT_REPLAYED_KEY) == key
+            for m in messages
+        ):
+            return ToolMessage(
+                content=REPEAT_REPLAY_TEMPLATE.format(
+                    tool=tool_name, count=total - 1, result=saved
+                ),
+                tool_call_id=tool_call_id,
+                additional_kwargs={REPEAT_REPLAYED_KEY: key},
+            )
         return ToolMessage(
             content=(
                 f"Tool '{tool_name}' was already called {total - 1} times with "
@@ -1228,6 +1142,7 @@ class HookMiddleware(AgentMiddleware):
             ),
             tool_call_id=tool_call_id,
             status="error",
+            additional_kwargs={REPEAT_DENIED_KEY: True},
         )
 
     def _release_pre_call_slots(self, tool_name: str, *, cap_reserved: bool) -> None:
@@ -1267,8 +1182,8 @@ class HookMiddleware(AgentMiddleware):
         denied = self._worker_budget_denial(tool_name, tool_call_id)
         if denied is not None:
             return denied
-        # Group 1: after the cost-cap final call, no more tools.
-        denied = self._cost_cap_denial(tool_name, tool_call_id)
+        # After the run budget's final call, no more tools.
+        denied = self._budget_denial(tool_name, tool_call_id)
         if denied is not None:
             return denied
         request, tool_input = self._task_with_context(request, tool_name, tool_input)
@@ -1286,7 +1201,13 @@ class HookMiddleware(AgentMiddleware):
 
         # No-repeat rule + anti-spam DM cap: both deny before the
         # call-cap reservation, so a denied call consumes no slot.
-        denied = self._deny_repeated_tool_call(tool_name, tool_input, tool_call_id)
+        state = getattr(request, "state", None)
+        denied = self._deny_repeated_tool_call(
+            tool_name,
+            tool_input,
+            tool_call_id,
+            (state.get("messages") if isinstance(state, dict) else None) or (),
+        )
         if denied is not None:
             return denied
 
@@ -1419,11 +1340,15 @@ class HookMiddleware(AgentMiddleware):
         if feedback and isinstance(result, ToolMessage) and isinstance(
             result.content, str
         ):
-            return ToolMessage(
+            result = ToolMessage(
                 content=f"{result.content}\n\n{feedback}",
                 tool_call_id=result.tool_call_id,
                 status=result.status,
             )
+        if isinstance(result, ToolMessage):
+            self.shared_counters.call_results[
+                _identical_call_key(tool_name, tool_input)
+            ] = result.content
         return result
 
     def _output_files_stop_status(self) -> str:
@@ -1496,6 +1421,7 @@ class HookMiddleware(AgentMiddleware):
         context = self._base_context()
         context.messages = list(messages)
         context.data["tool_calls_made"] = self.shared_counters.snapshot_tool_calls()
+        context.data["tool_call_rejected"] = rejected_since_last_prompt(messages)
         context.data["evidence_count"] = self.evidence_count
         context.data["continues"] = self.continues
         context.data["max_continues"] = self.max_continues
@@ -1530,9 +1456,6 @@ class HookMiddleware(AgentMiddleware):
     def after_agent(self, state, runtime):  # noqa: ARG002 - unused
         if self.subagent_mode:
             return None
-        # Group 1: record this run's metered USD cost to the daily
-        # counters (once — the worker instance never reaches here).
-        self._flush_execution_cost()
         # Group 7 measurement: search-tool calls this execution made
         # (worker instance's own count rides in its worker_usage).
         if self.search_tool_calls:

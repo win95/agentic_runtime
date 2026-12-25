@@ -8,7 +8,6 @@ from anyio.to_thread import run_sync
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.db import get_async_db
 from app.core.exceptions import execution_problems_http, require_found
 from app.core.security import (
     get_current_user,
@@ -20,6 +19,7 @@ from app.dependencies import get_execution_service, get_session_service
 from app.schemas.execution import ExecutionResultRead
 from app.schemas.thread import RunRead, ThreadRead, ThreadRunCreate
 from app.services import execution_service, session_service
+from infra.db import get_async_db
 from runtime.security import is_valid_session_id
 
 threads_router = APIRouter(

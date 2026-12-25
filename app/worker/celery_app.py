@@ -5,12 +5,16 @@ from __future__ import annotations
 from celery import Celery
 from celery.signals import worker_init
 
-from app.config import settings
+from app.runtime_ports import install_runtime_ports
+from infra.config import settings
 from infra.langsmith_setup import setup_langsmith
 from infra.mlflow_setup import setup_mlflow_tracing
 
 setup_langsmith()
 setup_mlflow_tracing()
+# The worker runs the mission graph: hand the runtime its platform
+# services (runtime/ports.py).
+install_runtime_ports()
 
 celery_app = Celery(
     "agentic_runtime",
@@ -73,3 +77,20 @@ def _config_drift_check(**_kwargs) -> None:
         run_startup_config_check("worker")
     except ConfigDriftError as exc:
         raise SystemExit(1) from exc
+
+
+@worker_init.connect
+def _setup_checkpointer(**_kwargs) -> None:
+    """Create the checkpoint tables once, before the worker forks.
+
+    Otherwise the pool processes race to create them on their first
+    runs against a new database, and the losers run without a
+    checkpointer. Best-effort: get_checkpointer logs a failure and the
+    first run tries again.
+    """
+    if not settings.checkpoint_enabled:
+        return
+    from runtime.mission_graph import get_checkpointer
+
+    with get_checkpointer():
+        pass

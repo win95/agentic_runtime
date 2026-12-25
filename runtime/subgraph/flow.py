@@ -66,8 +66,7 @@ ROUTE_REPROMPT = (
 )
 ROUTER_CLARIFICATION_REPLY = (
     "I am not sure I understood your request yet. Could you tell me "
-    "whether you need help with a booking, payment, a lookup, or "
-    "something else?"
+    "a little more about what you need?"
 )
 
 # Phase 2 (§C4): fail-fast reply when a flow that needs the worker
@@ -247,7 +246,7 @@ def derive_flows(
             covered.add(node.id)
     # A branch target that is neither inside its flow nor another
     # flow's entry is a jump this compiler cannot express — warn, do
-    # not silently drop it (for hotel every branch target is in-flow
+    # not silently drop it (usually every branch target is in-flow
     # or an entry).
     entry_ids = {f.id for f in flows}
     for flow in flows:
@@ -282,7 +281,7 @@ def route_tool_spec(flow_ids: list[str]) -> dict:
         "type": "function",
         "function": {
             "name": ROUTE_TOOL_NAME,
-            "description": ("Pick exactly one flow to run next for this guest turn."),
+            "description": ("Pick exactly one flow to run next for this user turn."),
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -291,7 +290,7 @@ def route_tool_spec(flow_ids: list[str]) -> dict:
                         "enum": enum,
                         "description": (
                             "One flow id from the catalog, END when "
-                            "nothing remains, or WAIT when more guest "
+                            "nothing remains, or WAIT when more user "
                             "information is needed before routing."
                         ),
                     }
@@ -503,7 +502,7 @@ def build_route_instruction(
         :MAX_INPUT_JSON_BYTES
     ]
     prefix_lead = [
-        "Route the guest's request to ONE flow. Read the conversation: "
+        "Route the user's request to ONE flow. Read the conversation: "
         "what flows already did this turn is in their replies — route "
         "only what is still unhandled.",
         f"Execution input:\n{wrap_data('execution_input', input_json)}",
@@ -542,7 +541,7 @@ def build_route_instruction(
     for flow in flows:
         if flow.id not in catalog_when and flow.resume_gated:
             catalog_when[flow.id] = (
-                "the guest confirmed a booking in a previous turn "
+                "the user confirmed the action in a previous turn "
                 "(only when the session has prior turns)"
             )
 
@@ -753,7 +752,7 @@ def _trace_flow(flow: Flow, messages: list, answer: str) -> dict:
 
 
 class FlowState(TypedDict, total=False):
-    """Graph state. ``answer`` is the guest-facing reply channel —"""
+    """Graph state. ``answer`` is the user-facing reply channel —"""
 
     messages: list
     current: str | None
@@ -804,7 +803,7 @@ def build_flow_subgraph(
     extra_subagents: list | None = None,
     # Phase 2 (§C3): lazy worker provider — an object with
     # ``await resolve() -> (worker, backend, export_started_at, note)``
-    # (see runtime/mission_graph._LazyWorkerSubagent). The subgraph
+    # (see runtime/agent_node/worker.LazyWorkerSubagent). The subgraph
     # resolves it only when a routed flow lists `task`; other flows
     # never trigger a build. When set, ``extra_subagents`` is ignored
     # (legacy direct callers without a provider keep passing it).
@@ -873,9 +872,9 @@ def build_flow_subgraph(
             extra = ""
             if flow.resume_gated:
                 extra = (
-                    "\n\nThis flow runs only because the guest already "
-                    "confirmed in a previous turn — create the booking now "
-                    "and report it."
+                    "\n\nThis flow runs only because the user already "
+                    "confirmed in a previous turn — carry out the confirmed "
+                    "action now and report it."
                 )
             # Phase 2 (§C3/§C4): which subagents ride in this flow
             # agent, and what the agent is told about the worker.
@@ -950,7 +949,7 @@ def build_flow_subgraph(
                     *flow_builtin_exclusion(middleware or [], flow_builtins),
                 ],
                 backend=backend,
-                # Worker subagent (agent_lark_worker, B3, lazy phase 2):
+                # Worker subagent (B3, lazy phase 2):
                 # the resolved worker for this flow (or the legacy
                 # pre-compiled list) — None for flows that do not list
                 # `task`, so no worker is built or attached for them.
@@ -1172,7 +1171,7 @@ def build_flow_subgraph(
             # declarations — the model copies them into its own reply
             # ("FLOW: check" as the whole answer). It gets only the
             # mission prompt, what earlier flows already told the
-            # guest this turn (their answer texts, never their raw
+            # user this turn (their answer texts, never their raw
             # messages), and its own flow instruction. The full
             # history stays in state["messages"] for the router and
             # the trace — only the agent's INPUT is isolated.
@@ -1185,7 +1184,7 @@ def build_flow_subgraph(
                     HumanMessage(
                         content=(
                             "Earlier flows this turn already told the "
-                            "guest:\n" + "\n---\n".join(prior_answers)
+                            "user:\n" + "\n---\n".join(prior_answers)
                         )
                     )
                 )
@@ -1282,7 +1281,7 @@ def build_flow_subgraph(
                         ],
                         "flow_answers": prior_answers + [answer],
                         # The turn ends here: the answer above is what
-                        # the guest gets (validate_results then FAILs
+                        # the user gets (validate_results then FAILs
                         # the execution on the errors, so the Lark
                         # failure notice also reaches the chat).
                         "turn_complete": True,
@@ -1483,17 +1482,17 @@ async def run_flow_subgraph_async(
         outcome["summary"] = answer
         outcome["evidence"] = [
             {
-                "source": "guest",
-                "kind": "guest_reply",
+                "source": "flow",
+                "kind": "user_reply",
                 "summary": answer,
                 "stub": False,
             }
         ]
     else:
-        # No flow produced a guest-facing reply: never fall back to
+        # No flow produced a user-facing reply: never fall back to
         # the raw message list — a flow agent's reply can be a bare
         # control line ("FLOW: check"), and that line must not become
-        # the guest's answer (v5 review, point 2). An empty summary
+        # the user's answer (v5 review, point 2). An empty summary
         # plus the recorded errors says honestly that nothing was
         # answered.
         outcome["summary"] = ""
@@ -1514,7 +1513,7 @@ async def run_flow_subgraph_async(
         if not visited:
             graph_errors.append("Turn ended without executing any flow")
         elif not graph_errors:
-            graph_errors.append("Turn completed flows but produced no guest-facing reply")
+            graph_errors.append("Turn completed flows but produced no user-facing reply")
     if graph_errors:
         merged = graph_errors + list(outcome.get("errors") or [])
         deduped: list[str] = []

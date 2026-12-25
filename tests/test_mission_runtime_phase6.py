@@ -32,7 +32,7 @@ from datetime import datetime, timedelta, timezone
 from langchain_core.messages import ToolMessage
 from sqlalchemy import update as sa_update
 
-from app.models.mission_runtime import (
+from infra.models.mission_runtime import (
     RUNTIME_STATUS_EXPIRED,
     TODO_STATUS_PENDING,
     TODO_STATUS_PENDING_APPROVAL,
@@ -120,10 +120,9 @@ def _worker_middleware(parent, budget=None, allowed_tools=None):
 
 
 def test_worker_budget_defaults_are_tran_decisions():
-    """Tran 2026-12-10: 100 calls (loop ceiling) + 300000 model tokens."""
+    """100 calls (loop ceiling); the working limit is the run budget."""
     budget = WorkerBudget.from_mission({})
     assert budget.max_tool_calls == 100
-    assert budget.max_tokens == 300000
     assert budget.max_result_tokens == 0
     # Ghi đè theo mission YAML thắng config.
     budget = WorkerBudget.from_mission(
@@ -279,7 +278,7 @@ def test_approval_reject_after_approve_is_idempotent(db_session):
     assert (
         db_session.get(MissionRuntimeRow, runtime.id) is not None
     )
-    from app.models.mission_runtime import MissionRuntimeTodo
+    from infra.models.mission_runtime import MissionRuntimeTodo
 
     assert db_session.get(MissionRuntimeTodo, row.id).status == TODO_STATUS_PENDING
     # Reject một việc khác vẫn chạy bình thường (không phải "cấm reject").
@@ -507,7 +506,7 @@ def test_apply_todo_approval_empty_ids_refused():
     """Đường graph cũng từ chối todo_approval không id (defense in depth)."""
     import asyncio as _asyncio
 
-    from runtime.mission_graph import _apply_todo_approval
+    from runtime.agent_node.todo_approval import apply_todo_approval
 
     state = {
         "mission": _mission_dict(),
@@ -521,7 +520,7 @@ def test_apply_todo_approval_empty_ids_refused():
         "mission_id": MISSION_ID,
     }
     result = _asyncio.run(
-        _apply_todo_approval(
+        apply_todo_approval(
             state,
             _mission_dict(),
             state["input"],

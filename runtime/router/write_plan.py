@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-
+from runtime import ports
 from runtime.mission_runtime import (
     normalize_todo_content,
     setup_todos_from_mission,
@@ -92,8 +92,7 @@ async def write_plan_node_async(state: dict, deps) -> dict:
     if not mission_id or not session_id:
         return {}
     try:
-        from app.services import mission_runtime_service as service
-
+        service = ports.mission_runtimes()
         mission = state.get("mission") or {}
         setup = setup_todos_from_mission(mission)
         runtime = await service.ensure_runtime_async(

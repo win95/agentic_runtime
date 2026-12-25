@@ -7,8 +7,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.config import settings
-from app.models.base import Base
+from infra.config import settings
+from infra.models.base import Base
 
 # In-memory SQLite database name shared by the sync and async engines
 # (Phase 5b). Shared-cache databases are per-process: two processes
@@ -39,7 +39,9 @@ def _make_engine():
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-    return create_engine(url, pool_pre_ping=True)
+    timeout = settings.db_connect_timeout_seconds
+    connect_args = {"connect_timeout": timeout} if timeout > 0 else {}
+    return create_engine(url, pool_pre_ping=True, connect_args=connect_args)
 
 
 def _async_database_url(url: str) -> str:
@@ -61,7 +63,9 @@ def _make_async_engine():
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-    return create_async_engine(url, pool_pre_ping=True)
+    timeout = settings.db_connect_timeout_seconds
+    connect_args = {"timeout": timeout} if timeout > 0 and "asyncpg" in url else {}
+    return create_async_engine(url, pool_pre_ping=True, connect_args=connect_args)
 
 
 engine = _make_engine()

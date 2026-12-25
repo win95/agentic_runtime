@@ -161,9 +161,9 @@ def _mcp_mapped_tool_names() -> list[str]:
 
 def load_config(mission_id: str) -> dict | None:
     """Mission + live agent row + active version + live tool digest."""
-    from app import models
-    from app.core.db import SessionLocal
     from app.services import agent_version_service, mission_service
+    from infra import models
+    from infra.db import SessionLocal
     from runtime.tools.registry import registry
 
     db = SessionLocal()
@@ -443,7 +443,7 @@ def run_turn(
 
 
 def usage_models(execution_id: str) -> list[str]:
-    from app.core.db import SessionLocal
+    from infra.db import SessionLocal
     from runtime.middleware.queries import get_usage_for_execution
 
     db = SessionLocal()
@@ -457,7 +457,7 @@ class MlxTraceReader:
     """Find one execution's MLflow trace via its tagged execution run."""
 
     def __init__(self) -> None:
-        from app.config import settings
+        from infra.config import settings
 
         self.error: str | None = None
         self.client = None
@@ -688,8 +688,8 @@ def check_session_history(report: Report, call_info: dict | None, session_id: st
 
 def cleanup(session_id: str) -> None:
     """Delete the session's executions and their result/usage/audit rows."""
-    from app import models
-    from app.core.db import SessionLocal
+    from infra import models
+    from infra.db import SessionLocal
 
     db = SessionLocal()
     try:
@@ -718,6 +718,9 @@ def cleanup(session_id: str) -> None:
 
 
 def main() -> int:
+    from app.runtime_ports import install_runtime_ports
+
+    install_runtime_ports()
     parser = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,

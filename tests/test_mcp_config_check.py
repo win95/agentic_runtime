@@ -14,7 +14,7 @@ import pathlib
 
 import pytest
 
-from app.config import settings
+from infra.config import settings
 from runtime.tools import mcp_config_check as check
 from runtime.tools.mcp_config_check import (
     ConfigDriftError,

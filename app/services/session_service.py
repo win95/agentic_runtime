@@ -7,12 +7,12 @@ import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from app.models.execution import Execution
 from app.repositories.async_execution_repository import (
     AsyncExecutionResultRepository,
 )
 from app.repositories.async_session_repository import AsyncSessionRepository
 from app.services._sync_compat import run_sync_service
+from infra.models.execution import Execution
 from runtime.session_history import (
     SessionHistoryLimits,
     cap_turns,

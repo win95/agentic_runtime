@@ -26,9 +26,13 @@ B — delete the fakes entirely).** `runtime/retrieval_baseline.py`,
 `runtime/retrieval_blurred.py`, `scripts/eval_retrieval.py` and
 `scripts/eval_retrieval_phase1..4.py` are deleted, as are the
 `make eval-retrieval-phase0..4` targets. The only retrieval eval
-left is the live one, `scripts/eval_retrieval_live.py`
-(`make eval-retrieval-live`); its plain-vector baseline is the
-live closure `build_live_baseline_retriever` inside that script.
+left was the live one, `scripts/eval_retrieval_live.py`
+(`make eval-retrieval-live`). **Removed 2026-12-24:** its imports
+broke when RAG moved to `services/rag_mcp_server` and its default
+golden set was already deleted; the eval logic
+(`run_retrieval_eval`, `format_results_table`) remains in
+`services/rag_mcp_server/rag/runtime/retrieval_harness.py` and needs
+a new golden set.
 The single factory is now `build_hybrid_retriever` (the old
 `build_live_hybrid_retriever` name does not survive — §6b).
 **All fake-setup numbers in §8 are HISTORICAL measurements:**
@@ -370,8 +374,8 @@ detail: `git show 48093a4:docs/hybrid-retrieval-phase5.md`.
   the cache — the gazetteer then links nothing until
   refreshed (it no longer "returns to demo mode": there is no
   demo mode to return to).
-* **Live eval** — `scripts/eval_retrieval_live.py` (`make
-  eval-retrieval-live`, flags `--tracking-uri` / `--output` /
+* **Live eval (removed 2026-12-24, see the status note)** —
+  `scripts/eval_retrieval_live.py` (`make eval-retrieval-live`, flags `--tracking-uri` / `--output` /
   `--golden-set`): preflight → store-inventory preamble →
   live plain-vector baseline → live hybrid via
   `build_hybrid_retriever()`, both through
@@ -416,9 +420,8 @@ dependency; re-measure with the real tokenizer live (§9.7).
 > `make eval-retrieval-phase0..4`). The numbers are kept here
 > as a record of what the design proved on the demo corpus —
 > do NOT re-run them, do NOT quote them as live retrieval
-> quality, and do NOT tune against them. The only runnable
-> retrieval eval is `make eval-retrieval-live` (§6b), which
-> measures live numbers for the first time.
+> quality, and do NOT tune against them. The live eval
+> (`make eval-retrieval-live`, §6b) was removed on 2026-12-24.
 
 Golden set `scripts/golden_set_fault_analysis.json` (version
 `phase0-v1`, 36 cases: lookup 12, multi-hop 8, comparison 6,
@@ -549,7 +552,7 @@ gated only (low-confidence / no-exact-match, ≤3 variants), HyDE
 + decomposition deferred except the gated decomposition in
 Phase 3. Embedding model is the configured EMBEDDING_MODEL with
 per-part overrides (already built — do not modify
-`app/config.py`, `runtime/llm_factory.py`, or the embedding paths
+`infra/config.py`, `runtime/llm_factory.py`, or the embedding paths
 in `infra/qdrant_client.py`).
 
 ## 11. Live-verification checklist (user's machine)

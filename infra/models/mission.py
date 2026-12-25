@@ -16,7 +16,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.models.base import Base, _utcnow
+from infra.models.base import Base, _utcnow
 
 
 class Mission(Base):
@@ -32,7 +32,7 @@ class Mission(Base):
     output_schema: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     execution_config: Mapped[dict] = mapped_column(
         JSON, nullable=False, default=dict
-    )  # e.g. {"mode": "hybrid", "agent_id": "fault_investigator"}
+    )  # e.g. {"mode": "hybrid", "agent_id": "<agent_id>"}
     capabilities: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     agent_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)

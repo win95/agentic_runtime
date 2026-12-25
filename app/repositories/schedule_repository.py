@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from app.models.schedule import Schedule
 from app.repositories.base import BaseRepository
+from infra.models.schedule import Schedule
 
 
 class ScheduleRepository(BaseRepository):

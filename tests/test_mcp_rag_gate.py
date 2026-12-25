@@ -24,7 +24,7 @@ import pytest
 from langchain_core.tools import StructuredTool
 
 import runtime.tools  # noqa: F401  (registers the built-in tools)
-from app.config import settings
+from infra.config import settings
 from runtime.tools import mcp_adapter
 from runtime.tools.mcp_adapter import (
     effective_mcp_capabilities,

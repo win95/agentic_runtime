@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from sqlalchemy import func, select
 
-from app.models.execution import Execution
 from app.repositories.async_base import AsyncBaseRepository
+from infra.models.execution import Execution
 from runtime.session_history import TERMINAL_STATUSES
 
 

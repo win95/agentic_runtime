@@ -437,7 +437,9 @@ without a backup.**
    Neo4j (mandatory now — L1 can no longer rebuild it).
 2. **Seed**: `make seed` — writes metadata nodes first, then
    instances, through the dual-write service.
-3. **Backfill** (only when L1 still holds old `properties` data):
+3. **Backfill** (only when L1 still holds old `properties` data —
+   one-time; the script was removed on 2026-12-24 after migration
+   0015 ran, recover it from git history if ever needed):
    `scripts/backfill_l1_to_neo4j.py` reads every `properties` value
    from `ontology_entities` / `ontology_relationships` on L1 and
    `MERGE`s it onto the matching Neo4j node/edge (`SET` properties +

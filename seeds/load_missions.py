@@ -9,11 +9,11 @@ import re
 
 import yaml
 
-from app import models
-from app.config import settings
-from app.core.db import SessionLocal, init_db
 from app.services import schedule_service
 from app.services.mission_service import upsert_mission
+from infra import models
+from infra.config import settings
+from infra.db import SessionLocal, init_db
 
 logger = logging.getLogger(__name__)
 BASE = pathlib.Path(__file__).resolve().parent
@@ -71,8 +71,7 @@ def _validate_tool_budget_max_calls(max_calls, source: str) -> None:
             f"{', '.join(unknown)} — a misspelled name silently caps "
             "nothing; remove the key or fix the spelling (builtin "
             "tools live in the registry; MCP tools must be in the "
-            "server's <NAME>_MCP_TOOL_CAPABILITIES map or the "
-            "known-MCP list in runtime/tools/mcp_adapter.py)"
+            "server's <NAME>_MCP_TOOL_CAPABILITIES map in .env)"
         )
 
 
@@ -152,13 +151,11 @@ def load_agent_file(path: pathlib.Path) -> dict:
         yaml.safe_load(path.read_text(encoding="utf-8")),
         defaults={
             "LLM_MODEL": settings.llm_model,
-            # Worker model (agent_lark_worker, 2026-12-03): its own env
-            # var WORKER_LLM_MODEL; unset falls back to the shared model
-            # so a worker seed never fails for a missing variable.
+            # Optional per-agent model placeholders (.env.seed):
+            # ${WORKER_LLM_MODEL} / ${ADMIN_LLM_MODEL}; unset falls back
+            # to the shared model so a seed never fails for a missing
+            # variable.
             "WORKER_LLM_MODEL": settings.llm_model,
-            # Admin model (admin_bot, 2026-12-08): its own env var
-            # ADMIN_LLM_MODEL; unset falls back to the shared model,
-            # same mechanism as WORKER_LLM_MODEL above.
             "ADMIN_LLM_MODEL": settings.llm_model,
         },
     )

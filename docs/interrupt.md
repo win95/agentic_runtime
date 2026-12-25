@@ -43,15 +43,19 @@ opt in per mission.
 3. The worker resumes the same execution: the mission graph continues
    after its `interrupt()`, the deep agent continues with the
    decision, and the run finishes normally. Approve runs every pending
-   call; reject skips them with a reviewer message. A run that hits
+   call; reject skips them: the agent is told not to
+   call the tool again and may finish without any tool call. A run that hits
    another gated call later pauses again (up to 10 pauses per run).
+   The final result replaces the one saved at the pause (one
+   `execution_results` row per execution).
 
 ## Checkpointer requirement
 
 A pause only survives a worker restart when the checkpointer is
 Postgres: set `CHECKPOINT_ENABLED=true`, install the
 `postgres-checkpoint` extra (`pip install -e ".[postgres-checkpoint]"`),
-restart the worker. Without it, a mission that declares
+restart the worker. The worker creates the checkpoint tables when it
+starts. Without a checkpointer, a mission that declares
 `interrupt_on` refuses to run (fail-closed — the gated tool must not
 run unapproved). In dev/test the fallback is a process-local memory
 checkpointer: pause/resume works, but only in the same process.

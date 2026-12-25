@@ -1,4 +1,4 @@
-"""WebSocket frame for agent_lark_me (Step 2, D-LARK-15)."""
+"""WebSocket frame for the Lark bots (Step 2, D-LARK-15)."""
 
 from __future__ import annotations
 

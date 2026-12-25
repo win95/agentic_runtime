@@ -6,8 +6,8 @@ from datetime import datetime
 
 from sqlalchemy import select, update
 
-from app.models.execution import PermissionRequest
 from app.repositories.async_base import AsyncBaseRepository
+from infra.models.execution import PermissionRequest
 
 
 class AsyncPermissionRequestRepository(AsyncBaseRepository):

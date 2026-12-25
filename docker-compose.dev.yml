@@ -1,71 +1,63 @@
-# Agentic Runtime — DEV compose for the Lark frame + user service.
+# Agentic Runtime — DEV compose for the host-run flow: the platform API /
+# worker run on the host (uvicorn :8000), this file runs what goes around
+# them — user service, admin UI, Lark MCP server, MLflow.
 #
-# Standalone file (not an override of docker-compose.yml): it runs the
-# Lark frame, the user service, the admin UI and the MLflow server in
-# containers, against the platform API, Postgres, Redis and MinIO that
-# already run on the host. The main compose is the full stack; this file
-# is for the host-run dev flow where the platform (uvicorn :8000) stays
-# outside Docker.
+# Standalone file, not an override of docker-compose.yml (only `mcp-tools`
+# is taken from there, through `extends`).
 #
-# Prerequisites on the host before `up` (start order matters):
-#   - Postgres on :5432 and MinIO on :9000 must be UP before `up` —
-#     they are host services, so they CANNOT be a compose depends_on;
-#     the order is documented here, not wired. MinIO must be reachable
-#     before `up` because minio-setup creates the mlflow artifact
-#     bucket against it on first start.
-#   - platform API running on :8000 (uvicorn app.main:app)
-#   - Postgres on :5432 with a `user_service` database
-#     (`createdb user_service`, then `make migrate-users` from the host)
-#     AND the mlflow backend database `${POSTGRES_DB:-agentic_runtime}`
-#     (`createdb ${POSTGRES_DB:-agentic_runtime}` — mlflow refuses to
-#     start without it; the main compose creates it via POSTGRES_DB,
-#     but here Postgres is host-run so the DB must exist already)
-#   - Redis on :6379, MinIO on :9000 (mlflow's artifact store)
-#     (when the main compose's postgres / minio containers are up they
-#     already publish exactly these ports)
+# Must be up on the host BEFORE `up` (they are not services of this file,
+# so compose cannot wait for them; the main compose's postgres / redis /
+# minio containers publish exactly these ports):
+#   - Postgres :5432 with the databases `user_service` (then
+#     `make migrate-users`) and `${POSTGRES_DB:-agentic_runtime}` (MLflow's
+#     backend). Other credentials: POSTGRES_USER / POSTGRES_PASSWORD in .env.
+#   - Redis :6379, MinIO :9000
+#   - platform API :8000 (admin UI and lark-frame call it)
 #   - repo-root .env with API_KEY, JWT_SECRET, USER_SERVICE_API_KEY,
-#     LARK_APP_ID, LARK_APP_SECRET, LARK_ALLOWLIST
-#   - if the host Postgres uses different credentials, set
-#     POSTGRES_USER / POSTGRES_PASSWORD in .env (defaults below are the
-#     main compose's dev defaults)
-#
-# Start order: host Postgres + MinIO first, then `up` below. mlflow
-# itself waits for minio-setup (depends_on service_completed_successfully)
-# so the artifact bucket exists before the server starts.
+#     LARK_APP_ID, LARK_APP_SECRET
 #
 #   docker compose -f docker-compose.dev.yml up -d --build
-#   curl localhost:8003/healthz   # frame health (WS mode, own port)
-#   curl localhost:8001/health    # user service health
-#   curl localhost:8003/readyz    # 503 until the platform answers :8000
-#   curl localhost:8004/api/health  # admin UI health (read-only monitor)
-#   open http://localhost:8004    # admin UI — needs platform :8000,
-#                                 # Postgres :5432 and Redis :6379 on host
-#   curl localhost:5000/health    # mlflow health
-#   open http://localhost:5000    # mlflow UI — an experiment should
-#                                 # appear once the host platform logs a run
-#   # host platform/worker must point at this server:
-#   # MLFLOW_TRACKING_URI=http://localhost:5000 in .env (see .env.example)
+#   curl localhost:8001/health      # user service
+#   curl localhost:8004/api/health  # admin UI (http://localhost:8004)
+#   curl localhost:5000/health      # MLflow (http://localhost:5000)
+#   # host platform/worker: MLFLOW_TRACKING_URI=http://localhost:5000
 #
-# Do NOT run the main compose's user-service at the same time — both
-# publish host port 8001. Code changes: user-service reloads live
-# (volume mount + --reload); the frame needs a restart
-# (`docker compose -f docker-compose.dev.yml restart lark-frame`).
-# LARK_APP_SECRET is a Docker secret, never an environment value:
-# `env_file: .env` inlines every .env variable into each service, so
-# every service that reads .env blanks LARK_APP_SECRET (the value would
-# otherwise show in `docker compose config` / `docker inspect`), and the
-# consumers read it from /run/secrets/lark_app_secret through
-# LARK_APP_SECRET_FILE (runtime/env_secrets.py; mcp-tools: its command).
-# The secret's source is the same .env variable (top-level `secrets:`),
-# so .env stays the single place to set or rotate it.
+# Do NOT run the main compose's user-service / mcp-tools at the same time:
+# same project, same container names and host ports.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+x-defaults: &defaults
+  restart: on-failure
+  logging: *logging
+  # The host's Postgres / Redis / MinIO / API, seen from a container.
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+
+x-probe: &probe
+  interval: 10s
+  timeout: 5s
+  retries: 10
+
+x-dotenv: &dotenv
+  path: .env
+  required: false
+
+# LARK_APP_SECRET is a Docker secret, never an environment value — see the
+# same blocks in docker-compose.yml.
 x-no-lark-app-secret: &no-lark-app-secret
   LARK_APP_SECRET: ""
+  LARK_CRM_APP_SECRET: ""
 x-lark-app-secret-file: &lark-app-secret-file
   LARK_APP_SECRET: ""
   LARK_APP_SECRET_FILE: /run/secrets/lark_app_secret
 
 services:
   user-service:
+    <<: *defaults
     build:
       context: .
       dockerfile: services/user_service/Dockerfile
@@ -75,8 +67,6 @@ services:
     command: uvicorn services.user_service.main:app --host 0.0.0.0 --port 8001 --reload
     environment:
       <<: *no-lark-app-secret
-      # Host Postgres, reached through the host gateway — the container
-      # cannot see the host's localhost.
       USER_SERVICE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@host.docker.internal:5432/user_service
       # Must match the platform API's JWT_SECRET, or Bearer tokens fail.
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set in .env}
@@ -84,54 +74,56 @@ services:
       USER_SERVICE_API_KEY: ${USER_SERVICE_API_KEY:?USER_SERVICE_API_KEY must be set in .env}
       REDIS_URL: redis://host.docker.internal:6379/2
     env_file:
-      - path: .env
-        required: false
+      - *dotenv
       - path: .env.user-service
         required: false
     ports:
       - "8001:8001"
     volumes:
       - ./services/user_service:/app/services/user_service
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     healthcheck:
+      <<: *probe
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
 
   # LEGACY: Lark ingress + OpenMausBot now live in the standalone
   # docker-compose.openmausbot.yml. This service is kept only for the old
   # platform flow; it must NOT run at the same time. Enable explicitly
   # with `--profile legacy-lark-frame` if you really need it.
   lark-frame:
+    <<: *defaults
     profiles: ["legacy-lark-frame"]
     build:
       context: .
       dockerfile: services/lark_frame/Dockerfile
+    # Required settings are checked here, not with compose's `:?`: compose
+    # checks every service of the file even when its profile is off, so a
+    # missing LARK_ALLOWLIST blocked the whole dev stack. Both values come
+    # from env_file. LARK_ALLOW_ALL accepts what services/lark_frame does.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        : "$${LARK_APP_ID:?LARK_APP_ID must be set in .env}"
+        case "$$(echo "$$LARK_ALLOW_ALL" | tr A-Z a-z)" in
+          1|true|yes|on) ;;
+          *) : "$${LARK_ALLOWLIST:?LARK_ALLOWLIST must be set in .env (or LARK_ALLOW_ALL=1)}" ;;
+        esac
+        exec python -m services.lark_frame
     environment:
       <<: *lark-app-secret-file
       LARK_TRANSPORT: websocket
-      LARK_APP_ID: ${LARK_APP_ID:?LARK_APP_ID must be set in .env}
-      # The platform runs on the host, not in this compose network.
       PLATFORM_BASE_URL: http://host.docker.internal:8000
       # The frame's service key is the platform's API_KEY (D-LARK-10).
       PLATFORM_API_KEY: ${API_KEY:?API_KEY must be set in .env}
-      # Empty allowlist refuses every sender — fail fast instead.
-      LARK_ALLOWLIST: ${LARK_ALLOWLIST:?LARK_ALLOWLIST must be set in .env}
       REDIS_URL: redis://host.docker.internal:6379/2
       # Router dedupe marker (router:exec:{message_id}) lives in the API
-      # broker's Redis DB 0. Set the broker URL explicitly for the frame:
-      # .env's CELERY_BROKER_URL (localhost:6379/0) is the host value and
-      # is unreachable from this container, which made the frame's
-      # duplicate-run check silently fail open. Same server as REDIS_URL.
+      # broker's Redis DB 0. .env's value (localhost) is unreachable from
+      # this container, which made the duplicate-run check fail open.
       CELERY_BROKER_URL: redis://host.docker.internal:6379/0
       FRAME_HEALTH_PORT: 8003
     secrets:
       - lark_app_secret
     env_file:
-      - path: .env
-        required: false
+      - *dotenv
       - path: .env.lark-frame
         required: false
     ports:
@@ -140,28 +132,17 @@ services:
       # Read-only: the frame has no --reload; restart the service after
       # editing code instead of rebuilding the image.
       - ./services/lark_frame:/app/services/lark_frame:ro
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     healthcheck:
+      <<: *probe
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8003/healthz')"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
 
-  # Admin UI (kỳ 1: read-only monitor) — standalone FastAPI service that
-  # serves services/admin_ui/static/index.html at / and the read-only
-  # API at /api/*. It only READS: SELECT on Postgres, GET/SCAN on Redis,
-  # GET on the platform API (server-side API key), mission YAMLs,
-  # .env/.env.example and runtime constants. No login of its own in kỳ 1,
-  # so the host port is bound to loopback only (127.0.0.1:8004) — never
-  # publish it publicly. Port 8004 is free (8000 api, 8001 user-service,
-  # 8002 rag-mcp-server, 8003 lark-frame health).
-  # This file is the dev compose: the platform API, Postgres and Redis
-  # run on the HOST, so the URLs below point at host.docker.internal,
-  # not at compose service names (there is no postgres/redis/api service
-  # in this file). No depends_on: the host services must already be up
-  # before `up` (see header prerequisites).
+  # Admin UI (kỳ 1: read-only monitor) — serves its static page at / and
+  # the read-only API at /api/*. It only READS: Postgres, Redis, the
+  # platform API (server-side key), mission YAMLs, .env.example and
+  # runtime constants. No login of its own in kỳ 1, so the host port is
+  # bound to loopback only — never publish it publicly.
   admin-ui:
+    <<: *defaults
     build:
       context: .
       dockerfile: services/admin_ui/Dockerfile
@@ -169,136 +150,74 @@ services:
       <<: *no-lark-app-secret
       ADMIN_UI_HOST: 0.0.0.0
       ADMIN_UI_PORT: 8004
-      # Host Postgres, reached through the host gateway — the container
-      # cannot see the host's localhost.
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@host.docker.internal:5432/${POSTGRES_DB:-agentic_runtime}
       # Redis DB 0 — the router keys (bindings/pending) live in the API
-      # broker's Redis DB 0 (same as lark-frame's CELERY_BROKER_URL).
+      # broker's Redis DB 0.
       CELERY_BROKER_URL: redis://host.docker.internal:6379/0
-      # The platform runs on the host, not in this compose network.
       ADMIN_UI_API_BASE_URL: http://host.docker.internal:8000
     env_file:
-      - path: .env
-        required: false
+      - *dotenv
       - path: .env.admin-ui
         required: false
     ports:
       - "127.0.0.1:${ADMIN_UI_PORT:-8004}:8004"
     volumes:
-      # Read-only: the UI reads the live repo files (mission YAMLs,
-      # .env.example, runtime constants) — restart the service after
-      # editing instead of rebuilding the image (same pattern as
-      # lark-frame above); otherwise the UI would show the YAMLs baked
-      # into the image at build time.
+      # Read-only live repo files — restart the service after editing
+      # instead of rebuilding the image; otherwise the UI would show the
+      # YAMLs baked into the image at build time.
       - ./services/admin_ui:/app/services/admin_ui:ro
       - ./runtime:/app/runtime:ro
       - ./seeds:/app/seeds:ro
       - ./.env.example:/app/.env.example:ro
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     healthcheck:
+      <<: *probe
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8004/api/health')"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
 
-  # MCP tools server — the OFFICIAL Lark MCP
-  # server (@larksuiteoapi/lark-mcp@0.5.1, MIT, Beta). NOT custom code:
-  # the image only installs the pinned official package at build time
-  # (services/mcp_tools/Dockerfile); the command below is the official
-  # CLI. This dev compose has no worker-lark (the host-run platform
-  # does), so nothing here points at the server yet — it only serves
-  # direct MCP clients; the P1 switch lives on the main compose.
-  # Host port 3003 (the host-run platform already uses 8000).
-  # NOTE: -t lists the 7 APIs the server serves in tenant-token
-  # mode — task.v2.task.list (global task list) is user-token-only
-  # upstream and is silently dropped in this mode, so lark_list_tasks
-  # has no MCP equivalent; the remind/task flows read per tasklist
-  # instead (lark_list_tasks deleted in P1).
+  # Official Lark MCP server, defined once in docker-compose.yml. Here it
+  # serves the host-run worker through localhost:${MCP_TOOLS_PORT:-3003}.
   mcp-tools:
-    build:
-      context: .
-      dockerfile: services/mcp_tools/Dockerfile
-    # The app secret never reaches compose: it arrives as the
-    # lark_app_secret Docker secret (see x-lark-app-secret-file), and
-    # the container shell maps it and env_file's LARK_APP_ID to
-    # APP_ID / APP_SECRET, which lark-mcp reads itself
-    # (dist/utils/constants.js OAPI_MCP_ENV_ARGS) — so the secret is in
-    # neither `docker compose config`, `docker inspect` nor the process
-    # argv. Fails fast when either is unset or empty.
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - >-
-        : "$${LARK_APP_ID:?LARK_APP_ID must be set in .env}"
-        && APP_SECRET="$$(cat "$${LARK_APP_SECRET_FILE:?LARK_APP_SECRET_FILE must be set}")"
-        && : "$${APP_SECRET:?the lark_app_secret secret is empty - set LARK_APP_SECRET in .env}"
-        && export APP_ID="$$LARK_APP_ID" APP_SECRET
-        && exec lark-mcp mcp
-        -d https://open.larksuite.com -m streamable --host 0.0.0.0 -p 3000
-        --token-mode tenant_access_token -c snake
-        -t task.v2.tasklist.list,task.v2.tasklist.tasks,task.v2.task.get,im.v1.chat.get,im.v1.message.list,bitable.v1.appTable.list,bitable.v1.appTableRecord.search
+    extends:
+      file: docker-compose.yml
+      service: mcp-tools
     environment:
       <<: *lark-app-secret-file
     secrets:
       - lark_app_secret
-    env_file:
-      - path: .env
-        required: false
-      - path: .env.mcp-tools
-        required: false
-    ports:
-      - "3003:3000"
-    restart: unless-stopped
-    healthcheck:
-      # No HTTP health endpoint on the MCP port: a plain GET /mcp
-      # answers 405 "Method not allowed" immediately (verified live
-      # against 0.5.1) — that proves the server is up and bound, and
-      # creates no session.
-      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/mcp').then(r=>process.exit(r.status===405?0:1)).catch(()=>process.exit(1))"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 20s
 
-  # Creates the mlflow artifact bucket on the HOST MinIO once, before
-  # mlflow starts (same pattern as the main compose's minio-setup, but
-  # against http://host.docker.internal:9000 and only the one bucket
-  # this dev flow needs — artifacts silently never land without it).
-  # No depends_on: the host MinIO is not a compose service, so it must
-  # already be up before `up` (see header prerequisites).
+  # One-shot: creates MLflow's artifact bucket on the HOST MinIO (without
+  # it artifacts silently never land). Waits up to 30s for MinIO.
   minio-setup:
+    <<: *defaults
+    restart: "no"
     image: bitnamilegacy/minio-client:latest
-    entrypoint: >
-      /bin/sh -c "
-      sleep 5;
-      mc alias set local http://host.docker.internal:9000 ${MINIO_ROOT_USER:-minioadmin} ${MINIO_ROOT_PASSWORD:-minioadmin};
-      mc mb --ignore-existing local/${MINIO_BUCKET:-agentic-runtime};
-      "
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      BUCKET: ${MINIO_BUCKET:-agentic-runtime}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        end=$$(($$(date +%s)+30))
+        until timeout 5 mc alias set local http://host.docker.internal:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"; do
+          [ "$$(date +%s)" -lt "$$end" ] || { echo "MinIO on the host :9000 is not reachable from containers (is it up? does a firewall block the docker bridge?)"; exit 1; }
+          sleep 1
+        done
+        mc mb --ignore-existing "local/$$BUCKET"
 
   # MLflow 3.x tracking server (GenAI tracing/eval) — the ONLY place
-  # MLflow is defined (it was removed from the main compose together with
-  # its `observability` profile). The backend + artifact store point at
-  # Postgres (:5432) and MinIO (:9000) on the HOST — which is also where
-  # the main compose publishes its own postgres / minio containers, so
-  # the same database and bucket (experiments, traces, artifacts) are
-  # served from either setup. Same compose project name and network as
-  # the main compose, so its api / worker / worker-lark / beat reach this
-  # server as http://mlflow:5000. Start just this (plus its one-shot
-  # minio-setup) with:
+  # MLflow is defined. Backend + artifacts live in the host's Postgres and
+  # MinIO. Same compose project and network as the main compose, so its
+  # api / worker / beat reach this server as http://mlflow:5000. Alone:
   #   docker compose -f docker-compose.dev.yml up -d mlflow
   # Never pass --remove-orphans to the main compose's `up`: it would
-  # delete this container (compose sees it as an orphan). Stop any
-  # host-run MLflow server on :5000 first.
+  # delete this container. Stop any host-run MLflow on :5000 first.
   mlflow:
+    <<: *defaults
     build:
       context: .
       dockerfile: docker/mlflow/Dockerfile
     environment:
-      # 3.x DNS-rebinding guard: allow the Host headers clients send —
-      # localhost (host tools) and host.docker.internal (the main
-      # compose's api container, if it points its tracking URI here).
+      # 3.x DNS-rebinding guard: allow the Host headers clients send.
       MLFLOW_SERVER_ALLOWED_HOSTS: ${MLFLOW_SERVER_ALLOWED_HOSTS:-localhost,localhost:*,127.0.0.1,127.0.0.1:*,mlflow:5000,host.docker.internal:5000}
       MLFLOW_S3_ENDPOINT_URL: http://host.docker.internal:9000
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
@@ -309,20 +228,14 @@ services:
       --default-artifact-root s3://${MINIO_BUCKET:-agentic-runtime}
     ports:
       - "5000:5000"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     depends_on:
       minio-setup:
         condition: service_completed_successfully
     healthcheck:
+      <<: *probe
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
 
 secrets:
-  # Value of LARK_APP_SECRET from the project .env (compose's own
-  # interpolation environment); compose copies it into each consumer as
-  # /run/secrets/lark_app_secret. Nothing is written to the host disk.
+  # Value of LARK_APP_SECRET from the project .env; see docker-compose.yml.
   lark_app_secret:
     environment: LARK_APP_SECRET

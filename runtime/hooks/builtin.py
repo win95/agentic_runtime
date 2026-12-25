@@ -7,6 +7,7 @@ import json
 import logging
 import re
 
+from runtime import ports
 from runtime.builtin_tools import BUILTIN_TOOL_NAMES
 from runtime.context_budget import retrieval_max_chars
 from runtime.hooks.events import HookContext, HookDecision, HookEvent
@@ -27,8 +28,8 @@ DEFAULT_STOP_MAX_CONTINUES = 3
 # budget (RETRIEVAL_TOKENS = 4,096 tokens x ~4 chars).
 DEFAULT_RETRIEVAL_SOURCES = ["documents"]
 DEFAULT_RETRIEVAL_MAX_CHARS = retrieval_max_chars()
-# One shared default with infra/qdrant_client.search_documents and
-# the fault_analysis knowledge node (runtime/retrieval_weights.py).
+# One shared default with infra/qdrant_client.search_documents
+# (runtime/retrieval_weights.py).
 DEFAULT_RETRIEVAL_DOC_LIMIT = DEFAULT_DOC_LIMIT
 # Per-section line caps: the block is a briefing, not a dump. Faults
 # and relations are one line each; sensor rows are summarized per
@@ -234,8 +235,8 @@ def request_permission(context: HookContext) -> HookDecision | None:
     if not target:
         return None
     try:
-        from app.core.db import SessionLocal
-        from app.services import permission_service
+        from infra.db import SessionLocal
+        permission_service = ports.permissions()
 
         db = SessionLocal()
         try:
@@ -294,8 +295,8 @@ async def request_permission_async(context: HookContext) -> HookDecision | None:
     if not target:
         return None
     try:
-        from app.core.db import AsyncSessionLocal
-        from app.services import permission_service
+        from infra.db import AsyncSessionLocal
+        permission_service = ports.permissions()
 
         db = AsyncSessionLocal()
         try:
@@ -442,7 +443,9 @@ def stop_completion(context: HookContext) -> HookDecision | None:
         return HookDecision.continue_turn(_OUTPUT_FILES_NUDGE)
 
     tool_calls_made = int(context.data.get("tool_calls_made", 0))
-    if tool_calls_made > 0:
+    # A call the human reviewer rejected never ran, but asking for tools
+    # again would only make the agent request the same one.
+    if tool_calls_made > 0 or context.data.get("tool_call_rejected"):
         return None
     return HookDecision.continue_turn(
         "Hook 'stop_completion': you have not called any tool yet, so "

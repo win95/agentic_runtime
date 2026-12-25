@@ -14,8 +14,8 @@ công thức cố định, kèm QueryPlan để quyết định khi nào mở r�
   QueryPlan: `retrieval_query_plan.py`, `retrieval_intent.py`.
 - Nối live: `retrieval_live.py` (`build_hybrid_retriever`,
   `hybrid_documents`), hook `retrieval_context`.
-- Đo lường: `retrieval_harness.py`, `retrieval_metrics.py`,
-  `scripts/eval_retrieval_live.py`.
+- Đo lường: `retrieval_harness.py`, `retrieval_metrics.py` (trong
+  `services/rag_mcp_server/rag/runtime/`).
 - Doc as-built đầy đủ: `docs/hybrid-retrieval.md`.
 
 ## Các phase (tóm tắt từ doc phase0–5 đã xóa)
@@ -29,15 +29,15 @@ công thức cố định, kèm QueryPlan để quyết định khi nào mở r�
 | 5 | Nối nguồn thật (Qdrant + Neo4j), gazetteer động, eval live | Không đổi công thức chấm điểm |
 
 ## Chạy / test
-```bash
-.venv/bin/python -m pytest -q tests/test_retrieval_*.py tests/test_query_plan_*.py
-make eval-retrieval-live [TRACKING_URI=http://localhost:5000]
-```
+Test retrieval nằm trong rag service (`services/rag_mcp_server/tests/`);
+test platform `tests/test_retrieval_*.py` không còn.
+
+Eval live (script live eval phía platform — `scripts/eval_retrieval_live.py`, `make eval-retrieval-live` — đã gỡ 2026-12-24: import gãy từ khi tách RAG và golden set mặc định đã xóa; logic eval còn ở `services/rag_mcp_server/rag/runtime/retrieval_harness.py`, cần golden set mới).
 
 ## Quyết định chính
 - 2026-11-14 (phương án B): xóa toàn bộ fake (embedding giả, Qdrant giả,
   script eval từng phase); mọi con số đo trên fake là LỊCH SỬ, không tái
-  lập được. Eval duy nhất còn lại: `make eval-retrieval-live`.
+  lập được. Eval live từng là `make eval-retrieval-live` — đã gỡ 2026-12-24 (xem trên).
 - PPR dùng log rồi min-max (không z-score); phương án "doc thừa hưởng
   PPR của entity lân cận" bị loại (nDCG@6 giảm).
 - Neo4j lỗi → chạy vector-only; hybrid lỗi → fallback vector.

@@ -13,7 +13,7 @@ from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import ToolMessage
 from langchain_core.outputs import LLMResult
 
-from app import models
+from infra import models
 
 logger = logging.getLogger(__name__)
 
@@ -127,7 +127,7 @@ class TokenAuditCallbackHandler(BaseCallbackHandler):
     def _session(self):
         if self._session_factory is not None:
             return self._session_factory()
-        from app.core.db import SessionLocal
+        from infra.db import SessionLocal
 
         return SessionLocal()
 

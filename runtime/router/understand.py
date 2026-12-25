@@ -11,6 +11,7 @@ import unicodedata
 from langchain_core.messages import HumanMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from runtime import ports
 from runtime.context_budget import estimate_tokens
 from runtime.router.catalog import (
     build_router_catalog,
@@ -203,8 +204,8 @@ async def _load_history_async(deps, state: dict) -> tuple[dict, str]:
     if deps is None or getattr(deps, "db", None) is None:
         return empty, ""
     try:
-        from app.services import session_service
         from runtime.session_history import render_session_history
+        session_service = ports.sessions()
 
         db = deps.db
         if isinstance(db, AsyncSession):

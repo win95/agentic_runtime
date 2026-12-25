@@ -63,6 +63,13 @@ class ToolRegistry:
         """Register a langchain @tool under a business capability."""
         if isinstance(destructive_target_args, str):
             destructive_target_args = (destructive_target_args,)
+        if origin == "builtin":
+            # tool.__module__ is langchain's StructuredTool module; the
+            # code that runs lives in the wrapped function's module.
+            fn = getattr(tool, "func", None) or getattr(tool, "coroutine", None)
+            implementation = f"{getattr(fn, '__module__', tool.__module__)}.{tool.name}"
+        else:
+            implementation = f"{origin}:{tool.name}"
         entry = ToolEntry(
             name=tool.name,
             description=tool.description or "",
@@ -70,7 +77,7 @@ class ToolRegistry:
             permission=permission,
             read_only=read_only,
             origin=origin,
-            implementation=f"{tool.__module__}.{tool.name}",
+            implementation=implementation,
             timeout_seconds=timeout_seconds,
             retry_count=retry_count,
             input_schema=dict(getattr(tool, "args", {}) or {}),

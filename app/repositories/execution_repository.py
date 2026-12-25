@@ -10,8 +10,8 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.sql.dml import Insert
 
-from app.models.execution import Execution, ExecutionResult
 from app.repositories.base import BaseRepository
+from infra.models.execution import Execution, ExecutionResult
 
 
 class ExecutionRepository(BaseRepository):

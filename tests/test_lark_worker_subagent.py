@@ -180,7 +180,7 @@ async def test_worker_only_tavily_and_minio(monkeypatch):
 
     from langchain_core.tools import StructuredTool
 
-    from app.config import settings
+    from infra.config import settings
     from runtime.tools import mcp_adapter
 
     monkeypatch.setattr(settings, "lark_mcp_server_url", "")

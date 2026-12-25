@@ -280,7 +280,7 @@
   <div class="section">
     <h3>Env split theo service</h3>
     <div class="card">
-      <p>Root <code>.env</code> giữ biến chung; mỗi service có file riêng (<code>.env.api</code>, <code>.env.worker</code>, <code>.env.worker-lark</code>, <code>.env.lark-frame</code>, …). Compose load <code>[.env, .env.&lt;service&gt;]</code>; chạy tay dùng <code>scripts/run-service.sh</code> (thứ tự ưu tiên: shell &gt; file service &gt; .env).</p>
+      <p>Root <code>.env</code> giữ biến chung; mỗi service có file riêng (<code>.env.api</code>, <code>.env.worker</code>, <code>.env.lark-frame</code>, …). Compose load <code>[.env, .env.&lt;service&gt;]</code>; chạy tay dùng <code>scripts/run-service.sh</code> (thứ tự ưu tiên: shell &gt; file service &gt; .env).</p>
       <p style="margin-top:6px; font-size:12px; color:#7a8a99">Lưu ý: nếu file <code>.env.lark-frame</code> thật vẫn còn <code>FRAME_HEALTH_PORT=8002</code> thì phải sửa tay thành 8003 (rag giữ 8002).</p>
       <span class="src">Đọc trực tiếp từ <b>.env.*.example</b> · <b>docker-compose.yml</b> · <b>scripts/run-service.sh</b> (bảng tham chiếu theo repo)</span>
     </div>

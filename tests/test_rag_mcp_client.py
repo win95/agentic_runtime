@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from app.config import settings
+from infra.config import settings
 from runtime import rag_mcp_client
 from runtime.rag_mcp_client import (
     ainvoke_rag_tool,

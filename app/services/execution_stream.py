@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 import time
 
-from app.core.db import SessionLocal
 from app.schemas.execution import ExecutionRead
 from app.services import execution_service
+from infra.db import SessionLocal
 from runtime.events import (
     HEARTBEAT_INTERVAL_SECONDS,
     MAX_STREAM_SECONDS,

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends
 
-from app.config import settings
 from app.core.security import require_api_key
 from app.schemas.misc import ModelInfo
+from infra.config import settings
 
 router = APIRouter(
     prefix="/models", tags=["models"], dependencies=[Depends(require_api_key)]

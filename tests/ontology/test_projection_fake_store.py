@@ -5,8 +5,6 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-
-from app.core.db import SessionLocal, init_db
 from ontology.canonical.provenance import WriteProvenance
 from ontology.canonical.repository import CanonicalOntologyRepository
 from ontology.canonical.types import relationship_ref
@@ -18,6 +16,8 @@ from ontology.projection.engine import (
     ProjectionEngine,
     drain_pending_projections,
 )
+
+from infra.db import SessionLocal, init_db
 
 
 class FakeGraphStore:
@@ -327,7 +327,7 @@ def test_projection_store_construction_failure_is_unhealthy(db, monkeypatch):
 
 
 def test_poison_row_goes_dead_after_max_attempts(db):
-    from app.config import settings
+    from infra.config import settings
 
     assert MAX_PROJECTION_ATTEMPTS == 5
     assert settings.projection_max_attempts == 5
@@ -572,8 +572,9 @@ def test_neo4j_store_merge_uses_full_replace_and_match_endpoints():
 
 
 def test_build_graph_store_rejects_unknown_backend(monkeypatch):
-    from app.config import settings
     from ontology.graph.factory import build_graph_store
+
+    from infra.config import settings
 
     monkeypatch.setattr(settings, "graph_database_backend", "falkordb")
     with pytest.raises(ValueError, match="allowed values"):

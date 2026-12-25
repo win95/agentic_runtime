@@ -9,7 +9,6 @@ Exit 0 = create + ls + execute OK; 1 = SDK/server error (in ra chi tiết).
 
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 
@@ -22,8 +21,8 @@ from _api import load_dotenv  # noqa: E402
 
 def main() -> int:
     load_dotenv()
-    from app.config import settings
-    from runtime.sandbox.opensandbox_backend import OpenSandboxBackend, format_command_output
+    from infra.config import settings
+    from runtime.sandbox.opensandbox_backend import OpenSandboxBackend
     from runtime.sandbox.provider import default_client
 
     print(f"SANDBOX_ENABLED={settings.sandbox_enabled}")

@@ -38,7 +38,7 @@ def main() -> int:
     parser.add_argument("--max-tokens", type=int, default=64)
     args = parser.parse_args()
 
-    from app.config import settings
+    from infra.config import settings
     from runtime.llm_factory import (
         build_chat_model,
         build_embeddings,

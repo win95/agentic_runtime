@@ -12,14 +12,14 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from app.models.execution import Execution, ExecutionResult
-from app.models.mission import Mission
 from app.repositories.async_execution_repository import (
     AsyncExecutionRepository,
     AsyncExecutionResultRepository,
 )
 from app.services import mission_service
 from app.services._sync_compat import run_sync_service
+from infra.models.execution import Execution, ExecutionResult
+from infra.models.mission import Mission
 from runtime.security import (
     is_valid_session_id,
     sanitize_input_value,
@@ -42,10 +42,10 @@ def validate_execution_input(mission: Mission, input_data: dict) -> list[str]:
 
 
 # Queue routing (one worker per agent, see docs/worker-per-agent.md):
-# worker-lark consumes queue "lark" (the only worker with the Lark app
-# credentials), the shared worker consumes "celery". An agent whose runs
-# answer in Lark maps to "lark" in AGENT_QUEUE_MAP; MISSION_QUEUE_MAP is
-# an explicit per-mission override, checked first. Unmapped -> default.
+# the shared worker consumes "celery". To give an agent its own worker,
+# add a compose service consuming a new queue and map the agent to it in
+# AGENT_QUEUE_MAP; MISSION_QUEUE_MAP is an explicit per-mission override,
+# checked first. Unmapped -> default. Both maps are empty today.
 DEFAULT_QUEUE = "celery"
 AGENT_QUEUE_MAP: dict[str, str] = {}
 MISSION_QUEUE_MAP: dict[str, str] = {}
@@ -330,7 +330,7 @@ def try_claim_execution(db: Session, execution_id: str) -> Execution | None:
 
 def execution_stale_threshold_seconds() -> int:
     """RUNNING reclaim must be below Celery visibility_timeout (P4/B2)."""
-    from app.config import settings
+    from infra.config import settings
 
     vis = settings.resolved_celery_visibility_timeout
     stale = settings.execution_stale_running_seconds

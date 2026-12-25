@@ -30,7 +30,7 @@ from langchain_core.messages import (
 )
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 
-from app.config import Settings
+from infra.config import Settings
 from runtime.llm_factory import (
     ANTHROPIC_CACHE_CONTROL,
     build_chat_model,

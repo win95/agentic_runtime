@@ -9,7 +9,7 @@ from runtime.harness.registry import reset_harness_cache_for_tests, user_runnabl
 
 @pytest.fixture(autouse=True)
 def _harness_db_mode(monkeypatch):
-    from app.config import settings
+    from infra.config import settings
 
     monkeypatch.setattr(settings, "harness_source", "db")
     reset_harness_cache_for_tests()

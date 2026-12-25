@@ -11,8 +11,8 @@ import pathlib
 
 import pytest
 
-from app import models
 from app.services import execution_service, mission_service, schedule_service
+from infra import models
 from runtime.harness.loader import (
     harness_dict_from_model,
     parse_mission_harness,

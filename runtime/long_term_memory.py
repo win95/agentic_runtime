@@ -105,14 +105,14 @@ def turn_text(turn: list) -> str:
 
 
 def _session_factory_default():
-    from app.core.db import SessionLocal
+    from infra.db import SessionLocal
 
     return SessionLocal()
 
 
 def _async_session_factory_default():
     """Async counterpart of :func:`_session_factory_default`."""
-    from app.core.db import AsyncSessionLocal
+    from infra.db import AsyncSessionLocal
 
     return AsyncSessionLocal()
 
@@ -122,7 +122,7 @@ def _store(session_id, execution_id, items, *, session_factory=None) -> int:
     if not session_id or not items:
         return 0
     try:
-        from app import models
+        from infra import models
 
         factory = session_factory or _session_factory_default
         db = factory()
@@ -197,7 +197,7 @@ async def _store_async(
     try:
         from sqlalchemy import func, select
 
-        from app import models
+        from infra import models
 
         factory = async_session_factory or _async_session_factory_default
         db = factory()
@@ -296,7 +296,7 @@ async def aretrieve_long_term_memory(
     try:
         from sqlalchemy import select
 
-        from app import models
+        from infra import models
 
         query_keywords = set(keywords_for_text(query_text))
         if not query_keywords:

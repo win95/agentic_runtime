@@ -129,7 +129,7 @@ of every run, inline in the execution result:
    server's address). If the server runs in Docker and the worker on
    the host, set `SANDBOX_USE_SERVER_PROXY=true`.
 6. **Dockerized worker:** compose already overrides, for api / worker /
-   worker-lark / beat, `SANDBOX_DOMAIN=opensandbox-server:8080` and
+   beat, `SANDBOX_DOMAIN=opensandbox-server:8080` and
    `SANDBOX_USE_SERVER_PROXY=true` (the server sits in another network
    than the sandboxes, so the SDK must go through its proxy); `.env`
    keeps the host-run values. For a worker on the host the section below
@@ -165,8 +165,8 @@ to confirm a sandbox was ever created.
   `OpenSandboxClient` is the injectable seam for tests.
 - `app/services/sandbox_service.py` — resolve / destroy / reap over
   the `session_sandboxes` rows.
-- `app/models.py` (`SessionSandbox`) + `alembic/versions/0007_*`.
-- `runtime/mission_graph.py` (`deep_agent_node`) — resolves the
+- `infra/models/` (`SessionSandbox`) + `alembic/versions/0007_*`.
+- `runtime/agent_node/` (`deep_agent_node`, `sandbox.py`) — resolves the
   backend per run and passes it to `build_deep_agent(backend=...)`;
   `runtime/deep_agent.py` — `backend=None` means the default
   `StateBackend`.

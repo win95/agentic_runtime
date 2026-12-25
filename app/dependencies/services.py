@@ -8,7 +8,6 @@ from types import SimpleNamespace
 from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.db import get_async_db
 from app.services import (
     agent_service,
     agent_version_service,
@@ -21,6 +20,7 @@ from app.services import (
     schedule_service,
     session_service,
 )
+from infra.db import get_async_db
 
 
 def _bind(module, db: AsyncSession, *names: str) -> SimpleNamespace:

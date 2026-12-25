@@ -30,8 +30,8 @@ def write_idempotency_key(
 
 def _load_from_db(key: str) -> dict | None:
     try:
-        from app.core.db import SessionLocal
-        from app.models import WriteIdempotencyResult
+        from infra.db import SessionLocal
+        from infra.models import WriteIdempotencyResult
 
         db = SessionLocal()
         try:
@@ -49,8 +49,8 @@ def _load_from_db(key: str) -> dict | None:
 
 def _store_db(key: str, result: dict) -> None:
     try:
-        from app.core.db import SessionLocal
-        from app.models import WriteIdempotencyResult
+        from infra.db import SessionLocal
+        from infra.models import WriteIdempotencyResult
 
         db = SessionLocal()
         try:
@@ -105,8 +105,8 @@ def reset_idempotency_cache_for_tests() -> None:
 async def _load_from_db_async(key: str) -> dict | None:
     """Gọi từ: runtime/write_idempotency.py::acached_write_result"""
     try:
-        from app.core.db import AsyncSessionLocal
-        from app.models import WriteIdempotencyResult
+        from infra.db import AsyncSessionLocal
+        from infra.models import WriteIdempotencyResult
 
         db = AsyncSessionLocal()
         try:
@@ -125,8 +125,8 @@ async def _load_from_db_async(key: str) -> dict | None:
 async def _store_db_async(key: str, result: dict) -> None:
     """Gọi từ: runtime/write_idempotency.py::astore_write_result"""
     try:
-        from app.core.db import AsyncSessionLocal
-        from app.models import WriteIdempotencyResult
+        from infra.db import AsyncSessionLocal
+        from infra.models import WriteIdempotencyResult
 
         db = AsyncSessionLocal()
         try:

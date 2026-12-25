@@ -1,6 +1,6 @@
 """Short choice replies ("1", "b") resolved against the bot's question.
 
-A guest who answers the bot's numbered question with just "1" gave the
+A user who answers the bot's numbered question with just "1" gave the
 router nothing to route on: the message alone names no flow, so the
 route model picked WAIT and the turn ended with no reply (exec
 3a908058ef19, 2026-12-10). This module resolves such a reply
@@ -10,7 +10,7 @@ bot's previous reply in session history (the turn in the same thread
 when the input names one, else the latest turn) must list that label
 as an option line ("1. …", "2) …", "- a: …"). The resolved option rides
 in the execution input as ``resolved_choice`` so the router and the
-flow read what the guest chose.
+flow read what the user chose.
 """
 
 from __future__ import annotations
@@ -97,7 +97,7 @@ def route_choice_line(input_data) -> str | None:
     if not isinstance(resolved, dict) or not resolved.get("option"):
         return None
     return (
-        f"The guest's message is a short reply choosing option "
+        f"The user's message is a short reply choosing option "
         f"{resolved.get('choice')} of the bot's previous question "
         f"(execution_input.resolved_choice): \"{resolved['option']}\". "
         "Route the flow that carries out that option — do not pick WAIT "

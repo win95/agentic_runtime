@@ -9,8 +9,8 @@ from fastapi import APIRouter, Depends
 from app.core.exceptions import raise_mapped, require_found
 from app.core.security import require_api_key
 from app.dependencies import get_agent_service, get_agent_version_service
-from app.models.mission import Agent
 from app.schemas.agent import AgentVersionRead
+from infra.models.mission import Agent
 
 router = APIRouter(
     prefix="/agents/{agent_id}/versions",
