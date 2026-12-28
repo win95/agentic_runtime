@@ -118,7 +118,7 @@ that cannot be reached **503**. Router: `app/routers/ontology.py`.
 | `GET /ontology/graph?root_type=&root_key=&depth=&limit=` | depth 2, max 3; at most 200 rows |
 | `GET /ontology/traverse?...&rel_types=` | same, filtered by relation on every hop, at most 500 rows; `rel_types` repeats or is comma-separated |
 | `GET /ontology/search?q=&limit=` | text contained in `id` or `name`; scans the graph, no index |
-| `POST /ontology/query` | Cypher: `{"cypher", "params", "limit", "timeout_seconds"}`; see Known limits |
+| `POST /ontology/query` | Cypher: `{"cypher", "params", "limit", "timeout_seconds"}`, read only: Neo4j runs it in a READ transaction, and loading files or URLs, procedures other than `db.labels`, `db.relationshipTypes`, `db.propertyKeys`, `db.schema.*`, and `\u` escapes are refused. 400 = refused, wrong or too slow |
 | `GET /ontology/schema`, `GET /ontology/graph/stats` | definitions and constraints; counts |
 
 **Definitions and rules**
@@ -164,11 +164,8 @@ python -m pytest -q tests/ontology
 
 ## Known limits
 
-- **`POST /ontology/query` is not safely read-only.** The keyword check can be
-  bypassed, so treat the API key as write access to the whole graph.
-- **`timeout_seconds` has no effect.** The value reaches the Neo4j driver as a
-  query parameter, not as a transaction timeout. Set `db.transaction.timeout`
-  on the server instead.
+- `POST /ontology/query` refuses words such as `SET` or `DELETE` even inside a
+  text value. Pass such values in `params`.
 - Anyone with the API key can edit classes and relations.
 - The API has no `status` field, so entities can be created only as active.
 - Unique-key constraints exist only for the four built-in classes.

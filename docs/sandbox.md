@@ -178,7 +178,8 @@ to confirm a sandbox was ever created.
   Vault is not used; the sandbox gets no credentials at all.
 - Default Docker deployment is plain-container isolation
   (gVisor/Kata/Firecracker are opt-in server config, not default).
-- The server container runs with the host Docker socket and publishes
-  port 8080 on every interface, protected only by the API key.
+- The server container runs with the host Docker socket, so whoever reaches
+  it with the API key controls Docker on the host. Compose publishes port 8080
+  on 127.0.0.1; `STORE_BIND_HOST` opens it (together with the stores).
 - Tests (`tests/test_sandbox_wiring.py`, `tests/test_stop_output_files.py`)
   use a fake SDK; there is no automated test against a real server.

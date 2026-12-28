@@ -87,6 +87,10 @@ RUNTIME_TIMEOUT_TEXT = (
     "Câu này mất nhiều thời gian quá nên mình phải dừng lại. "
     "Bạn thử hỏi gọn hơn nhé."
 )
+# The daily counters start again at 00:00 UTC (runtime/llm_cost.py).
+RUNTIME_OVER_BUDGET_TEXT = (
+    "Bot đã dùng hết ngân sách của hôm nay. Bạn thử lại sau 7 giờ sáng nhé."
+)
 RUNTIME_TOO_LONG_TEXT = "Tin nhắn dài quá, bạn gửi giúp mình dưới 20.000 ký tự nhé."
 CRM_GATE_REFUSAL_TEXT = (
     "Bạn chưa có quyền dùng Agent_CRM. Liên hệ admin để được cấp "
@@ -1313,6 +1317,8 @@ def _ask_runtime(
     except Exception as exc:  # noqa: BLE001 — bridge must not kill the frame
         if getattr(exc, "status", None) == 504:
             return fail("timeout", RUNTIME_TIMEOUT_TEXT, str(exc))
+        if getattr(exc, "status", None) == 429:
+            return fail("over_budget", RUNTIME_OVER_BUDGET_TEXT, str(exc))
         return fail("error", RUNTIME_DOWN_TEXT, str(exc))
     turn["run_id"] = str(answer.get("run_id") or "")
     turn["output"] = str(answer.get("reply") or "")

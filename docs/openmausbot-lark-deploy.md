@@ -318,9 +318,13 @@ just read. The file tools (`execution.chat.user_capabilities`) may write, but
 code pins them to the person asking and to this chat; the model cannot choose
 another person. Nothing here reaches the CRM.
 A turn is stopped after `CHAT_TIMEOUT_SECONDS` (170) and by the per-run cost
-cap (`COST_CAP_EXECUTION_USD`).
+cap (`COST_CAP_EXECUTION_USD`). Past a daily cap (`COST_CAP_MISSION_DAY_USD`,
+`COST_CAP_ACCOUNT_DAY_USD`) the bot says so until 00:00 UTC (7:00 in Vietnam).
 
-1. In the platform stack: `docker compose up -d postgres redis mcp-tools api`
+1. In `.env`: `PLATFORM_POSTGRES_PASSWORD`, `MINIO_ROOT_USER`,
+   `MINIO_ROOT_PASSWORD` and `NEO4J_PASSWORD`; compose does not start without them.
+   Leave `POSTGRES_PASSWORD` alone, the bot stack's own Postgres uses it.
+   Then in the platform stack: `docker compose up -d postgres redis mcp-tools api`
    (compose also starts what `api` depends on; `worker` is not needed). Set
    `MCP_TOOLS_PORT` when 3003 is taken. A new database needs
    `docker compose exec api python -m alembic upgrade head` first.
@@ -343,6 +347,11 @@ Lark Docs edited together, meeting summaries, tables, charts and buttons.
   It is the `file-link-mcp` image acting as the **default** Lark app, with its own
   Drive folder `Lark_Assistant/`. `FILE_LINK_MCP_TOKEN` must be set in `.env`. It
   shares the `openmausbot-input` volume with `lark-frame`.
+  `LARK_WEB_DOMAIN` (`https://<company>.larksuite.com`) in `.env` builds folder links
+  without asking Lark each time.
+- Lark has no API for a folder's sharing settings: the person can invite others to
+  their folder. Files the bot makes are closed one by one. To forbid sharing outside
+  the company, turn it off in the Lark Admin console.
 - Frame flags: `LARK_FILE_INTAKE=1`, `LARK_RICH_REPLIES=1`, `LARK_CRM_BUTTONS=1`.
   Buttons apply to both bots and need card callbacks on the Lark app.
 - Greeting and suggestions: `LARK_WELCOME=1`, `LARK_FOLLOW_UPS=1`. In the Lark

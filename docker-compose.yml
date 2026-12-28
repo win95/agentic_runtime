@@ -1,9 +1,15 @@
 # Agentic Runtime — local development stack (full platform in Docker).
 #
-# Most passwords/keys use ${VAR:-default-dev-only}; defaults are DEV-ONLY.
-# EXCEPTION: API_KEY and JWT_SECRET have NO default — compose refuses to
-# start without them, so the platform never runs with auth disabled or
-# with the publicly known dev JWT secret. Put both in your .env.
+# Passwords and keys have NO default: compose refuses to start until .env has
+# API_KEY, JWT_SECRET, PLATFORM_POSTGRES_PASSWORD, MINIO_ROOT_USER,
+# MINIO_ROOT_PASSWORD and NEO4J_PASSWORD. A store keeps the password its
+# volume was created with: for an existing volume put that one in .env, or
+# change it in the store first.
+#
+# Every port is published on 127.0.0.1 only. To open one to the network:
+# API_BIND_HOST (api, user-service, rag-mcp-server) or STORE_BIND_HOST
+# (postgres, redis, minio, opensandbox-server), e.g. 0.0.0.0. Containers of
+# this project need neither: they use the service names.
 #
 # NOT in this file:
 #   - Lark ingress + OpenMausBot: docker-compose.openmausbot.yml. It has
@@ -82,10 +88,10 @@ x-lark-app-secret-file: &lark-app-secret-file
 
 # Platform DB + object storage: every platform process, seed included.
 x-store-env: &store-env
-  DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-agentic_runtime}
+  DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${PLATFORM_POSTGRES_PASSWORD:?PLATFORM_POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-agentic_runtime}
   MINIO_ENDPOINT: minio:9000
-  MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
-  MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
+  MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?MINIO_ROOT_USER must be set}
+  MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD must be set}
   MINIO_BUCKET: ${MINIO_BUCKET:-agentic-runtime}
   MINIO_REPORTS_BUCKET: ${MINIO_REPORTS_BUCKET:-reports}
 
@@ -126,17 +132,17 @@ x-rag-env: &rag-env
   # shared .env (env_file) does not hand them to these containers.
   ANTHROPIC_API_KEY: ""
   TAVILY_API_KEY: ""
-  RAG_SERVICE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/rag_service
+  RAG_SERVICE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${PLATFORM_POSTGRES_PASSWORD:?PLATFORM_POSTGRES_PASSWORD must be set}@postgres:5432/rag_service
   CELERY_BROKER_URL: redis://redis:6379/3
   CELERY_RESULT_BACKEND: redis://redis:6379/4
   QDRANT_URL: http://qdrant:6333
   NEO4J_URI: bolt://neo4j:7687
   NEO4J_USERNAME: neo4j
-  NEO4J_PASSWORD: ${NEO4J_PASSWORD:-changeme}
+  NEO4J_PASSWORD: ${NEO4J_PASSWORD:?NEO4J_PASSWORD must be set}
   GRAPH_DATABASE_BACKEND: neo4j
   MINIO_ENDPOINT: minio:9000
-  MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
-  MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
+  MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?MINIO_ROOT_USER must be set}
+  MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD must be set}
   MINIO_DOCUMENTS_BUCKET: ${MINIO_DOCUMENTS_BUCKET:-documents}
 
 x-needs-core: &needs-core
@@ -156,18 +162,17 @@ x-dotenv: &dotenv
 
 services:
   # ---- Stores --------------------------------------------------------------
-  # postgres, redis and minio's S3 port are published on every interface:
-  # docker-compose.dev.yml reaches them through host.docker.internal, which
-  # a 127.0.0.1 binding would refuse. The rest is loopback only.
   postgres:
     <<: *defaults
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      # Not POSTGRES_PASSWORD: docker-compose.openmausbot.yml reads that name
+      # from the same .env for its own Postgres.
+      POSTGRES_PASSWORD: ${PLATFORM_POSTGRES_PASSWORD:?PLATFORM_POSTGRES_PASSWORD must be set}
       POSTGRES_DB: ${POSTGRES_DB:-agentic_runtime}
     ports:
-      - "5432:5432"
+      - "${STORE_BIND_HOST:-127.0.0.1}:5432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
       # First init only: creates the user_service and rag_service
@@ -181,7 +186,7 @@ services:
     <<: *defaults
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "${STORE_BIND_HOST:-127.0.0.1}:6379:6379"
     volumes:
       # Queue, router state and the daily LLM-cost counters survive `down`.
       - redis-data:/data
@@ -206,7 +211,7 @@ services:
     <<: *defaults
     image: neo4j:5-community
     environment:
-      NEO4J_AUTH: ${NEO4J_AUTH:-neo4j/changeme}
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?NEO4J_PASSWORD must be set}
       NEO4J_PLUGINS: '[]'
     ports:
       - "127.0.0.1:7474:7474"
@@ -224,11 +229,11 @@ services:
     # minio/minio images); this repository no longer changes.
     image: bitnamilegacy/minio:latest
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER must be set}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD must be set}
       MINIO_BROWSER: "on"
     ports:
-      - "9000:9000"
+      - "${STORE_BIND_HOST:-127.0.0.1}:9000:9000"
       - "127.0.0.1:9001:9001"
     volumes:
       - minio-data:/bitnami/minio/data
@@ -243,8 +248,8 @@ services:
     depends_on:
       minio: *healthy
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER must be set}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD must be set}
       BUCKETS: ${MINIO_BUCKET:-agentic-runtime} ${MINIO_REPORTS_BUCKET:-reports} ${INGEST_MINIO_BUCKET:-ingest-inbox} ${MINIO_DOCUMENTS_BUCKET:-documents}
     entrypoint: ["/bin/sh", "-ec"]
     command:
@@ -271,7 +276,7 @@ services:
     extra_hosts: *host-gateway
     volumes: *aws-config-volumes
     ports:
-      - "8000:8000"
+      - "${API_BIND_HOST:-127.0.0.1}:8000:8000"
     depends_on:
       <<: *needs-core
       rag-mcp-server:
@@ -339,7 +344,7 @@ services:
       dockerfile: services/user_service/Dockerfile
     environment:
       <<: *no-lark-app-secret
-      USER_SERVICE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/user_service
+      USER_SERVICE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${PLATFORM_POSTGRES_PASSWORD:?PLATFORM_POSTGRES_PASSWORD must be set}@postgres:5432/user_service
       # Must match the api service's JWT_SECRET — the service signs
       # tokens with it, the API verifies them.
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set}
@@ -351,7 +356,7 @@ services:
       - path: .env.user-service
         required: false
     ports:
-      - "8001:8001"
+      - "${API_BIND_HOST:-127.0.0.1}:8001:8001"
     depends_on:
       postgres: *healthy
       redis: *healthy
@@ -434,8 +439,8 @@ services:
       # Required: empty = every call is refused (401). The api sends it.
       FILE_LINK_MCP_TOKEN: ${FILE_LINK_MCP_TOKEN:-}
       MINIO_ENDPOINT: minio:9000
-      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
-      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?MINIO_ROOT_USER must be set}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD must be set}
       MINIO_BUCKET: ${MINIO_BUCKET:-agentic-runtime}
       MINIO_PRESIGN_ENDPOINT: ${MINIO_PRESIGN_ENDPOINT:-localhost:9000}
       MINIO_PRESIGN_SECURE: ${MINIO_PRESIGN_SECURE:-false}
@@ -466,7 +471,7 @@ services:
       OPENSANDBOX_BASE_CONFIG: /etc/opensandbox/sandbox.toml
       OPENSANDBOX_DOCKER_HOST_IP: host.docker.internal
     ports:
-      - "8080:8080"
+      - "${STORE_BIND_HOST:-127.0.0.1}:8080:8080"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ${OPENSANDBOX_CONFIG_FILE:-${HOME}/.sandbox.toml}:/etc/opensandbox/sandbox.toml:ro
@@ -489,7 +494,7 @@ services:
     env_file:
       - *dotenv
     ports:
-      - "8002:8002"
+      - "${API_BIND_HOST:-127.0.0.1}:8002:8002"
     depends_on: *needs-rag-stores
     healthcheck:
       <<: *probe

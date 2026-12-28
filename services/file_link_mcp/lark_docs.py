@@ -320,6 +320,18 @@ def update(token: str, section: str, markdown: str, confirm: bool = False) -> di
         doc, state = load(token), _load_state(token)
         before = {b["id"] for b in doc["blocks"]}
         target = find_section(doc, heading)
+        plain = target is None and any(
+            not b["level"] and _norm(b["text"]) == _norm(heading) for b in doc["blocks"]
+        )
+        if plain and not confirm:
+            return {
+                "needs_confirm": True,
+                "section": heading,
+                "sections": outline(doc),
+                "note": f"CHƯA ghi gì. Docs có dòng '{heading}' nhưng dòng này không còn là tiêu đề nên không phải một mục. "
+                "Nhờ người dùng đổi dòng đó lại thành tiêu đề rồi gọi lại như cũ; "
+                "hoặc nếu họ đồng ý thêm một mục mới trùng tên ở cuối Docs thì gọi lại với confirm=true.",
+            }
         if target is None:
             _put(token, doc["revision"], command="block_insert_after", block_id="-1", content=f"## {heading}\n\n{content}\n")
             action = "added"

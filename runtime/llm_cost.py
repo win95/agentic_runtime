@@ -334,7 +334,7 @@ def account_daily_cost_cents() -> float:
 
 
 def cost_caps_allow_dispatch(mission_id: str) -> tuple[bool, str]:
-    """Whether a scheduled/active dispatch may run (daily caps)."""
+    """Whether an active mission round or a chat turn may start (daily caps)."""
     mission_day_cap = _cap_cents("cost_cap_mission_day_usd", 5.0)
     account_day_cap = _cap_cents("cost_cap_account_day_usd", 20.0)
     spent = daily_cost_cents(mission_id)

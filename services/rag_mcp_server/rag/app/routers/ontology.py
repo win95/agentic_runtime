@@ -228,14 +228,6 @@ def _count(rows: list[dict]) -> int:
         return 0
 
 
-def _run_cypher_query(store, cypher: str, params: dict, timeout: float):
-    """Run a user Cypher query with a transaction timeout."""
-    try:
-        return store.run_query(cypher, params, timeout=timeout)
-    except TypeError:
-        return store.run_query(cypher, params)
-
-
 def _validate_entity_key_loose(entity_key: str) -> str:
     """Key check for query endpoints that take no entity type (e.g."""
     key = (entity_key or "").strip()
@@ -768,10 +760,15 @@ def run_cypher_query(body: schemas.CypherQueryRequest):
         raise HTTPException(status_code=400, detail="invalid timeout_seconds") from None
     timeout = max(1.0, min(timeout, 120.0))
     try:
-        rows = _run_cypher_query(
-            get_graph_store(), body.cypher, body.params, timeout
+        rows = get_graph_store().run_query(
+            body.cypher, body.params, timeout=timeout, read_only=True
         )
     except Exception as exc:  # noqa: BLE001
+        from neo4j.exceptions import AuthError, ClientError
+
+        # Neo4j answered: a refused write, a syntax error, a timeout.
+        if isinstance(exc, ClientError) and not isinstance(exc, AuthError):
+            raise HTTPException(status_code=400, detail=f"query refused: {exc.message}") from exc
         raise HTTPException(status_code=503, detail=f"graph unavailable: {exc}") from exc
     rows = list(rows or [])[:limit]
     columns = list(rows[0].keys()) if rows else []

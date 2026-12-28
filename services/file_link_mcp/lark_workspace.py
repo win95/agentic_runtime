@@ -211,6 +211,9 @@ def access(token: str, kind: str, open_id: str, email: str) -> str:
 def folder_for(*, folder: str, email: str = "", team: str = "") -> dict:
     """The personal folder (shared with its user) or a team folder.
 
+    Lark has no API for a folder's sharing settings, so its user can invite
+    others to it; each file the bot makes is closed on its own (``grant_only``).
+
     A team folder is the bot's own: sharing it would open every report in it,
     so people only get the files sent to them (``grant_only``)."""
     root = _root()
@@ -230,7 +233,9 @@ def folder_for(*, folder: str, email: str = "", team: str = "") -> dict:
 
 def folder_url(token: str) -> str:
     base = os.environ.get("LARK_WEB_DOMAIN", "").rstrip("/")
-    return f"{base}/drive/folder/{token}" if base else f"lark://drive/folder/{token}"
+    if base:
+        return f"{base}/drive/folder/{token}"
+    return _lark_url(token, "folder") or f"lark://drive/folder/{token}"
 
 
 # ---------------------------------------------------------------- files
@@ -257,17 +262,23 @@ def upload(path: Path, folder_token: str, owner: str, editors: list[str] | None 
     return {"file_token": token, "url": file_url(token), "share_failed": failed}
 
 
-def file_url(token: str) -> str:
+def _lark_url(token: str, kind: str) -> str:
+    """The web link as Lark gives it (``""`` when it does not)."""
     try:
         metas = _call(
             "POST",
             "/open-apis/drive/v1/metas/batch_query",
-            json_body={"request_docs": [{"doc_token": token, "doc_type": "file"}], "with_url": True},
+            json_body={"request_docs": [{"doc_token": token, "doc_type": kind}], "with_url": True},
         ).get("metas") or []
-        if metas and metas[0].get("url"):
-            return metas[0]["url"]
     except LarkError:
-        pass
+        return ""
+    return str(metas[0].get("url") or "") if metas else ""
+
+
+def file_url(token: str) -> str:
+    url = _lark_url(token, "file")
+    if url:
+        return url
     base = os.environ.get("LARK_WEB_DOMAIN", "").rstrip("/")
     return f"{base}/file/{token}" if base else token
 

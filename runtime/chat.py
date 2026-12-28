@@ -70,6 +70,10 @@ class ChatTimeout(ChatError):
     """The turn ran out of time and was stopped."""
 
 
+class ChatOverBudget(ChatError):
+    """A daily cost cap is reached: no model call was made."""
+
+
 @dataclass
 class ChatReply:
     text: str
@@ -232,7 +236,7 @@ async def run_chat(
 
     from runtime.agent_node.version import version_model_config
     from runtime.hooks import HookMiddleware, default_registry
-    from runtime.llm_cost import LEDGER
+    from runtime.llm_cost import LEDGER, cost_caps_allow_dispatch
     from runtime.llm_factory import build_chat_model
 
     run_id = f"chat_{uuid.uuid4().hex[:12]}"
@@ -240,6 +244,10 @@ async def run_chat(
     chat = {"message": message, "chat_id": chat_id}
     book = SourceBook()
     started = time.monotonic()
+    allowed, reason = await asyncio.to_thread(cost_caps_allow_dispatch, mission_id)
+    if not allowed:
+        logger.warning("Chat %s (%s) refused: %s", run_id, mission_id, reason)
+        raise ChatOverBudget(reason)
     try:
         async with asyncio.timeout(timeout_seconds):
             tools, capabilities, notes = await _turn_tools(mission, version, chat, user_email)

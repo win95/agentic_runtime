@@ -33,14 +33,11 @@ giai đoạn có điều kiện "xong khi" để biết lúc nào đi tiếp.
 | Việc | Vì sao | Cỡ |
 |---|---|---|
 | Gộp nhánh vào `main` | `main` đang sau nhánh làm việc hơn 220 commit, nên không có bản gốc đáng tin để triển khai | Vừa |
-| Thử với Lark thật | Chat, file, tìm web và nghiên cứu mới chạy với Lark giả lập | Vừa |
-| Cấp quyền app Lark | Thiếu `drive:drive`, `docx:document`, `drive:export:readonly` thì chưa tạo được Lark Docs | Nhỏ |
+| Thử với Lark thật | Chat, tìm web và nghiên cứu mới chạy với Lark giả lập. Thư mục Drive và Lark Docs đã chạy với Lark thật | Vừa |
 | Chuẩn bị máy chủ | Kiểm tra RAM và ổ đĩa, chạy migration, bật `api`, `postgres`, `mcp-tools`; thêm `worker` nếu dùng nghiên cứu | Vừa |
-| Đóng cổng, bỏ mật khẩu mặc định | `docker-compose.yml` mở Postgres, Redis, MinIO và sandbox server ra ngoài máy. Vài dịch vụ còn mật khẩu mặc định, còn sandbox server nắm quyền Docker của cả máy | Nhỏ |
 | Đặt `ENVIRONMENT=production` | Ở `dev`, để trống `API_KEY` là tắt luôn kiểm tra key | Nhỏ |
-| Vá truy vấn đồ thị của RAG service | Kiểm tra "chỉ đọc" của `POST /ontology/query` vượt qua được: ai có key RAG đều sửa, xóa được đồ thị | Nhỏ |
-| Thêm `.dockerignore` | File `.env` trong `services/` đang bị đóng vào image | Nhỏ |
-| Trần chi phí ngày cho `/chat` | Hiện chỉ có trần mỗi lượt; nhiều lượt cộng lại không bị chặn. Redis tắt thì không trần nào còn tác dụng | Nhỏ |
+| Chặn mời người ngoài công ty vào thư mục Drive | Lark không cho đổi cài đặt chia sẻ thư mục qua API, nên người dùng mời được người khác vào thư mục cá nhân. Cần tắt chia sẻ ra ngoài trong Lark Admin | Nhỏ |
+| Trần chi phí khi Redis tắt | Bộ đếm nằm trong Redis; Redis tắt thì không trần ngày nào còn tác dụng | Nhỏ |
 | Backup Postgres và MinIO theo lịch | Chưa có. Backup chỉ tính là có khi đã khôi phục thử | Vừa |
 
 **Xong khi:** một nhóm nhỏ dùng bot trên Lark thật trong hai tuần không có lỗi
@@ -157,6 +154,5 @@ Số hiện tại đo khi chạy thử trên một máy với vài lượt, chư
 ## Việc nên làm ngay
 
 1. Mở PR gộp nhánh vào `main`.
-2. Làm các việc cỡ nhỏ ở giai đoạn 0: `.dockerignore`, cổng và mật khẩu mặc
-   định, vá truy vấn đồ thị, trần ngày cho `/chat`.
+2. Chuẩn bị máy chủ và đặt mật khẩu trong `.env`.
 3. Thử với Lark thật bằng một nhóm nhỏ.

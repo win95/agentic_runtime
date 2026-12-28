@@ -13,7 +13,7 @@ from app.schemas.chat import ChatRequest, ChatResponse
 from app.services import agent_version_service, mission_service
 from infra.config import settings
 from infra.db import get_async_db
-from runtime.chat import ChatError, ChatTimeout, run_chat
+from runtime.chat import ChatError, ChatOverBudget, ChatTimeout, run_chat
 
 # Service callers only: ``context`` is trusted to say who is asking.
 router = APIRouter(tags=["chat"], dependencies=[Depends(require_api_key)])
@@ -46,6 +46,8 @@ async def chat(
             attachments=[a.model_dump() for a in req.attachments],
             timeout_seconds=settings.chat_timeout_seconds,
         )
+    except ChatOverBudget as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
     except ChatTimeout as exc:
         raise HTTPException(status_code=504, detail=str(exc)) from exc
     except ChatError as exc:

@@ -78,7 +78,7 @@ python scripts/try_lark_assistant.py --env .env
 ### Docker Compose
 
 ```bash
-cp .env.example .env          # điền key thật, KHÔNG commit
+cp .env.example .env          # điền key và mật khẩu thật, KHÔNG commit
 docker compose up -d --build
 docker compose exec api alembic upgrade head
 ```
@@ -90,6 +90,13 @@ docker compose exec api alembic upgrade head
 | RAG service | http://localhost:8002 |
 | MinIO console | http://localhost:9001 |
 | MLflow (compose dev) | http://localhost:5000 |
+
+Compose không có mật khẩu mặc định: thiếu `API_KEY`, `JWT_SECRET`,
+`PLATFORM_POSTGRES_PASSWORD`, `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD` hay
+`NEO4J_PASSWORD` thì không khởi động. Volume đã có dữ liệu giữ mật khẩu lúc được tạo,
+nên điền đúng mật khẩu đó. Mọi cổng chỉ mở trên `127.0.0.1`; muốn mở ra mạng thì đặt
+`API_BIND_HOST` (API, user service, RAG) hoặc `STORE_BIND_HOST` (Postgres, Redis,
+MinIO, sandbox server).
 
 MLflow, admin UI (:8004) và lark-frame cho dev nằm trong
 `docker-compose.dev.yml`. Stack bot Lark chạy bằng OpenMausBot nằm trong
@@ -182,7 +189,7 @@ kèm giải thích ở `.env.example`. Secret của app Lark đi qua Docker secr
 - Giá nằm trong `runtime/llm_cost.py`, bổ sung bằng `LLM_COST_TABLE_JSON`. Model
   chưa có giá bị chặn theo số token (`COST_CAP_EXECUTION_UNPRICED_TOKENS`).
 - Chạm trần ngày: mission runtime tự chạy tạm dừng tới hôm sau, các execution
-  khác chạy với nửa ngân sách. `/chat` chỉ có trần theo lượt, chưa có trần ngày.
+  khác chạy với nửa ngân sách, còn `/chat` trả 429 và bot báo người dùng thử lại sau.
 - Gọi lại y hệt một tool thì agent nhận kết quả đã lưu; cứ lặp tiếp thì phải
   trả lời với những gì đang có.
 - Trong execution, mỗi lần gọi tool ghi một dòng `audit_logs`, input đã che key
@@ -244,8 +251,8 @@ training/   fine-tune (chưa dùng)
 ## 10. Giới hạn hiện tại
 
 - `POST /chat`, tìm web và nghiên cứu chưa chạy với Lark thật hay trên máy chủ.
-- Lượt gọi model của router và flow chưa tính vào ngân sách; trần ngày chưa áp
-  cho `/chat`.
+- Lượt gọi model của router và flow chưa tính vào ngân sách. Redis tắt thì trần
+  ngày không có tác dụng.
 - Cột token trong `llm_usage` trống với model Anthropic; chi phí trong Redis vẫn
   đúng.
 - `/chat` trả cả câu một lần, chưa phát dần chữ.

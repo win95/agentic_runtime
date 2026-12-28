@@ -203,8 +203,8 @@ round liên tiếp dừng vì hết ngân sách, hoặc
 hết ngân sách nhưng có tiến triển được tăng ngân sách worker 1,5 lần ở chu kỳ sau.
 
 **Trần tiền ngày.** Chạm `COST_CAP_MISSION_DAY_USD` hoặc `COST_CAP_ACCOUNT_DAY_USD`
-thì round tạm dừng tới hôm sau; execution khác, kể cả theo lịch, vẫn chạy với
-ngân sách nhân `COST_CAP_DEGRADED_WORKER_BUDGET_RATIO`.
+thì round tạm dừng tới hôm sau và `POST /chat` trả 429; execution khác, kể cả theo
+lịch, vẫn chạy với ngân sách nhân `COST_CAP_DEGRADED_WORKER_BUDGET_RATIO`.
 
 ## Cấu hình
 

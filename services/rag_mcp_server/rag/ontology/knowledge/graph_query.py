@@ -178,44 +178,46 @@ def subgraph(
 #: from entity search so a query never returns a Class node.
 _METADATA_LABELS = ("OntologyClass", "ObjectProperty", "DataProperty")
 
-#: First meaningful keyword of a read-only Cypher statement (design
-#: §7: "chỉ đọc"). ``CALL`` is allowed as a first word only for
-#: non-APOC procedure calls — ``CALL apoc.*`` is banned by the
-#: whole-query scan below.
+#: First keyword of a read-only Cypher statement (design §7: "chỉ đọc").
 _READ_ONLY_FIRST_KEYWORDS = frozenset(
     {"MATCH", "WITH", "RETURN", "CALL", "UNWIND", "OPTIONAL"}
 )
 
-#: Whole-query banned words (matched as standalone words, \b...\b,
-#: case-insensitive, after stripping -- and /* */ comments). ``SET``
-#: also blocks ``SET`` inside a later clause of a MATCH... query.
+#: Words refused anywhere in the raw text, strings and comments included.
+#: What stops a write is the READ transaction (``run_query(read_only=True)``);
+#: this list gives a clear 400 before that, and ``LOAD`` (CSV) must stay on
+#: it: Neo4j counts fetching a file or a URL as a read.
 _BANNED_KEYWORDS = (
     "MERGE",
     "CREATE",
+    "INSERT",
     "DELETE",
     "DETACH",
     "SET",
     "REMOVE",
     "DROP",
+    "FOREACH",
     "LOAD",
 )
 
-_LINE_COMMENT_RE = re.compile(r"--[^\n]*")
-_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
-_FIRST_WORD_RE = re.compile(r"^\s*([A-Za-z]+)", re.IGNORECASE)
-
-
-def _strip_cypher_comments(cypher: str) -> str:
-    """Remove ``--`` line comments and ``/* */`` block comments."""
-    return _BLOCK_COMMENT_RE.sub(" ", _LINE_COMMENT_RE.sub(" ", cypher))
+_FIRST_WORD_RE = re.compile(r"^\s*([A-Za-z]+)")
+#: ``CALL {...}`` / ``CALL (x) {...}`` are subqueries. Of the procedures only
+#: these are open; ``dbms.*`` and others can act or show the configuration.
+_CALL_RE = re.compile(
+    r"\bCALL\b(?!\s*[({])"
+    r"(?!\s+db\.(?:labels|relationshipTypes|propertyKeys|schema\.\w+)\b)",
+    re.IGNORECASE,
+)
 
 
 def _assert_read_only_cypher(cypher: str) -> str:
-    """Guard for ``POST /ontology/query`` (design §7)."""
+    """Text check for ``POST /ontology/query`` (design §7)."""
     if not isinstance(cypher, str) or not cypher.strip():
         raise ValueError("cypher must be a non-empty string")
-    stripped = _strip_cypher_comments(cypher)
-    match = _FIRST_WORD_RE.match(stripped)
+    # Neo4j decodes \\uXXXX before parsing, so an escape could spell a banned word.
+    if re.search(r"\\u", cypher, re.IGNORECASE):
+        raise ValueError("read-only query must not contain \\u escapes; use params")
+    match = _FIRST_WORD_RE.match(cypher)
     first = match.group(1).upper() if match else ""
     if first not in _READ_ONLY_FIRST_KEYWORDS:
         raise ValueError(
@@ -223,10 +225,13 @@ def _assert_read_only_cypher(cypher: str) -> str:
             f"{sorted(_READ_ONLY_FIRST_KEYWORDS)}, got {first!r}"
         )
     for keyword in _BANNED_KEYWORDS:
-        if re.search(rf"\b{keyword}\b", stripped, re.IGNORECASE):
+        if re.search(rf"\b{keyword}\b", cypher, re.IGNORECASE):
             raise ValueError(f"read-only query must not contain {keyword}")
-    if re.search(r"\bCALL\s+apoc\.", stripped, re.IGNORECASE):
-        raise ValueError("read-only query must not call apoc.* procedures")
+    if _CALL_RE.search(cypher):
+        raise ValueError(
+            "read-only query may only call db.labels, db.relationshipTypes, "
+            "db.propertyKeys and db.schema.*"
+        )
     return cypher
 
 

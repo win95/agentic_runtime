@@ -17,7 +17,7 @@ ingest batch, projection drain) and `rag-beat` (the schedule).
 ## Run
 
 ```bash
-export RAG_SERVICE_DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/rag_service
+export RAG_SERVICE_DATABASE_URL=postgresql+psycopg://postgres:<password>@localhost:5432/rag_service
 
 # Migrations (rag_service DB only). Compose does not run them.
 (cd services/rag_mcp_server && alembic upgrade head)

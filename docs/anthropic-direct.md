@@ -76,10 +76,9 @@ Bộ đếm nằm trong Redis (`llm:run_cost:<execution_id>`, `llm:cost:mission:
 
 ## Giới hạn
 
-- Vượt trần ngày thì mission runtime ở chế độ active dừng lại đến hôm sau, còn execution do
-  người dùng gọi vẫn chạy với ngân sách worker giảm một nửa
-  (`COST_CAP_DEGRADED_WORKER_BUDGET_RATIO`). `POST /chat` cộng tiền vào bộ đếm nhưng
-  chỉ bị chặn bởi trần mỗi lần chạy.
+- Vượt trần ngày thì mission runtime ở chế độ active dừng lại đến hôm sau và
+  `POST /chat` trả 429, bot báo người dùng thử lại sau. Execution do người dùng gọi
+  vẫn chạy với ngân sách worker giảm một nửa (`COST_CAP_DEGRADED_WORKER_BUDGET_RATIO`).
 - Redis dừng thì không đếm được và không chặn được chi phí.
 - Model không có trong bảng giá không được cộng vào trần ngày bằng USD; chỉ có trần
   token cho mỗi lần chạy (`COST_CAP_EXECUTION_UNPRICED_TOKENS`).
