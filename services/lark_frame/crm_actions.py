@@ -78,11 +78,12 @@ def claim_choice(state, app, *, card_message_id: str, choice: str) -> bool:
 def card_text(state, card_message_id: str, limit: int = 600) -> str:
     """Router call: what the tapped card says, so the bot knows which preview is meant."""
     doc = state.cards.get(card_message_id) or {}
-    parts = [
-        str(el.get("content") or "")
-        for el in (doc.get("body") or {}).get("elements") or []
-        if el.get("tag") == "markdown" and el.get("element_id") != "staff_note"
-    ]
+    parts = []
+    for el in (doc.get("body") or {}).get("elements") or []:
+        if el.get("tag") == "markdown" and el.get("element_id") != "staff_note":
+            parts.append(str(el.get("content") or ""))
+        elif el.get("tag") == "table":  # a preview's title and time are in its table
+            parts += [": ".join(str(v) for v in row.values()) + ";" for row in el.get("rows") or []]
     return " ".join(" ".join(parts).split())[:limit]
 
 
