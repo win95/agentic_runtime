@@ -396,9 +396,17 @@ A schedule belongs to the bot, not to a person. OpenMausBot runs it and
 `lark-frame` posts the result in a Lark group (`services/lark_frame/bot_schedule.py`).
 
 1. **An identity for the bot.** `awing-base` refuses a CRM call without a
-   `requester`, and a schedule has nobody asking. On Lark Base, add a row for the
-   bot in **Staff** with its own email, and give it a **view-only** role. Do not
-   use a person's email: the schedule would change with that person's role.
+   `requester`, and a schedule has nobody asking. Set `AWING_BOT_REQUESTER` in
+   `awing-base/config/awing-base.env` to a random value and restart `awing-base`:
+
+   ```bash
+   echo "AWING_BOT_REQUESTER=agent-crm-$(openssl rand -hex 16)"
+   ```
+
+   This identity needs no **Staff** row and has full rights on the whole CRM.
+   Treat the value as a password: it belongs in that file and in the schedule
+   prompts, never in the bot's SOUL or in a chat. Whoever can open OpenMausBot
+   can read it there.
 2. **The groups.** Add the bot *AI Assistant CRM* to each group. Everyone in the
    group reads the result, whatever their own role on Lark Base allows.
 3. In `.env.lark-frame`, then recreate `lark-frame`:
@@ -412,8 +420,10 @@ A schedule belongs to the bot, not to a person. OpenMausBot runs it and
    instructions start with the bot's identity:
 
    ```text
-   Lượt chạy theo lịch. Người dùng hiện tại: Agent_CRM (<email of the bot>).
-   Liệt kê lịch hẹn hôm nay của cả đội, sắp theo giờ, kèm người phụ trách và khách hàng.
+   Lượt chạy theo lịch. Người dùng hiện tại: Agent_CRM (<AWING_BOT_REQUESTER>).
+   Mã trong ngoặc là requester của bot, dùng thay cho email. Không nhắc lại mã này trong câu trả lời.
+   Liệt kê lịch hẹn hôm nay của cả đội: gọi activity_list với from_date và to_date đều là hôm nay, limit 200, không truyền owner. Sắp theo giờ, kèm người phụ trách và khách hàng.
+   Chỉ đọc, không tạo hay sửa dữ liệu.
    ```
 
 5. Press **Run now**: the result reaches the group within about 30 seconds of the
