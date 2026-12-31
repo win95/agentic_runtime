@@ -449,6 +449,29 @@ Only finished runs with a result are posted. Look for `decision=schedule_…` in
 bot is not in the group). Results from before the feature was first turned on, or more
 than 12 hours old, are not posted.
 
+## 12. Agent_CRM: buttons, typing reaction and Lark Calendar
+
+**In `.env`** (compose passes them to `lark-frame`; recreate it after a change):
+
+- `LARK_CRM_BUTTONS=1`: the choices of an answer (confirm a write, pick a free slot)
+  become buttons. In a group only the person who asked can tap. Applies to both bots.
+- `LARK_TYPING_REACTION=OnIt`: that emoji sits on the message while the bot works.
+  Applies to both bots; each app needs `im:message.reactions:write_only`.
+
+**In `awing-base`'s `config/awing-base.env`** (restart `awing-base` after a change):
+
+- `AWING_CALENDAR_SYNC=1`: a Meeting or Call saved through the bot becomes an event on
+  the CRM app's own calendar and its owner is invited; Lark notifies them. Moving it,
+  changing the owner, cancelling before the start and deleting follow. A Task, a past
+  or a finished activity gets no event. Activities that already exist get one the
+  next time the bot writes them; edits made by hand in Lark Base are not followed.
+- `AWING_CALENDAR_FREEBUSY=1`: free-slot suggestions skip the owner's busy time and a
+  preview warns when the owner is busy. Only busy hours are read, never titles.
+- The link between activity and event is in `~/.local/share/awing-base/calendar_map.json`:
+  include it in backups.
+
+A calendar failure never blocks the CRM write; the bot says the event was not synced.
+
 ## Operations / caveats
 
 - **Single consumer rule:** never run this `lark-frame` and the legacy

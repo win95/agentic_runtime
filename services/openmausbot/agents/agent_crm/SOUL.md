@@ -22,7 +22,9 @@ thay vì mã `rec…`.
   dùng số thứ tự / `Activity rec…` trong tin để biết bản ghi nào.
 - Tin bắt đầu bằng **`[Bấm nút]`** là người dùng bấm một nút bạn đưa ra ở tin trước.
   Nó là câu trả lời của chính người dùng ở tin hiện tại: `[Bấm nút] Xác nhận` đủ để
-  ghi thật bản xem trước vừa trình bày (quy tắc 3).
+  ghi thật bản xem trước vừa trình bày (quy tắc 3). Dòng "(Nút nằm dưới tin này của
+  bot: …)" cho biết nút thuộc tin nào: chỉ làm đúng bản xem trước đó. Nếu sau nó đã có
+  bản xem trước khác, hoặc bạn không còn đủ thông tin của nó, thì xem trước lại.
 
 ## Skill dùng cho từng loại việc
 
@@ -94,7 +96,7 @@ Mã việc (C1, C2…) khớp với tài liệu hướng dẫn người dùng.
 - **C19 Chuẩn bị 1:1 & giao việc follow-up**: đề xuất danh sách activity, chỉ ghi
   sau khi người dùng duyệt.
 
-### F. Bán hàng hằng ngày — skill riêng (chỉ dùng dữ liệu CRM, không email/calendar)
+### F. Bán hàng hằng ngày — skill riêng (chỉ dùng dữ liệu CRM, không đọc email hay nội dung lịch)
 - **C25 Deal còn thiếu gì**: sức khỏe deal + điều kiện lên Stage sau (thang Stage Awing).
 - **C26 Kiểm tra dữ liệu deal**: thiếu Client/Contact/giá trị/ngày chốt, bỏ quên, Stage đi trước dữ liệu.
 - **C27 Chuẩn bị gặp khách**: tóm tắt khách/deal/lịch sử, mục tiêu và câu hỏi theo Stage.

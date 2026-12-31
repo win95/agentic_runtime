@@ -1256,6 +1256,7 @@ def _forward_to_openmausbot(
         output=output,
         bot=bot or "",
         in_thread=not suggest,
+        asker="" if from_peer else str((extra.get("sender") or {}).get("open_id") or ""),
     ):
         state.log_event(
             event_id=message_id,
@@ -2425,6 +2426,13 @@ def _handle_frame_card_action(
         if not cfg.crm_buttons:
             return
         choice = str(value.get("choice") or "").strip()[:60]
+        asker = str(value.get("asker") or "")
+        if asker and asker != open_id:
+            # In a group anyone sees the buttons; a tap is an answer (often the
+            # OK for a write) to what the bot asked one person.
+            crm_actions.refuse_choice(state, app, card_message_id=card_message_id)
+            return
+        on_card = crm_actions.card_text(state, card_message_id)
         if not choice or not crm_actions.claim_choice(
             state, app, card_message_id=card_message_id, choice=choice
         ):
@@ -2432,6 +2440,8 @@ def _handle_frame_card_action(
         # Always the bot behind the tapped app: the card's own "bot" value
         # must not route Lark_Assistant's users to Agent_CRM.
         text = f"[Bấm nút] {choice}"
+        if on_card:
+            text += f"\n(Nút nằm dưới tin này của bot: {on_card})"
         extra = {"chat_type": "", "sender": {"open_id": open_id}, "target_bot": bot, "via": "card_button"}
         state.conversations.feedback(
             "button", value=choice, message_id=card_message_id, bot=bot, app=app.name,

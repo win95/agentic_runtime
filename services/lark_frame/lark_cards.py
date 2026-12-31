@@ -379,11 +379,11 @@ def reply_cards(text: str, footer: list[dict] | None = None, header: str | None 
 
 
 def without_buttons(doc: dict, note: str) -> dict:
-    """Router call: the same card with its button rows replaced by a note."""
+    """Router call: the same card with its button rows (and any older note) replaced by a note."""
     elements = [
         el
         for el in (doc.get("body") or {}).get("elements") or []
-        if el.get("tag") not in ("column_set", "button", "action")
+        if el.get("tag") not in ("column_set", "button", "action") and el.get("element_id") != "staff_note"
     ]
     elements.append(_md_element(note))
     new = dict(doc)

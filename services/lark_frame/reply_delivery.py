@@ -141,9 +141,9 @@ def typing_reaction(state, app, message_id: str):
                 pass
 
 
-def _choice_buttons(chat_id: str, labels: list[str], bot: str = "") -> list[tuple[str, dict]]:
+def _choice_buttons(chat_id: str, labels: list[str], bot: str = "", asker: str = "") -> list[tuple[str, dict]]:
     return [
-        (label, {"action": "crm_choice", "chat_id": chat_id, "choice": label, "bot": bot})
+        (label, {"action": "crm_choice", "chat_id": chat_id, "choice": label, "bot": bot, "asker": asker})
         for label in labels
     ]
 
@@ -157,15 +157,19 @@ def deliver_reply(
     output: str,
     bot: str = "",
     in_thread: bool = True,
+    asker: str = "",
 ) -> bool:
-    """Service call: one bot answer -> Lark (cards or text). True if sent."""
+    """Service call: one bot answer -> Lark (cards or text). True if sent.
+
+    ``asker`` (open_id): the only person whose tap on a choice button counts.
+    """
     cfg = state.config
     d = lark_cards.parse_directives(output)
     buttons_on = bool(cfg.crm_buttons) and bool(d.buttons)
     access_on = bool(cfg.access_request) and d.access_request
     footer_buttons: list[tuple[str, dict]] = []
     if buttons_on:
-        footer_buttons += _choice_buttons(chat_id, d.buttons, bot)
+        footer_buttons += _choice_buttons(chat_id, d.buttons, bot, asker)
     if access_on:
         footer_buttons.append(
             (lark_cards.ACCESS_REQUEST_LABEL, {"action": "crm_access_request", "chat_id": chat_id})
