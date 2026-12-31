@@ -250,7 +250,7 @@ training/   fine-tune (chưa dùng)
 
 ## 10. Giới hạn hiện tại
 
-- `POST /chat`, tìm web và nghiên cứu chưa chạy với Lark thật hay trên máy chủ.
+- Nghiên cứu web đã chạy thử trên máy chủ, chưa thử bước gửi báo cáo vào Lark.
 - Lượt gọi model của router và flow chưa tính vào ngân sách. Redis tắt thì trần
   ngày không có tác dụng.
 - Cột token trong `llm_usage` trống với model Anthropic; chi phí trong Redis vẫn

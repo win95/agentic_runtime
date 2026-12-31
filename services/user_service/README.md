@@ -169,7 +169,8 @@ data a person may see or edit. The rules live in `crm_authz.py` only.
   `LARK_USER_GATE=staff`, "Đã thêm xong") lets people through when this service
   does not answer, and puts `summary` into each Agent_CRM turn. awing-base
   (`AWING_USER_SERVICE_URL` / `AWING_USER_SERVICE_API_KEY`) asks `scope` and refuses
-  everything when it gets no answer.
+  everything when it gets no answer. Who the requester is comes from a code that
+  lark-frame signs, not from the model (`docs/openmausbot-lark-deploy.md`, section 13).
 
 Manage (inside the container):
 

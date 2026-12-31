@@ -122,7 +122,7 @@ instead; the waiting lines, history and conversation log are the same.
 
 With `LARK_CRM_SCOPE=1` (turn it on together with `AWING_AUTHZ_ENFORCE=1` on awing-base, once the Base roles have members), for each Agent_CRM turn (messages and card actions; not bot-to-bot turns) the frame also adds the person's data scope after the identity line: "Phạm vi dữ liệu CRM của bạn: …", the `summary` of `GET /authz/crm/scope` (cached 1 min): the person's roles on the CRM Base and what each table lets them read / edit. Agent_CRM uses it to refuse over-scope questions; awing-base enforces the same role rules in its tools. When user_service does not answer, the line is left out and the turn goes on.
 
-user_service is optional. When it is not configured, down, or has no record for the sender, the identity line ("Người dùng hiện tại: name (email)") is built from the Lark contact directory instead, for every sender. `LARK_USER_GATE=1` blocks unknown/disabled user_service accounts; `staff` asks user_service whether the sender is in the Staff copy.
+user_service is optional. When it is not configured, down, or has no record for the sender, the identity line ("Người dùng hiện tại: name (email)") is built from the Lark contact directory instead, for every sender. For Agent_CRM the line also carries the signed code of `CRM_REQUESTER_KEY`; without an email there is no code, and awing-base then refuses the CRM call. `LARK_USER_GATE=1` blocks unknown/disabled user_service accounts; `staff` asks user_service whether the sender is in the Staff copy.
 
 ### How turns wait (capacity)
 
@@ -193,6 +193,7 @@ bot's webhook. Bot names must match `name` in OpenMausBot's `/data/bots.json`;
 | `schedule_admin.py` | CRM bot: the `/calendar_bot` card, its admin buttons, and the alerts to CRM admins. |
 | `crm_actions.py` | Card buttons: CRM choices, access request and the admin's answer. |
 | `bot_dialog.py` | Bot-to-bot calls in a group. |
+| `requester_token.py` | CRM bot: signs who is asking, and removes the code from answers. |
 | `mcp_client.py` | Small MCP client for awing-base and the file service. |
 | `log_redaction.py` | Masks credentials in logged URLs. |
 | `mausbot_context.py` | Identity lookup (user_service, cached, fail-open) + per bot+session history (Redis, char cap). |

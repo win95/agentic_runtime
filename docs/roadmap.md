@@ -1,6 +1,6 @@
 # Lộ trình nâng cấp agent runtime
 
-Cập nhật: 2026-12-25. Cỡ việc: *nhỏ* là một thay đổi gọn, *vừa* là vài phần liên
+Cập nhật: 2026-12-31. Cỡ việc: *nhỏ* là một thay đổi gọn, *vừa* là vài phần liên
 quan, *lớn* cần thiết kế trước.
 
 Đích đến: một nền tảng chạy được nhiều agent cho nhân viên Awing, mà chất lượng,
@@ -32,9 +32,9 @@ giai đoạn có điều kiện "xong khi" để biết lúc nào đi tiếp.
 
 | Việc | Vì sao | Cỡ |
 |---|---|---|
-| Gộp nhánh vào `main` | `main` đang sau nhánh làm việc hơn 220 commit, nên không có bản gốc đáng tin để triển khai | Vừa |
-| Thử với Lark thật | Chat, tìm web và nghiên cứu mới chạy với Lark giả lập. Thư mục Drive và Lark Docs đã chạy với Lark thật | Vừa |
-| Chuẩn bị máy chủ | Kiểm tra RAM và ổ đĩa, chạy migration, bật `api`, `postgres`, `mcp-tools`; thêm `worker` nếu dùng nghiên cứu | Vừa |
+| Gộp nhánh vào `main` | `main` đang sau nhánh làm việc hơn 230 commit, nên không có bản gốc đáng tin để triển khai | Vừa |
+| Bật mã người hỏi và khoá awing-base trên máy chủ | Hai bot đã chạy trên máy chủ và nối với Lark thật, nhưng awing-base ở đó chưa kiểm tra ai đang hỏi CRM ([mục 13](openmausbot-lark-deploy.md#13-who-is-asking-and-who-may-call-awing-base)) | Vừa |
+| Gán role trên Lark Base cho nhân viên | Người chưa có role không xem được dữ liệu CRM qua bot | Nhỏ |
 | Đặt `ENVIRONMENT=production` | Ở `dev`, để trống `API_KEY` là tắt luôn kiểm tra key | Nhỏ |
 | Chặn mời người ngoài công ty vào thư mục Drive | Lark không cho đổi cài đặt chia sẻ thư mục qua API, nên người dùng mời được người khác vào thư mục cá nhân. Cần tắt chia sẻ ra ngoài trong Lark Admin | Nhỏ |
 | Trần chi phí khi Redis tắt | Bộ đếm nằm trong Redis; Redis tắt thì không trần ngày nào còn tác dụng | Nhỏ |
@@ -120,7 +120,7 @@ quyền xem.
 |---|---|---|
 | Chạy nhiều bản `api` và `worker` | Hiện mỗi loại một tiến trình trên một máy; worker chết giữa chừng là mất lần chạy đó | Vừa |
 | Tách hàng đợi theo loại việc | Nghiên cứu dài không được chặn việc khác | Nhỏ |
-| Chia nhỏ file lớn | `lark_frame/webhook.py` 2.763 dòng, `subgraph/flow.py` 1.524, `hooks/middleware.py` 1.475 | Vừa |
+| Chia nhỏ file lớn | `lark_frame/webhook.py` 2.829 dòng, `subgraph/flow.py` 1.524, `hooks/middleware.py` 1.475 | Vừa |
 | Quyết giữ hay bỏ phần chưa dùng | Router, flow, chế độ active, capability graph và `training/` hiện không agent nào dùng nhưng vẫn phải bảo trì | Nhỏ |
 | Lịch nâng cấp LangGraph, LangChain, deepagents | Dựa trên CI và eval ở giai đoạn 1; nâng đều tay dễ hơn dồn một lần | Nhỏ, lặp lại |
 | Chọn model theo việc | Có eval rồi mới biết việc nào dùng được model rẻ, việc nào cần model mạnh | Vừa |
@@ -145,7 +145,6 @@ Số hiện tại đo khi chạy thử trên một máy với vài lượt, chư
 
 | Câu hỏi | Trước giai đoạn | Đề xuất |
 |---|---|---|
-| Chạy trên máy chủ hiện có hay máy mới? | 0 | Kiểm tra RAM và ổ đĩa rồi quyết; ổ đĩa máy hiện tại từng gần đầy |
 | Trần tiền mỗi ngày cho toàn hệ thống? | 0 | Bắt đầu với mức mặc định $20 rồi chỉnh theo số thật |
 | Lưu nhật ký hội thoại bao lâu, ai được xem? | 1 | Quyết trước khi lấy câu thật làm bộ chuẩn, và báo cho nhân viên biết |
 | Tài liệu nội bộ nào cho bot đọc trước? | 2 | Một bộ nhỏ, công khai trong công ty, để thử quyền |
@@ -153,6 +152,6 @@ Số hiện tại đo khi chạy thử trên một máy với vài lượt, chư
 
 ## Việc nên làm ngay
 
-1. Mở PR gộp nhánh vào `main`.
-2. Chuẩn bị máy chủ và đặt mật khẩu trong `.env`.
-3. Thử với Lark thật bằng một nhóm nhỏ.
+1. Bật mã người hỏi và khoá awing-base trên máy chủ.
+2. Mở PR gộp nhánh vào `main`.
+3. Cho một nhóm nhỏ dùng hằng ngày và theo dõi hai tuần.
