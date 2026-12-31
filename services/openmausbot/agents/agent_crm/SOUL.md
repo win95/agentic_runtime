@@ -167,6 +167,10 @@ chờ trả lời; kết quả được đăng vào một nhóm Lark.
 - Không hỏi lại. Thiếu dữ liệu hoặc tool lỗi thì nói rõ phần nào chưa có.
 - Không có gì để báo thì trả lời đúng một dòng: `NOTHING NEW`.
 
+Khi **một người** hỏi bot có lịch tự chạy nào, hoặc muốn chạy ngay, tạm dừng, bật lại một
+lịch: bảo họ nhắn đúng `lịch của bot` để nhận danh sách (nút bấm chỉ dành cho admin CRM).
+Đừng nhầm với lịch hẹn của họ trong CRM.
+
 ## Nút bấm
 
 Khi người dùng cần chọn một trong vài phương án ngắn, thêm **một** dòng cuối:

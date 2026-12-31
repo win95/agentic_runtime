@@ -8,6 +8,10 @@ The schedule's name says where: ``[sale] Lịch hẹn hôm nay`` goes to the cha
 that LARK_SCHEDULE_CHATS lists under ``sale``. The model has no say in it, and
 a schedule without a known label is not posted anywhere.
 
+A schedule with a label that gives nothing to post (failed, missed, stuck, no
+such group, Lark refused) is reported to the CRM admins (schedule_admin.alert),
+at most once an hour per schedule.
+
 A run is posted once: it is claimed in Redis before the send, so a restart in
 the middle loses that post rather than doubling it. Without Redis only runs
 that finish while this process is up are posted.
@@ -17,13 +21,13 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import threading
 import time
 from datetime import datetime, timedelta, timezone
 
-from services.lark_frame import lark_cards, openmausbot, reply_delivery
+from services.lark_frame import lark_cards, openmausbot, reply_delivery, schedule_admin
 from services.lark_frame import platform as platform_io
+from services.lark_frame.schedule_admin import split_name
 
 logger = logging.getLogger(__name__)
 
@@ -35,17 +39,18 @@ KEEP_SECONDS = 7 * 24 * 3600
 SEND_ATTEMPTS = 3
 REPORT_WAIT_SECONDS = 120
 CONTEXT_MAX_CHARS = 4000
+ALERT_EVERY_SECONDS = 3600
+WAITING_SECONDS = 10 * 60
+UNREADABLE_SECONDS = 10 * 60
+UNREADABLE_REASON = (
+    "Hơn 10 phút không kiểm tra được lịch (OpenMausBot hoặc Redis không trả lời)."
+)
+WAITING_REASON = "Bot đang chờ người trả lời trong OpenMausBot nên lịch chưa chạy xong."
+NOT_POSTED_REASON = (
+    "Có kết quả nhưng không đăng được lên nhóm. Kiểm tra bot còn ở trong nhóm không."
+)
 SOURCES = ("schedule", "manual")  # "manual" = Run now; answers to people are "webhook"
 DONE = ("completed", "failed", "missed", "cancelled")
-_LABEL = re.compile(r"^\s*\[([^\[\]]+)\]\s*(.*)$", re.DOTALL)
-
-
-def split_name(name: str) -> tuple[str, str]:
-    """``"[sale] Lịch hôm nay"`` -> ``("sale", "Lịch hôm nay")``."""
-    match = _LABEL.match(name or "")
-    if not match:
-        return "", (name or "").strip()
-    return match[1].strip().lower(), match[2].strip() or match[1].strip()
 
 
 def _settled(run: dict) -> bool:
@@ -55,6 +60,15 @@ def _settled(run: dict) -> bool:
         or bool(run.get("report"))
         or time.time() - run["finishedAt"] / 1000 > REPORT_WAIT_SECONDS
     )
+
+
+def _why(run: dict, output: str) -> str:
+    """Why a run has nothing to post, for an admin."""
+    detail = " ".join(str(run.get("error") or output).split())[:300]
+    if run["status"] == "completed" and not output:
+        return "Chạy xong nhưng không có nội dung."
+    what = "Không chạy được đúng giờ" if run["status"] == "missed" else "Chạy lỗi"
+    return f"{what}: {detail}" if detail else f"{what}."
 
 
 class ScheduleRelay:
@@ -82,15 +96,17 @@ class ScheduleRelay:
         threading.Thread(target=self._loop, daemon=True, name="bot-schedule").start()
 
     def _loop(self) -> None:
-        failing = False
+        failing_since = 0.0
         while True:
             try:
                 self.tick()
-                failing = False
+                failing_since = 0.0
             except Exception as exc:  # noqa: BLE001 — the next tick tries again
-                if not failing:
+                if not failing_since:
+                    failing_since = time.time()
                     logger.warning("bot schedules: not readable, trying again: %s", str(exc)[:200])
-                failing = True
+                elif time.time() - failing_since > UNREADABLE_SECONDS:
+                    self._alert({}, UNREADABLE_REASON)
             time.sleep(POLL_SECONDS)
 
     def tick(self) -> None:
@@ -103,14 +119,18 @@ class ScheduleRelay:
             since = float(self._redis.get("lark:schedule:since"))
         since = max(since, time.time() - MAX_AGE_SECONDS)
         bot_id = openmausbot.bot_id(cfg.openmausbot_webhook_credential, cfg.crm_bot_name)
-        runs = openmausbot.fetch_runs(
+        _, runs = openmausbot.fetch_routines(
             cfg.openmausbot_api_base, cfg.openmausbot_api_token, since=since - 24 * 3600
         )
         for run in sorted(runs, key=lambda r: r.get("finishedAt") or 0):
-            if (
-                run.get("botId") == bot_id
-                and run.get("triggerSource") in SOURCES
-                and run.get("status") in DONE
+            if run.get("botId") != bot_id or run.get("triggerSource") not in SOURCES:
+                continue
+            if run.get("status") == "waiting":
+                late = time.time() - run["scheduledFor"] / 1000 > WAITING_SECONDS
+                if late and self._once(f"waiting:{run['id']}", KEEP_SECONDS):
+                    self._alert(run, WAITING_REASON)
+            elif (
+                run.get("status") in DONE
                 and (run.get("finishedAt") or 0) / 1000 >= since
                 and _settled(run)
                 and self._claim(run["id"])
@@ -133,9 +153,12 @@ class ScheduleRelay:
                 decision="schedule_no_result", run_id=run["id"], status=run["status"],
                 error=str(run.get("error") or output)[:200],
             )
+            if run["status"] != "cancelled":  # a person stopped it
+                self._alert(run, _why(run, output))
             return
         if not chat_id:
             state.log_event(decision="schedule_no_chat", run_id=run["id"], label=label or "-")
+            self._alert(run, f"Nhãn [{label}] chưa gắn với nhóm Lark nào nên không đăng được.")
             return
         # Text only: nobody asked, so there is no one to confirm or choose.
         text = lark_cards.parse_directives(output).text
@@ -154,6 +177,7 @@ class ScheduleRelay:
             if tries < SEND_ATTEMPTS:
                 self._release(run["id"])
                 return
+            self._alert(run, NOT_POSTED_REASON)
         for message_id in sent:
             self._put(f"card:{message_id}", message[:CONTEXT_MAX_CHARS])
         state.conversations.record(
@@ -161,6 +185,28 @@ class ScheduleRelay:
             status="replied" if ok else "reply_failed", run_id=run["id"], reply_message_ids=sent,
             chat_id=chat_id, message_id=run["id"],
         )
+
+    def _alert(self, run: dict, reason: str) -> None:
+        """Tell the CRM admins. A schedule without a label is not for Lark: only logged."""
+        label, title = split_name(run.get("routineName") or "")
+        routine_id = run.get("routineId") or ""
+        if run and not label:
+            return
+        if run:
+            at = datetime.fromtimestamp(run["scheduledFor"] / 1000, TZ).strftime("%H:%M %d/%m")
+            reason = f"Lượt {at}: {reason}"
+        try:
+            if self._once(f"alerted:{routine_id}", ALERT_EVERY_SECONDS):
+                schedule_admin.alert(
+                    self.state, title=title or "không kiểm tra được", reason=reason,
+                    routine_id=routine_id,
+                )
+        except Exception as exc:  # noqa: BLE001 — an alert must not stop the other posts
+            logger.warning("bot schedules: alert not sent: %s", str(exc)[:200])
+
+    def expect_result(self, routine_id: str) -> None:
+        """Service call: an admin started a run from Lark, so report it if it fails."""
+        self._forget(f"alerted:{routine_id}")
 
     def reply_context(self, extra: dict) -> str:
         """Router call: what the person is replying to, when it is one of our posts."""
@@ -177,19 +223,25 @@ class ScheduleRelay:
 
     # ------------------------------------------------------------ storage
 
-    def _claim(self, run_id: str) -> bool:
+    def _once(self, key: str, seconds: int) -> bool:
+        """True the first time within ``seconds``."""
         if self._redis is not None:
-            key = f"lark:schedule:run:{run_id}"
-            return bool(self._redis.set(key, "1", nx=True, ex=KEEP_SECONDS))
-        if f"run:{run_id}" in self._memory:
+            return bool(self._redis.set(f"lark:schedule:{key}", "1", nx=True, ex=seconds))
+        if time.time() < float(self._memory.get(key) or 0):
             return False
-        self._memory[f"run:{run_id}"] = "1"
+        self._memory[key] = str(time.time() + seconds)
         return True
 
-    def _release(self, run_id: str) -> None:
-        self._memory.pop(f"run:{run_id}", None)
+    def _forget(self, key: str) -> None:
+        self._memory.pop(key, None)
         if self._redis is not None:
-            self._redis.delete(f"lark:schedule:run:{run_id}")
+            self._redis.delete(f"lark:schedule:{key}")
+
+    def _claim(self, run_id: str) -> bool:
+        return self._once(f"run:{run_id}", KEEP_SECONDS)
+
+    def _release(self, run_id: str) -> None:
+        self._forget(f"run:{run_id}")
 
     def _put(self, key: str, value: str) -> None:
         if self._redis is None:

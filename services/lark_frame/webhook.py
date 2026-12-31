@@ -24,6 +24,7 @@ from services.lark_frame import crm_actions
 from services.lark_frame import deep_research
 from services.lark_frame import lark_cards
 from services.lark_frame import reply_delivery
+from services.lark_frame import schedule_admin
 from services.lark_frame.bot_dialog import BotDialog
 from services.lark_frame.conversation_log import ConversationLog
 from services.lark_frame.mcp_client import ping as mcp_ping
@@ -1823,6 +1824,20 @@ def dispatch_message_to_openmausbot(
             event_id=msg.message_id, decision="crm_empty_guidance", bot=bot, app=app.name
         )
         return 200
+    if app is state.crm_app and cfg.schedule_chats and not from_peer and schedule_admin.is_command(effective_text):
+        if not state.seen.mark_if_absent(state.seen_key(app, msg.message_id)):
+            state.log_event(event_id=msg.message_id, decision="drop", reason="duplicate")
+            return 200
+        threading.Thread(
+            target=schedule_admin.send_list,
+            args=(state, app),
+            kwargs={
+                "chat_id": msg.chat_id, "chat_type": msg.chat_type,
+                "message_id": msg.message_id, "open_id": sender_open_id,
+            },
+            daemon=True,
+        ).start()
+        return 200
     if effective_text.strip().lower().rstrip(".!") in RESET_KEYWORDS:
         if not state.seen.mark_if_absent(state.seen_key(app, msg.message_id)):
             state.log_event(event_id=msg.message_id, decision="drop", reason="duplicate")
@@ -2141,8 +2156,10 @@ def handle_card_action(
             state, union_id, open_id, bot, open_message_id, app
         )
         # The access request / answer buttons are how a blocked person gets
-        # in (and the answer checks the tapper is an admin), so they pass.
-        if action_name not in crm_actions.ACCESS_ACTIONS and _gate_blocks(
+        # in (and the answer checks the tapper is an admin), so they pass;
+        # the schedule buttons check for an admin too.
+        own_check = action_name in crm_actions.ACCESS_ACTIONS or action_name in schedule_admin.ACTIONS
+        if not own_check and _gate_blocks(
             state, bot, result.outcome, result.identity, open_id
         ):
             # Before dedupe-mark: re-click works once access is granted.
@@ -2155,6 +2172,12 @@ def handle_card_action(
                 bot=bot,
                 app=app.name,
                 chat_id=chat_id,
+            )
+            return
+        if action_name in schedule_admin.ACTIONS:
+            schedule_admin.handle_tap(
+                state, app, action=action_name, value=value, card_message_id=open_message_id,
+                chat_id=chat_id, open_id=open_id,
             )
             return
         if action_name in crm_actions.FRAME_ACTIONS:

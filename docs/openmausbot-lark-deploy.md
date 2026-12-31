@@ -429,6 +429,20 @@ A schedule belongs to the bot, not to a person. OpenMausBot runs it and
 5. Press **Run now**: the result reaches the group within about 30 seconds of the
    run's end.
 
+**Seen and managed on Lark.** Send `lịch của bot` to *AI Assistant CRM* (in a group,
+@-mention it): a card lists the schedules, their next run and how the last one went.
+CRM admins (`LARK_CRM_ADMIN_EMAILS`, or the `crm_admin` permission in `user-service`)
+also get **Chạy ngay** and **Tạm dừng** / **Bật lại**; anyone else tapping them is refused.
+Schedules without a label are listed only for an admin asking in a private chat.
+Creating and editing a schedule stays in OpenMausBot.
+
+**Errors go to the CRM admins**, in a private message with **Chạy lại** and **Tạm dừng
+lịch**: the run failed, was missed or waits for an answer in OpenMausBot, it ended
+empty, its label has no group, or Lark refused the post three times. At most one
+message an hour per schedule. Without a CRM admin nobody is told: look for
+`decision=schedule_alert … sent=False`. Each admin must have the app available to them
+on Lark to receive it.
+
 Only finished runs with a result are posted. Look for `decision=schedule_…` in the
 `lark-frame` log: `schedule_no_result` (failed, missed or cancelled),
 `schedule_nothing_new`, `schedule_no_chat` (unknown label), `schedule_post_failed` (the
