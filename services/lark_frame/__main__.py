@@ -10,6 +10,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from runtime.env_secrets import getenv_secret
+from services.lark_frame.bot_schedule import parse_chats
 from services.lark_frame.log_redaction import install_secret_redaction
 from services.lark_frame.webhook import MISSION_ID, FrameConfig, FrameState, run_webhook
 
@@ -58,6 +59,15 @@ def _runtime_bots() -> dict:
             ", ".join(bots),
         )
     return bots
+
+
+def _schedule_chats() -> dict:
+    """LARK_SCHEDULE_CHATS; a bad value turns the feature off, not the frame."""
+    try:
+        return parse_chats(_env("LARK_SCHEDULE_CHATS", ""))
+    except ValueError as exc:
+        logger.error("LARK_SCHEDULE_CHATS is not valid (%s) — schedule results stay in OpenMausBot", exc)
+        return {}
 
 
 def load_config() -> FrameConfig:
@@ -222,6 +232,7 @@ def load_config() -> FrameConfig:
         file_intake=_flag("LARK_FILE_INTAKE"),
         file_intake_dir=_env("LARK_FILE_INTAKE_DIR", "/input") or "/input",
         file_intake_max_bytes=int(_env("LARK_FILE_INTAKE_MAX_BYTES", str(20 * 1024 * 1024)) or 20 * 1024 * 1024),
+        schedule_chats=_schedule_chats(),
         awing_base_mcp_url=_env("AWING_BASE_MCP_URL", "").strip(),
     )
 

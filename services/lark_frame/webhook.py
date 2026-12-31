@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 
 from services.lark_frame import openmausbot as omb_io
 from services.lark_frame import platform as platform_io
+from services.lark_frame import bot_schedule
 from services.lark_frame import chat_welcome
 from services.lark_frame import crm_actions
 from services.lark_frame import deep_research
@@ -283,6 +284,9 @@ class FrameConfig:
     # on together with AWING_AUTHZ_ENFORCE=1 on awing-base: before the roles
     # have members, the line makes the bot refuse everybody.
     crm_scope: bool = False
+    # LARK_SCHEDULE_CHATS: label -> chat id for the results of the CRM bot's own
+    # schedules (bot_schedule.py). Empty = off.
+    schedule_chats: dict = field(default_factory=dict)
     # awing-base MCP, for the awing_base flag in /healthz. Empty = off.
     awing_base_mcp_url: str = ""
     # LARK_FILE_INTAKE: a file / image sent 1-1 to the CRM bot, or to a bot
@@ -405,6 +409,7 @@ class FrameState:
         self._contacts_lock = threading.Lock()
         self.cards = reply_delivery.CardCache(redis_client=getattr(self.seen, "_redis", None))
         self.ops = reply_delivery.OpsAlerter()
+        self.schedules = bot_schedule.ScheduleRelay(self)
         self.bot_dialog = (
             BotDialog(config.bot_dialog_max_turns, config.bot_dialog_peers) if config.bot_dialog else None
         )
@@ -1674,6 +1679,8 @@ def _forward_turn(
         crm = _is_crm_bot(state, bot)
         if crm and not from_peer:
             blocks.insert(1, _scope_block(state, identity, extra))
+        if crm:
+            blocks.append(state.schedules.reply_context(extra))
         blocks.append(CRM_FILE_LINK_GUIDANCE.format(chat_id=chat_id) if crm else _assistant_guidance(state))
         output = forward_to_openmausbot(
             state,
@@ -2743,6 +2750,7 @@ def run_webhook(state: FrameState) -> None:
     state.ensure_all_bot_open_ids()
     state.start_bot_limit_sync()
     deep_research.resume(state)
+    state.schedules.start()
     if state.crm_app:
         state.staff.start()  # feed the CRM authorization center (user-service)
     if state.crm_app and not (

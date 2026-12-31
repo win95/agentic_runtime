@@ -429,6 +429,7 @@ async def run_channel(state: FrameState) -> None:
     state.ensure_all_bot_open_ids()
     state.start_bot_limit_sync()
     deep_research.resume(state)
+    state.schedules.start()
     if state.crm_app:
         state.staff.start()  # feed the CRM authorization center (user-service)
     threads = [

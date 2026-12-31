@@ -160,6 +160,24 @@ def fetch_thread_limit(api_base: str, token_file: str | Path | None = None) -> i
     return value if isinstance(value, int) and value > 0 else None
 
 
+def bot_id(credential_file: str | Path, bot: str) -> str:
+    """OpenMausBot's id of a bot, from the manifest its bootstrap wrote."""
+    found = str(_load_credential(credential_file, bot).get("botId") or "")
+    if not found:
+        raise ValueError(f"OpenMausBot manifest has no botId for {bot!r}")
+    return found
+
+
+def fetch_runs(api_base: str, token_file: str | Path | None, *, since: float) -> list[dict]:
+    """Runs scheduled for ``since`` (epoch seconds) or later, up to now."""
+    query = f"from={int(since * 1000)}&to={int(time.time() * 1000)}"
+    request = urllib.request.Request(
+        f"{api_base.rstrip('/')}/api/routines?{query}", headers=_api_headers(token_file)
+    )
+    with urllib.request.urlopen(request, timeout=15) as response:
+        return json.loads(response.read().decode("utf-8")).get("runs") or []
+
+
 def wait_for_output(
     api_base: str,
     run_id: str,

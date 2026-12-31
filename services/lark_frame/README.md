@@ -155,6 +155,7 @@ A turn refused at either line is written to the conversation log with status `qu
 | `LARK_WELCOME=1` | Bots on the agent runtime, WebSocket transport: a greeting when someone opens an empty 1-1 chat and when the bot joins a group. Needs the events `im.chat.access_event.bot_p2p_chat_entered_v1` and `im.chat.member.bot.added_v1`. |
 | `LARK_RESEARCH_MISSION` | Bots on the agent runtime: mission id (`lark_research`) that turns on web research. The bot agrees on a topic, answers `[[NGHIEN_CUU: topic]]`, and the frame runs the mission through `POST /executions`, waits, and sends a summary plus a Lark Doc of the asker's (`FILES_MCP_SERVER_URL` + `FILE_LINK_MCP_TOKEN`), or the whole report when there is no Doc. One research per person at a time; running ones survive a frame restart (Redis). Needs the `worker`. Empty (default) = off. |
 | `LARK_FOLLOW_UPS=1` | Bots on the agent runtime, 1-1 chats: `[[GOI_Y: A \| B]]` -> up to three Lark follow-up bubbles; a tap sends the text as the user. Such an answer is a plain reply, not a thread reply, because Lark only takes bubbles under the latest message. |
+| `LARK_SCHEDULE_CHATS` | JSON `{"<label>": "oc_<chat id>"}`. Results of the CRM bot's own OpenMausBot schedules are posted by the CRM app in the chat whose label starts the schedule's name (`[sale] …`). Failed, empty and "nothing new" runs are only logged. A person who replies under such a post gets it as context. |
 | `LARK_CRM_BUTTONS=1` | `[[NUT: A \| B]]` at the end of an answer -> one-tap buttons; the first tap wins, the card shows "Đã chọn: X", the bot receives `[Bấm nút] X`. Needs card callbacks on the CRM app. |
 | `LARK_ACCESS_REQUEST=1` + `LARK_CRM_ADMIN_EMAILS` (+ `LARK_CRM_STAFF_URL`) | `[[XIN_QUYEN]]` -> "Gửi yêu cầu cấp quyền"; admins get the requester's name/email with "Mở bảng Staff" (link), "Đã thêm xong" and "Từ chối". The admin adds the Staff row on Lark Base (no write tool), then "Đã thêm xong" syncs Staff into user_service and checks the row exists and tells the requester. |
 | `AWING_BASE_MCP_URL` | Reads the Staff table to sync into user_service; also adds `awing_base` (true/false, checked once a minute) to `/healthz`. Compose default `http://host.docker.internal:8008/mcp`. |
@@ -186,6 +187,7 @@ bot's webhook. Bot names must match `name` in OpenMausBot's `/data/bots.json`;
 | `reply_delivery.py` / `lark_cards.py` | How an answer reaches Lark: cards, tables, charts, buttons, friendly errors, typing reaction; parsing of the `[[…]]` directives. |
 | `chat_welcome.py` | Runtime bots: greeting, follow-up bubbles, rich-text messages, notice for unreadable types. |
 | `deep_research.py` | Runtime bots: starts the research mission, waits, delivers the report. |
+| `bot_schedule.py` | CRM bot: polls finished schedule runs of OpenMausBot and posts them in Lark groups. |
 | `crm_actions.py` | Card buttons: CRM choices, access request and the admin's answer. |
 | `bot_dialog.py` | Bot-to-bot calls in a group. |
 | `mcp_client.py` | Small MCP client for awing-base and the file service. |

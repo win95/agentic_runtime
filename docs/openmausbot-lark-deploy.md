@@ -390,6 +390,41 @@ To go back to OpenMausBot, remove `LARK_RUNTIME_BOTS` and recreate
 `lark-frame`. The bot's instructions are in `seeds/agents/lark_assistant.yaml`
 here and in its soul on OpenMausBot; keep both in step while both are in use.
 
+## 11) Schedules of Agent_CRM, results in Lark groups (optional)
+
+A schedule belongs to the bot, not to a person. OpenMausBot runs it and
+`lark-frame` posts the result in a Lark group (`services/lark_frame/bot_schedule.py`).
+
+1. **An identity for the bot.** `awing-base` refuses a CRM call without a
+   `requester`, and a schedule has nobody asking. On Lark Base, add a row for the
+   bot in **Staff** with its own email, and give it a **view-only** role. Do not
+   use a person's email: the schedule would change with that person's role.
+2. **The groups.** Add the bot *AI Assistant CRM* to each group. Everyone in the
+   group reads the result, whatever their own role on Lark Base allows.
+3. In `.env.lark-frame`, then recreate `lark-frame`:
+
+   ```env
+   LARK_SCHEDULE_CHATS={"sale":"oc_xxx","leader":"oc_yyy"}
+   ```
+
+4. In OpenMausBot, **Automations > Schedule**, bot `Agent_CRM`. The name starts with
+   the label, e.g. `[sale] Lịch hẹn hôm nay`. Timezone `Asia/Ho_Chi_Minh`. The
+   instructions start with the bot's identity:
+
+   ```text
+   Lượt chạy theo lịch. Người dùng hiện tại: Agent_CRM (<email of the bot>).
+   Liệt kê lịch hẹn hôm nay của cả đội, sắp theo giờ, kèm người phụ trách và khách hàng.
+   ```
+
+5. Press **Run now**: the result reaches the group within about 30 seconds of the
+   run's end.
+
+Only finished runs with a result are posted. Look for `decision=schedule_…` in the
+`lark-frame` log: `schedule_no_result` (failed, missed or cancelled),
+`schedule_nothing_new`, `schedule_no_chat` (unknown label), `schedule_post_failed` (the
+bot is not in the group). Results from before the feature was first turned on, or more
+than 12 hours old, are not posted.
+
 ## Operations / caveats
 
 - **Single consumer rule:** never run this `lark-frame` and the legacy
