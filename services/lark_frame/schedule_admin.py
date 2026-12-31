@@ -1,6 +1,6 @@
 """The CRM bot's schedules, seen and managed from Lark.
 
-- «lịch của bot» sent to the CRM bot answers with a card: each schedule, when
+- ``/calendar_bot`` sent to the CRM bot answers with a card: each schedule, when
   it runs next, how the last run went. Schedules that post in no Lark group are
   listed only for a CRM admin asking in a private chat.
 - CRM admins get buttons there: run now, pause, resume. Who taps is checked
@@ -18,7 +18,6 @@ import logging
 import re
 import threading
 import time
-import unicodedata
 from datetime import datetime, timedelta, timezone
 
 from services.lark_frame import crm_actions, lark_cards, openmausbot
@@ -27,7 +26,7 @@ from services.lark_frame import platform as platform_io
 logger = logging.getLogger(__name__)
 
 TZ = timezone(timedelta(hours=7))
-KEYWORDS = frozenset({"lịch của bot", "lịch tự chạy", "/lịch", "/lich"})
+COMMAND = "/calendar_bot"
 ACTIONS = {"schedule_run": "chạy", "schedule_pause": "tạm dừng", "schedule_resume": "bật lại"}
 MAX_LISTED = 12
 DOUBLE_TAP_SECONDS = 10
@@ -57,7 +56,7 @@ def split_name(name: str) -> tuple[str, str]:
 
 def is_command(text: str) -> bool:
     """Router call: is this message asking for the schedule card?"""
-    return unicodedata.normalize("NFC", text or "").strip().lower().rstrip(".!?") in KEYWORDS
+    return (text or "").strip().lower() == COMMAND
 
 
 def is_admin(state, app, open_id: str) -> bool:
@@ -198,7 +197,7 @@ def _card(state, *, chat_id: str, manage: bool, everything: bool, note: str = ""
 
 
 def send_list(state, app, *, chat_id: str, chat_type: str, message_id: str, open_id: str) -> None:
-    """Service call: answer «lịch của bot»."""
+    """Service call: answer ``/calendar_bot``."""
     try:
         manage = is_admin(state, app, open_id)
         doc = _card(state, chat_id=chat_id, manage=manage, everything=manage and chat_type == "p2p")

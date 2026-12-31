@@ -429,7 +429,7 @@ A schedule belongs to the bot, not to a person. OpenMausBot runs it and
 5. Press **Run now**: the result reaches the group within about 30 seconds of the
    run's end.
 
-**Seen and managed on Lark.** Send `lịch của bot` to *AI Assistant CRM* (in a group,
+**Seen and managed on Lark.** Send `/calendar_bot` to *AI Assistant CRM* (in a group,
 @-mention it): a card lists the schedules, their next run and how the last one went.
 CRM admins (`LARK_CRM_ADMIN_EMAILS`, or the `crm_admin` permission in `user-service`)
 also get **Chạy ngay** and **Tạm dừng** / **Bật lại**; anyone else tapping them is refused.
