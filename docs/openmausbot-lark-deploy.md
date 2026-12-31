@@ -183,7 +183,7 @@ restart `openmausbot`:
 "awing-base": {
   "type": "http",
   "url": "http://10.200.2.1:18008/mcp",
-  "headers": {},
+  "headers": {"Authorization": "Bearer <key of the bot>"},
   "enabled": true
 }
 ```
@@ -191,6 +191,8 @@ restart `openmausbot`:
 ```sh
 docker compose -f docker-compose.openmausbot.yml restart openmausbot
 ```
+
+The key comes from `awing-base/scripts/mint-mcp-jwt.sh agent-crm` (section 13).
 
 Security note: the proxy has no auth; bind it only to a private docker-bridge
 address, not `0.0.0.0`.
@@ -403,7 +405,8 @@ A schedule belongs to the bot, not to a person. OpenMausBot runs it and
    echo "AWING_BOT_REQUESTER=agent-crm-$(openssl rand -hex 16)"
    ```
 
-   This identity needs no **Staff** row and has full rights on the whole CRM.
+   This identity needs no **Staff** row, reads the whole CRM and writes nothing:
+   awing-base refuses every create, update and delete made with it.
    Treat the value as a password: it belongs in that file and in the schedule
    prompts, never in the bot's SOUL or in a chat. Whoever can open OpenMausBot
    can read it there.
@@ -471,6 +474,47 @@ than 12 hours old, are not posted.
   include it in backups.
 
 A calendar failure never blocks the CRM write; the bot says the event was not synced.
+
+## 13. Who is asking, and who may call awing-base
+
+The model fills in the tool arguments, so an email in `requester` proves nothing. Two
+checks stand outside the model.
+
+**Signed requester.** `lark-frame` knows the sender from Lark. It adds a code to
+Agent_CRM's prompt, `<email>~<expiry>~<signature>`, valid 30 minutes
+(`CRM_REQUESTER_TTL_SECONDS`). The bot copies it into `requester` (CRM tools) and `email`
+(file tools); `awing-base` and `file-link-mcp` verify it. Codes are removed from the
+answer before it is sent or logged.
+
+| Where | Variable |
+|---|---|
+| `.env` | `CRM_REQUESTER_KEY` = `openssl rand -hex 32`; `CRM_REQUESTER_ENFORCE=1` for `file-link-mcp` |
+| `awing-base/config/awing-base.env` | `AWING_REQUESTER_KEY` = the same value; `AWING_REQUESTER_ENFORCE=1` |
+
+Without the two `ENFORCE` flags a bare email is still accepted. Never put the key in the
+bot's container, its SOUL or a schedule prompt. When `user-service` is down there is no
+email to sign, so CRM questions are refused until it is back.
+
+**A key for each caller.** `awing-base` does not start over HTTP without
+`config/jwt/key`. Mint the keys on the machine that runs it:
+
+```bash
+cd awing-base && ./scripts/gen-jwt-key.sh      # once
+export AWING_MCP_JWT_TTL_SECONDS=31536000      # one year; note the date
+./scripts/mint-mcp-jwt.sh agent-crm            # OpenMausBot, mcpServers headers (section 7)
+./scripts/mint-mcp-jwt.sh lark-frame service   # .env.lark-frame: AWING_BASE_MCP_TOKEN
+```
+
+Only the `service` key reads the full Staff and role lists; do not give it to the bot.
+
+**Turning it on without a gap.** Update `awing-base` with `AWING_MCP_ALLOW_OPEN=1` and the
+requester key but no `ENFORCE`; give every caller its key; update `lark-frame`,
+`file-link-mcp` and the SOUL; try a question, a write and a schedule; then remove
+`AWING_MCP_ALLOW_OPEN`, set the two `ENFORCE` flags and restart. To go back, undo that
+last step.
+
+`crm-notifier` needs `AWING_BASE_MCP_TOKEN` and `CRM_REQUESTER_KEY` too; the compose file
+does not pass them, so add them in an override file when that service is used.
 
 ## Operations / caveats
 

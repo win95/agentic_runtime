@@ -35,6 +35,8 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from services.file_link_mcp import requester_token
+
 logger = logging.getLogger(__name__)
 
 # Service call: env config, reusing the platform MINIO_* names.
@@ -413,7 +415,9 @@ def upload_file_for_download(
     destination: ``auto`` (default: drive, then chat, then link),
     ``drive`` (Lark Drive folder, durable), ``chat`` (file message in the
     chat, needs chat_id), ``link`` (download link, expires in 24 h).
-    folder: ``personal`` (needs the user's email) or ``team`` (needs team,
+    email: the current user's requester code, copied as is from the "Người
+    dùng hiện tại" line (their email when that line has no code).
+    folder: ``personal`` (needs email) or ``team`` (needs team,
     the user's own Dept, e.g. "GBP"; share_with = recipients' emails).
     Only the user and these recipients can open the file.
     as_excel: write a plain UTF-8 CSV and pass as_excel=true to deliver it
@@ -425,6 +429,10 @@ def upload_file_for_download(
     Tell the user how it was delivered (``delivered_via``) and give the
     ``url`` when there is one; mention ``fallback_errors`` only if all failed.
     """
+    try:
+        email = requester_token.resolve(email)
+    except requester_token.Refused as exc:
+        return _error(str(exc))
     return deliver_impl(path, destination, folder, email, team, share_with, chat_id, as_excel, as_doc, confirm, content)
 
 
@@ -615,8 +623,9 @@ def workspace_files(
     action: ``list`` (newest first, with folder_url to give the user) or
     ``fetch`` (download the newest file whose name contains ``name``; online
     Sheets/Docs/Base are exported to xlsx/docx) -> returns ``path`` under
-    /home/node/input to read. folder: ``personal`` (email of the current
-    user) or ``team`` (team = Dept, e.g. "GBP"). The folder is created and
+    /home/node/input to read. email: the current user's requester code,
+    copied as is from the "Người dùng hiện tại" line (their email when that
+    line has no code). folder: ``personal`` or ``team`` (team = Dept, e.g. "GBP"). The folder is created and
     shared on first use, so ``list`` also tells a new user where to put files.
     Without a file system of your own: as_text=true returns the content as
     ``text`` (Excel as CSV, Word, PDF, text files); with it, ``fetch`` and
@@ -634,6 +643,10 @@ def workspace_files(
     what would change or who would see it, and call again with confirm=true
     only after they agree.
     """
+    try:
+        email = requester_token.resolve(email)
+    except requester_token.Refused as exc:
+        return _error(str(exc))
     return workspace_files_impl(action, folder, email, team, name, limit, section, path, share_with, can_edit, confirm, content, as_text)
 
 

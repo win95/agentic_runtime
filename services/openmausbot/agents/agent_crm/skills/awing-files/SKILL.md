@@ -35,7 +35,7 @@ Lark Drive > **Được chia sẻ với tôi**. Thư mục nhóm không chia s�
 2. Gọi (một lần, sau khi file đã ghi xong):
    ```text
    upload_file_for_download(path, destination="auto", as_excel=<true nếu người dùng cần Excel>,
-       folder="personal", email=<email người dùng hiện tại>, chat_id=<chat_id trong hướng dẫn>)
+       folder="personal", email=<mã requester>, chat_id=<chat_id trong hướng dẫn>)
    ```
    - Báo cáo của cả phòng: `folder="team", team=<Dept>, share_with=[email các thành viên]`
      (lấy bằng `crm_lookup(kind="staff", dept=<Dept>)`). Chỉ gửi được cho phòng của chính
@@ -68,7 +68,7 @@ khi họ yêu cầu báo cáo mới.
 1. **Tạo**: ghi Markdown vào `/home/node/output/<tên>.md`: dòng đầu `# Tên báo cáo` (có ngày
    hoặc kỳ), mỗi phần một `## Mục`. Tách mục số liệu (bạn cập nhật) khỏi mục nhận xét, đề xuất
    (người dùng viết). Rồi gọi
-   `upload_file_for_download(path, as_doc=true, folder="personal", email=<email người dùng hiện tại>)`.
+   `upload_file_for_download(path, as_doc=true, folder="personal", email=<mã requester>)`.
    Đưa `url`, nói họ sửa trực tiếp được. Chỉ người yêu cầu mở được file.
    Biểu đồ chưa đưa vào Docs được: dùng bảng, biểu đồ vẽ trong chat.
 2. **Đọc lại**: luôn `workspace_files(action="read", email=…, name=<tên hoặc link>)` trước khi

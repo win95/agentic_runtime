@@ -187,8 +187,11 @@ class IdentityResolver:
             return json.loads(response.read().decode("utf-8") or "{}")
 
 
-def identity_block(identity: dict | None) -> str:
-    """Service call: one-line identity note for the instruction, or empty."""
+def identity_block(identity: dict | None, requester: str = "") -> str:
+    """Service call: one-line identity note for the instruction, or empty.
+
+    ``requester``: the signed code (requester_token.sign) the CRM bot passes
+    to its tools as proof of who is asking."""
     if not identity:
         return ""
     name = identity.get("display_name") or ""
@@ -205,7 +208,14 @@ def identity_block(identity: dict | None) -> str:
     perms = [p for p in identity.get("permissions") or [] if p]
     if perms:
         parts.append(f"quyền bot: {', '.join(perms)}")
-    return " ".join(parts) + "."
+    line = " ".join(parts) + "."
+    if requester:
+        line += (
+            f" Mã requester: {requester}\n"
+            "(Chép nguyên mã này vào tham số `requester` của tool CRM và `email` của tool file; "
+            "không đưa mã vào câu trả lời hay vào file.)"
+        )
+    return line
 
 
 class HistoryStore:
@@ -391,8 +401,9 @@ class StaffSync:
     and on demand (``sync_now``).
     """
 
-    def __init__(self, mcp_url: str = "", user_service_url: str = "", api_key: str = "", client_factory=None):
+    def __init__(self, mcp_url: str = "", user_service_url: str = "", api_key: str = "", client_factory=None, mcp_token: str = ""):
         self.mcp_url = mcp_url or ""
+        self.mcp_token = mcp_token or ""
         self.base_url = (user_service_url or "").rstrip("/")
         self.api_key = api_key or ""
         self._factory = client_factory
@@ -408,9 +419,9 @@ class StaffSync:
     def _client(self, timeout: float = 30.0):
         if self._factory:
             return self._factory()
-        from services.lark_frame.mcp_client import McpClient
+        from services.lark_frame.mcp_client import McpClient, bearer
 
-        return McpClient(self.mcp_url, timeout=timeout)
+        return McpClient(self.mcp_url, timeout=timeout, headers=bearer(self.mcp_token))
 
     def sync_roles(self) -> bool:
         """Service call: read the Base permission roles now and push them. -> pushed?

@@ -10,6 +10,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from runtime.env_secrets import getenv_secret
+from services.lark_frame import requester_token
 from services.lark_frame.bot_schedule import parse_chats
 from services.lark_frame.log_redaction import install_secret_redaction
 from services.lark_frame.webhook import MISSION_ID, FrameConfig, FrameState, run_webhook
@@ -39,6 +40,14 @@ def load_env_file(path: Path | None = None) -> Path | None:
         return None
     load_dotenv(env_path, override=False)
     return env_path
+
+
+def _requester_key() -> str:
+    """CRM_REQUESTER_KEY; a short key is a mistake, not a weaker setting."""
+    key = _env("CRM_REQUESTER_KEY", "").strip()
+    if key and len(key) < requester_token.KEY_MIN_LENGTH:
+        raise SystemExit(f"CRM_REQUESTER_KEY must have at least {requester_token.KEY_MIN_LENGTH} characters")
+    return key
 
 
 def _runtime_bots() -> dict:
@@ -234,6 +243,9 @@ def load_config() -> FrameConfig:
         file_intake_max_bytes=int(_env("LARK_FILE_INTAKE_MAX_BYTES", str(20 * 1024 * 1024)) or 20 * 1024 * 1024),
         schedule_chats=_schedule_chats(),
         awing_base_mcp_url=_env("AWING_BASE_MCP_URL", "").strip(),
+        awing_base_mcp_token=_env("AWING_BASE_MCP_TOKEN", "").strip(),
+        crm_requester_key=_requester_key(),
+        crm_requester_ttl=int(_env("CRM_REQUESTER_TTL_SECONDS", "") or requester_token.TTL_SECONDS),
     )
 
 

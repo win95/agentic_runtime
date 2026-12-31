@@ -24,6 +24,7 @@ from services.lark_frame import crm_actions
 from services.lark_frame import deep_research
 from services.lark_frame import lark_cards
 from services.lark_frame import reply_delivery
+from services.lark_frame import requester_token
 from services.lark_frame import schedule_admin
 from services.lark_frame.bot_dialog import BotDialog
 from services.lark_frame.conversation_log import ConversationLog
@@ -118,7 +119,7 @@ ASSISTANT_CRM_GUIDANCE = (
 CRM_FILE_LINK_GUIDANCE = (
     "File: tạo file cho người dùng thì ghi vào /home/node/output/ rồi gọi "
     "upload_file_for_download(path, destination=\"auto\", folder=\"personal\", "
-    "email=<email người dùng hiện tại>, chat_id=\"{chat_id}\"); báo người dùng file "
+    "email=<mã requester ở dòng Người dùng hiện tại, không có mã thì email>, chat_id=\"{chat_id}\"); báo người dùng file "
     "được gửi bằng cách nào (delivered_via) và đưa url nếu có. Người dùng gửi file "
     "cho bạn bằng cách đính kèm trong chat 1-1 hoặc bỏ vào thư mục Lark Drive của "
     "họ (workspace_files action=list/fetch); file nằm dưới /home/node/input/. "
@@ -290,6 +291,12 @@ class FrameConfig:
     schedule_chats: dict = field(default_factory=dict)
     # awing-base MCP, for the awing_base flag in /healthz. Empty = off.
     awing_base_mcp_url: str = ""
+    # Key (JWT, scope "service") for awing-base; "" = no Authorization header.
+    awing_base_mcp_token: str = field(default="", repr=False)
+    # CRM_REQUESTER_KEY: signs who is asking for the CRM bot's tools
+    # (requester_token.py). "" = the bot only gets the email.
+    crm_requester_key: str = field(default="", repr=False)
+    crm_requester_ttl: int = requester_token.TTL_SECONDS
     # LARK_FILE_INTAKE: a file / image sent 1-1 to the CRM bot, or to a bot
     # on the agent runtime, is saved to
     # file_intake_dir (shared volume, /home/node/input in OpenMausBot) and
@@ -397,7 +404,8 @@ class FrameState:
         # user-service is the CRM authorization center: StaffSync feeds it the
         # Staff table, CrmAuthz asks it who is in.
         self.staff = StaffSync(
-            config.awing_base_mcp_url, config.user_service_url, config.user_service_api_key
+            config.awing_base_mcp_url, config.user_service_url, config.user_service_api_key,
+            mcp_token=config.awing_base_mcp_token,
         )
         self.crm_authz = CrmAuthz(config.user_service_url, config.user_service_api_key)
         self.history = HistoryStore(
@@ -1423,6 +1431,8 @@ def _ask_openmausbot(
         timeout=cfg.openmausbot_reply_timeout,
         token_file=cfg.openmausbot_api_token,
     )
+    # The signed code never leaves this frame: not to Lark, history or the log.
+    output = requester_token.scrub(output)
     turn["output"] = output
     if not output:
         turn["status"] = "no_output"
@@ -1673,7 +1683,7 @@ def _forward_turn(
     """Service call: one user turn with history."""
     with state.history.lock(bot, session_id):
         blocks = [
-            identity_block(identity),
+            _identity_line(state, bot, identity),
             state.history.load_block(bot, session_id),
         ]
         if dialog_root:
@@ -1707,6 +1717,15 @@ def _forward_turn(
                 text=text,
                 reply=output,
             )
+
+
+def _identity_line(state, bot: str, identity: dict | None) -> str:
+    """Service call: who is asking; the CRM bot also gets the signed code."""
+    code = ""
+    if _is_crm_bot(state, bot):
+        cfg = state.config
+        code = requester_token.sign(cfg.crm_requester_key, (identity or {}).get("email") or "", cfg.crm_requester_ttl)
+    return identity_block(identity, code)
 
 
 def _scope_block(state, identity: dict | None, extra: dict | None) -> str:
@@ -2199,7 +2218,7 @@ def handle_card_action(
         if dedupe_key and not state.seen.mark_if_absent(dedupe_key):
             state.log_event(decision="drop", reason="duplicate_card")
             return
-        blocks = [identity_block(result.identity)]
+        blocks = [_identity_line(state, bot, result.identity)]
         if not _is_crm_bot(state, bot):
             blocks.append(_assistant_guidance(state))
         else:
@@ -2552,7 +2571,7 @@ def _awing_base_health(state: FrameState):
         return None
     now = time.time()
     if now - _AWING_HEALTH["at"] > 60:
-        _AWING_HEALTH["ok"] = mcp_ping(url)
+        _AWING_HEALTH["ok"] = mcp_ping(url, token=state.config.awing_base_mcp_token)
         _AWING_HEALTH["at"] = now
         if _AWING_HEALTH["ok"] is False and state.config.friendly_errors:
             state.ops.alert(state, "awing_base_down", f"awing-base MCP không trả lời: {url}")

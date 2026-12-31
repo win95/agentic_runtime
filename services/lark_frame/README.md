@@ -159,6 +159,8 @@ A turn refused at either line is written to the conversation log with status `qu
 | `LARK_CRM_BUTTONS=1` | `[[NUT: A \| B]]` at the end of an answer -> one-tap buttons; only the person the bot answered may tap, once per card; the card shows "Đã chọn: X", the bot receives `[Bấm nút] X` with the text of that card. Needs card callbacks on the CRM app. |
 | `LARK_ACCESS_REQUEST=1` + `LARK_CRM_ADMIN_EMAILS` (+ `LARK_CRM_STAFF_URL`) | `[[XIN_QUYEN]]` -> "Gửi yêu cầu cấp quyền"; admins get the requester's name/email with "Mở bảng Staff" (link), "Đã thêm xong" and "Từ chối". The admin adds the Staff row on Lark Base (no write tool), then "Đã thêm xong" syncs Staff into user_service and checks the row exists and tells the requester. |
 | `AWING_BASE_MCP_URL` | Reads the Staff table to sync into user_service; also adds `awing_base` (true/false, checked once a minute) to `/healthz`. Compose default `http://host.docker.internal:8008/mcp`. |
+| `AWING_BASE_MCP_TOKEN` | Key for awing-base (JWT with scope `service`): the Staff / role sync and the health check send it. |
+| `CRM_REQUESTER_KEY` | Signs who is asking for the tools of Agent_CRM (`requester_token.py`), at least 32 characters, same value as `AWING_REQUESTER_KEY` on awing-base. Empty = the bot only gets the email. `CRM_REQUESTER_TTL_SECONDS` (1800) = how long a code is valid. |
 
 Without a flag the directive is removed and replaced by text, so a soul that emits it never leaks `[[…]]`. Bot open_ids that fail at startup are retried every 60 s.
 
