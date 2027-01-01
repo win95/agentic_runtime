@@ -2,76 +2,79 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
+from types import SimpleNamespace
 
-from app import schemas
-from app.core.db import get_db
+from fastapi import APIRouter, Depends
+
+from app.core.exceptions import not_found, raise_mapped, require_found
 from app.core.security import require_api_key
-from app.services import schedule_service
+from app.dependencies import get_schedule_service
+from app.schemas.schedule import ScheduleCreate, ScheduleRead, ScheduleUpdate
 
 router = APIRouter(
     prefix="/schedules", tags=["schedules"], dependencies=[Depends(require_api_key)]
 )
 
 
-@router.post("", response_model=schemas.ScheduleRead, status_code=201)
-def create_schedule(payload: schemas.ScheduleCreate, db: Session = Depends(get_db)):
-    try:
-        schedule = schedule_service.create_schedule(db, payload.model_dump())
-    except schedule_service.InvalidCronError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except schedule_service.ScheduleMissionNotFoundError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return schedule
-
-
-@router.get("", response_model=list[schemas.ScheduleRead])
-def list_schedules(db: Session = Depends(get_db)):
-    return schedule_service.list_schedules(db)
-
-
-@router.get("/{schedule_id}", response_model=schemas.ScheduleRead)
-def get_schedule(schedule_id: str, db: Session = Depends(get_db)):
-    schedule = schedule_service.get_schedule(db, schedule_id)
-    if schedule is None:
-        raise HTTPException(status_code=404, detail="Schedule not found")
-    return schedule
-
-
-@router.patch("/{schedule_id}", response_model=schemas.ScheduleRead)
-def update_schedule(
-    schedule_id: str, payload: schemas.ScheduleUpdate, db: Session = Depends(get_db)
+@router.post("", response_model=ScheduleRead, status_code=201)
+async def create_schedule(
+    payload: ScheduleCreate, svc: SimpleNamespace = Depends(get_schedule_service)
 ):
     try:
-        schedule = schedule_service.update_schedule(
-            db, schedule_id, payload.model_dump(exclude_unset=True)
+        return await svc.create_schedule(payload.model_dump())
+    except Exception as exc:
+        raise_mapped(exc)
+
+
+@router.get("", response_model=list[ScheduleRead])
+async def list_schedules(svc: SimpleNamespace = Depends(get_schedule_service)):
+    return await svc.list_schedules()
+
+
+@router.get("/{schedule_id}", response_model=ScheduleRead)
+async def get_schedule(
+    schedule_id: str, svc: SimpleNamespace = Depends(get_schedule_service)
+):
+    return require_found(await svc.get_schedule(schedule_id), "Schedule not found")
+
+
+@router.patch("/{schedule_id}", response_model=ScheduleRead)
+async def update_schedule(
+    schedule_id: str,
+    payload: ScheduleUpdate,
+    svc: SimpleNamespace = Depends(get_schedule_service),
+):
+    try:
+        schedule = await svc.update_schedule(
+            schedule_id, payload.model_dump(exclude_unset=True)
         )
-    except schedule_service.InvalidCronError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if schedule is None:
-        raise HTTPException(status_code=404, detail="Schedule not found")
-    return schedule
+    except Exception as exc:
+        raise_mapped(exc)
+    return require_found(schedule, "Schedule not found")
 
 
-@router.post("/{schedule_id}/enable", response_model=schemas.ScheduleRead)
-def enable_schedule(schedule_id: str, db: Session = Depends(get_db)):
-    schedule = schedule_service.set_enabled(db, schedule_id, True)
-    if schedule is None:
-        raise HTTPException(status_code=404, detail="Schedule not found")
-    return schedule
+@router.post("/{schedule_id}/enable", response_model=ScheduleRead)
+async def enable_schedule(
+    schedule_id: str, svc: SimpleNamespace = Depends(get_schedule_service)
+):
+    return require_found(
+        await svc.set_enabled(schedule_id, True), "Schedule not found"
+    )
 
 
-@router.post("/{schedule_id}/disable", response_model=schemas.ScheduleRead)
-def disable_schedule(schedule_id: str, db: Session = Depends(get_db)):
-    schedule = schedule_service.set_enabled(db, schedule_id, False)
-    if schedule is None:
-        raise HTTPException(status_code=404, detail="Schedule not found")
-    return schedule
+@router.post("/{schedule_id}/disable", response_model=ScheduleRead)
+async def disable_schedule(
+    schedule_id: str, svc: SimpleNamespace = Depends(get_schedule_service)
+):
+    return require_found(
+        await svc.set_enabled(schedule_id, False), "Schedule not found"
+    )
 
 
 @router.delete("/{schedule_id}", status_code=204)
-def delete_schedule(schedule_id: str, db: Session = Depends(get_db)):
-    if not schedule_service.delete_schedule(db, schedule_id):
-        raise HTTPException(status_code=404, detail="Schedule not found")
+async def delete_schedule(
+    schedule_id: str, svc: SimpleNamespace = Depends(get_schedule_service)
+):
+    if not await svc.delete_schedule(schedule_id):
+        not_found("Schedule not found")
     return None

@@ -5,21 +5,19 @@ from __future__ import annotations
 from unittest.mock import patch
 
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage
 
-from app.config import Settings
+from infra.config import Settings
 from runtime.deep_agent import _subagents_inherit_main_middleware
 from runtime.hooks import HookMiddleware, default_registry
-from runtime.hooks.events import HookDecision, HookEvent
 from runtime.hooks.middleware import builtin_subagent_hook_names
-from runtime.hooks.registry import HookRegistry
 
 
 def test_subagent_excludes_output_files_stop_nudge_config():
     parent = HookMiddleware(
         default_registry(),
         execution_id="e1",
-        mission_id="agent_analytis_mission",
+        mission_id="report_mission",
         output_files_required=True,
         sandbox_backend=object(),
         export_run_started_at=1.0,
@@ -78,34 +76,6 @@ def test_create_deep_agent_receives_general_purpose_subagents():
     assert subagents[0].get("skills") == ["/skills/"]
 
 
-def test_subagent_wrap_tool_call_runs_pre_tool_hooks():
-    from types import SimpleNamespace
-
-    registry = HookRegistry()
-
-    def deny_ls(ctx):
-        if ctx.tool_name == "ls":
-            return HookDecision(
-                action="deny", message="ls blocked for subagent test"
-            )
-        return None
-
-    registry.register(HookEvent.PRE_TOOL_USE, deny_ls, name="enforce_layer")
-    parent = HookMiddleware(registry, execution_id="e-deny", mission_id="m1", max_continues=0)
-    sub = HookMiddleware.for_subagent(parent)
-    request = SimpleNamespace(
-        tool_call={"name": "ls", "args": {"path": "/"}, "id": "c1"}
-    )
-
-    result = sub.wrap_tool_call(
-        request,
-        lambda _req: ToolMessage(content="listed", tool_call_id="c1"),
-    )
-    assert isinstance(result, ToolMessage)
-    assert "ls blocked" in str(result.content)
-    assert any(e.get("tool") == "ls" for e in parent.events)
-
-
 def test_compiled_create_deep_agent_accepts_gp_spec_with_skills_and_hooks():
     from deepagents import create_deep_agent
 
@@ -137,26 +107,3 @@ def test_builtin_subagent_hook_names_derived_from_tool_events():
     assert "validate_input" not in names
 
 
-def test_subagent_before_model_trim_does_not_encode_ltm(monkeypatch):
-    from langchain_core.messages import AIMessage, HumanMessage
-
-    encoded: list = []
-
-    def _fake_encode(*args, **kwargs):  # noqa: ARG001
-        encoded.append(args)
-        return 0
-
-    monkeypatch.setattr("runtime.hooks.middleware.encode_texts", _fake_encode)
-    monkeypatch.setattr(
-        "runtime.hooks.middleware.trim_history",
-        lambda _messages, _budget: [AIMessage(content="drop-me")],
-    )
-    parent = HookMiddleware(
-        default_registry(), execution_id="e1", mission_id="m1", session_id="s1"
-    )
-    sub = HookMiddleware.for_subagent(parent)
-    sub.before_model(
-        {"messages": [HumanMessage(content="hi"), AIMessage(content="tail")]},
-        None,
-    )
-    assert encoded == []

@@ -15,8 +15,9 @@ Static checks (no execution, DB + seeds only):
 - live ``agents`` row matches the active ``AgentVersion`` — catches a
   row edited without creating a version;
 - tool-manifest drift: live registry SHA-256 vs the version's pinned one;
-- every ``allowed_tools`` entry exists in the registry (the gate can
-  only pass tools that exist);
+- every ``allowed_tools`` entry exists in the registry — in-process
+  or mapped on a configured MCP server (the gate can only pass tools
+  that exist);
 - mission-declared skills exist on disk and ``select_skills`` returns
   exactly them;
 - mission-declared hooks resolve to built-in handlers;
@@ -78,13 +79,11 @@ from _api import (  # noqa: E402
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_MISSION = "system_admin"
 
-# One tool call keeps the small local model deterministic even with the
-# ``stop_completion`` hook forcing a tool turn. The second request is the
-# same so the only difference in its trace is the session-history block.
-DEFAULT_REQUEST = "Hãy gọi system_health một lần và tóm tắt kết quả trong một câu."
-DEFAULT_TURN2_REQUEST = "Hãy gọi system_health một lần nữa và xác nhận ngắn gọn."
+# Short, tool-free requests: the second is the same, so the only
+# difference in its trace is the session-history block.
+DEFAULT_REQUEST = "Giới thiệu ngắn gọn bạn làm được gì, trong một câu."
+DEFAULT_TURN2_REQUEST = "Nhắc lại ngắn gọn câu trả lời trước của bạn."
 
 
 class Report:
@@ -141,11 +140,30 @@ def _version_dict(version) -> dict:
     }
 
 
+def _mcp_mapped_tool_names() -> list[str]:
+    """Tool names the MCP capability maps register, without a server.
+
+    MCP tools only join the registry when a run loads them
+    (mission_graph), so the static check would report every MCP-served
+    allowed_tools entry as missing (P1). The maps in settings declare
+    which names exist: the renamed name ("as") when present, else the
+    served name. No server connection — the check stays offline; a map
+    entry that is wrong fails at the live run instead.
+    """
+    from runtime.tools import mcp_adapter
+
+    names: list[str] = []
+    for server in mcp_adapter._MCP_SERVERS:
+        for served, mapping in mcp_adapter._capability_map(server).items():
+            names.append(mapping.rename or served)
+    return names
+
+
 def load_config(mission_id: str) -> dict | None:
     """Mission + live agent row + active version + live tool digest."""
-    from app import models
-    from app.core.db import SessionLocal
     from app.services import agent_version_service, mission_service
+    from infra import models
+    from infra.db import SessionLocal
     from runtime.tools.registry import registry
 
     db = SessionLocal()
@@ -164,13 +182,17 @@ def load_config(mission_id: str) -> dict | None:
         # Importing the built-in tool modules registers them; do it
         # before listing so the registry names are complete.
         _, live_digest = agent_version_service.compute_tool_manifest()
+        registry_tools = [entry.name for entry in registry.list()]
+        # MCP tools are not in the in-process registry; count the names
+        # their capability maps declare (see _mcp_mapped_tool_names).
+        registry_tools.extend(_mcp_mapped_tool_names())
         return {
             "mission": mission_dict,
             "agent_id": agent_id,
             "agent": _agent_dict(agent) if agent is not None else None,
             "version": _version_dict(version) if version is not None else None,
             "live_manifest_sha256": live_digest,
-            "registry_tools": [entry.name for entry in registry.list()],
+            "registry_tools": registry_tools,
         }
     finally:
         db.close()
@@ -412,14 +434,16 @@ def check_static(report: Report, config: dict) -> None:
 # --- Live run + trace --------------------------------------------------------
 
 
-def run_turn(session_id: str, request: str, timeout: float) -> tuple[dict, float]:
+def run_turn(
+    mission_id: str, session_id: str, request: str, timeout: float
+) -> tuple[dict, float]:
     """Submit one turn in the session and wait for its terminal state."""
-    execution = submit(DEFAULT_MISSION, {"request": request}, session_id=session_id)
+    execution = submit(mission_id, {"request": request}, session_id=session_id)
     return wait_for(execution["execution_id"], timeout=timeout)
 
 
 def usage_models(execution_id: str) -> list[str]:
-    from app.core.db import SessionLocal
+    from infra.db import SessionLocal
     from runtime.middleware.queries import get_usage_for_execution
 
     db = SessionLocal()
@@ -433,7 +457,7 @@ class MlxTraceReader:
     """Find one execution's MLflow trace via its tagged execution run."""
 
     def __init__(self) -> None:
-        from app.config import settings
+        from infra.config import settings
 
         self.error: str | None = None
         self.client = None
@@ -664,8 +688,8 @@ def check_session_history(report: Report, call_info: dict | None, session_id: st
 
 def cleanup(session_id: str) -> None:
     """Delete the session's executions and their result/usage/audit rows."""
-    from app import models
-    from app.core.db import SessionLocal
+    from infra import models
+    from infra.db import SessionLocal
 
     db = SessionLocal()
     try:
@@ -694,6 +718,9 @@ def cleanup(session_id: str) -> None:
 
 
 def main() -> int:
+    from app.runtime_ports import install_runtime_ports
+
+    install_runtime_ports()
     parser = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -701,7 +728,7 @@ def main() -> int:
     parser.add_argument("--session-id", default=None,
                         help="reuse a session id (default: sess-cfg-<8 hex>)")
     parser.add_argument("--request", default=DEFAULT_REQUEST,
-                        help="turn 1 request sent to system_admin")
+                        help="turn 1 request sent to the mission")
     parser.add_argument("--turn2-request", default=DEFAULT_TURN2_REQUEST,
                         help="turn 2 request (same session, sees turn 1)")
     parser.add_argument("--no-trace", action="store_true",
@@ -714,8 +741,8 @@ def main() -> int:
                         help="delete this session's execution rows afterwards")
     parser.add_argument(
         "--mission",
-        default=DEFAULT_MISSION,
-        help="mission id to check (default: system_admin)",
+        required=True,
+        help="mission id to check",
     )
     parser.add_argument(
         "--static-only",
@@ -776,7 +803,7 @@ def main() -> int:
             ("turn 1", args.request),
             ("turn 2", args.turn2_request),
         ):
-            execution, elapsed = run_turn(session_id, request, args.timeout)
+            execution, elapsed = run_turn(mission_id, session_id, request, args.timeout)
             executions.append(execution)
             print(f"\n[{label}] {execution['execution_id']} "
                   f"{execution['status']} in {elapsed:.1f}s "

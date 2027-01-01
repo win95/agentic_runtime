@@ -1,0 +1,196 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "dataflow",
+  "quality": "showcase",
+  "specification": {
+    "path": "/home/hatch/workspace/agentic-runtime/.archify/dataflow-lark-message-run-20261206-002135/candidate.json",
+    "sha256": "74ab55d80b2376e02a67598b665bc0be228f17b27e5eda0346e10cd7cc0e3bcd",
+    "bytes": 7187
+  },
+  "artifact": {
+    "path": "/home/hatch/workspace/agentic-runtime/.archify/dataflow-lark-message-run-20261206-002135/lark-message-run.html",
+    "sha256": "2cf790c32314b1a5adbcf35a7ca57d8054ecbc0432afa86ae1b2831551617e2a",
+    "bytes": 954863
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/home/hatch/workspace/agentic-runtime/.archify/dataflow-lark-message-run-20261206-002135/lark-message-run.finalize.json",
+    "summaryReceipt": "/home/hatch/workspace/agentic-runtime/.archify/dataflow-lark-message-run-20261206-002135/lark-message-run.finalize-summary.json",
+    "browserCheckReceipt": "/home/hatch/workspace/agentic-runtime/.archify/dataflow-lark-message-run-20261206-002135/lark-message-run.browser-check.json"
+  },
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.4",
+    "availableVersion": "3.3.4",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-05T17:22:16.523Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  },
+  "visualReview": "not-requested",
+  "durationMs": 8635,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  },
+  "visualReviewRecommendation": {
+    "action": "inspect-route-readability",
+    "signals": {
+      "resolvedCrossovers": 1,
+      "routesOverSuggestedBends": 4,
+      "routesOverSuggestedStretch": 5
+    },
+    "reason": "Automated gates passed, but crossings or detours still need perceptual review before claiming visual quality.",
+    "affectedRoutes": {
+      "crossings": [
+        {
+          "left": {
+            "id": "fastreply-send",
+            "from": "fastreply",
+            "to": "lark-platform",
+            "label": "reply text",
+            "collectionIndex": 4,
+            "artifactIndex": 5
+          },
+          "right": {
+            "id": "route-hold",
+            "from": "router",
+            "to": "hold",
+            "label": "pending turn",
+            "collectionIndex": 6,
+            "artifactIndex": 7
+          },
+          "point": [
+            244,
+            385
+          ]
+        }
+      ],
+      "detours": [
+        {
+          "relationship": {
+            "id": "route-fast",
+            "from": "router",
+            "to": "fastreply",
+            "label": "fast_answer / clarify",
+            "collectionIndex": 3,
+            "artifactIndex": 4
+          },
+          "bends": 4,
+          "stretch": 1.492
+        },
+        {
+          "relationship": {
+            "id": "route-hold",
+            "from": "router",
+            "to": "hold",
+            "label": "pending turn",
+            "collectionIndex": 6,
+            "artifactIndex": 7
+          },
+          "bends": 4,
+          "stretch": 1.793,
+          "directCorridorBlockers": [
+            {
+              "id": "fastreply",
+              "label": "Fast-answer path",
+              "box": [
+                259,
+                356,
+                112,
+                58
+              ]
+            }
+          ]
+        },
+        {
+          "relationship": {
+            "id": "agent-llm",
+            "from": "agent",
+            "to": "llm",
+            "label": "chat completions",
+            "collectionIndex": 17,
+            "artifactIndex": 18
+          },
+          "bends": 4,
+          "stretch": 1.894,
+          "directCorridorBlockers": [
+            {
+              "id": "tools",
+              "label": "Tools",
+              "box": [
+                680,
+                356,
+                130,
+                58
+              ]
+            }
+          ]
+        },
+        {
+          "relationship": {
+            "id": "tools-platform",
+            "from": "tools",
+            "to": "lark-platform",
+            "label": "Lark reads + reply",
+            "collectionIndex": 18,
+            "artifactIndex": 19
+          },
+          "bends": 4,
+          "stretch": 1.54,
+          "directCorridorBlockers": [
+            {
+              "id": "fastreply",
+              "label": "Fast-answer path",
+              "box": [
+                259,
+                356,
+                112,
+                58
+              ]
+            },
+            {
+              "id": "worker",
+              "label": "Worker — run_execution",
+              "box": [
+                460.5,
+                356,
+                139,
+                58
+              ]
+            }
+          ]
+        },
+        {
+          "relationship": {
+            "id": "worker-result",
+            "from": "worker",
+            "to": "postgres",
+            "label": "result + status",
+            "collectionIndex": 21,
+            "artifactIndex": 22
+          },
+          "bends": 2,
+          "stretch": 1.695
+        }
+      ],
+      "truncated": false
+    },
+    "repair": "Advisory only: this mode places or routes these relationships itself. Report them; do not remove relationships or meaning to reduce crossings."
+  }
+}

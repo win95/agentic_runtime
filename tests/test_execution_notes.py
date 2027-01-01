@@ -8,8 +8,8 @@ never showed the sandbox note (`Sandbox backend: <id>` /
 
 from __future__ import annotations
 
-from app import models
 from app.worker.tasks import run_execution
+from infra import models
 
 
 def test_run_execution_persists_notes(db_session, monkeypatch):
@@ -26,7 +26,12 @@ def test_run_execution_persists_notes(db_session, monkeypatch):
         "errors": [],
         "notes": ["Sandbox backend: sb-123", "Session history: 0 prior turn(s)"],
     }
-    monkeypatch.setattr("runtime.mission_graph.run_mission", lambda *a, **k: canned)
+    async def _fake_run_mission_async(*a, **k):
+        return canned
+
+    monkeypatch.setattr(
+        "runtime.mission_graph.run_mission_async", _fake_run_mission_async
+    )
 
     outcome = run_execution.apply(args=["exec-notes"]).get()
 

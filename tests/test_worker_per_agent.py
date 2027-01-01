@@ -1,0 +1,224 @@
+"""Worker-per-agent split (tách worker theo agent — chỉ agent_lark_me).
+
+Covers the three code parts of the narrowed plan B:
+1. queue routing by mission (``queue_for_mission`` / dispatch_*),
+2. the MCP gate in the deep-agent node (missions that never use MCP
+   never call ``load_mcp_tools``),
+3. per-mission lazy harness load (``load_mission_harness``) — no
+   allowlist: a worker only loads its own mission's harness, so other
+   missions' harness errors never flood its log.
+
+Compose + docs are deliberately NOT covered here (separate work).
+Tests are local-only — tran's rule: test files are not pushed.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from app.services import execution_service
+from runtime.harness.registry import (
+    reset_harness_cache_for_tests,
+    reset_mission_harness_cache_for_tests,
+)
+from runtime.mission_graph import run_mission
+from runtime.tools import mcp_adapter
+
+# --- 1. Queue routing ------------------------------------------------
+
+
+def test_queue_for_mission_other_missions_use_default():
+    assert execution_service.queue_for_mission("other_mission") == "celery"
+    assert execution_service.queue_for_mission("unknown_mission") == "celery"
+
+
+def test_queue_for_mission_none_or_empty_is_default():
+    assert execution_service.queue_for_mission(None) == "celery"
+    assert execution_service.queue_for_mission("") == "celery"
+
+
+class _FakeTask:
+    """Stand-in for the Celery task: records apply_async calls."""
+
+    def __init__(self):
+        self.calls: list[dict] = []
+
+    def apply_async(self, args=None, kwargs=None, queue=None):
+        self.calls.append({"args": args, "kwargs": kwargs, "queue": queue})
+        return None
+
+
+@pytest.fixture
+def _fake_run_execution(monkeypatch):
+    fake = _FakeTask()
+    monkeypatch.setattr("app.worker.tasks.run_execution", fake)
+    return fake
+
+
+def test_dispatch_execution_defaults_to_celery(_fake_run_execution):
+    execution_service.dispatch_execution("exec_1", "other_mission")
+    execution_service.dispatch_execution("exec_2")
+    execution_service.dispatch_execution("exec_3", None)
+    assert [c["queue"] for c in _fake_run_execution.calls] == [
+        "celery",
+        "celery",
+        "celery",
+    ]
+    assert [c["args"] for c in _fake_run_execution.calls] == [
+        ["exec_1"],
+        ["exec_2"],
+        ["exec_3"],
+    ]
+
+
+# --- 2. MCP gate ------------------------------------------------------
+
+
+@pytest.fixture
+def _mcp_map(monkeypatch):
+    """RAG_MCP_TOOL_CAPABILITIES mapping one tool to the documents capability."""
+    monkeypatch.setattr(
+        mcp_adapter.settings,
+        "rag_mcp_tool_capabilities",
+        '{"rag_hybrid_search": "documents"}',
+    )
+
+
+def test_mission_uses_mcp_tools(_mcp_map):
+    assert mcp_adapter.mission_uses_mcp_tools(["documents"]) is True
+    assert mcp_adapter.mission_uses_mcp_tools(["lark_messaging"]) is False
+    assert (
+        mcp_adapter.mission_uses_mcp_tools(["documents", "lark_messaging"])
+        is True
+    )
+    assert mcp_adapter.mission_uses_mcp_tools([]) is False
+    assert mcp_adapter.mission_uses_mcp_tools(None) is False
+
+
+def test_mission_uses_mcp_tools_empty_map(monkeypatch):
+    monkeypatch.setattr(mcp_adapter.settings, "rag_mcp_tool_capabilities", "")
+    assert mcp_adapter.mission_uses_mcp_tools(["documents"]) is False
+
+
+def _stubbed_agent(monkeypatch):
+    """Fake build/run so run_mission reaches the deep-agent node with
+    no LLM and no real tools."""
+    from runtime import deep_agent as deep_agent_module
+
+    def fake_build(*args, **kwargs):
+        return object()
+
+    def fake_run(agent, mission_arg, input_data, callbacks=None, files=None, **kwargs):
+        return {
+            "summary": "done",
+            "evidence": [
+                {
+                    "source": "deep_agent",
+                    "kind": "summary",
+                    "summary": "done",
+                    "stub": False,
+                }
+            ],
+            "actions_taken": [],
+            "errors": [],
+        }
+
+    monkeypatch.setattr(deep_agent_module, "build_deep_agent", fake_build)
+    monkeypatch.setattr(deep_agent_module, "run_deep_agent", fake_run)
+    # Force the free-form branch: the flow branch would compile flow
+    # agents instead of calling the stubbed runner.
+    monkeypatch.setattr(
+        "runtime.subgraph.flow.use_flow_subgraph", lambda *a, **k: False
+    )
+
+
+LARK_MISSION = {
+    "mission_id": "agent_lark_me_mission",
+    "agent_id": "agent_lark_me",
+    "objective": "Reply in a Lark chat.",
+    "capabilities": ["lark_messaging"],
+    "execution": {
+        "mode": "autonomous",
+        "agent_id": "agent_lark_me",
+        "skills": ["agent-lark", "session-memory"],
+        "sandbox": False,
+    },
+    "input_schema": {
+        "type": "object",
+        "required": ["message", "chat_id"],
+    },
+    "output_schema": {
+        "type": "object",
+        "properties": {"answer": {}, "actions_taken": {}},
+    },
+}
+
+MCP_MISSION = {
+    "mission_id": "docs_mission",
+    "agent_id": "docs_agent",
+    "objective": "Answer from the documents.",
+    "capabilities": ["documents"],
+    "execution": {"mode": "autonomous", "agent_id": "docs_agent"},
+    "input_schema": {"type": "object"},
+    "output_schema": {"type": "object", "properties": {"answer": {}}},
+}
+
+
+def _run_with_mcp_recording(monkeypatch, mission, input_data, exec_id):
+    _stubbed_agent(monkeypatch)
+    calls: list[bool] = []
+
+    # Phase B (local test update): the async deep-agent node loads MCP
+    # tools via load_mcp_tools_async, not the sync load_mcp_tools.
+    async def _fake_load(capabilities=None):  # noqa: ARG001
+        calls.append(True)
+        return []
+
+    monkeypatch.setattr(mcp_adapter, "load_mcp_tools_async", _fake_load)
+    final = run_mission(dict(mission), dict(input_data), exec_id)
+    return final, calls
+
+
+def test_lark_run_never_calls_load_mcp_tools(monkeypatch, _mcp_map):
+    final, calls = _run_with_mcp_recording(
+        monkeypatch,
+        LARK_MISSION,
+        {"message": "ping", "chat_id": "oc_x"},
+        "exec_gate_lark",
+    )
+    assert calls == [], f"lark run called load_mcp_tools; errors: {final.get('errors')}"
+    assert final["status"] == "SUCCEEDED", f"errors: {final.get('errors')}"
+
+
+def test_mcp_mission_run_calls_load_mcp_tools(monkeypatch, _mcp_map):
+    final, calls = _run_with_mcp_recording(
+        monkeypatch, MCP_MISSION, {}, "exec_gate_mcp"
+    )
+    assert calls == [True], f"errors: {final.get('errors')}"
+    assert final["status"] == "SUCCEEDED", f"errors: {final.get('errors')}"
+
+
+# --- 3. Per-mission lazy harness load (no allowlist) -----------------
+# Step 4 of plan B removed HARNESS_MISSION_ALLOWLIST: the worker no
+# longer fetches the whole index and filters it — each run loads only
+# its own mission's harness via load_mission_harness(mission_id).
+
+
+@pytest.fixture
+def _harness_db_mode(monkeypatch):
+    from infra.config import settings
+
+    monkeypatch.setattr(settings, "harness_source", "db")
+    reset_harness_cache_for_tests()
+    reset_mission_harness_cache_for_tests()
+    yield
+    reset_harness_cache_for_tests()
+    reset_mission_harness_cache_for_tests()
+
+
+def test_harness_mission_allowlist_setting_removed():
+    from infra.config import settings
+
+    assert not hasattr(settings, "harness_mission_allowlist")
+
+

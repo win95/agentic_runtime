@@ -1,0 +1,33 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "locale": "en",
+    "title": "Cutover — clean rag_mcp_server split",
+    "quality_profile": "showcase",
+    "visual_preset": "signal-flow",
+    "output": ".archify/workflow-rag-cutover-20261207-221500/rag-cutover-workflow.html"
+  },
+  "lanes": [{ "id": "cutover", "label": "Delivery" }],
+  "phases": [
+    { "id": "build", "label": "Build service", "fromCol": 0, "toCol": 2 },
+    { "id": "wire", "label": "Wire platform", "fromCol": 3, "toCol": 4 },
+    { "id": "finish", "label": "Cut & verify", "fromCol": 5, "toCol": 5, "variant": "emphasis" }
+  ],
+  "mainPath": ["s1", "s2", "s3", "s4", "s5", "done"],
+  "nodes": [
+    { "id": "s1", "lane": "cutover", "col": 0, "type": "backend", "label": "Scaffold", "sublabel": "rag service", "width": 100 },
+    { "id": "s2", "lane": "cutover", "col": 1, "type": "backend", "label": "MOVE", "sublabel": "ingest·ontology", "width": 100 },
+    { "id": "s3", "lane": "cutover", "col": 2, "type": "backend", "label": "Expose", "sublabel": "REST·MCP·Celery", "width": 108 },
+    { "id": "s4", "lane": "cutover", "col": 3, "type": "backend", "label": "Platform", "sublabel": "MCP hooks", "width": 100 },
+    { "id": "s5", "lane": "cutover", "col": 4, "type": "backend", "label": "Hard cut", "sublabel": "drop monolith", "width": 100 },
+    { "id": "done", "lane": "cutover", "col": 5, "type": "external", "label": "Done", "sublabel": "DROP·tests·docs", "width": 112 }
+  ],
+  "edges": [
+    { "id": "t1", "from": "s1", "to": "s2", "variant": "default" },
+    { "id": "t2", "from": "s2", "to": "s3", "variant": "default" },
+    { "id": "t3", "from": "s3", "to": "s4", "variant": "emphasis" },
+    { "id": "t4", "from": "s4", "to": "s5", "variant": "default" },
+    { "id": "t5", "from": "s5", "to": "done", "variant": "emphasis" }
+  ]
+}

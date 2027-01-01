@@ -1,8 +1,4 @@
-"""Password hashing (argon2) + JWT (PyJWT, HS256).
-
-Both libraries are already pinned in the platform's requirements, so
-the service adds no new dependency.
-"""
+"""Password hashing (argon2) + JWT (PyJWT, HS256)."""
 
 from __future__ import annotations
 

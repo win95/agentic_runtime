@@ -1,19 +1,4 @@
-"""Slack notifications for executions — Incoming Webhook, stdlib only.
-
-Scope (tran's choice, 2026-11-11): notify ONLY on failure + admin
-actions, never on every execution. "Admin action" means a SUCCEEDED
-execution of a mission whose harness sets
-``notifications.notify_admin_actions`` (today: ``system_admin``)
-whose output reports a non-empty ``actions_taken`` list — a
-read-only admin query (empty / missing ``actions_taken``) does not
-notify.
-
-The worker calls :func:`notify_execution` best-effort after the final
-status is persisted; a notification failure (no webhook configured,
-network error, non-2xx) is logged and never fails the execution.
-With no ``SLACK_WEBHOOK_URL`` configured this module is a silent
-no-op. No webhook URL is ever hardcoded here.
-"""
+"""Slack notifications for executions — Incoming Webhook, stdlib only."""
 
 from __future__ import annotations
 
@@ -72,12 +57,7 @@ def build_message(
     error: str | None = None,
     notify_admin_actions: bool = False,
 ) -> dict:
-    """Build the ``{"text": ...}`` webhook payload (plain text, Vietnamese).
-
-    One short message: status line, mission, execution id, and either
-    the error (truncated to 500 chars) or the admin actions summary
-    (max 5 items, each truncated to 200 chars). Never raises.
-    """
+    """Build the ``{"text": ...}`` webhook payload (plain text, Vietnamese)."""
     try:
         out = _as_dict(output)
         agent = agent_id or "—"
@@ -126,9 +106,7 @@ def post_notification(
     timeout: int = 5,
     _post: Sender | None = None,
 ) -> bool:
-    """Send one payload to the webhook. Returns False (never raises) on
-    empty URL/payload, any exception, a falsy sender result, or a
-    non-2xx response from the default urllib sender."""
+    """Send one payload to the webhook. Returns False (never raises) on"""
     try:
         if not webhook_url or not str(webhook_url).strip():
             return False
@@ -155,8 +133,7 @@ def notify_execution(
     notify_admin_actions: bool = False,
     _post: Sender | None = None,
 ) -> bool:
-    """Scope check + build + post. True only when a message was posted;
-    False when skipped or when posting failed. Never raises."""
+    """Scope check + build + post. True only when a message was posted;"""
     try:
         if not should_notify(
             mission_id=mission_id,
@@ -192,11 +169,7 @@ def build_permission_message(
     execution_id: str | None = None,
     mission_id: str | None = None,
 ) -> dict:
-    """Build the ``{"text": ...}`` payload for a pending approval request.
-
-    One short message: what destructive action waits, the request id,
-    and the API calls that approve / deny it. Never raises.
-    """
+    """Build the ``{"text": ...}`` payload for a pending approval request."""
     try:
         lines = [
             "Cần duyệt hành động admin — tool phá hoại bị chặn chờ người duyệt",

@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "cd7e185c-eee9-408d-8a69-c9924c51719e",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "/home/ductn/Desktop/agentic_runtime/.archify/architecture-rag-mcp-target-20261207-221500/candidate.json",
+  "output": "/home/ductn/Desktop/agentic_runtime/.archify/architecture-rag-mcp-target-20261207-221500/rag-mcp-target.html",
+  "specification": {
+    "sha256": "6f46cbbcd1ebbd19c9a98ab1e63445cfbe0aca5c397a24408d659240609e374a",
+    "bytes": 4382
+  },
+  "artifact": {
+    "sha256": "9c51313b9d3a6758fdd652c46b235c3bf6b568a78f76175c3d513579d0eb97d2",
+    "bytes": 967625
+  }
+}

@@ -1,10 +1,4 @@
-"""One-off admin seed: ``python -m services.user_service.seed_admin``.
-
-Reads ADMIN_EMAIL / ADMIN_PASSWORD from the environment, creates the
-admin user if that email is not registered yet. Idempotent — safe to
-re-run. Refuses to run without both values set, and never prints the
-password. Real credentials go in the environment, never in the repo.
-"""
+"""One-off admin seed: ``python -m services.user_service.seed_admin``."""
 
 from __future__ import annotations
 

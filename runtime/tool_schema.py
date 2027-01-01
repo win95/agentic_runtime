@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import json
-from typing import Any
-
 
 def _enum_for_field(schema: dict, field: str) -> list | None:
     props = schema.get("properties") or {}

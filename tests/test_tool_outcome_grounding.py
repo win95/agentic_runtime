@@ -9,6 +9,7 @@ No live LLM or DB needed: the agent is a fake returning canned
 AIMessage / ToolMessage pairs.
 """
 
+import asyncio
 import json
 
 from langchain_core.messages import AIMessage, ToolMessage
@@ -139,7 +140,7 @@ def test_node_surfaces_tool_failures_in_result(monkeypatch):
         "mode": "autonomous", "plan": [], "evidence": [], "result": None,
         "status": "RUNNING", "errors": [], "notes": [],
     }
-    out = deep_agent_node(state)
+    out = asyncio.run(deep_agent_node(state))
     assert out.get("errors") == []
     assert out["result"]["tool_failures"] == [
         "Tool 'cancel_execution' reported failure: cancelled: false"
