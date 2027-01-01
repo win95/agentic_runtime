@@ -26,6 +26,10 @@ _tenant_tokens_lock = threading.Lock()
 class PlatformError(Exception):
     """The platform call failed (timeout / HTTP error / bad body)."""
 
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status  # HTTP status, None when there was no answer
+
 
 # message_ids of the chat messages this thread sends while a capture is
 # open (conversation log: tie the bot's Lark messages to the turn). Sends
@@ -52,6 +56,12 @@ def _note_sent(data: dict | None) -> None:
         ids.append(str(mid))
 
 
+def last_sent() -> str:
+    """Service call: the last message_id of this thread's open capture."""
+    ids = getattr(_sent_capture, "ids", None)
+    return ids[-1] if ids else ""
+
+
 def _post_json(
     url: str, payload: dict, headers: dict, timeout: float
 ) -> tuple[int, dict]:
@@ -68,7 +78,7 @@ def _post_json(
             body = json.loads(exc.read().decode("utf-8"))
         except Exception:  # noqa: BLE001 — body is not JSON
             body = {"detail": exc.reason}
-        raise PlatformError(f"{url} -> HTTP {exc.code}: {body}") from exc
+        raise PlatformError(f"{url} -> HTTP {exc.code}: {body}", exc.code) from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise PlatformError(f"{url} -> {exc}") from exc
 
@@ -83,7 +93,7 @@ def _get_json(url: str, headers: dict, timeout: float) -> tuple[int, dict]:
             body = json.loads(exc.read().decode("utf-8"))
         except Exception:  # noqa: BLE001 — body is not JSON
             body = {"detail": exc.reason}
-        raise PlatformError(f"{url} -> HTTP {exc.code}: {body}") from exc
+        raise PlatformError(f"{url} -> HTTP {exc.code}: {body}", exc.code) from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise PlatformError(f"{url} -> {exc}") from exc
 
@@ -123,11 +133,11 @@ def enqueue(
     *,
     mission_id: str,
     input_data: dict,
-    session_id: str,
+    session_id: str | None,
     user_id: str | None,
     timeout: float = _TIMEOUT_SECONDS,
 ) -> dict:
-    """POST /executions — enqueue one run. Returns the execution record."""
+    """POST /executions — enqueue one run (no ``session_id`` = a session of its own)."""
     payload: dict = {
         "mission_id": mission_id,
         "input": input_data,
@@ -143,6 +153,50 @@ def enqueue(
     )
     if status not in (200, 202):
         raise PlatformError(f"/executions -> HTTP {status}: {body}")
+    return body
+
+
+def execution(base_url: str, api_key: str, execution_id: str, part: str = "") -> dict:
+    """GET /executions/{id}, or its ``result``."""
+    path = f"/executions/{execution_id}" + (f"/{part}" if part else "")
+    _, body = _get_json(f"{base_url.rstrip('/')}{path}", {"X-API-Key": api_key}, _TIMEOUT_SECONDS)
+    return body
+
+
+def cancel_execution(base_url: str, api_key: str, execution_id: str) -> None:
+    """POST /executions/{id}/cancel."""
+    _post_json(
+        f"{base_url.rstrip('/')}/executions/{execution_id}/cancel", {}, {"X-API-Key": api_key},
+        _TIMEOUT_SECONDS,
+    )
+
+
+def chat(
+    base_url: str,
+    api_key: str,
+    *,
+    mission_id: str,
+    message: str,
+    context: str,
+    chat_id: str,
+    user_email: str = "",
+    attachments: list[dict] | None = None,
+    timeout: float,
+) -> dict:
+    """POST /chat — one turn, answered in the same request."""
+    _, body = _post_json(
+        f"{base_url.rstrip('/')}/chat",
+        {
+            "mission_id": mission_id,
+            "message": message,
+            "context": context,
+            "chat_id": chat_id,
+            "user_email": user_email,
+            "attachments": attachments or [],
+        },
+        {"X-API-Key": api_key},
+        timeout,
+    )
     return body
 
 
@@ -306,10 +360,12 @@ def send_or_reply_text(
     chat_id: str,
     text: str,
     message_id: str | None = None,
+    in_thread: bool = True,
 ) -> bool:
     """The frame's one outbound path: reply in thread when the asker's"""
     if message_id and reply_lark_text(
-        app_id, app_secret, message_id=message_id, text=text
+        app_id, app_secret, message_id=message_id, text=text,
+        **({} if in_thread else {"reply_in_thread": False}),
     ):
         return True
     if not chat_id:
@@ -510,12 +566,14 @@ def send_or_reply_card(
     chat_id: str,
     card: dict,
     message_id: str | None = None,
+    in_thread: bool = True,
 ) -> str | None:
     """Reply with a card in the asker's thread, else post it; -> message_id."""
     data = None
     if message_id:
         data = reply_message(
-            app_id, app_secret, message_id=message_id, msg_type="interactive", content=card
+            app_id, app_secret, message_id=message_id, msg_type="interactive", content=card,
+            reply_in_thread=in_thread,
         )
     if data is None and chat_id:
         data = send_message(
@@ -527,6 +585,18 @@ def send_or_reply_card(
             content=card,
         )
     return (data or {}).get("message_id") if data is not None else None
+
+
+def push_follow_ups(app_id: str, app_secret: str, *, message_id: str, texts: list[str]) -> bool:
+    """Suggestion bubbles under a bot message (1-1 chats, its latest message)."""
+    items = [{"content": t[:200]} for t in texts if t.strip()][:3]
+    if not message_id or not items:
+        return False
+    return _lark_call(
+        app_id, app_secret, "POST",
+        f"/open-apis/im/v1/messages/{message_id}/push_follow_up",
+        {"follow_ups": items}, "follow-up bubbles",
+    ) is not None
 
 
 def send_card_to_email(

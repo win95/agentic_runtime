@@ -11,6 +11,7 @@ from app import __version__
 from app.routers import (
     agent_versions,
     agents,
+    chat,
     executions,
     fast_router,
     lark,
@@ -97,6 +98,7 @@ def create_app() -> FastAPI:
     app.include_router(permissions.router)
     app.include_router(lark.router)
     app.include_router(fast_router.router)
+    app.include_router(chat.router)
     return app
 
 

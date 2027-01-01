@@ -1,0 +1,48 @@
+# Mission of Lark_Assistant. Chat turns come through POST /chat: tools of
+# ``capabilities`` are bound only when they just read; ``user_capabilities``
+# are the asking person's own files, with the person filled in by code.
+mission_id: lark_assistant
+version: 1
+name: Lark_Assistant
+objective: >
+  Trả lời câu hỏi chung của nhân viên Awing trên Lark và đọc giúp tin nhắn
+  nhóm, Lark Task, Lark Base (không phải CRM); tìm thông tin công khai trên
+  web; đọc file người dùng gửi, xuất
+  Excel/CSV, làm báo cáo Lark Docs cùng sửa. Không làm việc CRM.
+
+input_schema:
+  type: object
+  properties:
+    message:
+      type: string
+    chat_id:
+      type: string
+  required:
+    - message
+
+execution:
+  mode: autonomous
+  agent_id: lark_assistant
+  sandbox: false
+  chat:
+    user_capabilities:
+      - user_files
+
+# Tools behind the lark_* names: LARK_MCP_TOOL_CAPABILITIES in .env.
+# web_research: search only in a chat (runtime/chat.py); needs TAVILY_API_KEY.
+capabilities:
+  - lark_messaging
+  - lark_tasks
+  - lark_base
+  - web_research
+
+harness:
+  builtin_tools:
+    deny: true
+    deny_message_template: "Tool {tool_name} is not available: this bot only reads Lark data."
+
+output_schema:
+  type: object
+  properties:
+    answer:
+      type: string

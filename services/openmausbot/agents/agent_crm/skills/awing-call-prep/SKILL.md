@@ -13,8 +13,8 @@ Chỉ đọc. Một trang ngắn, đọc trong 1 phút trước khi vào họp.
 - Không xác định được: hỏi một câu "gặp khách nào, lúc nào?".
 
 ## Lấy dữ liệu
-- Deal: `base_record_read(table="deal_management", mode="get", field_names=["Deal Name","Stage","Deal Value (VND)","Expected Close Date","Deal Information","Comments","Client Name","Contact","Proposals","Contract","PIC (Person)"])` — đọc 500 ký tự gần nhất của `Comments`.
-- Khách: `base_record_relations` từ Client (các deal khác, hợp đồng cũ) nếu deal có `Client Name`.
+- Deal: `base_record_read(table="deal_management", mode="get", requester=…, field_names=["Deal Name","Stage","Deal Value (VND)","Expected Close Date","Deal Information","Comments","Client Name","Contact","Proposals","Contract","PIC (Person)"])` — đọc 500 ký tự gần nhất của `Comments`.
+- Khách: `base_record_relations(requester=…)` từ Client (các deal khác, hợp đồng cũ — trong phạm vi role của người hỏi) nếu deal có `Client Name`.
 - Người liên hệ: `crm_lookup(kind="contact")` — họ tên, chức vụ. Người tham dự chưa có trong CRM: đánh dấu "mới".
 - Lịch sử: `activity_list(deal=…, from_date=<180 ngày trước>)`.
 Không có dữ liệu ở phần nào thì ghi "CRM chưa có", không bịa.

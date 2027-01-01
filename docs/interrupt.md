@@ -1,12 +1,14 @@
 # Human-in-the-loop interrupts (`interrupt_on`)
 
-MDA's `interrupt_on`: a mission declares the tools that must pause for
-a human decision before they run. The run stops, the worker persists
-status `INTERRUPTED` with the pending calls in the result, and a human
-resumes it with approve/reject. Unlike the permission-request flow
-(`docs/prompt-injection-defense.md`, Option C), which re-dispatches a
-*fresh* execution after approval, an interrupt resumes the *same*
-execution in place — history, evidence and context survive.
+A mission can name tools that must wait for a human decision. When the agent calls
+one, the run pauses with status `INTERRUPTED`. After approve or reject, the *same*
+execution continues with its history and evidence intact.
+
+No mission in `seeds/missions/` uses it today; it is opt-in per mission.
+
+This is separate from the `request_permission` hook ([`hooks.md`](hooks.md)), which
+guards tools that declare `destructive_target_args` and starts the run again after
+approval. A mission may use either.
 
 ## Enabling it
 
@@ -16,59 +18,62 @@ In the mission YAML, under `execution`:
 execution:
   mode: autonomous
   interrupt_on:
-    delete_mission: true
-    cancel_execution:
+    <tool_name>: true
+    <other_tool_name>:
       allowed_decisions: [approve, reject]
-      description: "Cancelling an execution is irreversible."
+      description: "This cannot be undone."
 ```
 
-Values are the `create_deep_agent` `interrupt_on` mapping: a tool
-name to `true` (interrupt before the call, decisions approve/reject)
-or to a config with `allowed_decisions` and `description` only
-(`when` is a callable and cannot come from YAML). A malformed
-declaration fails the run fast with a clear error — a typo must never
-silently leave a tool ungated. No mission enables it by default;
-opt in per mission.
+A tool maps to `true` or to a config with `allowed_decisions` and `description`
+only. An invalid value fails the run. A misspelled *tool name* is not detected: the
+real tool then runs without asking, so check the names against the mission's tools.
 
-## Resume flow
+Interrupts need a Postgres checkpointer:
 
-1. The agent calls a gated tool → the deep agent pauses; the mission
-   graph pauses inside `deep_agent_node`; the worker stores
-   `status: INTERRUPTED` and `output.interrupt`:
-   `{"requests": [{"tool": ..., "args": {...}}], "allowed_decisions": ["approve", "reject"]}`.
-   `finished_at` stays unset — the run is waiting, not finished.
-2. `POST /executions/{id}/resume` with `{"decision": "approve"}`
-   (or `"reject"`). Same ownership rule as GET: another user's run is
-   404; a non-INTERRUPTED run is 409; any other decision is 422.
-3. The worker resumes the same execution: the mission graph continues
-   after its `interrupt()`, the deep agent continues with the
-   decision, and the run finishes normally. Approve runs every pending
-   call; reject skips them with a reviewer message. A run that hits
-   another gated call later pauses again (up to 10 pauses per run).
+1. Install the extra: `pip install -e ".[postgres-checkpoint]"`.
+2. Set `CHECKPOINT_ENABLED=true`.
+3. Restart the worker. It creates the checkpoint tables when it starts.
 
-## Checkpointer requirement
+Without a checkpointer the run is refused. When `ENVIRONMENT` is `dev` (the
+default) or `test`, it falls back to memory instead: pause and resume then work
+only inside the same process.
 
-A pause only survives a worker restart when the checkpointer is
-Postgres: set `CHECKPOINT_ENABLED=true`, install the
-`postgres-checkpoint` extra (`pip install -e ".[postgres-checkpoint]"`),
-restart the worker. Without it, a mission that declares
-`interrupt_on` refuses to run (fail-closed — the gated tool must not
-run unapproved). In dev/test the fallback is a process-local memory
-checkpointer: pause/resume works, but only in the same process.
+## Pause and resume
 
-## What it does not do (v1)
+1. The agent calls a gated tool. The worker stores `status: INTERRUPTED` and the
+   pending calls in `output.interrupt`:
 
-- **Flow mode**: `flow_subgraph.enabled` missions cannot declare
-  `interrupt_on` yet — the run fails fast with a clear error. The
-  flow compiler needs its own checkpoint/resume plumbing (flow
-  subgraph thread + per-flow agent threads). Free-form agents (no
-  `flow_subgraph`) work now.
-- **Decisions**: approve/reject only. `edit` (change the tool args)
-  and `respond` (answer instead of calling) are not wired yet.
-- **The permission flow stays**: tools whose registry entry declares
-  `destructive_target_args` are still gated by the
-  `request_permission` hook + `GET/POST /permissions` (Option C).
-  A mission may use either mechanism; they do not replace each other.
-- **Only resume via `POST /resume`**: re-dispatching an INTERRUPTED
-  execution any other way fails it with a clear error — the pause is
-  consumed only by a decision that reaches the worker.
+   ```json
+   {"requests": [{"tool": "<tool_name>", "args": {}}],
+    "allowed_decisions": ["approve", "reject"]}
+   ```
+
+   `finished_at` stays empty.
+2. A human sends `POST /executions/{id}/resume` with `{"decision": "approve"}` or
+   `{"decision": "reject"}`.
+
+   | Response | When |
+   |---|---|
+   | 404 | The run does not exist or belongs to another user |
+   | 409 | The run is not `INTERRUPTED` |
+   | 422 | Any other decision |
+   | 502 | The queue is down; the run stays paused |
+
+3. The worker continues the execution. Approve runs every pending call. Reject
+   skips them and tells the agent not to call the tool again.
+4. A later gated call pauses the run again, up to
+   `harness.flow_subgraph.max_interrupts_per_run` times (default 10).
+
+The final result replaces the one saved at the pause.
+
+## Limits
+
+- **Approve or reject only.** Changing the arguments or answering in place of the
+  tool is not supported, and one decision covers all pending calls.
+- **Not in flow mode.** A mission with `harness.flow_subgraph.enabled` and
+  `interrupt_on` fails with a clear error.
+- **A pause does not last forever.** After `MISSION_RUNTIME_SESSION_MAX_AGE_DAYS`
+  (default 1) without activity, or once another turn has run in the same session,
+  the checkpoint can no longer be used and the resumed run fails.
+- **A paused run cannot be cancelled.** `POST /executions/{id}/cancel` only affects
+  queued and running executions. Reject it instead.

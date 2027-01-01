@@ -6,7 +6,7 @@ Local only (NOT pushed). No Postgres, no live model, no Lark thật:
 SQLite in-memory (conftest), fake PostgresSaver module cho wiring,
 InMemorySaver/MemorySaver cho logic threading. Ghi rõ trong từng test
 phần nào cần tran smoke trên Postgres thật (xem docs/mission-runtime.md
-§"Triển khai pha 4").
+§"Vòng đời").
 """
 
 from __future__ import annotations

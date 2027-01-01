@@ -22,9 +22,8 @@ logger = logging.getLogger(__name__)
 # The value itself lives in app/config.py (projection_max_attempts).
 MAX_PROJECTION_ATTEMPTS = settings.projection_max_attempts
 
-# Drain result detail when the graph store is unavailable: the same
-# string app/worker/tasks.py and scripts/project_ontology_queue.py
-# report, so callers can match on one name.
+# Drain result detail when the graph store is unavailable, one name
+# for callers to match on.
 NEO4J_UNHEALTHY_DETAIL = "neo4j_unhealthy"
 
 # Queue depth when counting fails (observability only — never fails

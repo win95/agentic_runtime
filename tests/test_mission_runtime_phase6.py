@@ -120,10 +120,9 @@ def _worker_middleware(parent, budget=None, allowed_tools=None):
 
 
 def test_worker_budget_defaults_are_tran_decisions():
-    """Tran 2026-12-10: 100 calls (loop ceiling) + 300000 model tokens."""
+    """100 calls (loop ceiling); the working limit is the run budget."""
     budget = WorkerBudget.from_mission({})
     assert budget.max_tool_calls == 100
-    assert budget.max_tokens == 300000
     assert budget.max_result_tokens == 0
     # Ghi đè theo mission YAML thắng config.
     budget = WorkerBudget.from_mission(

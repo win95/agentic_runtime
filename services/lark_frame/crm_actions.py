@@ -1,8 +1,9 @@
 """Card buttons owned by the frame for Agent_CRM (flags default off).
 
-- ``crm_choice``: a tap on a ``[[NUT: …]]`` button. One tap per card: the
-  first tap wins, the buttons are replaced by "Đã chọn: X", and the choice is
-  sent to the bot as the user's next message (webhook does the forward).
+- ``crm_choice``: a tap on a ``[[NUT: …]]`` button. Only the person the bot
+  answered may tap, once per card: the buttons are replaced by "Đã chọn: X"
+  and the choice is sent to the bot as that person's next message (webhook
+  does the forward).
 - ``crm_access_request`` (LARK_ACCESS_REQUEST): a user not in Staff asks
   for access; every LARK_CRM_ADMIN_EMAILS admin gets a card with the
   requester's name/email, "Mở bảng Staff" (LARK_CRM_STAFF_URL, optional),
@@ -26,6 +27,7 @@ logger = logging.getLogger(__name__)
 ACCESS_ACTIONS = frozenset({"crm_access_request", "crm_access_grant", "crm_access_deny"})
 FRAME_ACTIONS = frozenset({"crm_choice"}) | ACCESS_ACTIONS
 
+CHOICE_NOT_YOURS_NOTE = "Chỉ người đã hỏi mới chọn được. Bạn cần gì thì nhắn bot nhé."
 ACCESS_SENT_NOTE = "✅ Đã gửi yêu cầu tới admin CRM. Bạn sẽ nhận tin khi được duyệt."
 ACCESS_ALREADY_NOTE = "Yêu cầu của bạn vừa được gửi, admin đang xem."
 ACCESS_UNAVAILABLE_NOTE = "Chưa cấu hình admin CRM. Bạn liên hệ quản lý để được thêm vào bảng Staff."
@@ -71,6 +73,25 @@ def claim_choice(state, app, *, card_message_id: str, choice: str) -> bool:
         return False
     _patch(state, app, card_message_id, f"**Đã chọn:** {choice}")
     return True
+
+
+def card_text(state, card_message_id: str, limit: int = 600) -> str:
+    """Router call: what the tapped card says, so the bot knows which preview is meant."""
+    doc = state.cards.get(card_message_id) or {}
+    parts = []
+    for el in (doc.get("body") or {}).get("elements") or []:
+        if el.get("tag") == "markdown" and el.get("element_id") != "staff_note":
+            parts.append(str(el.get("content") or ""))
+        elif el.get("tag") == "table":  # a preview's title and time are in its table
+            parts += [": ".join(str(v) for v in row.values()) + ";" for row in el.get("rows") or []]
+    return " ".join(" ".join(parts).split())[:limit]
+
+
+def refuse_choice(state, app, *, card_message_id: str) -> None:
+    """Service call: someone else tapped; say so once and keep the buttons."""
+    state.log_event(decision="drop", reason="choice_not_asker", app=app.name)
+    if state.seen.mark_if_absent(state.seen_key(app, f"crm_choice_note:{card_message_id}")):
+        _note_keep_buttons(state, app, card_message_id, CHOICE_NOT_YOURS_NOTE)
 
 
 def _send_card_with_buttons(state, app, email: str, text: str, buttons) -> dict | None:

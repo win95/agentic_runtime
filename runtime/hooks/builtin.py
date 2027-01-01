@@ -443,7 +443,9 @@ def stop_completion(context: HookContext) -> HookDecision | None:
         return HookDecision.continue_turn(_OUTPUT_FILES_NUDGE)
 
     tool_calls_made = int(context.data.get("tool_calls_made", 0))
-    if tool_calls_made > 0:
+    # A call the human reviewer rejected never ran, but asking for tools
+    # again would only make the agent request the same one.
+    if tool_calls_made > 0 or context.data.get("tool_call_rejected"):
         return None
     return HookDecision.continue_turn(
         "Hook 'stop_completion': you have not called any tool yet, so "

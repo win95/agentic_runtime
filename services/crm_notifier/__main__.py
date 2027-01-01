@@ -35,8 +35,9 @@ from datetime import datetime, timedelta, timezone
 from runtime.env_secrets import getenv_secret
 from services.lark_frame import lark_cards
 from services.lark_frame import platform as platform_io
+from services.lark_frame import requester_token
 from services.lark_frame.mausbot_context import HistoryStore, PermissionDirectory, merge_emails
-from services.lark_frame.mcp_client import McpClient, McpError
+from services.lark_frame.mcp_client import McpClient, McpError, bearer
 from services.lark_frame.reply_delivery import CardCache
 from services.lark_frame.routing import DEFAULT_LARK_MISSION_ID, session_id_for
 
@@ -76,6 +77,8 @@ class Config:
     app_id: str
     app_secret: str
     mcp_url: str
+    mcp_token: str
+    requester_key: str
     redis_url: str
     recipients: list[str]
     admin_emails: list[str]
@@ -101,6 +104,8 @@ class Config:
             app_id=_env("LARK_CRM_APP_ID"),
             app_secret=_env("LARK_CRM_APP_SECRET"),
             mcp_url=_env("AWING_BASE_MCP_URL"),
+            mcp_token=_env("AWING_BASE_MCP_TOKEN"),
+            requester_key=_env("CRM_REQUESTER_KEY"),
             redis_url=_env("REDIS_URL"),
             recipients=_csv("CRM_NOTIFY_RECIPIENTS"),
             admin_emails=_csv("CRM_NOTIFY_ADMIN_EMAILS"),
@@ -153,7 +158,7 @@ class Notifier:
     _activities: dict = field(default_factory=dict)  # email -> (fetched_at, items)
 
     def __post_init__(self) -> None:
-        self.mcp_factory = self.mcp_factory or (lambda: McpClient(self.cfg.mcp_url))
+        self.mcp_factory = self.mcp_factory or (lambda: McpClient(self.cfg.mcp_url, headers=bearer(self.cfg.mcp_token)))
         if self.redis is None and self.cfg.redis_url:
             import redis as redis_lib
 
@@ -185,6 +190,10 @@ class Notifier:
 
     def mcp(self, tool: str, args: dict) -> dict:
         return self.mcp_factory().data(tool, args)
+
+    def requester(self, person: Person) -> str:
+        """The signed code for this person; their email while no key is set."""
+        return requester_token.sign(self.cfg.requester_key, person.email) or person.email
 
     def people(self) -> list[Person]:
         staff = self.mcp("crm_lookup", {"kind": "staff"})["items"]
@@ -260,8 +269,8 @@ class Notifier:
 
     def morning_text(self, p: Person, now: datetime) -> str:
         today = now.strftime("%Y-%m-%d")
-        acts = self.mcp("activity_list", {"requester": p.email, "from_date": today, "to_date": today, "include_completed": False})
-        stale = self.mcp("crm_report", {"kind": "stale_deals", "requester": p.email, "days": self.cfg.stale_days, "limit": self.cfg.stale_max})
+        acts = self.mcp("activity_list", {"requester": self.requester(p), "from_date": today, "to_date": today, "include_completed": False})
+        stale = self.mcp("crm_report", {"kind": "stale_deals", "requester": self.requester(p), "days": self.cfg.stale_days, "limit": self.cfg.stale_max})
         lines = []
         items = acts.get("items") or []
         if items:
@@ -278,7 +287,7 @@ class Notifier:
                 lines.append(f"_… và {stale['count'] - len(stale['items'])} deal nữa. Nhắn «xuất deal bị bỏ quên ra Excel» để lấy đủ._")
         if p.is_leader:
             try:
-                team = self.mcp("crm_report", {"kind": "dept_summary", "requester": p.email, "days": self.cfg.stale_days})
+                team = self.mcp("crm_report", {"kind": "dept_summary", "requester": self.requester(p), "days": self.cfg.stale_days})
                 lines.append("")
                 lines.append(f"**Phòng {team['dept']}:** {team['stale_total']} deal bị bỏ quên, {len(team.get('no_activity_7d') or [])} người chưa ghi lịch tuần qua.")
             except McpError:
@@ -295,7 +304,7 @@ class Notifier:
             return hit[1]
         start = (now - timedelta(hours=6)).strftime("%Y-%m-%d")
         end = (now + timedelta(days=1)).strftime("%Y-%m-%d")
-        items = self.mcp("activity_list", {"requester": p.email, "from_date": start, "to_date": end, "limit": 100}).get("items") or []
+        items = self.mcp("activity_list", {"requester": self.requester(p), "from_date": start, "to_date": end, "limit": 100}).get("items") or []
         self._activities[p.email] = (time.time(), items)
         return items
 
@@ -332,7 +341,7 @@ class Notifier:
             if not p.is_leader or not self._once(f"weekly:{p.email}:{week}"):
                 continue
             try:
-                s = self.mcp("crm_report", {"kind": "dept_summary", "requester": p.email, "days": self.cfg.stale_days})
+                s = self.mcp("crm_report", {"kind": "dept_summary", "requester": self.requester(p), "days": self.cfg.stale_days})
             except McpError as exc:
                 logger.warning("weekly: data failed: %s", exc)
                 self._release(f"weekly:{p.email}:{week}")

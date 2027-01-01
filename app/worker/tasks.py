@@ -151,7 +151,13 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
         # which waits for every older transaction — including this
         # worker's own idle-in-transaction connection. Leaving it open
         # deadlocks the run against itself. The session stays usable;
-        # the next statement opens a fresh transaction.
+        # the next statement opens a fresh transaction — and so does
+        # reading any ORM attribute, because commit() expires them.
+        # Copy what the graph needs first; do not touch ``execution``
+        # again until the run is over.
+        run_input = execution.input or {}
+        run_session_id = execution.session_id
+        run_user_id = execution.user_id
         db.commit()
 
         # Imported here so the worker process (not the API process) pays the
@@ -174,11 +180,11 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
             _run_mission_and_dispose_pool(
                 run_mission_async(
                     mission_dict,
-                    execution.input or {},
+                    run_input,
                     execution_id,
                     session_history=session_history,
-                    session_id=execution.session_id,
-                    user_id=execution.user_id,
+                    session_id=run_session_id,
+                    user_id=run_user_id,
                     resume_decision=resume_decision,
                     # F8: the runtime's per-session thread (resolved
                     # above); None falls back to the slim record / gen-1.
@@ -265,14 +271,21 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
         except Exception as exc:  # noqa: BLE001 — artifact storage is best-effort
             logger.warning("Could not persist output artifacts for %s: %s", execution_id, exc)
 
-        db.add(
-            ExecutionResult(
-                id=f"res_{uuid.uuid4().hex[:12]}",
-                execution_id=execution.id,
-                output=output,
-                evidence=evidence,
+        # One result row per execution. A resumed run already has the row
+        # its INTERRUPTED pause saved: replace it with the final result.
+        saved_result = exec_svc.get_execution_result(db, execution.id)
+        if saved_result is not None:
+            saved_result.output = output
+            saved_result.evidence = evidence
+        else:
+            db.add(
+                ExecutionResult(
+                    id=f"res_{uuid.uuid4().hex[:12]}",
+                    execution_id=execution.id,
+                    output=output,
+                    evidence=evidence,
+                )
             )
-        )
         execution.status = status
         execution.error = "; ".join(errors) if errors else None
         # Phase 4 (D8): stamp the runtime generation this execution
@@ -305,7 +318,8 @@ def run_execution(self, execution_id: str, resume_decision: str | None = None) -
                 db,
                 execution,
                 status,
-                worker_stop_reason=(output.get("worker_usage") or {}).get("stop_reason"),
+                worker_stop_reason=(output.get("worker_usage") or {}).get("stop_reason")
+                or output.get("stop_reason"),
                 # No-progress signals for this round: a plan change
                 # (stashed by the graph) or files this run produced.
                 round_progress={

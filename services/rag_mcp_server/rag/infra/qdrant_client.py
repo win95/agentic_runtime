@@ -538,7 +538,7 @@ def search_documents(
     if get_collection_dim(client, name) is None:
         raise RuntimeError(
             f"Qdrant collection {name!r} does not exist yet. "
-            "Index real documents into it first (see README §3)."
+            "Index real documents into it first (see docs/ingest.md)."
         )
     # B4: the question embedding goes through the shared B13
     # process cache keyed by (model, text) — the same cached
@@ -1026,7 +1026,7 @@ async def asearch_documents(
     if await aget_collection_dim(client, name) is None:
         raise RuntimeError(
             f"Qdrant collection {name!r} does not exist yet. "
-            "Index real documents into it first (see README §3)."
+            "Index real documents into it first (see docs/ingest.md)."
         )
     if embeddings is None:
         vector = await aembed_query(query_text)

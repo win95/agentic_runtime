@@ -86,10 +86,10 @@ def _resp(tokens_in, tokens_out, *, tool_calls=None, usage=True, text=""):
     return ModelResponse(result=[msg])
 
 
-def _worker(max_tokens=1000):
+def _worker():
     parent = HookMiddleware(HookRegistry(), execution_id="e1", mission_id="m1")
     return HookMiddleware.for_subagent(
-        parent, worker_budget=WorkerBudget(max_tool_calls=100, max_tokens=max_tokens)
+        parent, worker_budget=WorkerBudget(max_tool_calls=100)
     )
 
 
@@ -438,7 +438,7 @@ def _uploader(monkeypatch, backend, meter=None, **kw):
     tool = bind_minio_upload_backend(
         minio_upload_file, backend, agent_id="agent_lark_worker", session_id="s1", execution_id="exec_1"
     )
-    meter = meter or _worker(1000)
+    meter = meter or _worker()
     return WorkerAutoUploader(tool, backend, run_started_at=1.0, meter=meter, **kw), meter, stored
 
 
@@ -458,7 +458,7 @@ def test_auto_upload_uploads_leftover_files_of_any_type(monkeypatch):
 
 def test_auto_upload_skips_files_the_worker_already_uploaded_and_never_repeats(monkeypatch):
     backend = _OutBackend(output={"/output/a.csv": b"a,b\n1,2\n", "/output/b.csv": b"c\n3\n"})
-    meter = _worker(1000)
+    meter = _worker()
     meter.worker_uploaded_files.append({"minio_key": "k", "filename": "a.csv"})
     up, meter, stored = _uploader(monkeypatch, backend, meter=meter)
     uploads, _ = up.upload_new()

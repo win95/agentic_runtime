@@ -8,6 +8,7 @@ deep agent, then turns the outcome into the state update.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from langgraph.errors import GraphInterrupt
@@ -21,7 +22,7 @@ from runtime.agent_node.execute import (
     run_flow_async,
     run_free_form_async,
 )
-from runtime.agent_node.middleware import build_run_middleware
+from runtime.agent_node.middleware import build_run_middleware, open_run_budget
 from runtime.agent_node.mission_runtime_io import load_run_runtime_async
 from runtime.agent_node.result import build_state_update_async
 from runtime.agent_node.sandbox import begin_run_export_async, resolve_sandbox_backend_async
@@ -232,6 +233,8 @@ async def _run(state: MissionState, mission: dict, input_data: dict, context: di
         # Determined by the router, or by rules for runs that bypassed it.
         run_runtime=resolve_run_mission_runtime(mission, state, input_data),
         use_flow=use_flow,
+        # In a thread: it reads the Redis cost counters.
+        budget_scale=await asyncio.to_thread(open_run_budget, state, input_data, runtime.info),
     )
     sandbox_backend, sandbox_note, export_started_at = await _attach_sandbox(
         state, mission, agent_id, run_middleware
@@ -247,7 +250,7 @@ async def _run(state: MissionState, mission: dict, input_data: dict, context: di
         middleware=run_middleware,
         sandbox_backend=sandbox_backend,
         lazy_worker=LazyWorkerSubagent(
-            mission, state, context, run_middleware.hook, registry, runtime_info=runtime.info
+            mission, state, context, run_middleware.hook, registry
         ),
         base_prompt_text=_base_prompt(state, mission, agent_version),
         version_cfg=version_model_config(agent_version) if agent_version is not None else None,

@@ -1,6 +1,6 @@
 # Main-LLM SFT config (track B) — LoRA first.
 # Model name is a PLACEHOLDER — replace with the real main LLM
-# (see docs/fine-tuning-lifecycle.md, open decision 2) before training.
+# (see training/README.md) before training.
 
 base_model: "PLACEHOLDER-MAIN-LLM"
 data: "training/data/synthetic_sft.jsonl"

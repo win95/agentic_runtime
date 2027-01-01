@@ -2,29 +2,38 @@
 
 lark-frame (who may talk to Agent_CRM) and awing-base (whose data a tool
 may read or write) ask here instead of deciding themselves. Facts come from
-the CRM Staff snapshot (crm_staff, synced from Lark Base by lark-frame) and
-the bot permissions (user_permissions).
+the CRM Staff snapshot and the Base permission roles (crm_staff, crm_roles,
+synced from Lark Base by lark-frame) and the bot permissions
+(user_permissions).
 
-Actions:
+``scope`` is the data rule set since 2026-12-24: the advanced-permission
+roles the person holds on the CRM Base, turned into per-table rules
+(crm_role_rules) that awing-base applies to rows on the Agent_CRM server
+(AWING_AUTHZ_ENFORCE=1). Nobody gets more through the bot than Lark Base
+gives them.
+
+Actions (``check``):
 - ``use_bot``        the requester is an active Staff row.
 - ``access_person``  the requester's own data; or the requester is a BU
                      Leader AND (has the owner's Dept, or is named in the
-                     owner's "CRM · Leader BU"). Being named there without
-                     the BU Leader flag gives no access (same rule as
-                     awing-base had).
-- ``dept_summary``   a BU Leader, for their own Dept.
+                     owner's "CRM · Leader BU"). Used by the activity tools
+                     only where the role rules are not enforced.
+- ``dept_summary``   a BU Leader, for their own Dept (same note).
 """
 
 from __future__ import annotations
 
+import json
+
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from services.user_service import crm_role_rules as rules_lib
+from services.user_service import crm_roles
 from services.user_service import permissions as perms
-from services.user_service.models import CrmStaff, CrmStaffLeader
+from services.user_service.models import CrmRole, CrmStaff, CrmStaffLeader
 
 ACTIONS = ("use_bot", "access_person", "dept_summary")
-
 
 class AuthzError(ValueError):
     """Bad request (unknown action, no requester)."""
@@ -70,6 +79,9 @@ def subject(db: Session, email: str = "", open_id: str = "") -> dict:
         out.update(_person(db, row))
     user = perms.find_user(db, (row.email if row else "") or email)
     out["permissions"] = perms.user_permissions(db, user.id) if user else []
+    out["roles"] = crm_roles.person_roles(
+        db, open_id=(row.open_id if row else "") or open_id, email=(row.email if row else "") or email
+    )
     return out
 
 
@@ -142,3 +154,47 @@ def check(
         "của mình, hoặc của người cùng phòng nếu là BU Leader."
     )
     return {"allowed": ok, "reason": reason, "requester": req, "owner": own}
+
+
+# ---------------------------------------------------------------- row scope
+
+
+def _known_tables(db: Session) -> list[str]:
+    """Every table some Base role mentions (for the summary's 'not visible')."""
+    names: set[str] = set()
+    for row in db.query(CrmRole).all():
+        names.update((json.loads(row.config or "{}").get("table_rule_map") or {}).keys())
+    return sorted(names)
+
+
+def scope(db: Session, email: str = "", open_id: str = "") -> dict:
+    """The requester's CRM data rules from the Base permission roles, for a
+    caller that holds the rows (awing-base applies them, crm_role_rules)."""
+    req = _find(db, email, open_id)
+    oid = (req.open_id if req else "") or (open_id or "").strip()
+    mail = ((req.email if req else "") or email or "").strip().lower()
+    roles = crm_roles.person_roles(db, open_id=oid, email=mail)
+    rules = rules_lib.rules_for(db, [r["role_id"] for r in roles])
+    names = [r["name"] for r in roles]
+    who = (req.name if req else "") or mail or oid or "?"
+    return {
+        "source": "base_roles",
+        "in_staff": req is not None,
+        "requester": _person(db, req) if req else None,
+        # the current user, for filters on person columns ("me": true)
+        "me": {
+            "open_id": oid,
+            "email": mail,
+            "names": [n for n in dict.fromkeys(((req.name if req else ""), (req.lark_name if req else ""))) if n],
+        },
+        "roles": roles,
+        "tables": rules["tables"],
+        "defaults": rules["defaults"],
+        "summary": rules_lib.summary(names, rules, _known_tables(db)),
+        "read_denied": f"Role của {who} trên Lark Base không cho xem dòng này.",
+        "write_denied": f"Role của {who} trên Lark Base không cho sửa/xoá dòng này.",
+        "blocked": (
+            f"Role của {who} trên Lark Base không có quyền với bảng này."
+            if roles else f"{who} chưa được gán role nào trên Lark Base CRM."
+        ),
+    }

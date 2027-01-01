@@ -17,6 +17,11 @@ class McpError(RuntimeError):
     """The MCP server was unreachable or answered with an error."""
 
 
+def bearer(token: str) -> dict:
+    """Service call: the Authorization header for a key, {} without one."""
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
 class McpClient:
     def __init__(self, url: str, timeout: float = 120.0, headers: dict | None = None):
         self.url = url
@@ -87,12 +92,12 @@ class McpClient:
         return out.get("data", out) if isinstance(out, dict) else out
 
 
-def ping(url: str, timeout: float = 3.0) -> bool:
+def ping(url: str, timeout: float = 3.0, token: str = "") -> bool:
     """Service call: can an MCP session be opened at ``url``?"""
     if not url:
         return False
     try:
-        McpClient(url, timeout=timeout).initialize(timeout)
+        McpClient(url, timeout=timeout, headers=bearer(token)).initialize(timeout)
         return True
     except Exception:  # noqa: BLE001 — health only
         return False

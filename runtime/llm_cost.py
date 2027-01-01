@@ -1,21 +1,18 @@
 """LLM cost accounting + cost caps (group 1, 2026-12-10).
 
-Cost, not tokens, is the real constraint: a run can burn 30M tokens
-without the system knowing what it spent until the bill arrives.
-This module prices metered model calls (USD, from usage_metadata)
-and enforces three caps — per execution, per mission per day, and a
-daily account breaker — alongside the worker token budget.
+Cost, not tokens, is the real constraint. This module prices every
+metered model call from its usage_metadata and enforces three caps:
+per execution (the run budget: one pool for the main agent and its
+subagents), per mission per day, and a daily account breaker.
 
-Pricing notes: the table holds BASE rates (<=100k prompt tokens).
-Anthropic charges 5x above 100k prompt tokens, so the tier
-multiplier below applies 5x to the whole call once input exceeds
-100k — deliberately conservative for a budget cap (it may
-overstate, never understate, a long-context call). Cache reads are
-priced at the full input rate (they really cost ~10% of input):
-again conservative, in the cap's favour. A model missing from the
-table costs $0 here — its spend is governed by the neuron quota
-(group 5), not by USD; today that is every non-Anthropic model
-(Cloudflare/LiteLLM calls are neurons, not dollars).
+Amounts are fractional USD cents: one Haiku call costs far less than a
+cent, so rounding per call would record nothing.
+
+Pricing notes: the table holds BASE rates (<=100k prompt tokens); past
+100k the tier multiplier applies to the whole call. Cache reads and
+writes are priced at their own multiples of the input rate. A model
+missing from the table has no USD price: its tokens are bounded by
+``cost_cap_execution_unpriced_tokens`` per run instead.
 """
 
 from __future__ import annotations
@@ -25,6 +22,7 @@ import logging
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +35,14 @@ DEFAULT_COST_TABLE: dict[str, dict[str, float]] = {
 # are charged at LONG_CONTEXT_TIER_MULTIPLIER x the base rates.
 LONG_CONTEXT_TIER_INPUT_TOKENS = 100_000
 LONG_CONTEXT_TIER_MULTIPLIER = 5.0
+
+# Anthropic prompt cache, as multiples of the input rate.
+CACHE_READ_MULTIPLIER = 0.1
+CACHE_WRITE_MULTIPLIER = 1.25
+
+# A run's spend outlives its process: an INTERRUPTED run may resume days
+# later in another worker.
+_RUN_TTL_SECONDS = 7 * 24 * 3600
 
 # Process-local ledger entries older than this are pruned on access.
 _LEDGER_TTL_SECONDS = 2 * 3600
@@ -68,119 +74,194 @@ def cost_table() -> dict[str, dict[str, float]]:
     return table
 
 
-def cost_usd_cents(model: str, input_tokens: int, output_tokens: int) -> int:
-    """USD cents of one model call (0 for a model with no price)."""
-    rates = cost_table().get((model or "").strip())
+def model_rates(model: str) -> dict[str, float] | None:
+    """Base rates of a model, or None when it has no price.
+
+    Provider ids wrap the model name ("us.anthropic.claude-haiku-5-5-...").
+    """
+    table = cost_table()
+    name = (model or "").strip()
+    if name in table:
+        return table[name]
+    matches = [key for key in table if key and key in name]
+    return table[max(matches, key=len)] if matches else None
+
+
+def cost_usd_cents(
+    model: str,
+    input_tokens: int,
+    output_tokens: int,
+    cache_read_tokens: int = 0,
+    cache_write_tokens: int = 0,
+) -> float:
+    """USD cents of one model call (0 for a model with no price).
+
+    ``input_tokens`` includes the cached part, as in usage_metadata.
+    """
+    rates = model_rates(model)
     if not rates:
-        return 0
-    in_rate = float(rates.get("input_usd_per_mtok") or 0)
-    out_rate = float(rates.get("output_usd_per_mtok") or 0)
+        return 0.0
     tier = (
         LONG_CONTEXT_TIER_MULTIPLIER
-        if int(input_tokens or 0) > LONG_CONTEXT_TIER_INPUT_TOKENS
+        if input_tokens > LONG_CONTEXT_TIER_INPUT_TOKENS
         else 1.0
     )
-    usd = (int(input_tokens or 0) * in_rate + int(output_tokens or 0) * out_rate) * tier / 1_000_000
-    return max(0, int(round(usd * 100)))
+    plain = max(0, input_tokens - cache_read_tokens - cache_write_tokens)
+    billed_input = (
+        plain
+        + cache_read_tokens * CACHE_READ_MULTIPLIER
+        + cache_write_tokens * CACHE_WRITE_MULTIPLIER
+    )
+    usd = (
+        billed_input * rates["input_usd_per_mtok"]
+        + output_tokens * rates["output_usd_per_mtok"]
+    ) * tier / 1_000_000
+    return usd * 100
+
+
+@lru_cache(maxsize=1)
+def _redis():
+    """Broker Redis with short timeouts: it is written on every model call."""
+    import redis
+
+    from infra.config import settings
+
+    return redis.Redis.from_url(
+        settings.celery_broker_url,
+        decode_responses=True,
+        socket_timeout=1,
+        socket_connect_timeout=1,
+    )
+
+
+def _run_key(execution_id: str) -> str:
+    return f"llm:run_cost:{execution_id}"
 
 
 class CostLedger:
-    """Process-local cost ledger, keyed by execution_id (one run)."""
+    """What each run has spent: in this process, mirrored to Redis."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._entries: dict[str, dict] = {}
+        self._unpriced_warned: set[str] = set()
 
-    def _prune_locked(self, now: float) -> None:
-        stale = [
+    def _entry_locked(self, execution_id: str) -> dict:
+        now = time.time()
+        for key in [
             key
             for key, entry in self._entries.items()
-            if now - float(entry.get("last_seen") or 0) > _LEDGER_TTL_SECONDS
-        ]
-        for key in stale:
-            self._entries.pop(key, None)
+            if now - entry["last_seen"] > _LEDGER_TTL_SECONDS
+        ]:
+            del self._entries[key]
+        entry = self._entries.setdefault(execution_id, {"cents": 0.0, "unpriced_tokens": 0})
+        entry["last_seen"] = now
+        return entry
 
-    def add(
-        self, execution_id: str, model: str, input_tokens: int, output_tokens: int
-    ) -> int:
-        """Charge one model call; return the cents it cost."""
-        if not execution_id:
-            return 0
-        cents = cost_usd_cents(model, input_tokens, output_tokens)
-        with self._lock:
-            now = time.time()
-            self._prune_locked(now)
-            entry = self._entries.setdefault(
-                execution_id,
-                {
-                    "cents": 0,
-                    "input_tokens": 0,
-                    "output_tokens": 0,
-                    "model_calls": 0,
-                    "flushed": False,
-                    "last_seen": now,
-                },
-            )
-            entry["cents"] += cents
-            entry["input_tokens"] += int(input_tokens or 0)
-            entry["output_tokens"] += int(output_tokens or 0)
-            entry["model_calls"] += 1
-            entry["last_seen"] = now
-        return cents
-
-    def total_cents(self, execution_id: str) -> int:
-        """USD cents this execution has spent so far (0 when unknown)."""
-        if not execution_id:
-            return 0
-        with self._lock:
-            entry = self._entries.get(execution_id)
-            return int(entry["cents"]) if entry else 0
-
-    def is_flushed(self, execution_id: str) -> bool:
-        """Whether this execution's cost was already flushed to Redis."""
-        if not execution_id:
-            return True
-        with self._lock:
-            entry = self._entries.get(execution_id)
-            return bool(entry and entry.get("flushed"))
-
-    def mark_flushed(self, execution_id: str) -> None:
-        """Mark this execution's cost as flushed to Redis."""
+    def open(self, execution_id: str) -> None:
+        """Load what an earlier part of this run (before a pause) spent."""
         if not execution_id:
             return
+        try:
+            stored = _redis().hgetall(_run_key(execution_id))
+        except Exception as exc:  # noqa: BLE001 — Redis down: fail open
+            logger.warning("Cost read failed open for execution %s: %s", execution_id, exc)
+            return
+        with self._lock:
+            entry = self._entry_locked(execution_id)
+            entry["cents"] = max(entry["cents"], float(stored.get("cents") or 0))
+            entry["unpriced_tokens"] = max(
+                entry["unpriced_tokens"], int(stored.get("unpriced_tokens") or 0)
+            )
+
+    def add(
+        self,
+        execution_id: str,
+        mission_id: str,
+        model: str,
+        input_tokens: int,
+        output_tokens: int,
+        cache_read_tokens: int = 0,
+        cache_write_tokens: int = 0,
+    ) -> float:
+        """Charge one model call to the run and the daily counters; return cents."""
+        if not execution_id:
+            return 0.0
+        cents = cost_usd_cents(
+            model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
+        )
+        unpriced = 0
+        if model_rates(model) is None:
+            unpriced = max(0, input_tokens - cache_read_tokens) + output_tokens
+        with self._lock:
+            entry = self._entry_locked(execution_id)
+            entry["cents"] += cents
+            entry["unpriced_tokens"] += unpriced
+            warn = unpriced > 0 and model not in self._unpriced_warned
+            if warn:
+                self._unpriced_warned.add(model)
+        if warn:
+            logger.warning(
+                "Model %r has no price (LLM_COST_TABLE_JSON): its runs are "
+                "bounded by tokens and missing from the daily cost",
+                model,
+            )
+        _store_call(execution_id, mission_id, cents, unpriced)
+        return cents
+
+    def total_cents(self, execution_id: str) -> float:
+        """USD cents this execution has spent so far (0 when unknown)."""
         with self._lock:
             entry = self._entries.get(execution_id)
-            if entry is not None:
-                entry["flushed"] = True
+            return entry["cents"] if entry else 0.0
+
+    def budget_used(self, execution_id: str, scale: float = 1.0) -> float:
+        """Share of the run budget spent: 1.0 = exhausted, 0 = none or no cap."""
+        with self._lock:
+            entry = self._entries.get(execution_id)
+            cents, unpriced = (entry["cents"], entry["unpriced_tokens"]) if entry else (0.0, 0)
+        cap_cents, cap_tokens = execution_cost_cap_cents(), unpriced_token_cap()
+        used = cents / cap_cents if cap_cents else 0.0
+        used += unpriced / cap_tokens if cap_tokens else 0.0
+        return used / scale
+
+    def budget_text(self, execution_id: str, scale: float = 1.0) -> str:
+        """The run's spend against its cap, for messages."""
+        with self._lock:
+            entry = self._entries.get(execution_id)
+            cents, unpriced = (entry["cents"], entry["unpriced_tokens"]) if entry else (0.0, 0)
+        parts = []
+        if cents or not unpriced:
+            parts.append(f"${cents / 100:.2f} of ${execution_cost_cap_cents() * scale / 100:.2f}")
+        if unpriced:
+            parts.append(f"{unpriced} of {int(unpriced_token_cap() * scale)} model tokens")
+        return " + ".join(parts)
 
 
 LEDGER = CostLedger()
 
 
-def _cost_caps() -> tuple[int, int, int]:
-    """(execution, mission-day, account-day) caps in USD cents."""
-    try:
-        from infra.config import settings
+def _cap_cents(name: str, default_usd: float) -> float:
+    """One USD cap setting in cents (0 = off)."""
+    from infra.config import settings
 
-        execution = float(getattr(settings, "cost_cap_execution_usd", 0.50) or 0.50)
-        mission_day = float(getattr(settings, "cost_cap_mission_day_usd", 5.0) or 5.0)
-        account_day = float(getattr(settings, "cost_cap_account_day_usd", 20.0) or 20.0)
-        return (
-            max(0, int(round(execution * 100))),
-            max(0, int(round(mission_day * 100))),
-            max(0, int(round(account_day * 100))),
-        )
-    except Exception:  # noqa: BLE001 — config unreadable: safe defaults
-        return (50, 500, 2000)
+    return max(0.0, float(getattr(settings, name, default_usd))) * 100
 
 
-def execution_cost_cap_cents() -> int:
+def execution_cost_cap_cents() -> float:
     """Per-execution USD cap in cents (0 = off)."""
-    return _cost_caps()[0]
+    return _cap_cents("cost_cap_execution_usd", 0.50)
+
+
+def unpriced_token_cap() -> int:
+    """Per-execution token cap for models with no USD price (0 = off)."""
+    from infra.config import settings
+
+    return max(0, int(getattr(settings, "cost_cap_execution_unpriced_tokens", 300_000)))
 
 
 def degraded_worker_budget_ratio() -> float:
-    """Worker-budget multiplier for degraded interactive runs."""
+    """Run-budget multiplier for degraded interactive runs."""
     try:
         from infra.config import settings
 
@@ -211,51 +292,51 @@ def _expire_at_utc_midnight(client, key: str) -> None:
     client.expire(key, int((midnight - now).total_seconds()))
 
 
-def record_execution_cost(mission_id: str, cents: int) -> None:
-    """Add one execution's cost to the daily counters (fail open)."""
-    if not mission_id or not cents:
+def _store_call(execution_id: str, mission_id: str, cents: float, unpriced: int) -> None:
+    """Add one call to the run's and the day's Redis counters (fail open)."""
+    if not cents and not unpriced:
         return
     try:
-        from runtime.router.pending import broker_redis
-
-        client = broker_redis()
-        mission_key = _mission_day_key(mission_id)
-        account_key = _account_day_key()
-        client.incrby(mission_key, int(cents))
-        client.incrby(account_key, int(cents))
-        _expire_at_utc_midnight(client, mission_key)
-        _expire_at_utc_midnight(client, account_key)
+        client = _redis()
+        pipe = client.pipeline(transaction=False)
+        run_key = _run_key(execution_id)
+        if unpriced:
+            pipe.hincrby(run_key, "unpriced_tokens", unpriced)
+        if cents:
+            pipe.hincrbyfloat(run_key, "cents", cents)
+            for key in (_mission_day_key(mission_id), _account_day_key()):
+                pipe.incrbyfloat(key, cents)
+                _expire_at_utc_midnight(pipe, key)
+        pipe.expire(run_key, _RUN_TTL_SECONDS)
+        pipe.execute()
     except Exception as exc:  # noqa: BLE001 — Redis down: fail open
-        logger.warning("Cost record failed open for mission %s: %s", mission_id, exc)
+        logger.warning("Cost record failed open for execution %s: %s", execution_id, exc)
 
 
-def daily_cost_cents(mission_id: str) -> int:
+def daily_cost_cents(mission_id: str) -> float:
     """USD cents this mission spent today (0 when Redis is down)."""
     if not mission_id:
         return 0
     try:
-        from runtime.router.pending import broker_redis
-
-        return int(broker_redis().get(_mission_day_key(mission_id)) or 0)
+        return float(_redis().get(_mission_day_key(mission_id)) or 0)
     except Exception as exc:  # noqa: BLE001 — Redis down: fail open
         logger.warning("Cost read failed open for mission %s: %s", mission_id, exc)
         return 0
 
 
-def account_daily_cost_cents() -> int:
+def account_daily_cost_cents() -> float:
     """USD cents all missions spent today (0 when Redis is down)."""
     try:
-        from runtime.router.pending import broker_redis
-
-        return int(broker_redis().get(_account_day_key()) or 0)
+        return float(_redis().get(_account_day_key()) or 0)
     except Exception as exc:  # noqa: BLE001 — Redis down: fail open
         logger.warning("Cost read failed open for account: %s", exc)
         return 0
 
 
 def cost_caps_allow_dispatch(mission_id: str) -> tuple[bool, str]:
-    """Whether a scheduled/active dispatch may run (daily caps)."""
-    _, mission_day_cap, account_day_cap = _cost_caps()
+    """Whether an active mission round or a chat turn may start (daily caps)."""
+    mission_day_cap = _cap_cents("cost_cap_mission_day_usd", 5.0)
+    account_day_cap = _cap_cents("cost_cap_account_day_usd", 20.0)
     spent = daily_cost_cents(mission_id)
     if mission_day_cap and spent >= mission_day_cap:
         return False, (

@@ -10,6 +10,8 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from runtime.env_secrets import getenv_secret
+from services.lark_frame import requester_token
+from services.lark_frame.bot_schedule import parse_chats
 from services.lark_frame.log_redaction import install_secret_redaction
 from services.lark_frame.webhook import MISSION_ID, FrameConfig, FrameState, run_webhook
 
@@ -38,6 +40,43 @@ def load_env_file(path: Path | None = None) -> Path | None:
         return None
     load_dotenv(env_path, override=False)
     return env_path
+
+
+def _requester_key() -> str:
+    """CRM_REQUESTER_KEY; a short key is a mistake, not a weaker setting."""
+    key = _env("CRM_REQUESTER_KEY", "").strip()
+    if key and len(key) < requester_token.KEY_MIN_LENGTH:
+        raise SystemExit(f"CRM_REQUESTER_KEY must have at least {requester_token.KEY_MIN_LENGTH} characters")
+    return key
+
+
+def _runtime_bots() -> dict:
+    """LARK_RUNTIME_BOTS: {"<bot name>": "<mission id>"} answered by the agent runtime."""
+    raw = _env("LARK_RUNTIME_BOTS", "").strip()
+    if not raw:
+        return {}
+    try:
+        bots = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"LARK_RUNTIME_BOTS is not valid JSON: {exc}") from exc
+    if not isinstance(bots, dict) or not all(isinstance(v, str) and v for v in bots.values()):
+        raise SystemExit('LARK_RUNTIME_BOTS must look like {"<bot name>": "<mission id>"}')
+    if bots and not _env("PLATFORM_API_KEY"):
+        logger.error(
+            "PLATFORM_API_KEY is not set — %s cannot reach the agent runtime "
+            "and will answer every message with an error notice",
+            ", ".join(bots),
+        )
+    return bots
+
+
+def _schedule_chats() -> dict:
+    """LARK_SCHEDULE_CHATS; a bad value turns the feature off, not the frame."""
+    try:
+        return parse_chats(_env("LARK_SCHEDULE_CHATS", ""))
+    except ValueError as exc:
+        logger.error("LARK_SCHEDULE_CHATS is not valid (%s) — schedule results stay in OpenMausBot", exc)
+        return {}
 
 
 def load_config() -> FrameConfig:
@@ -86,6 +125,7 @@ def load_config() -> FrameConfig:
         if not isinstance(parsed_routes, dict):
             raise SystemExit("LARK_OPENMAUSBOT_ROUTES must be a JSON object")
         openmausbot_routes = parsed_routes
+    runtime_bots = _runtime_bots()
     if transport == "webhook" and (not verification_token or not encrypt_key):
         # Fail-fast (P0-1): without these the webhook signature /
         # token checks have nothing to verify against and the frame
@@ -158,6 +198,10 @@ def load_config() -> FrameConfig:
         bot_queue_timeout=float(_env("LARK_BOT_QUEUE_TIMEOUT", "300") or 300),
         handler_threads=int(_env("LARK_HANDLER_THREADS", "32") or 32),
         openmausbot_routes=openmausbot_routes,
+        runtime_bots=runtime_bots,
+        research_mission=_env("LARK_RESEARCH_MISSION", "").strip(),
+        files_mcp_url=_env("FILES_MCP_SERVER_URL", "").strip(),
+        files_mcp_token=_env("FILE_LINK_MCP_TOKEN"),
         user_service_url=_env("USER_SERVICE_URL"),
         user_service_api_key=_env("USER_SERVICE_API_KEY"),
         # 1/on = identity gate; staff = CRM Staff table. "permission" (the
@@ -184,18 +228,24 @@ def load_config() -> FrameConfig:
         typing_reaction=_env("LARK_TYPING_REACTION", "").strip(),
         friendly_errors=_flag("LARK_FRIENDLY_ERRORS"),
         ops_alert_emails=_csv("LARK_OPS_ALERT_EMAILS"),
-        handoff=_flag("LARK_HANDOFF"),
         bot_dialog=_flag("LARK_BOT_DIALOG"),
         bot_dialog_max_turns=int(_env("LARK_BOT_DIALOG_MAX_TURNS", "6") or 6),
         bot_dialog_peers=_env("LARK_BOT_DIALOG_PEERS", "").strip(),
+        welcome=_flag("LARK_WELCOME"),
+        follow_ups=_flag("LARK_FOLLOW_UPS"),
         crm_buttons=_flag("LARK_CRM_BUTTONS"),
         access_request=_flag("LARK_ACCESS_REQUEST"),
         crm_admin_emails=_csv("LARK_CRM_ADMIN_EMAILS"),
         crm_staff_url=_env("LARK_CRM_STAFF_URL", "").strip(),
+        crm_scope=_flag("LARK_CRM_SCOPE"),
         file_intake=_flag("LARK_FILE_INTAKE"),
         file_intake_dir=_env("LARK_FILE_INTAKE_DIR", "/input") or "/input",
         file_intake_max_bytes=int(_env("LARK_FILE_INTAKE_MAX_BYTES", str(20 * 1024 * 1024)) or 20 * 1024 * 1024),
+        schedule_chats=_schedule_chats(),
         awing_base_mcp_url=_env("AWING_BASE_MCP_URL", "").strip(),
+        awing_base_mcp_token=_env("AWING_BASE_MCP_TOKEN", "").strip(),
+        crm_requester_key=_requester_key(),
+        crm_requester_ttl=int(_env("CRM_REQUESTER_TTL_SECONDS", "") or requester_token.TTL_SECONDS),
     )
 
 

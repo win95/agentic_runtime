@@ -76,7 +76,7 @@ ROUTER_CLARIFICATION_REPLY = (
 # ``{reason}`` is the worker build note (or "no worker subagent is
 # configured for this run"). The clear answer lives in the execution
 # result; on a FAILED execution the Lark failure notice also reaches
-# the chat (see docs/mission-runtime.md, phase 2).
+# the chat (see docs/mission-runtime.md, "Worker subagent").
 WORKER_ABSENT_REPLY = (
     "Tôi chưa tạo được file bạn cần: worker xử lý file (lark-worker) "
     "hiện không khả dụng ({reason}). Bạn thử lại sau nhé."

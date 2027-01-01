@@ -142,7 +142,7 @@ eval-genai-real:
 # On-demand live-agent check (real LLM, MLflow experiment `agent-check`).
 # Runs ONLY when invoked — no cron, hook, CI or other target calls it.
 #   make agent-check [MISSIONS=<mission_id>] [TRACKING_URI=sqlite:////tmp/mlruns-agent-check/mlflow.db]
-# See docs/agent-check-pipeline.md.
+# See scripts/manual/README.md.
 # Host-run check: the MCP server is reached through its published port
 # (docker-compose mcp-tools: 3003:3000), not the in-network address that
 # the compose worker uses. An explicit LARK_MCP_SERVER_URL in .env still wins.
@@ -161,7 +161,7 @@ mlflow-report:
 langgraph-dev:
 	langgraph dev --allow-blocking
 
-# --- Fine-tuning lifecycle (docs/fine-tuning-lifecycle.md) ---
+# --- Fine-tuning (training/README.md) ---
 # Synthetic data only — no real data yet. Train targets need torch/GPU
 # (pip install -r training/requirements-training.txt on the training
 # machine) and a real base model in training/configs/*.yaml; without

@@ -77,3 +77,20 @@ def _config_drift_check(**_kwargs) -> None:
         run_startup_config_check("worker")
     except ConfigDriftError as exc:
         raise SystemExit(1) from exc
+
+
+@worker_init.connect
+def _setup_checkpointer(**_kwargs) -> None:
+    """Create the checkpoint tables once, before the worker forks.
+
+    Otherwise the pool processes race to create them on their first
+    runs against a new database, and the losers run without a
+    checkpointer. Best-effort: get_checkpointer logs a failure and the
+    first run tries again.
+    """
+    if not settings.checkpoint_enabled:
+        return
+    from runtime.mission_graph import get_checkpointer
+
+    with get_checkpointer():
+        pass

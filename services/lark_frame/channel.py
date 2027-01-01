@@ -18,7 +18,9 @@ from urllib.parse import parse_qs, urlparse
 # "This event loop is already running" (seen live 2026-11-26).
 from lark_oapi.channel import FeishuChannel  # noqa: E402
 from lark_oapi.channel.config import InboundConfig  # noqa: E402
+from lark_oapi.event.dispatcher_handler import EventDispatcherHandler  # noqa: E402
 
+from services.lark_frame import chat_welcome, deep_research  # noqa: E402
 from services.lark_frame.routing import (
     NormalizedMessage,
 )
@@ -200,6 +202,26 @@ def normalize_channel_message(msg) -> NormalizedMessage | None:
     )
 
 
+def _on_chat_entered(channel, handler) -> None:
+    """Add the "user opened the 1-1 chat" event, which the SDK channel lacks."""
+    build = channel._build_dispatcher
+
+    def build_with_chat_entered():
+        dispatcher = build()
+        extra = (
+            EventDispatcherHandler.builder("", "")
+            .register_p2_im_chat_access_event_bot_p2p_chat_entered_v1(
+                lambda data: channel.schedule(handler(data.event))
+            )
+            .build()
+        )
+        for key, processor in extra._processorMap.items():
+            dispatcher._processorMap.setdefault(key, processor)
+        return dispatcher
+
+    channel._build_dispatcher = build_with_chat_entered
+
+
 def _build_channel(state: FrameState, app: LarkApp) -> FeishuChannel:
     """Service call: one app's WS channel with app-bound handlers."""
     channel = FeishuChannel(
@@ -225,7 +247,7 @@ def _build_channel(state: FrameState, app: LarkApp) -> FeishuChannel:
         # file_name, image_key) so the frame can download the attachment.
         raw_msg = getattr(msg, "raw", None)
         raw_content = raw_msg.get("content") if isinstance(raw_msg, dict) else None
-        if normalized.msg_type in ("file", "image") and raw_content:
+        if normalized.msg_type in ("file", "image", "post") and raw_content:
             content_json = raw_content if isinstance(raw_content, str) else json.dumps(raw_content)
         else:
             content_json = json.dumps({"text": normalized.text}, ensure_ascii=False)
@@ -300,6 +322,22 @@ def _build_channel(state: FrameState, app: LarkApp) -> FeishuChannel:
             operator_type=str(raw_event.get("operator_type") or "user"),
         )
 
+    async def on_bot_added(event) -> None:
+        app.connected = True
+        await asyncio.to_thread(chat_welcome.bot_added, state, app, chat_id=getattr(event, "chat_id", "") or "")
+
+    async def on_chat_entered(event) -> None:
+        app.connected = True
+        operator = getattr(event, "operator_id", None)
+        await asyncio.to_thread(
+            chat_welcome.chat_entered,
+            state,
+            app,
+            chat_id=getattr(event, "chat_id", "") or "",
+            open_id=getattr(operator, "open_id", "") or "",
+            last_message_id=getattr(event, "last_message_id", "") or "",
+        )
+
     async def on_reconnecting() -> None:
         app.connected = False
         logger.warning("Lark WS channel reconnecting (app=%s)...", app.name)
@@ -315,6 +353,9 @@ def _build_channel(state: FrameState, app: LarkApp) -> FeishuChannel:
     channel.on("message", on_message)
     channel.on("cardAction", on_card_action)
     channel.on("reaction", on_reaction)
+    if state.config.welcome and chat_welcome.on_runtime(state, app):
+        channel.on("botAdded", on_bot_added)
+        _on_chat_entered(channel, on_chat_entered)
     channel.on("reconnecting", on_reconnecting)
     channel.on("reconnected", on_reconnected)
     channel.on("error", on_error)
@@ -387,6 +428,8 @@ async def run_channel(state: FrameState) -> None:
         apps = state.apps
     state.ensure_all_bot_open_ids()
     state.start_bot_limit_sync()
+    deep_research.resume(state)
+    state.schedules.start()
     if state.crm_app:
         state.staff.start()  # feed the CRM authorization center (user-service)
     threads = [

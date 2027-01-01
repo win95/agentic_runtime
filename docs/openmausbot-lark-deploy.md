@@ -1,40 +1,31 @@
-# Deploy: Lark -> OpenMausBot bridge
+# Deploy: the Lark bots
 
-This packages the “Option 2” flow: **OpenMausBot runs as a container** in
-this repo, and **`lark-frame` only ingests Lark events** (verify / allowlist
-or allow-all / @bot / dedupe / rate-limit) then forwards them to OpenMausBot's
-webhook. The old `lark-frame -> platform /executions` path is NOT used.
+Two Lark bots, one front door. `lark-frame` receives the Lark events, checks them
+(allowlist, @bot, dedupe, rate limit, who the sender is) and hands each turn to whatever
+answers that bot:
 
-## What was changed / added
+| Lark bot | Answered by | Set up in |
+|---|---|---|
+| Agent_CRM (*AI Assistant CRM*) | OpenMausBot, with the CRM tools of `awing-base` | sections 1–9, 11–13 |
+| Lark_Assistant | OpenMausBot, or the agent runtime (`POST /chat`) | section 10 |
 
-Code/config (commit these):
-- `docker-compose.openmausbot.yml` — standalone stack: `lark-redis`,
-  `openmausbot`, `lark-frame` (fixed project name `agentic_runtime` so it
-  reuses the same named volumes).
-- `services/openmausbot/Dockerfile` — pins `openmausbot@0.1.201` and
-  `@anthropic-ai/claude-code@2.1.341`, runs as non-root (`node`).
-- `services/openmausbot/entrypoint.sh` — starts OpenMausBot, creates one
-  `lark-frame-forward-<bot>` webhook per bot in `OMB_WEBHOOK_BOTS`, writes a
-  `{default, routes}` credential manifest + Unix socket + a local API token
-  to the shared run volume.
-- `services/lark_frame/openmausbot.py` — posts events to the webhook over
-  the Unix socket, retrying with the same delivery id. It also polls
-  `/api/routines` for the run output and reads OpenMausBot's thread limit.
-- `services/lark_frame/webhook.py`, `services/lark_frame/__main__.py` —
-  forward to OpenMausBot when `LARK_FORWARD_OPENMAUSBOT=1`; supports
-  `LARK_ALLOW_ALL=1` for whole-org sharing.
-- `services/lark_frame/README.md` — forwarding-mode env docs.
-- `scripts/mcp_host_proxy.py` — small proxy to expose a localhost-only MCP
-  endpoint to Docker containers (only needed for awing-base as set up below).
-- `docker-compose.yml` / `docker-compose.dev.yml` — the old lark-frame
-  placement was removed/guarded so there is no second Lark consumer.
+`docker-compose.openmausbot.yml` runs the bot stack: `lark-redis`, `user-postgres`,
+`user-service`, `openmausbot`, `file-link-mcp`, `omb-minio`, `lark-frame`, and
+`crm-notifier` behind its own profile. `awing-base` is a separate repo and runs on the
+host. The project name is fixed (`agentic_runtime`) so the stack finds its volumes.
 
-Runtime state (NOT in git, must be recreated on a new machine):
-- Docker volumes: `openmausbot-data`, `openmausbot-run`, `claude-home`,
-  `lark-redis-data`.
-- `.env` secrets (`LARK_APP_ID`, `LARK_APP_SECRET`, `LARK_*`).
-- Claude Code auth/config seeded into `claude-home`.
-- Any MCP servers configured inside OpenMausBot (`/data/config.json`).
+What the code does:
+- `services/openmausbot/Dockerfile` pins `openmausbot@0.1.201` and
+  `@anthropic-ai/claude-code@2.1.341`, and runs as `node`, not root.
+- `services/openmausbot/entrypoint.sh` starts OpenMausBot, creates one
+  `lark-frame-forward-<bot>` webhook per bot in `OMB_WEBHOOK_BOTS`, and writes the
+  credential manifest, the Unix socket and a local API token to the shared run volume.
+- `services/lark_frame/` is described in its [README](../services/lark_frame/README.md).
+
+Not in git, to recreate on a new machine:
+- Docker volumes: `openmausbot-data` (bots, SOUL, schedules, MCP config),
+  `openmausbot-run`, `claude-home`, `lark-redis-data`, `user-postgres-data`.
+- `.env`, `.env.lark-frame`, and `config/awing-base.env` + `config/jwt/key` of `awing-base`.
 
 ## Prerequisites
 
@@ -66,11 +57,11 @@ LARK_ALLOW_ALL=1                 # whole org can use the bot (after Lark app is 
 OPENMAUSBOT_PORT=8799            # host UI bind, 127.0.0.1 only
 OPENMAUSBOT_BOT_NAME=Lark_Assistant        # default receiver
 OPENMAUSBOT_WEBHOOK_BOTS=Lark_Assistant,Agent_CRM
-# Mỗi bot Lark nối 1:1 một bot MausBot (không còn /crm):
+# Mỗi bot Lark nối 1:1 một bot MausBot:
 # LARK_OPENMAUSBOT_ROUTES={"default":"Lark_Assistant","routes":[]}
 # Identity/history (fail-open; gate off by default):
 # JWT_SECRET=...  USER_SERVICE_API_KEY=...  # user-service in this compose
-# LARK_USER_GATE=0   # 1 = block unknown/disabled users from Agent_CRM only
+# LARK_USER_GATE=staff   # only people in the CRM Staff table may use Agent_CRM
 OPENMAUSBOT_REPLY_TIMEOUT=180
 ```
 
@@ -158,70 +149,51 @@ print(omb.wait_for_output('http://openmausbot:8799', r['runId'], timeout=120,
 PY
 ```
 
-## 7) Add awing-base MCP to OpenMausBot (optional, as used here)
+## 7) Connect Agent_CRM to awing-base
 
-`awing-base` MCP was tested at `http://127.0.0.1:8008/mcp` (host-local).
-A container cannot reach host `127.0.0.1` directly.
+`awing-base` runs on the host, as a systemd user service (`awing-base/deploy/awing-base.service`).
+Let it listen on an address containers can reach, but not the outside: the docker
+gateway (`AWING_MCP_HOST=172.17.0.1`). Containers reach it as `host.docker.internal:8008`.
 
-Option A (recommended): bind awing-base to a host address reachable from
-containers (or run it as a container on the same Docker network) and use
-that URL.
+1. Create its key and the key of the bot (section 13).
+2. In OpenMausBot (`/data/config.json`, `mcpServers`):
 
-Option B (host-local awing-base only): run the included proxy on the host,
-then point OpenMausBot at the docker-bridge IP:
+   ```json
+   "awing-base": {
+     "type": "http",
+     "url": "http://host.docker.internal:8008/mcp",
+     "headers": {"Authorization": "Bearer <key of the bot>"},
+     "enabled": true
+   }
+   ```
 
-```sh
-# expose 127.0.0.1:8008 as 10.200.2.1:18008 (adjust LISTEN_HOST to your docker bridge/gateway)
-LISTEN_HOST=10.200.2.1 LISTEN_PORT=18008 TARGET_HOST=127.0.0.1 TARGET_PORT=8008 \
-  nohup python3 scripts/mcp_host_proxy.py > /tmp/mcp_proxy_8008.log 2>&1 &
-```
+3. `docker compose -f docker-compose.openmausbot.yml restart openmausbot`
 
-Then add the MCP in OpenMausBot (`/data/config.json`, `mcpServers`) and
-restart `openmausbot`:
+When `awing-base` can only listen on `127.0.0.1`, `scripts/mcp_host_proxy.py` forwards a
+docker-bridge address to it (`LISTEN_HOST`, `LISTEN_PORT`, `TARGET_HOST`, `TARGET_PORT`).
 
-```json
-"awing-base": {
-  "type": "http",
-  "url": "http://10.200.2.1:18008/mcp",
-  "headers": {},
-  "enabled": true
-}
-```
+## 8) Files of Agent_CRM
 
-```sh
-docker compose -f docker-compose.openmausbot.yml restart openmausbot
-```
+`file-link-mcp` gives the bot two tools:
 
-Security note: the proxy has no auth; bind it only to a private docker-bridge
-address, not `0.0.0.0`.
+- `upload_file_for_download` delivers a file: into the person's (or their team's) folder on
+  Lark Drive, else into the chat, else as a MinIO download link that expires after
+  `MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS` (24 h). It also turns CSV into Excel and Markdown
+  into a Lark Doc that the person and the bot edit together.
+- `workspace_files` lists, reads, updates and shares the files in those folders.
 
-## 8) File download links for Agent_CRM (interim)
+Only the person asking, and the people they name, can open a file.
 
-Real Lark file send is not built; the bot returns a presigned MinIO
-download link in its reply text instead. The `file-link-mcp` service
-exposes one MCP tool, `upload_file_for_download(path)`, which uploads a
-file from the shared `openmausbot-output` volume to MinIO and returns a
-presigned URL (TTL `MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS`, default 24h).
+- The bot writes to `/home/node/output/`; files people send are in `/home/node/input/`
+  (`LARK_FILE_INTAKE=1`), read-only for the bot.
+- Limits: `FILE_LINK_MAX_BYTES` (10 MiB) and `FILE_LINK_ALLOWED_EXTENSIONS` (`*` = any).
+- `.env`: `FILE_LINK_MCP_TOKEN` (empty = every call gets 401), `OMB_MINIO_ROOT_USER`,
+  `OMB_MINIO_ROOT_PASSWORD`, `OMB_MINIO_PUBLIC_ENDPOINT` (host:port that a user's browser
+  can open) and `LARK_WEB_DOMAIN`.
+- Lark permissions of the CRM app: `drive:drive`, `docx:document`,
+  `drive:export:readonly`. Without them the tool falls back to the chat or the link.
 
-- The bot writes files for the user to `/home/node/output/` (the shared
-  volume; the wrapper reads it read-only at `/output`). The frame
-  instruction for `Agent_CRM` already tells it to write there, call the
-  tool, and include the returned link with its expiry.
-- Limits: `FILE_LINK_MAX_BYTES` (default 10 MiB) and an extension
-  allowlist (`FILE_LINK_ALLOWED_EXTENSIONS`, default
-  csv/xlsx/xls/pdf/txt/md/json/xml/html/log/docx/pptx/png/jpg/jpeg/gif/zip;
-  set `*` for permissive). Paths escaping the output volume are refused.
-- Env (`.env`): `FILE_LINK_MCP_TOKEN` (required — empty means the
-  wrapper refuses every upload with 401) plus the platform `MINIO_*`
-  names (`MINIO_ENDPOINT`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`,
-  `MINIO_BUCKET`, `MINIO_SECURE`, `MINIO_REGION`).
-  `MINIO_PRESIGN_ENDPOINT` must be reachable from the user's browser,
-  not just from containers. Wrapper down / MinIO down = the bot still
-  replies in text, just without a link.
-- Add the MCP in OpenMausBot (`/data/config.json`, `mcpServers`) and
-  restart `openmausbot`. Attach it only to `Agent_CRM` if per-bot MCP
-  is supported; if MCP config is global, `Lark_Assistant` also gets the
-  upload tool (it can only upload files already in the output volume).
+In OpenMausBot (`mcpServers`), then restart it:
 
 ```json
 "file-link": {
@@ -237,8 +209,8 @@ presigned URL (TTL `MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS`, default 24h).
 The frame serves a **second Lark Custom App** wired 1:1 to the
 `Agent_CRM` MausBot bot. Users pick the bot in the Lark chat list: the
 existing bot is `Lark_Assistant`, the new bot is `Agent_CRM`. There is
-no `/crm` prefix routing; `Lark_Assistant`'s instruction points CRM
-requests at the `Agent_CRM` bot.
+no `/crm` prefix routing; `Lark_Assistant` refuses CRM requests and
+never forwards them to `Agent_CRM`.
 
 Create the app in the Lark Developer Console:
 
@@ -302,6 +274,218 @@ Behaviour notes:
 - Card actions on the CRM bot go to `Agent_CRM`; cards on the default
   bot keep the chat/sender routing rules.
 
+## 10) Lark_Assistant on the agent runtime (optional)
+
+`Lark_Assistant` can be answered by the agent runtime instead of OpenMausBot.
+`Agent_CRM` stays on OpenMausBot and `docker-compose.openmausbot.yml` does not
+change.
+
+```text
+Lark -> lark-frame -> POST http://api:8000/chat -> model + Lark and file tools
+```
+
+The turn runs inside the API request (`runtime/chat.py`): no execution row, no
+Celery worker. Tools of the mission's `capabilities` are bound only when they
+just read. The file tools (`execution.chat.user_capabilities`) may write, but
+code pins them to the person asking and to this chat; the model cannot choose
+another person. Nothing here reaches the CRM.
+A turn is stopped after `CHAT_TIMEOUT_SECONDS` (170) and by the per-run cost
+cap (`COST_CAP_EXECUTION_USD`). Past a daily cap (`COST_CAP_MISSION_DAY_USD`,
+`COST_CAP_ACCOUNT_DAY_USD`) the bot says so until 00:00 UTC (7:00 in Vietnam).
+
+1. In `.env`: `PLATFORM_POSTGRES_PASSWORD`, `MINIO_ROOT_USER`,
+   `MINIO_ROOT_PASSWORD` and `NEO4J_PASSWORD`; compose does not start without them.
+   Leave `POSTGRES_PASSWORD` alone, the bot stack's own Postgres uses it.
+   Then in the platform stack: `docker compose up -d postgres redis mcp-tools api`
+   (compose also starts what `api` depends on; `worker` is not needed). Set
+   `MCP_TOOLS_PORT` when 3003 is taken. A new database needs
+   `docker compose exec api python -m alembic upgrade head` first.
+2. `docker compose exec api python -m seeds.load_missions --agent lark_assistant --mission lark_assistant`.
+   Run it again after editing `seeds/agents/lark_assistant.yaml`.
+3. In `.env.lark-frame`, then recreate `lark-frame`:
+
+   ```env
+   LARK_RUNTIME_BOTS={"Lark_Assistant":"lark_assistant"}
+   PLATFORM_BASE_URL=http://api:8000
+   PLATFORM_API_KEY=<API_KEY of the platform>
+   ```
+
+### Files, reports, buttons and charts
+
+These work as on `Agent_CRM`: files and pictures sent 1-1, Excel/CSV export,
+Lark Docs edited together, meeting summaries, tables, charts and buttons.
+
+- Start the file service: `docker compose --profile assistant-files up -d assistant-files`.
+  It is the `file-link-mcp` image acting as the **default** Lark app, with its own
+  Drive folder `Lark_Assistant/`. `FILE_LINK_MCP_TOKEN` must be set in `.env`. It
+  shares the `openmausbot-input` volume with `lark-frame`.
+  `LARK_WEB_DOMAIN` (`https://<company>.larksuite.com`) in `.env` builds folder links
+  without asking Lark each time.
+- Lark has no API for a folder's sharing settings: the person can invite others to
+  their folder. Files the bot makes are closed one by one. To forbid sharing outside
+  the company, turn it off in the Lark Admin console.
+- Frame flags: `LARK_FILE_INTAKE=1`, `LARK_RICH_REPLIES=1`, `LARK_CRM_BUTTONS=1`.
+  Buttons apply to both bots and need card callbacks on the Lark app.
+- Greeting and suggestions: `LARK_WELCOME=1`, `LARK_FOLLOW_UPS=1`. In the Lark
+  Developer Console of the default app, under *Events & Callbacks*, add
+  `im.chat.access_event.bot_p2p_chat_entered_v1` and `im.chat.member.bot.added_v1`.
+- Bot menu (no code): *Bot > Custom menu*, each item with the action **send a text
+  message**, e.g. "Bạn làm được gì?", "Thư mục file của tôi ở đâu?", "Bắt đầu lại".
+- Publish a new app version after console changes.
+- Lark permissions of the default app, as **tenant** (bot) scopes, then publish a new
+  app version: `drive:drive`, `docx:document`, `drive:export:readonly`. Without them
+  Drive folders and Lark Docs fail, and exported files are sent into the chat instead.
+
+### Web search and research
+
+Both use Tavily: set `TAVILY_API_KEY` in the platform's `.env`. To try them in a
+terminal without Docker or Lark: `python scripts/try_lark_assistant.py`.
+
+- **Web search** is part of the chat turn (capability `web_research`): up to 4
+  searches, no page opened. The model cites results by number and the code writes the
+  source list (`runtime/web_sources.py`), so every link was really found.
+- **Research** takes 1–5 minutes, so it is a mission on the worker
+  (`runtime/research.py`): plan, up to 3 researchers in parallel, one check for gaps,
+  report. It costs about $0.02–0.05 on Haiku 5.5 and is bound by
+  `COST_CAP_EXECUTION_USD`. Only the topic is sent; it never sees chats, files or Lark
+  data. To turn it on:
+
+  1. `docker compose up -d worker`
+  2. `docker compose exec api python -m seeds.load_missions --agent lark_research --mission lark_research`
+  3. In `.env.lark-frame`: `LARK_RESEARCH_MISSION=lark_research` and
+     `FILES_MCP_SERVER_URL=http://assistant-files:8005/mcp`, then recreate `lark-frame`.
+
+  Search terms and topics leave the company. The bot is told to keep customer names
+  and internal data out of them; that is an instruction, not a filter.
+
+To go back to OpenMausBot, remove `LARK_RUNTIME_BOTS` and recreate
+`lark-frame`. The bot's instructions are in `seeds/agents/lark_assistant.yaml`
+here and in its soul on OpenMausBot; keep both in step while both are in use.
+
+## 11) Schedules of Agent_CRM, results in Lark groups (optional)
+
+A schedule belongs to the bot, not to a person. OpenMausBot runs it and
+`lark-frame` posts the result in a Lark group (`services/lark_frame/bot_schedule.py`).
+
+1. **An identity for the bot.** `awing-base` refuses a CRM call without a
+   `requester`, and a schedule has nobody asking. Set `AWING_BOT_REQUESTER` in
+   `awing-base/config/awing-base.env` to a random value and restart `awing-base`:
+
+   ```bash
+   echo "AWING_BOT_REQUESTER=agent-crm-$(openssl rand -hex 16)"
+   ```
+
+   This identity needs no **Staff** row, reads the whole CRM and writes nothing:
+   awing-base refuses every create, update and delete made with it.
+   Treat the value as a password: it belongs in that file and in the schedule
+   prompts, never in the bot's SOUL or in a chat. Whoever can open OpenMausBot
+   can read it there.
+2. **The groups.** Add the bot *AI Assistant CRM* to each group. Everyone in the
+   group reads the result, whatever their own role on Lark Base allows.
+3. In `.env.lark-frame`, then recreate `lark-frame`:
+
+   ```env
+   LARK_SCHEDULE_CHATS={"sale":"oc_xxx","leader":"oc_yyy"}
+   ```
+
+4. In OpenMausBot, **Automations > Schedule**, bot `Agent_CRM`. The name starts with
+   the label, e.g. `[sale] Lịch hẹn hôm nay`. Timezone `Asia/Ho_Chi_Minh`. The
+   instructions start with the bot's identity:
+
+   ```text
+   Lượt chạy theo lịch. Người dùng hiện tại: Agent_CRM (<AWING_BOT_REQUESTER>).
+   Mã trong ngoặc là requester của bot, dùng thay cho email. Không nhắc lại mã này trong câu trả lời.
+   Liệt kê lịch hẹn hôm nay của cả đội: gọi activity_list với from_date và to_date đều là hôm nay, limit 200, không truyền owner. Sắp theo giờ, kèm người phụ trách và khách hàng.
+   Chỉ đọc, không tạo hay sửa dữ liệu.
+   ```
+
+5. Press **Run now**: the result reaches the group within about 30 seconds of the
+   run's end.
+
+**Seen and managed on Lark.** Send `/calendar_bot` to *AI Assistant CRM* (in a group,
+@-mention it): a card lists the schedules, their next run and how the last one went.
+CRM admins (`LARK_CRM_ADMIN_EMAILS`, or the `crm_admin` permission in `user-service`)
+also get **Chạy ngay** and **Tạm dừng** / **Bật lại**; anyone else tapping them is refused.
+Schedules without a label are listed only for an admin asking in a private chat.
+Creating and editing a schedule stays in OpenMausBot.
+
+**Errors go to the CRM admins**, in a private message with **Chạy lại** and **Tạm dừng
+lịch**: the run failed, was missed or waits for an answer in OpenMausBot, it ended
+empty, its label has no group, or Lark refused the post three times. At most one
+message an hour per schedule. Without a CRM admin nobody is told: look for
+`decision=schedule_alert … sent=False`. Each admin must have the app available to them
+on Lark to receive it.
+
+Only finished runs with a result are posted. Look for `decision=schedule_…` in the
+`lark-frame` log: `schedule_no_result` (failed, missed or cancelled),
+`schedule_nothing_new`, `schedule_no_chat` (unknown label), `schedule_post_failed` (the
+bot is not in the group). Results from before the feature was first turned on, or more
+than 12 hours old, are not posted.
+
+## 12) Agent_CRM: buttons, typing reaction and Lark Calendar
+
+**In `.env`** (compose passes them to `lark-frame`; recreate it after a change):
+
+- `LARK_CRM_BUTTONS=1`: the choices of an answer (confirm a write, pick a free slot)
+  become buttons. In a group only the person who asked can tap. Applies to both bots.
+- `LARK_TYPING_REACTION=OnIt`: that emoji sits on the message while the bot works.
+  Applies to both bots; each app needs `im:message.reactions:write_only`.
+
+**In `awing-base`'s `config/awing-base.env`** (restart `awing-base` after a change):
+
+- `AWING_CALENDAR_SYNC=1`: a Meeting or Call saved through the bot becomes an event on
+  the CRM app's own calendar and its owner is invited; Lark notifies them. Moving it,
+  changing the owner, cancelling before the start and deleting follow. A Task, a past
+  or a finished activity gets no event. Activities that already exist get one the
+  next time the bot writes them; edits made by hand in Lark Base are not followed.
+- `AWING_CALENDAR_FREEBUSY=1`: free-slot suggestions skip the owner's busy time and a
+  preview warns when the owner is busy. Only busy hours are read, never titles.
+- The link between activity and event is in `~/.local/share/awing-base/calendar_map.json`:
+  include it in backups.
+
+A calendar failure never blocks the CRM write; the bot says the event was not synced.
+
+## 13) Who is asking, and who may call awing-base
+
+The model fills in the tool arguments, so an email in `requester` proves nothing. Two
+checks stand outside the model.
+
+**Signed requester.** `lark-frame` knows the sender from Lark. It adds a code to
+Agent_CRM's prompt, `<email>~<expiry>~<signature>`, valid 30 minutes
+(`CRM_REQUESTER_TTL_SECONDS`). The bot copies it into `requester` (CRM tools) and `email`
+(file tools); `awing-base` and `file-link-mcp` verify it. Codes are removed from the
+answer before it is sent or logged.
+
+| Where | Variable |
+|---|---|
+| `.env` | `CRM_REQUESTER_KEY` = `openssl rand -hex 32`; `CRM_REQUESTER_ENFORCE=1` for `file-link-mcp` |
+| `awing-base/config/awing-base.env` | `AWING_REQUESTER_KEY` = the same value; `AWING_REQUESTER_ENFORCE=1` |
+
+Without the two `ENFORCE` flags a bare email is still accepted. Never put the key in the
+bot's container, its SOUL or a schedule prompt. When `user-service` is down there is no
+email to sign, so CRM questions are refused until it is back.
+
+**A key for each caller.** `awing-base` does not start over HTTP without
+`config/jwt/key`. Mint the keys on the machine that runs it:
+
+```bash
+cd awing-base && ./scripts/gen-jwt-key.sh      # once
+export AWING_MCP_JWT_TTL_SECONDS=31536000      # one year; note the date
+./scripts/mint-mcp-jwt.sh agent-crm            # OpenMausBot, mcpServers headers (section 7)
+./scripts/mint-mcp-jwt.sh lark-frame service   # .env.lark-frame: AWING_BASE_MCP_TOKEN
+```
+
+Only the `service` key reads the full Staff and role lists; do not give it to the bot.
+
+**Turning it on without a gap.** Update `awing-base` with `AWING_MCP_ALLOW_OPEN=1` and the
+requester key but no `ENFORCE`; give every caller its key; update `lark-frame`,
+`file-link-mcp` and the SOUL; try a question, a write and a schedule; then remove
+`AWING_MCP_ALLOW_OPEN`, set the two `ENFORCE` flags and restart. To go back, undo that
+last step.
+
+`crm-notifier` needs `AWING_BASE_MCP_TOKEN` and `CRM_REQUESTER_KEY` too; the compose file
+does not pass them, so add them in an override file when that service is used.
+
 ## Operations / caveats
 
 - **Single consumer rule:** never run this `lark-frame` and the legacy
@@ -316,22 +500,23 @@ Behaviour notes:
   `LARK_HISTORY_TTL_SECONDS`, default 24h) and appends it to the instruction.
   Send `bắt đầu lại` or `/reset` to clear one bot's history. Redis down =
   empty history, the bot still answers.
-- **Identity:** the frame looks the sender up in `user-service`
-  (by-identity, union first) and appends name/email/role to the instruction.
-  Enrich-only and fail-open: service down / no row / no key = empty identity,
-  the bot still answers. `LARK_USER_GATE=1` additionally blocks verified
-  unknown (404) / disabled (403) users from `Agent_CRM` only; outages still
-  fail open. First run needs the user-service migration + user rows (see the
-  compose header); identity rows are separate from the main stack unless
-  `USER_SERVICE_DATABASE_URL` points at its DB.
+- **Identity:** the frame looks the sender up in `user-service` (union id first), else in
+  the Lark contact directory, and adds name, email and role to the instruction.
+  Without an answer from either, the bot still replies but cannot read the CRM.
+  `LARK_USER_GATE=staff` lets only people of the Staff table into `Agent_CRM`; it lets
+  everyone pass while `user-service` is down. First run needs the user-service migration
+  (see the compose header).
+- **What a person may see** is decided by their roles on Lark Base, applied by
+  `awing-base` (`AWING_AUTHZ_ENFORCE=1`) on every call, not by the bot.
 - **Bot rename order:** rename bots inside OpenMausBot FIRST
   (`Lark_Assistant` / `Agent_CRM`), then recreate `openmausbot` +
-  `lark-frame` so env names, manifest and routes agree. Attach the
-  awing-base MCP only to `Agent_CRM` if per-bot MCP is supported.
-- **No typing indicator:** reply is sent when the run finishes (timeout
-  `OPENMAUSBOT_REPLY_TIMEOUT`, default 180s). Max reply 4000 chars.
-- **Shared backend:** all allowed Lark users share the selected OpenMausBot
-  bot + its MCP/tool permissions. Restrict with `LARK_ALLOWLIST` if needed.
+  `lark-frame` so env names, manifest and routes agree.
+- **Reply time:** the answer is sent when the run finishes (timeout
+  `OPENMAUSBOT_REPLY_TIMEOUT`, default 180s). A long answer is split, never cut.
+- **Groups:** everyone in a group reads the answer, which follows the rights of the
+  person who asked.
+- **Shared container:** all users of a bot share its OpenMausBot container, transcripts
+  included.
 
 ## Capacity and waiting turns
 
@@ -384,11 +569,14 @@ disk I/O, rather than at OpenMausBot.
 
 ## Redeploy on another machine (checklist)
 
-- [ ] Copy repo (at least: `docker-compose.openmausbot.yml`,
-      `services/openmausbot/`, `services/lark_frame/`, `scripts/mcp_host_proxy.py`, `docs/`).
-- [ ] Create `.env` with Lark creds + allow mode.
+- [ ] Clone this repo and `awing-base`.
+- [ ] Create `.env` and `.env.lark-frame`; fill `config/awing-base.env`.
+- [ ] Start `awing-base` with its key, and mint the keys of the bot and `lark-frame` (section 13).
 - [ ] Seed `agentic_runtime_claude-home` from a machine with Claude auth.
 - [ ] (Optional) seed `agentic_runtime_openmausbot-data`.
 - [ ] `docker compose -f docker-compose.openmausbot.yml up -d --build`.
-- [ ] Publish Lark app to org; confirm WS connected and a DM round-trip works.
-- [ ] (Optional) reconfigure MCP endpoints for the new machine's network.
+- [ ] Run the user-service migration (compose header).
+- [ ] In OpenMausBot: the SOUL and skills of `services/openmausbot/agents/agent_crm/`, the two
+      MCP servers (sections 7 and 8), the schedules (section 11).
+- [ ] Publish the Lark apps to the org; confirm WS connected and a DM round-trip works.
+- [ ] Ask Agent_CRM one CRM question as a person with a role and as one without.

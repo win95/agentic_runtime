@@ -241,6 +241,20 @@ class Settings(BaseSettings):
     awing_base_mcp_server_url: str = ""
     awing_base_mcp_transport: str = "streamable_http"
     awing_base_mcp_tool_capabilities: str = ""
+    # File MCP server (services/file_link_mcp): deliver files to a user, read
+    # and co-edit files with them. Its tools act on one person's files, so only
+    # POST /chat binds them, with that person's email filled in by code
+    # (runtime/chat.py) — do not list ``user_files`` in a mission's
+    # ``capabilities``.
+    files_mcp_server_url: str = ""
+    files_mcp_transport: str = "streamable_http"
+    files_mcp_tool_capabilities: str = (
+        '{"upload_file_for_download": {"capability": "user_files", "read_only": false, '
+        '"requires_approval": false, "timeout_seconds": 120}, '
+        '"workspace_files": {"capability": "user_files", "read_only": false, '
+        '"requires_approval": false, "timeout_seconds": 90}}'
+    )
+    file_link_mcp_token: str = ""
     # Service API key the rag server checks (X-API-Key) on its REST
     # routes and its /mcp endpoint; the MCP adapter and the RAG MCP
     # client send it on every rag connection. Same lookup as the rag
@@ -298,7 +312,7 @@ class Settings(BaseSettings):
     harness_index_db_timeout_seconds: float = 2.0
     # Runtime
     checkpoint_enabled: bool = False
-    # Mission runtime (docs/mission-runtime.md, pha 3, F5/F9/F10/F11):
+    # Mission runtime (docs/mission-runtime.md, "Cấu hình"):
     # config, never hard-coded in code. todo_max caps one runtime's
     # active todo list — a proposal past the cap waits for the F11
     # human approval instead of being added directly.
@@ -325,41 +339,29 @@ class Settings(BaseSettings):
     # outcome text shrinks first, then the oldest artifacts drop.
     mission_runtime_work_state_max_chars: int = 8000
     # Worker budget (phase 6, W2): the worker subagent's OWN pool,
-    # separate from the main agent's tool_budget. Tran 2026-12-10: the
-    # real bound is TOKENS, the call cap is only a loop ceiling.
-    # max_tool_calls (default 100) is the total tool calls a worker may
-    # make in one run — a runaway-loop ceiling, not the working limit.
-    # max_tokens (default 300000, MISSION_RUNTIME_WORKER_MAX_TOKENS) is
-    # the cumulative UNCACHED input + output tokens of the worker's
-    # MODEL calls in one run, read from each response's real usage
-    # metadata: input_tokens minus the cache-read part
-    # (input_token_details.cache_read / cache_read_input_tokens), plus
-    # output_tokens; cache writes count (processed for the first time).
-    # A provider that reports no cache field is counted in full. An
-    # estimate from the prompt/reply text is used only when a response
-    # carries no usage at all. worker_usage also reports the raw total
-    # and the cached tokens. At ~90% the worker is told to write, upload
-    # and return now; at 100% its tool calls are denied and the run
-    # returns its partial result + the stop reason. 0 = token cap off.
-    # max_result_tokens is the worker's total tool-RESULT token cap
+    # separate from the main agent's tool_budget. max_tool_calls is a
+    # runaway-loop ceiling, not the working limit: that is the run budget
+    # (cost_cap_execution_usd), which the worker shares with the main
+    # agent. max_result_tokens is the worker's total tool-RESULT token cap
     # (default 0 = OFF). Per-mission YAML override:
     # execution.worker_budget in the mission YAML.
     mission_runtime_worker_max_tool_calls: int = 100
-    mission_runtime_worker_max_tokens: int = 300000
     mission_runtime_worker_max_result_tokens: int = 0
     # Execution cost caps (group 1, 2026-12-10): USD, not tokens.
     # The price table is JSON {"model": {"input_usd_per_mtok": x,
     # "output_usd_per_mtok": y}} merged over the built-in table in
     # runtime/llm_cost.py (claude-haiku-5-5: 0.10 in / 0.50 out per
-    # MTok, base tier). A model missing from the table costs $0 here
-    # — its spend is governed by the neuron quota (group 5), not USD.
-    # Caps: $0.50/execution (checked in the middleware alongside the
-    # worker token budget — whichever hits first stops the run with a
-    # partial result), $5/mission/day and $20/day account breaker
+    # MTok, base tier). A model missing from the table has no USD
+    # price: cost_cap_execution_unpriced_tokens (uncached input + output)
+    # bounds its runs instead.
+    # Caps: $0.50/execution (the run budget, one pool for the main agent
+    # and its subagents; near it they are told to finish, at it the run
+    # returns its partial result), $5/mission/day and $20/day account breaker
     # (checked at dispatch: scheduled/active runs pause until
-    # tomorrow; interactive runs keep a halved worker budget).
+    # tomorrow; interactive runs keep a halved run budget). 0 = off.
     llm_cost_table_json: str = ""
     cost_cap_execution_usd: float = 0.50
+    cost_cap_execution_unpriced_tokens: int = 300000
     cost_cap_mission_day_usd: float = 5.0
     cost_cap_account_day_usd: float = 20.0
     cost_cap_degraded_worker_budget_ratio: float = 0.5
@@ -369,11 +371,9 @@ class Settings(BaseSettings):
     # runtime/mission_runtime.py::render_work_state_block), so there
     # is nothing to enforce it against until ingest stores one.
     freshness_work_state_max_age_days: float = 1.0
-    # Group 7: a todo that hit the worker token cap last cycle while
-    # still making progress earns a higher worker budget next cycle
-    # (factor x base, capped at the ceiling — never above it).
+    # Group 7: a todo that hit the run budget last cycle while still
+    # making progress earns factor x the budget next cycle.
     adaptive_worker_budget_factor: float = 1.5
-    adaptive_worker_budget_ceiling_tokens: int = 600000
     # Web extraction (worker, tavily_extract): max characters kept per
     # page (tran 2026-12-10; evidence: live traces of the gold-CSV
     # request). Page sizes seen: 2.2k, 2.4k, 2.8k, 8.0k, 11.1k chars for
@@ -386,14 +386,13 @@ class Settings(BaseSettings):
     # times, the "current date" line handed to the worker). IANA name.
     agent_timezone: str = "Asia/Saigon"
     execution_timeout_seconds: int = 3600
+    # POST /chat (runtime/chat.py): one turn is stopped after this many
+    # seconds. Keep it below lark-frame's OPENMAUSBOT_REPLY_TIMEOUT (180).
+    chat_timeout_seconds: float = 170.0
     # Celery: must exceed worst-case task runtime so unacked work is not redelivered early.
     celery_visibility_timeout_seconds: int = 0  # 0 => execution_timeout + 600
     # Mark RUNNING executions stale (FAILED, never re-run) after this many seconds.
     execution_stale_running_seconds: int = 7200
-    # Flow subgraph: each flow may run multiple model+tool steps; 80 is
-    # above the historical 50 default to tolerate multi-tool flows
-    # without changing the small-model router contract.
-    graph_recursion_limit: int = 80
     llm_request_timeout_seconds: int = 120
     llm_request_max_retries: int = 2
     # Context window (tokens) — the root of every ratio budget in

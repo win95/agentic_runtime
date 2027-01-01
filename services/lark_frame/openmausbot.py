@@ -160,6 +160,51 @@ def fetch_thread_limit(api_base: str, token_file: str | Path | None = None) -> i
     return value if isinstance(value, int) and value > 0 else None
 
 
+def bot_id(credential_file: str | Path, bot: str) -> str:
+    """OpenMausBot's id of a bot, from the manifest its bootstrap wrote."""
+    found = str(_load_credential(credential_file, bot).get("botId") or "")
+    if not found:
+        raise ValueError(f"OpenMausBot manifest has no botId for {bot!r}")
+    return found
+
+
+def _routines_api(
+    api_base: str,
+    token_file: str | Path | None,
+    path: str = "",
+    method: str = "GET",
+    body: dict | None = None,
+) -> dict:
+    request = urllib.request.Request(
+        f"{api_base.rstrip('/')}/api/routines{path}",
+        data=None if body is None else json.dumps(body).encode("utf-8"),
+        headers={**_api_headers(token_file), "Content-Type": "application/json"},
+        method=method,
+    )
+    with urllib.request.urlopen(request, timeout=15) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def fetch_routines(
+    api_base: str, token_file: str | Path | None, *, since: float
+) -> tuple[list[dict], list[dict]]:
+    """Every schedule, and the runs scheduled for ``since`` (epoch seconds) or later, up to now."""
+    query = f"?from={int(since * 1000)}&to={int(time.time() * 1000) + 60_000}"
+    data = _routines_api(api_base, token_file, query)
+    return data.get("routines") or [], data.get("runs") or []
+
+
+def set_routine_enabled(
+    api_base: str, token_file: str | Path | None, routine_id: str, enabled: bool
+) -> None:
+    _routines_api(api_base, token_file, f"/{routine_id}", "PATCH", {"enabled": enabled})
+
+
+def run_routine(api_base: str, token_file: str | Path | None, routine_id: str) -> None:
+    """Run now, whatever its schedule (a paused one too)."""
+    _routines_api(api_base, token_file, f"/{routine_id}/run", "POST", {})
+
+
 def wait_for_output(
     api_base: str,
     run_id: str,

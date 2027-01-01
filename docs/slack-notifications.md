@@ -1,14 +1,15 @@
 # Slack notifications — chỉ báo khi lỗi + hành động admin
 
 Workspace: **agentic-runtime** (`https://agentic-runtime.slack.com/`),
-kênh: **#agent-activity**. Phạm vi do tran chốt ngày 2026-11-11: chỉ
-báo khi execution **FAILED** hoặc khi một mission bật
-`harness.notifications.notify_admin_actions: true` thực sự làm gì đó
-(output có `actions_taken` không rỗng). Không báo mọi execution.
-(Mission `system_admin` / agent `admin_bot` từng là mission duy nhất
-bật cờ này — đã gỡ 2026-12-23.)
+kênh: **#agent-activity**. Chỉ báo hai loại việc:
 
-## 1. Tạo Incoming Webhook cho #agent-activity (tran làm một lần)
+- execution **FAILED**;
+- execution của mission bật `notifications.notify_admin_actions: true` trong harness và
+  thực sự làm gì đó (`actions_taken` không rỗng). Hai mission đang có không bật cờ này.
+
+`POST /chat` không tạo execution nên lỗi ở đó không báo lên Slack.
+
+## 1. Tạo Incoming Webhook cho #agent-activity (làm một lần)
 
 1. Mở workspace `agentic-runtime` trên Slack, vào
    **Settings & administration → Manage apps** (hoặc mở trực tiếp
@@ -49,18 +50,18 @@ no-op sạch, execution chạy bình thường.
 
 | Trường hợp | Báo? |
 |---|---|
-| Execution `FAILED` (bất kỳ mission nào; worker không tự retry) | ✅ Có |
-| Mission bật `notify_admin_actions`, `SUCCEEDED` và `actions_taken` không rỗng | ✅ Có |
-| Mission bật `notify_admin_actions`, `SUCCEEDED` nhưng chỉ đọc (`actions_taken` rỗng / thiếu) | ❌ Không |
-| Mission khác `SUCCEEDED` | ❌ Không |
-| `CANCELLED` / execution không tìm thấy / đã xong rồi | ❌ Không |
+| Execution `FAILED` (bất kỳ mission nào; worker không tự retry) | Có |
+| Mission bật `notify_admin_actions`, `SUCCEEDED` và `actions_taken` không rỗng | Có |
+| Mission bật `notify_admin_actions`, `SUCCEEDED` nhưng chỉ đọc (`actions_taken` rỗng / thiếu) | Không |
+| Mission khác `SUCCEEDED` | Không |
+| `CANCELLED` / execution không tìm thấy / đã xong rồi | Không |
 
 ## 4. Nội dung tin nhắn
 
 Một tin nhắn text ngắn, tiếng Việt, không dùng mrkdwn:
 
-- Lỗi: dòng trạng thái + mission + execution id + lỗi (cắt 500 ký tự).
-- Hành động admin: dòng trạng thái + mission + execution id + danh
+- Lỗi: dòng trạng thái + mission + agent + execution id + lỗi (cắt 500 ký tự).
+- Hành động admin: dòng trạng thái + mission + agent + execution id + danh
   sách hành động (tối đa 5 mục, mỗi mục cắt 200 ký tự).
 
 Không gửi secret, input hay toàn bộ output — chỉ lỗi / tên hành động.

@@ -71,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
     if not model_name or "PLACEHOLDER" in model_name.upper():
         print("ERROR: no base model configured.")
         print("Set base_model in training/configs/llm_sft.yaml to the real")
-        print("main LLM (see docs/fine-tuning-lifecycle.md, open decision 2).")
+        print("main LLM (see training/README.md).")
         return 2
 
     try:

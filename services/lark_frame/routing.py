@@ -98,6 +98,7 @@ class NormalizedMessage:
     # open_id -> display name of each mention; open_ids Lark flags as bots.
     mention_names: dict = field(default_factory=dict)
     mention_bots: list = field(default_factory=list)
+    images: list = field(default_factory=list)  # image keys inside a "post"
 
 
 @dataclass
@@ -438,6 +439,7 @@ def route_message(
     namespace: str = "",
     allow_files: bool = False,
     accept_bots: bool = False,
+    allow_post: bool = False,
 ) -> RouteDecision:
     """Decide what the frame does with one inbound message."""
     # Files / images only in 1-1 chats (they cannot @-mention the bot) and
@@ -448,7 +450,8 @@ def route_message(
         and bool(msg.attachment)
         and msg.chat_type == "p2p"
     )
-    if msg.msg_type != "text" and not is_file:
+    is_post = allow_post and msg.msg_type == "post" and bool(msg.text or msg.images)
+    if msg.msg_type != "text" and not is_file and not is_post:
         return RouteDecision("drop", "not_text", message=msg)
     if msg.sender_type == "app":
         # LARK_BOT_DIALOG: another bot @-mentioning this one in a group is a

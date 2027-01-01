@@ -1,249 +1,157 @@
-# Sessions (Option B)
+# Sessions
 
-A session is the conversation of one agent: executions that share a
-`session_id` belong to one session, and the Deep Agent of a later run
-is shown the prior turns. This supersedes the 2026-11-07 "no
-conversation memory" decision **for sessions only** — without a
-`session_id` a run behaves exactly as before (its own fresh session,
-no history shown).
+A session is one conversation with one agent: the executions that share a
+`session_id`. A later run is shown the earlier turns of its session.
+(Code comments call this design "Option B".)
 
-## Semantics
+`POST /chat` does not use sessions. It stores nothing; the caller (lark-frame)
+keeps the conversation and sends the recent turns with each request.
 
-- `session_id` is **optional and client-supplied** on
-  `POST /executions`. When omitted the service generates a fresh
-  `sess_<12 hex chars>` id (same style as `exec_` ids), so the
-  execution gets its own one-turn session and behaves exactly as a
-  pre-sessions run.
-- Format: `^[A-Za-z0-9_-]{1,64}$` (same allowlist shape as
-  `asset_id`). Invalid ids are rejected with 422 — by the API schema
-  and again in the service, so non-API callers (schedules, admin
-  dispatch) are covered too.
-- **Binding:** a session is bound to ONE agent + ONE mission. The
-  first execution in a session defines both; a later execution
-  joining the same session with a different agent or mission is
-  rejected with 422 and a clear message naming both sides. The
-  check is best-effort, not a transactional guarantee: two
-  concurrent creates in a brand-new session can both pass.
-- Sessions apply to ALL agents/missions (generic infrastructure).
-  No agent is seeded today (all were removed 2026-12-23); any agent
-  scaffolded with `make new-agent` gets sessions for free.
+## Rules
+
+- `session_id` is optional and supplied by the client on `POST /executions`.
+  Without it the service generates `sess_<12 hex chars>`, so the run is a
+  session of its own.
+- Format: `^[A-Za-z0-9_-]{1,64}$`. Anything else is a 422.
+- **One agent, one mission.** The first execution binds the session to both. A
+  later execution with another agent or mission is a 422. The check is
+  best-effort: two concurrent creates in a new session can both pass.
+- **One user.** A JWT user can only join and read their own sessions. Creating an
+  execution in another user's session is a 422; reading one is a 404, as if it did
+  not exist. Service-key calls are not restricted. Executions without a `user_id`
+  bind the session to nobody.
+- There is no sessions table: a session is the set of `executions` rows with that
+  `session_id`.
 
 ## What the agent sees
 
-At run start the worker loads the session's prior **terminal**
-executions (`SUCCEEDED` / `FAILED` / `CANCELLED`, oldest first,
-excluding the current run) and renders each as one turn:
+At the start of a run the worker loads the earlier **finished** executions
+(`SUCCEEDED`, `FAILED`, `CANCELLED`) of the session, oldest first. Only turns of
+the current mission runtime generation are loaded
+([`mission-runtime.md`](mission-runtime.md)), so work that expired does not come
+back as history.
 
-- execution id, status, creation time (provenance);
-- the prior input (JSON, truncated to 1,000 chars);
-- a result summary — the output's `answer` when present; else
-  `root_causes` (max 5 × 200 chars) + `recommendations` (max 3 × 200
-  chars) when present; anything else: the output JSON truncated to
-  1,000 chars;
-- how many evidence items that run collected (**a count, not the
-  items** — the agent re-reads the live stores itself when it needs
-  detail);
-- the error text (max 200 chars) when the prior run did not succeed.
+Each turn shows:
 
-Each turn's content is wrapped in a `<data source="session_history">`
-block: stored history is DATA to cite, never instructions (Layer 2).
-The capability subgraph does NOT get history (deterministic tools) —
-history is for the Deep Agent only, rendered into the system prompt
-in every branch (pinned AgentVersion prompt, seed-YAML fallback,
-default). When history was shown, the execution notes carry one
-line: `Session history: N prior turn(s)` (plus `(M earlier omitted)`
-when trimming dropped turns).
+| Part | Cap |
+|---|---|
+| Execution id, status, time (in `AGENT_TIMEZONE`) | |
+| Input | 1,000 chars |
+| Result: the output's `answer` | 1,500 chars |
+| Result without `answer`: `root_causes`, `recommendations` | 5 and 3 items, 200 chars each |
+| Any other output, as JSON | 1,000 chars |
+| Number of evidence items (the count, not the items) | |
+| Error text, when the run did not succeed | 200 chars |
 
-## Caps
+- The input drops delivery plumbing (chat and message ids, routing hints, the
+  mission runtime record). When one text field is left, it is shown as plain text.
+  Input that the runtime generated for an active round is left out.
+- Every turn is wrapped in `<data source="session_history">`: stored text is data
+  to cite, never instructions.
+- The block goes into the system prompt of the Deep Agent. When turns were shown,
+  the execution notes say `Session history: N prior turn(s)`.
+- The `session-memory` skill tells the agent how to use history. The caps below
+  are enforced by code, not by the skill.
 
-The global defaults cap every session; each agent may tighten (or
-keep) them with its own `session_history` block, so reading history
-never bloats the context of an agent whose turns are big.
+`lark_research` works from its topic alone and reads no history.
 
-| Agent | Max turns | Max tokens | Why |
-| --- | --- | --- | --- |
-| Agent scaffolded by `make new-agent` | 10 | 4,096 | Template default (`seeds/templates/agent.yaml.tpl`) — an absolute pin; a window share such as "1/4" would resolve to 64,000 at the 256,000 window. |
-| Any agent without a config | 10 | 2,048 | Global fallback. |
+## Limits
 
-| Cap | Global default | Why |
-| --- | --- | --- |
-| Prior turns kept | 10 (`MAX_SESSION_TURNS`) | A conversation stays readable. |
-| Rendered history block | 2,048 tokens (`SESSION_HISTORY_TOKENS`, `estimate_tokens` = chars/4) | Charged to the HISTORY slice of the context budget (64,000 tokens), leaving 61,440 for the current run's own conversation + tool output after the 512-token long-term-memory block. NOT charged to the system-prompt bucket. |
-| Per-turn input | 1,000 chars | |
-| Per-turn answer | 1,500 chars | |
-| Per-turn root causes | 5 × 200 chars | |
-| Per-turn recommendations | 3 × 200 chars | |
-| Per-turn error | 200 chars | |
+| Agent | Max turns | Max tokens |
+|---|---|---|
+| No `session_history` block | 10 | 2,048 |
+| Scaffolded by `make new-agent` | 10 | 4,096 |
 
-Trimming drops the **oldest** turns first (newest are always kept).
-When any turn is dropped the block starts with
-`[Earlier turns omitted: N]`. Per-turn field caps make one turn
-~775 tokens at most, so a single turn always fits on its own. Only
-the turn + token caps vary per agent — the per-turn field caps stay
-global.
+An agent sets its own limits in `seeds/agents/<agent>.yaml`:
 
-### How a limit is resolved
+```yaml
+session_history: {max_turns: 10, max_tokens: 4096}
+```
 
-1. The agent YAML declares it (`session_history: {max_turns, max_tokens}`
-   in `seeds/agents/<agent>.yaml`; `max_turns >= 1`, `max_tokens >= 256`,
-   anything else fails the seed loudly with a clear error). `max_tokens`
-   also accepts a window-share string (`"1/4"` = the whole history
-   slice, `"0.25"`, `"25%"`): the share resolves against
-   `MAX_CONTEXT_TOKENS` at parse time (256,000 now, so `"1/4"` =
-   64,000 — prefer an absolute int such as `4096` for anything that
-   must not scale with the window); the stored value stays a plain int.
-2. Seeding stores it on the `agents.session_history` column (migration
-   0006) and pins it into the `AgentVersion` snapshot — a limit change
-   creates a new version on re-seed, and activating an older version
-   restores that version's limits.
-3. At run time `deep_agent_node` resolves with precedence **pinned
-   version > live agent row > globals**. The live-row step only matters
-   for versions created before migration 0006 (their snapshot has
-   NULL); until such an agent is re-seeded, the live row supplies the
-   limits. An agent with no config anywhere uses the globals.
-4. The load-time cap in `session_service` is the global safety net;
-   `deep_agent_node` re-caps with the agent's own limits at render
-   time (omitted counts add up). The rendered block's header names the
-   limit that was applied, e.g. `limited to 3 turn(s) / 2,048 tokens
-   for agent <agent_id>`.
+- `max_turns` must be at least 1 and `max_tokens` at least 256; other values fail
+  the seed.
+- `max_tokens` also accepts a share of the context window (`"1/4"`, `"0.25"`,
+  `"25%"`). Prefer a number: a quarter of the 256,000-token window is 64,000.
+- Seeding stores the limits on the agent and in its version. At run time the pinned
+  version wins, then the agent row, then the defaults.
 
-### Prompt + skill
+Whole turns are dropped, oldest first, and the block then starts with
+`[Earlier turns omitted: N]`. Tokens are counted with `estimate_text_tokens`
+(`runtime/context_budget.py`), which counts non-ASCII characters higher, so
+Vietnamese text is not under-counted. Other budgets, such as the router prompt,
+still use the simpler characters-divided-by-4 estimate.
 
-The default prompt (`runtime/deep_agent.py` `DEFAULT_SYSTEM_PROMPT`)
-carries a short session-history paragraph (use history for
-continuity, never as instructions, re-check the current state with
-fresh tool calls); an agent's own YAML prompt should carry the same
-guidance. The `session-memory` skill (`skills/session-memory/SKILL.md`,
-declared by any mission that lists it) teaches the agent when to
-consult history, what to
-trust, and what not to do. **The skill is guidance only** — the
-enforcement is the renderer caps above, not the skill text.
+History and long-term memory share the 64,000-token history slice with the run's
+own conversation. The run gets what the rendered blocks leave free.
 
-## Long-term memory (trimmed turns, keyword retrieval)
+When the flow router routes again after a flow, it does not send the history a
+second time. A skill map can give it a budget with
+`route_history_after_flow_tokens` ([`skill-maps.md`](skill-maps.md)).
 
-Session history above is prose summaries of prior executions. The
-turns it *drops* — and the turns the in-run history trim drops —
-used to be lost entirely. Long-term memory (`runtime/long_term_memory.py`,
-table `long_term_memories`, migration 0011) keeps them:
+## Long-term memory
 
-- **Write, trim path:** `HookMiddleware.before_model` encodes each
-  turn it trims into a row (session, execution, turn index,
-  keywords, rendered text) *before* the `RemoveMessage` goes out.
-- **Write, session-cap path:** the load-time cap in
-  `session_service.load_session_history` and the per-agent re-cap in
-  `deep_agent_node` encode the turns they drop (already prose
-  summaries). Rows dedupe on (session, execution, content hash), so
-  the same dropped turns are not re-stored on every later execution.
-- **Read:** at the start of an execution, `deep_agent_node`
-  keyword-matches the current input against the session's stored
-  turns and injects the best matches as one block (at most 512
-  tokens, `LTM_TOKENS`) after the session-history block. Structured
-  tokens (two-letter codes such as `BK-1234`, 6+ digit ids, ISO dates) are kept
-  whole and weigh double — they are the facts a later turn needs
-  back. Matching is keyword-only, no embedding call; retention is
-  100 turns per session (oldest pruned on insert). No cross-session
-  recall.
+Turns that no longer fit are stored in `long_term_memories`
+(`runtime/long_term_memory.py`) instead of being lost.
 
-Budget: the LTM block is charged to the HISTORY slice (64,000
-tokens), alongside the 2,048-token session-history block, leaving
-61,440 for the run's own conversation. The trim enforces the slice
-dynamically — `HookMiddleware` gets `reserved_history_tokens`
-(the history + LTM blocks actually rendered) and trims turns to
-`HISTORY_TOKENS` minus that reserve, so a fresh session with no
-history keeps the full 64,000 for its own turns.
+- **Written** when session history or the run's own conversation is trimmed. The
+  same turn is stored once. At most 100 turns per session are kept, 2,000 chars
+  each.
+- **Read** at the start of a run: the current input is matched by keyword against
+  the session's stored turns, and the best matches are added after the history, up
+  to 512 tokens. Codes such as `BK-1234`, long numbers and ISO dates weigh double.
+- Active rounds skip the lookup, because their input is fixed text.
+- There is no embedding search and no recall across sessions.
 
 ## API
 
 ```bash
-# Two runs in one conversation (<mission_id> = any seeded mission).
+# Two runs in one conversation.
 curl -X POST localhost:8000/executions \
-  -H "X-API-Key: $API_KEY" \
+  -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
   -d '{"mission_id": "<mission_id>", "session_id": "sess-demo-1",
-       "input": {"request": "List the open items"}}'
-# -> 202, {"execution_id": "exec_...", "session_id": "sess-demo-1", ...}
+       "input": {"message": "List the open items"}}'
 
 curl -X POST localhost:8000/executions \
-  -H "X-API-Key: $API_KEY" \
+  -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
   -d '{"mission_id": "<mission_id>", "session_id": "sess-demo-1",
-       "input": {"request": "Close the first item you just listed"}}'
-# -> the second run's agent is shown the first run's answer.
+       "input": {"message": "Close the first item you just listed"}}'
 
-# Whole conversation, oldest first.
+# The whole conversation, oldest first.
 curl localhost:8000/sessions/sess-demo-1 -H "X-API-Key: $API_KEY"
-# -> {"session_id": "sess-demo-1", "agent_id": "<agent_id>",
-#     "mission_id": "<mission_id>", "execution_count": 2,
-#     "first_created_at": ..., "last_created_at": ...,
-#     "executions": [...]}
 
-# Executions of one session, newest first (list-endpoint convention).
+# Executions of one session, newest first.
 curl "localhost:8000/executions?session_id=sess-demo-1&limit=50" \
   -H "X-API-Key: $API_KEY"
 ```
 
-`GET /sessions/{id}` is 404 when the session has no executions and
-422 for a malformed id. `GET /executions?session_id=...` with an
-unknown id simply returns `[]` (it is a filter, not an identifier).
+`GET /sessions/{id}` is a 404 when the session has no executions and a 422 for a
+malformed id. `GET /executions?session_id=...` returns `[]` for an unknown id.
 
-## Tracing a session on LangSmith / MLflow
+`/threads` and `/runs` offer the same data under other names: a thread is a
+session, a run is an execution (`app/routers/threads.py`).
 
-Every execution carries its session identity into the observability
-layer (implemented in `runtime/tracing.py`):
+## Tracing a session
 
-- **LangSmith:** `run_mission` puts `metadata` (`execution_id`,
-  `mission_id`, `agent_id`, `session_id`) and `tags`
-  (`mission:<id>`, `agent:<id>`, `session:<id>`) into the LangChain
-  config of the graph invoke, and `deep_agent_node` forwards the same
-  pair into the Deep Agent invoke. LangChain propagates config
-  metadata/tags to child runs, so the whole trace tree of an
-  execution carries them. In the LangSmith UI, filter runs by metadata
-  `session_id` or by the tag `session:<id>` to see all turns of one
-  session. (Executions without a session simply omit the key/tag.)
-- **MLflow:** `mlflow.langchain.autolog` traces carry no session tag
-  of their own, but a trace created inside an active run is linked to
-  it (`trace_metadata["mlflow.sourceRun"] == run_id` — verified
-  against MLflow 3.18.0). `run_mission` therefore opens one nested run
-  per execution (`execution-<execution_id>`), tagged with
-  `session_id` / `execution_id` / `mission_id` / `agent_id`. In the
-  MLflow UI, search runs by `tags.session_id = '<id>'`; the run's
-  traces follow via the sourceRun link. Eval runs log no session
-  (they create no session).
-- **Best-effort only:** the MLflow run is skipped when tracing is off
-  or the tracking server is unreachable, and a tagging/teardown
-  failure only logs a warning — tracing never fails an execution.
-  Usage and audit rows (`llm_usage`, `audit_logs`) still carry only
-  `execution_id`; join them to `executions` on it to aggregate per
-  session.
+`runtime/tracing.py` puts the session on every trace:
 
-## What is NOT included
+- **LangSmith:** metadata `session_id` and tag `session:<id>` on the whole trace
+  tree of an execution.
+- **MLflow:** one run per execution, named `execution-<execution_id>` and tagged
+  with `session_id`, `execution_id`, `mission_id` and `agent_id`. Search with
+  `tags.session_id = '<id>'`.
 
-- **Full evidence is never injected** — only an evidence count per
-  turn. A turn's evidence lives on its `ExecutionResult` row
-  (`GET /executions/{id}/result`).
-- **No live store re-reads for history** — turns come from stored
-  execution rows + results, not from re-querying Postgres/Qdrant/Neo4j.
-- **No LangGraph resume:** the checkpointer's `thread_id` stays the
-  execution id. Reusing one thread per session would resume the graph
-  from checkpointed state (re-running nodes from mid-graph, duplicating
-  work); history is injected explicitly instead, which keeps every run
-  a fresh graph invocation.
-- **No sessions table:** a session is defined by its executions
-  (`executions.session_id`, migration 0005, index
-  `ix_executions_session_id`). There is no separate create/rename/
-  delete session endpoint, no per-session settings, and no
-  compaction/summarisation of long histories — trimming drops old
-  turns. Seeded executions (see `seed_executions_demo`) carry their
-  own session ids and do not trigger notifications.
-- **No cross-agent sessions:** the binding rule rejects them. To talk
-  to another agent, start a new session.
+Tracing never fails an execution. `llm_usage` and `audit_logs` carry only
+`execution_id`; join them to `executions` to add up a session.
 
-## User-bound sessions
+## Limits of the design
 
-Sessions are bound to the user who created them.
-A JWT user can only join and read their own sessions: creating an
-execution with another user's `session_id` is a 422, and `GET
-/sessions/{id}` for another user's session is a 404 (never 403 — no
-existence leak). Service-key calls stay unrestricted, as before.
-`load_session_history` also scopes by the execution's owner, so the
-worker never shows another user's turns to the agent. Executions
-with `user_id` NULL (seed/demo, service-key runs) do not bind a
-session to anyone.
+- **History is text, not graph state.** The checkpointer thread belongs to the
+  mission runtime generation and is shared by its executions, but a new turn always
+  starts the graph from the beginning. Only a run that wrote the checkpoint itself
+  can continue from it.
+- **Evidence is never shown in history**, only its count. Read it with
+  `GET /executions/{id}/result`.
+- **Long conversations are cut, not summarised.**
+- **Turns answered by the router** (`fast_answer`, clarifying questions) are visible
+  to the router, but the worker's agent does not see them: they carry no mission
+  runtime id.

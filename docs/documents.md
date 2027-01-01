@@ -1,60 +1,59 @@
-# Document Management (base)
+# Document Management
 
-Quản lý tài liệu: file gốc nằm trên MinIO, metadata + versioning +
-ACL nằm trên PostgreSQL. Retrieval vẫn đọc Qdrant như cũ — base
-này chưa nối retrieval hay ingest vào ACL (xem cuối file).
+Quản lý tài liệu: file gốc nằm trên MinIO, metadata, version và quyền nằm
+trên PostgreSQL (database `rag_service`). Thuộc RAG service
+(`services/rag_mcp_server`, cổng 8002).
 
 ## Thiết kế
 
 | Tầng | Chi tiết |
 |---|---|
-| MinIO | Bucket `documents` (`MINIO_DOCUMENTS_BUCKET`, mặc định `documents`). Một object cho một version, bất biến: `docs/{doc_id}/v{n}/{filename}`. Upload mới là object mới, không ghi đè. |
-| PostgreSQL | Bảng `documents` — một row cho một version (`doc_id`, `version`, `title`, `filename`, `object_key`, `content_type`, `content_hash` sha256, `size_bytes`, `owner_user_id`, `asset_id`, `created_at`). Unique `(doc_id, version)`. Bảng `document_acls` — grant hiển (`doc_id`, `principal_user_id`, `permission` read/write). Migration `0012`. |
-| Service | `app/services/document_service.py`: `upload_document` (v1), `upload_new_version`, `get_document` (latest), `get_version`, `download`, `list_documents`, `grant_access`, `check_access`. |
-| API | `app/routers/documents.py`, prefix `/documents`, auth `require_api_key_or_user` (JWT user hoặc service API key). |
+| MinIO | Bucket `documents` (`MINIO_DOCUMENTS_BUCKET`). Mỗi version là một object bất biến: `docs/{doc_id}/v{n}/{filename}`. Upload mới là object mới, không ghi đè. |
+| PostgreSQL | Bảng `documents`: một row cho một version, unique `(doc_id, version)`. Bảng `document_acls`: quyền cấp thêm (`doc_id`, `principal_user_id`, `permission` là `read` hoặc `write`). Migration `services/rag_mcp_server/alembic/versions/0001_rag_tables.py`. |
+| Service | `services/rag_mcp_server/rag/app/services/document_service.py` |
+| API | `services/rag_mcp_server/rag/app/routers/documents.py` |
 
-## ACL — fail-closed, không lộ sự tồn tại
+MinIO được ghi trước, row DB ghi sau: lỗi MinIO thì không có row nào trỏ tới
+object thiếu; lỗi DB thì còn lại một object mồ côi, vô hại. Giới hạn upload
+50 MB (`MAX_CONTENT_BYTES`).
 
-Quy tắc trong `check_access` (service là nguồn chân lý duy nhất,
-router chỉ dịch `None` → 404):
+## Quyền: thiếu quyền thì coi như không có
 
-- JWT user đọc/ghi khi là owner (`owner_user_id` == JWT `sub`) hoặc
-  có grant hiển. Grant `write` bao hàm `read`.
-- Service-key call (không có JWT) chỉ đọc/ghi document
-  service-owned (`owner_user_id` IS NULL). Không có wildcard
-  principal, không có bypass cho service.
-- Thiếu và bị từ chối là một: mọi getter trả `None` cho cả hai
-  trường hợp, API trả 404 — không bao giờ 403, không bao giờ xác
-  nhận document của người khác tồn tại.
-- Chỉ owner được cấp grant (service-key chỉ cho document
-  service-owned). Grant chỉ thêm, base chưa có revoke.
+Luật nằm ở `check_access_async`; router chỉ dịch kết quả thành mã HTTP.
 
-Upload: JWT user → `owner_user_id = sub`; service-key →
-`owner_user_id = NULL`. MinIO ghi TRƯỚC row DB (lỗi MinIO thì
-không có row trỏ tới object thiếu); lỗi DB sau khi put thì object
-mồ côi, không tới được vì không có row. Giới hạn upload 50 MB
-(`MAX_CONTENT_BYTES`).
+- Người dùng (JWT) đọc và ghi khi là owner (`owner_user_id` bằng `sub` của
+  JWT) hoặc được cấp quyền. Quyền `write` bao gồm `read`.
+- Gọi bằng service key thì chỉ thấy tài liệu của service (`owner_user_id` là
+  NULL). Service key không xem được tài liệu của người dùng.
+- Không có quyền và không tồn tại trả về cùng một lỗi 404, không bao giờ 403,
+  để không lộ việc tài liệu có tồn tại.
+- Chỉ owner được cấp quyền; với tài liệu của service thì là service key.
+
+Upload bằng JWT thì owner là `sub`; bằng service key thì owner là NULL.
 
 ## API
 
+Xác thực bằng `Authorization: Bearer <JWT>` hoặc `X-API-Key`
+(`RAG_SERVICE_API_KEY`). JWT cần `JWT_SECRET` trùng với user service.
+
 | Method | Endpoint | Ghi chú |
 |---|---|---|
-| POST | `/documents` | multipart `file` (+ `title`, `asset_id` form) → 201, version 1 |
-| GET | `/documents` | latest version của mọi document caller đọc được |
+| POST | `/documents` | multipart `file` (kèm `title`, `asset_id` nếu có), trả 201, version 1 |
+| GET | `/documents` | version mới nhất của mọi tài liệu người gọi đọc được |
 | GET | `/documents/{doc_id}` | metadata version mới nhất |
-| GET | `/documents/{doc_id}/download` | bytes của version mới nhất |
-| POST | `/documents/{doc_id}/versions` | multipart `file` → version mới (cần quyền write) |
-| POST | `/documents/{doc_id}/grants` | body `{principal_user_id, permission}` — chỉ owner |
+| GET | `/documents/{doc_id}/download` | nội dung version mới nhất |
+| POST | `/documents/{doc_id}/versions` | multipart `file`, tạo version mới (cần quyền `write`) |
+| POST | `/documents/{doc_id}/grants` | body `{principal_user_id, permission}`, chỉ owner |
 
-## Chưa có trong base
+## Giới hạn
 
-- Ingest: document JSON trong inbox vẫn đi thẳng vào Qdrant, chưa
-  đăng ký file gốc vào Document Management.
-- Retrieval: hook `retrieval_context` và tool
-  `search_technical_documents` chưa kiểm tra ACL — chunk Qdrant
-  vẫn trả cho mọi caller. Nối ACL vào retrieval là bước tiếp theo
-  khi chốt identity cho agent (agent chạy bằng service key hay JWT
-  của user nào).
-- Không có presigned URL (download trả bytes qua API), không có
-  revoke grant, không có xóa document (version bất biến — xóa là
-  quyết định riêng, chưa làm).
+- Upload không đưa tài liệu vào tìm kiếm. Chỉ tài liệu của service được
+  embed, vào collection của worker, khi chạy
+  `scripts/manual/lark_worker_ingest.py`; file phải là văn bản UTF-8.
+- Tìm kiếm chưa kiểm tra quyền: chunk trong Qdrant trả về cho mọi người gọi.
+  Muốn nối quyền vào tìm kiếm thì trước hết phải chốt agent hỏi với danh tính
+  của ai.
+- Chưa thu hồi được quyền đã cấp, chưa xóa được tài liệu, chưa có link tải
+  trực tiếp từ MinIO.
+- Upload và tải về chưa chạy được trong container `rag-mcp-server` (xem
+  "Known limits" trong `services/rag_mcp_server/README.md`).
