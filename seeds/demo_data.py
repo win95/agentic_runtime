@@ -417,7 +417,7 @@ SENSOR_READINGS = _sensor_readings()
 
 def seed_postgres_demo(db) -> dict:
     """Upsert demo fault + maintenance + sensor rows (idempotent by fixed ids)."""
-    from app.models import FaultHistory, MaintenanceRecord, SensorReading
+    from infra.models import FaultHistory, MaintenanceRecord, SensorReading
 
     for row in FAULTS:
         db.merge(FaultHistory(**row))
@@ -440,8 +440,8 @@ def seed_postgres_demo(db) -> dict:
 def seed_tools_demo(db) -> dict:
     """Mirror the code registry into the `tools` table (idempotent)."""
     # Lazy import: importing the tool modules registers them.
-    import runtime.tools.admin_tools  # noqa: F401
-    from app.models import Tool
+    import runtime.tools  # noqa: F401
+    from infra.models import Tool
     from runtime.tools.registry import registry
 
     count = 0
@@ -466,7 +466,7 @@ def seed_tools_demo(db) -> dict:
             retry_count=entry.retry_count,
             # The registry is the source of truth for read_only; the DB
             # row must mirror it, otherwise GET /tools/db reports every
-            # tool (including the admin write tools) as read-only.
+            # tool as read-only.
             read_only=entry.read_only,
             is_active=True,
         ))
@@ -478,8 +478,8 @@ def seed_tools_demo(db) -> dict:
 
 def seed_policies_demo(db) -> dict:
     """Seed one default tenant policy (idempotent)."""
-    import runtime.tools.admin_tools  # noqa: F401
-    from app.models import Policy
+    import runtime.tools  # noqa: F401
+    from infra.models import Policy
     from runtime.tools.registry import registry
 
     capabilities = sorted({e.capability for e in registry.list()})
@@ -581,44 +581,3 @@ def validate() -> dict:
         "relations": len(RELATIONS),
         "sensor_readings": len(SENSOR_READINGS),
     }
-
-
-def seed_executions_demo(db) -> dict:
-    """Seed 1 finished execution (idempotent by fixed id)."""
-    from app.models import Execution, ExecutionResult
-
-    executions = [
-        Execution(
-            id="exec-seed-sa-001",
-            mission_id="system_admin",
-            mission_version=1,
-            agent_id="admin_bot",
-            agent_version=None,
-            input={"request": "Kiểm tra sức khỏe hệ thống và báo cáo các mission đang chạy."},
-            status="SUCCEEDED",
-            created_at=datetime(2026, 10, 28, 7, 0),
-            started_at=datetime(2026, 10, 28, 7, 0, 2),
-            finished_at=datetime(2026, 10, 28, 7, 0, 55),
-        ),
-    ]
-    results = [
-        ExecutionResult(
-            id="res-seed-sa-001",
-            execution_id="exec-seed-sa-001",
-            output={
-                "answer": "System healthy: 2 missions, 1 schedule, no failures in the last 24h.",
-                "actions_taken": ["get_executions", "get_missions", "system_health"],
-            },
-            evidence=[
-                {"kind": "system", "detail": "system_health"},
-            ],
-        ),
-    ]
-    for row in executions:
-        db.merge(row)
-    for row in results:
-        db.merge(row)
-    db.commit()
-    logger.info("Seeded %d historical executions", len(executions))
-    return {"executions": len(executions)}
-

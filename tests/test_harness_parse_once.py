@@ -28,20 +28,13 @@ Measurement method (same before and after the rewiring):
 """
 
 from __future__ import annotations
-import asyncio
 
 import pytest
 
 from runtime.harness import loader as loader_mod
 from runtime.harness import registry as registry_mod
 from runtime.harness.loader import parse_mission_harness_lenient
-from runtime.harness.registry import (
-    effective_harness,
-    harness_requires_output_files,
-    mission_denies_builtin_tools,
-    reset_harness_cache_for_tests,
-    use_flow_subgraph_harness,
-)
+from runtime.harness.registry import reset_harness_cache_for_tests
 from runtime.hooks import HookContext, HookMiddleware, default_registry
 from runtime.hooks.builtin import deny_builtin_tools, limit_large_report_write
 
@@ -87,14 +80,14 @@ def _counting(monkeypatch):
         return orig_lenient_registry(*args, **kwargs)
 
     def _effective(*args, **kwargs):
-        counters.effective_calls += 1
+        # Count real resolutions only: a call that passes the already
+        # resolved model (harness=...) returns it without loading.
+        if kwargs.get("harness") is None:
+            counters.effective_calls += 1
         return orig_effective(*args, **kwargs)
 
     async def _effective_async(*args, **kwargs):
-        # Phase D (local-only): deep_agent_node resolves the harness
-        # via effective_harness_async now; count it on the same
-        # counter so the "1 parse, 1 call" assertion still holds.
-        counters.effective_calls += 1
+        # Delegates to effective_harness (counted there).
         return await orig_effective_async(*args, **kwargs)
 
     monkeypatch.setattr(loader_mod, "parse_mission_harness", _strict)
@@ -142,64 +135,6 @@ def _seed_system_admin(db_session):
     load_missions.main()
     mission = mission_service.get_mission(db_session, "system_admin")
     return mission_service.mission_to_dict(mission)
-
-
-def test_deep_agent_node_resolves_harness_once(db_session, monkeypatch):
-    """One real node run: 1 parse, 1 effective_harness call."""
-    from runtime.mission_graph import deep_agent_node
-
-    mission_dict = _seed_system_admin(db_session)
-    seen: dict = {}
-    _fake_agent(monkeypatch, seen)
-    counters = _counting(monkeypatch)
-    reset_harness_cache_for_tests()
-
-    state = {
-        "execution_id": "exec-parse-once-1",
-        "mission_id": "system_admin",
-        "mission": mission_dict,
-        "input": {"request": "kiểm tra hệ thống"},
-        "mode": "autonomous",
-        "plan": [],
-        "evidence": [],
-        "result": None,
-        "status": "RUNNING",
-        "errors": [],
-        "notes": [],
-    }
-    out = asyncio.run(deep_agent_node(state))
-    assert out.get("agent_version") == 1
-    assert counters.parses == 1, f"parses={counters.parses}"
-    assert counters.effective_calls == 1, f"effective_harness calls={counters.effective_calls}"
-
-
-def test_helpers_with_harness_do_not_reload(db_session, monkeypatch):
-    """The in-run helper chain, given the resolved model, parses 0
-    more times and calls effective_harness 0 more times."""
-    from runtime.context_budget import HISTORY_TOKENS, effective_history_tokens
-    from runtime.deep_agent import (
-        allowed_builtin_tool_names,
-        builtin_tools_exclusion,
-    )
-    from runtime.subgraph.flow import use_flow_subgraph
-
-    mission_dict = _seed_system_admin(db_session)
-    execution = mission_dict.get("execution") or {}
-    counters = _counting(monkeypatch)
-    reset_harness_cache_for_tests()
-    harness = effective_harness("system_admin", execution)
-    assert counters.parses == 1
-    counters.reset()
-
-    assert harness_requires_output_files("system_admin", execution, harness=harness) is False
-    assert mission_denies_builtin_tools("system_admin", execution, harness=harness) is False
-    assert use_flow_subgraph_harness("system_admin", ["x"], execution, harness=harness) is False
-    assert use_flow_subgraph("system_admin", ["x"], execution, harness=harness) is False
-    assert effective_history_tokens(mission_dict, harness=harness) == HISTORY_TOKENS
-    assert allowed_builtin_tool_names("system_admin", execution, harness=harness)
-    assert builtin_tools_exclusion("system_admin", execution, harness=harness) is None
-    assert counters.parses == 0, f"parses={counters.parses}"
-    assert counters.effective_calls == 0, f"effective_harness calls={counters.effective_calls}"
 
 
 def test_hook_middleware_carries_harness_to_subagent(monkeypatch):

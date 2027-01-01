@@ -19,15 +19,8 @@ import asyncio
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-import runtime.subgraph.flow as flow_module
 from runtime.skills.map_plan import MapBranch, MapNode, SkillMap
-from runtime.subgraph.flow import (
-    ROUTE_TOOL_NAME,
-    build_flow_subgraph,
-    pair_orphan_tool_calls,
-    route_tool_results,
-    run_flow_subgraph,
-)
+from runtime.subgraph.flow import ROUTE_TOOL_NAME, build_flow_subgraph, pair_orphan_tool_calls, route_tool_results
 
 
 def assert_tool_pairs(messages: list) -> None:
@@ -117,90 +110,6 @@ class _StrictInvoker:
         assert_tool_pairs(messages)
         self.seen.append(list(messages))
         return next(self.replies)
-
-
-def _run(invoker, input_data=None):
-    flow_map = _map()
-    compiled = build_flow_subgraph(
-        flow_map,
-        tools=[],
-        system_prompt="base",
-        flow_executor=_flow_executor,
-        route_invoker=invoker,
-    )
-    return run_flow_subgraph(
-        compiled,
-        {"mission_id": "test", "objective": "test"},
-        input_data or {"message": "book a room, then a task"},
-        skill_maps=[flow_map],
-    )
-
-
-def test_route_flow_route_keeps_pairs():
-    invoker = _StrictInvoker([_route_call("check"), _route_call("find"), _route_call("END")])
-    out = _run(invoker)
-    assert out.get("visited_nodes") == ["check", "find"]
-    assert len(invoker.seen) == 3  # every route call passed the strict check
-    # The route's own call is answered with its outcome.
-    second = invoker.seen[1]
-    results = [m for m in second if isinstance(m, ToolMessage) and m.name == ROUTE_TOOL_NAME]
-    assert [m.content for m in results] == ["route: check"]
-
-
-def test_reprompt_after_rejected_tool_call_keeps_pairs():
-    # First choice is outside the enum -> rejected -> reprompt.
-    invoker = _StrictInvoker(
-        [_route_call("not-a-flow"), _route_call("check"), _route_call("END")]
-    )
-    out = _run(invoker)
-    assert out.get("visited_nodes") == ["check"]
-    reprompt = invoker.seen[1]
-    assert isinstance(reprompt[-1], HumanMessage)  # the reprompt itself
-    rejected = [m for m in reprompt if isinstance(m, ToolMessage)]
-    assert len(rejected) == 1 and rejected[0].content.startswith("route rejected: ")
-
-
-def test_hint_path_adds_no_route_messages():
-    # A valid router hint skips the first route model call: nothing is
-    # added for it, and the later route call still sees valid pairs.
-    invoker = _StrictInvoker([_route_call("END")])
-    out = _run(invoker, {"message": "book", "router_flow": "check"})
-    assert out.get("visited_nodes") == ["check"]
-    assert len(invoker.seen) == 1
-    assert not [
-        m for m in invoker.seen[0] if isinstance(m, ToolMessage) and m.name == ROUTE_TOOL_NAME
-    ]
-
-
-def test_real_route_model_path_with_strict_fake_model(monkeypatch):
-    """Same sequence through the real ``_invoke_route`` (bind_tools +
-    ainvoke), with a fake chat model that raises like Anthropic."""
-    replies = iter([_route_call("check"), _route_call("END")])
-    calls: list[list] = []
-
-    class _StrictModel:
-        def bind_tools(self, tools, tool_choice=None):  # noqa: ARG002
-            assert tool_choice == ROUTE_TOOL_NAME
-            return self
-
-        async def ainvoke(self, messages, config=None):  # noqa: ARG002
-            assert_tool_pairs(messages)
-            calls.append(list(messages))
-            return next(replies)
-
-    monkeypatch.setattr(flow_module, "build_chat_model", lambda _cfg: _StrictModel())
-    flow_map = _map()
-    compiled = build_flow_subgraph(
-        flow_map, tools=[], system_prompt="base", flow_executor=_flow_executor
-    )
-    out = run_flow_subgraph(
-        compiled,
-        {"mission_id": "test", "objective": "test"},
-        {"message": "book"},
-        skill_maps=[flow_map],
-    )
-    assert out.get("visited_nodes") == ["check"]
-    assert len(calls) == 2
 
 
 def test_route_tool_results_shape():

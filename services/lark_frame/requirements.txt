@@ -8,3 +8,5 @@ websockets==15.0.1
 # falls back to in-memory dedupe and warns at startup (seen live
 # 2026-11-26: "No module named 'redis'").
 redis==5.3.1
+# Conversation log (LARK_CONVERSATION_LOG_URL, conversation_log.py).
+psycopg[binary]==3.3.8

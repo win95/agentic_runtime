@@ -4,7 +4,7 @@
 
 - **Module, class, function:** docstring hoặc comment tối đa **một dòng**.
 - Không dùng banner `# --- Phase … ---`.
-- Chi tiết thiết kế (F5, F11, …) nằm trong `docs/`, không trong code.
+- Chi tiết thiết kế nằm trong `docs/`, không trong code.
 
 ## Single-call (tên symbol duy nhất trong repo)
 

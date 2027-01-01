@@ -45,14 +45,13 @@ and the exit code then reflects the verdicts, not the logging error.
 
 Usage (repo root, project venv):
     .venv/bin/python scripts/manual/agent_check.py
-    .venv/bin/python scripts/manual/agent_check.py --missions system_admin
+    .venv/bin/python scripts/manual/agent_check.py --missions <mission_id>
     make agent-check
-    make agent-check MISSIONS=system_admin TRACKING_URI=sqlite:////tmp/mlruns-agent-check/mlflow.db
+    make agent-check MISSIONS=<mission_id> TRACKING_URI=sqlite:////tmp/mlruns-agent-check/mlflow.db
     # (MLflow 3.x here rejects the file:// backend — use sqlite, see
-    # docs/agent-check-pipeline.md.)
+    # scripts/manual/README.md.)
 
-See docs/agent-check-pipeline.md for the full quy trình (WHEN / HOW /
-WHAT / WHERE results live).
+See scripts/manual/README.md for how to add a case, verdicts and exit codes.
 """
 
 from __future__ import annotations
@@ -83,22 +82,8 @@ os.environ["HARNESS_SOURCE"] = "seed"
 EXPERIMENT = "agent-check"
 
 # Fixed probe cases — one per live mission.
-CASES: dict[str, dict] = {
-    "agent_lark_me_mission": {
-        "name": "lark_ping",
-        "input": {
-            "message": "ping",
-            "chat_id": "live-test-chat",
-            "chat_type": "p2p",
-            "sender_id": {"open_id": "ou_live_test"},
-            "message_id": "om_live_test",
-        },
-    },
-    "system_admin": {
-        "name": "admin_list_missions",
-        "input": {"request": "Liệt kê các mission hiện có trong hệ thống."},
-    },
-}
+# Add one entry per live mission: {mission_id: {"name": ..., "input": {...}}}.
+CASES: dict[str, dict] = {}
 
 # Known environmental limitations — LIMIT, not FAIL. Each substring is
 # the exact error text the tool raises (not a paraphrase):
@@ -542,7 +527,7 @@ def _print_table(results: list[dict]) -> None:
 
 def _model_name() -> str:
     try:
-        from app.config import settings
+        from infra.config import settings
 
         return settings.llm_model
     except Exception:  # noqa: BLE001 — config import must not block the check
@@ -550,6 +535,9 @@ def _model_name() -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from app.runtime_ports import install_runtime_ports
+
+    install_runtime_ports()
     parser = argparse.ArgumentParser(
         description="On-demand live-agent check (real LLM, MLflow experiment "
         f"'{EXPERIMENT}'). No cron/hook/CI — runs only when invoked."
@@ -626,9 +614,9 @@ def main(argv: list[str] | None = None) -> int:
     if failures:
         print(f"Seed failures (continuing with what seeded): {failures}", flush=True)
 
-    from app import models
-    from app.core.db import SessionLocal
     from app.services import mission_service
+    from infra import models
+    from infra.db import SessionLocal
 
     db = SessionLocal()
     model = _model_name()

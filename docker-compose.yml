@@ -1,27 +1,73 @@
-# Agentic Runtime — local development stack.
-# Most passwords/keys use ${VAR:-default-dev-only}; defaults are DEV-ONLY.
-# Never use these defaults outside local development.
-# EXCEPTION: API_KEY and JWT_SECRET have NO default — compose refuses to
-# start without them, so the platform never runs with auth disabled or
-# with the publicly known dev JWT secret. Put both in your .env.
-# One build for the platform image (api, worker, worker-lark, beat,
-# seed). appuser runs with the host user's uid/gid (APP_UID / APP_GID,
-# default 1000 — the first Linux user) so it can read the bind-mounted
-# ~/.aws below, which the AWS CLI writes mode 600.
+# Agentic Runtime — local development stack (full platform in Docker).
+#
+# Passwords and keys have NO default: compose refuses to start until .env has
+# API_KEY, JWT_SECRET, PLATFORM_POSTGRES_PASSWORD, MINIO_ROOT_USER,
+# MINIO_ROOT_PASSWORD and NEO4J_PASSWORD. A store keeps the password its
+# volume was created with: for an existing volume put that one in .env, or
+# change it in the store first.
+#
+# Every port is published on 127.0.0.1 only. To open one to the network:
+# API_BIND_HOST (api, user-service, rag-mcp-server) or STORE_BIND_HOST
+# (postgres, redis, minio, opensandbox-server), e.g. 0.0.0.0. Containers of
+# this project need neither: they use the service names.
+#
+# NOT in this file:
+#   - Lark ingress + OpenMausBot: docker-compose.openmausbot.yml. It has
+#     the same project name and also defines `user-service`, so do not run
+#     that service from both files at once.
+#   - MLflow + admin UI: docker-compose.dev.yml. Same project name and
+#     network, so the services below reach http://mlflow:5000 when it is
+#     up; tracing is best-effort and a run does not fail when it is down.
+#     Never pass --remove-orphans here: it would delete those containers.
+
+# ---- Shared blocks ---------------------------------------------------------
+
+# on-failure: a crashed process comes back, but nothing starts by itself
+# after a reboot. Logs are capped (Docker's default never rotates).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+x-defaults: &defaults
+  restart: on-failure
+  logging: *logging
+
+x-probe: &probe
+  interval: 10s
+  timeout: 5s
+  retries: 10
+x-probe-fast: &probe-fast
+  interval: 5s
+  timeout: 5s
+  retries: 10
+
+# One build for the platform image (api, worker, beat, seed, seed-rag).
+# appuser runs with the host user's uid/gid (default 1000 — the first
+# Linux user) so it can read the bind-mounted ~/.aws below, which the AWS
+# CLI writes mode 600.
 x-app-build: &app-build
   context: .
   args:
     APP_UID: ${APP_UID:-1000}
     APP_GID: ${APP_GID:-1000}
+x-rag-build: &rag-build
+  context: .
+  dockerfile: services/rag_mcp_server/Dockerfile
+
 # LLM_PROVIDER=bedrock: the host's AWS CLI config + `aws login` session
 # for the services that call the LLM/embeddings (api runs the router).
-# boto3 reads AWS_PROFILE's profile from here; the Bedrock clients pass
-# that profile explicitly, which makes botocore skip the AWS_* env keys
-# (those are MinIO's, for MLflow artifacts). Read-only except the login
-# token cache, which botocore rewrites when it refreshes the session.
+# The Bedrock clients pass AWS_PROFILE explicitly, which makes botocore
+# skip the AWS_* env keys (those are MinIO's, for MLflow artifacts).
+# Read-only except the login token cache, which botocore rewrites when it
+# refreshes the session.
 x-aws-config-volumes: &aws-config-volumes
   - ${HOME}/.aws:/home/appuser/.aws:ro
   - ${HOME}/.aws/login/cache:/home/appuser/.aws/login/cache
+
+x-host-gateway: &host-gateway
+  - "host.docker.internal:host-gateway"
+
 # LARK_APP_SECRET is a Docker secret, never an environment value:
 # `env_file: .env` inlines every .env variable into each service, so
 # every service that reads .env blanks LARK_APP_SECRET (the value would
@@ -30,218 +76,275 @@ x-aws-config-volumes: &aws-config-volumes
 # LARK_APP_SECRET_FILE (runtime/env_secrets.py; mcp-tools: its command).
 # The secret's source is the same .env variable (top-level `secrets:`),
 # so .env stays the single place to set or rotate it.
+# LARK_CRM_APP_SECRET (the OpenMausBot stack's second app) is used by no
+# service here, so it is blanked everywhere.
 x-no-lark-app-secret: &no-lark-app-secret
   LARK_APP_SECRET: ""
+  LARK_CRM_APP_SECRET: ""
 x-lark-app-secret-file: &lark-app-secret-file
   LARK_APP_SECRET: ""
+  LARK_CRM_APP_SECRET: ""
   LARK_APP_SECRET_FILE: /run/secrets/lark_app_secret
 
+# Platform DB + object storage: every platform process, seed included.
+x-store-env: &store-env
+  DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${PLATFORM_POSTGRES_PASSWORD:?PLATFORM_POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-agentic_runtime}
+  MINIO_ENDPOINT: minio:9000
+  MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?MINIO_ROOT_USER must be set}
+  MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD must be set}
+  MINIO_BUCKET: ${MINIO_BUCKET:-agentic-runtime}
+  MINIO_REPORTS_BUCKET: ${MINIO_REPORTS_BUCKET:-reports}
+
+# Long-running platform processes: api, worker, beat.
+x-platform-env: &platform-env
+  API_KEY: ${API_KEY:?API_KEY must be set}
+  CELERY_BROKER_URL: redis://redis:6379/0
+  CELERY_RESULT_BACKEND: redis://redis:6379/1
+  MINIO_PRESIGN_ENDPOINT: ${MINIO_PRESIGN_ENDPOINT:-localhost:9000}
+  MINIO_PRESIGN_SECURE: ${MINIO_PRESIGN_SECURE:-false}
+  MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS: ${MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS:-86400}
+  MLFLOW_TRACKING_URI: http://mlflow:5000
+  # In-network MinIO for MLflow artifact uploads (boto3).
+  MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+  # The sandbox server sits in a different network from the sandboxes, so
+  # go through its proxy. Overrides .env's host-run values.
+  SANDBOX_DOMAIN: opensandbox-server:8080
+  SANDBOX_USE_SERVER_PROXY: "true"
+  NO_PROXY: 127.0.0.1,localhost,host.docker.internal
+  no_proxy: 127.0.0.1,localhost,host.docker.internal
+
+# Services the api and the worker call. Container names on purpose:
+# .env's localhost values would be the container itself.
+x-upstream-env: &upstream-env
+  USER_SERVICE_URL: http://user-service:8001
+  RAG_SERVICE_URL: http://rag-mcp-server:8002
+  RAG_MCP_SERVER_URL: http://rag-mcp-server:8002/mcp
+  RAG_MCP_TRANSPORT: streamable_http
+  # Lark READ tools, from the official MCP server (mcp-tools below): the
+  # worker's agents and the api's POST /chat. The tool map lives in .env
+  # (LARK_MCP_TOOL_CAPABILITIES).
+  LARK_MCP_SERVER_URL: http://mcp-tools:3000/mcp
+
+# rag-mcp-server, rag-worker, rag-beat.
+x-rag-env: &rag-env
+  <<: *no-lark-app-secret
+  # Platform-only keys the rag service never uses: blank them so the
+  # shared .env (env_file) does not hand them to these containers.
+  ANTHROPIC_API_KEY: ""
+  TAVILY_API_KEY: ""
+  RAG_SERVICE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${PLATFORM_POSTGRES_PASSWORD:?PLATFORM_POSTGRES_PASSWORD must be set}@postgres:5432/rag_service
+  CELERY_BROKER_URL: redis://redis:6379/3
+  CELERY_RESULT_BACKEND: redis://redis:6379/4
+  QDRANT_URL: http://qdrant:6333
+  NEO4J_URI: bolt://neo4j:7687
+  NEO4J_USERNAME: neo4j
+  NEO4J_PASSWORD: ${NEO4J_PASSWORD:?NEO4J_PASSWORD must be set}
+  GRAPH_DATABASE_BACKEND: neo4j
+  MINIO_ENDPOINT: minio:9000
+  MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?MINIO_ROOT_USER must be set}
+  MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD must be set}
+  MINIO_DOCUMENTS_BUCKET: ${MINIO_DOCUMENTS_BUCKET:-documents}
+
+x-needs-core: &needs-core
+  postgres: &healthy
+    condition: service_healthy
+  redis: *healthy
+  minio: *healthy
+x-needs-rag-stores: &needs-rag-stores
+  <<: *needs-core
+  qdrant: *healthy
+  neo4j: *healthy
+
+# Optional: create from .env.example to inject secrets.
+x-dotenv: &dotenv
+  path: .env
+  required: false
+
 services:
+  # ---- Stores --------------------------------------------------------------
   postgres:
+    <<: *defaults
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      # Not POSTGRES_PASSWORD: docker-compose.openmausbot.yml reads that name
+      # from the same .env for its own Postgres.
+      POSTGRES_PASSWORD: ${PLATFORM_POSTGRES_PASSWORD:?PLATFORM_POSTGRES_PASSWORD must be set}
       POSTGRES_DB: ${POSTGRES_DB:-agentic_runtime}
     ports:
-      - "5432:5432"
+      - "${STORE_BIND_HOST:-127.0.0.1}:5432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
-      # First-init only: creates the user service's own database
-      # (docker/postgres/01-create-user-service-db.sql). An existing
-      # volume needs `createdb user_service` instead — init scripts do
-      # not re-run.
+      # First init only: creates the user_service and rag_service
+      # databases. An existing volume needs `createdb` by hand instead.
       - ./docker/postgres:/docker-entrypoint-initdb.d:ro
     healthcheck:
+      <<: *probe-fast
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
 
   redis:
+    <<: *defaults
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "${STORE_BIND_HOST:-127.0.0.1}:6379:6379"
+    volumes:
+      # Queue, router state and the daily LLM-cost counters survive `down`.
+      - redis-data:/data
     healthcheck:
+      <<: *probe-fast
       test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
 
   qdrant:
-    image: qdrant/qdrant:latest
+    <<: *defaults
+    # Pinned: `latest` can move past the on-disk format of qdrant-data.
+    image: qdrant/qdrant:v1.20.2
     ports:
-      - "6333:6333"
+      - "127.0.0.1:6333:6333"
     volumes:
       - qdrant-data:/qdrant/storage
     healthcheck:
+      <<: *probe-fast
       # The qdrant image has no curl/wget, so probe the HTTP endpoint with bash.
       test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/6333 && printf \"GET /healthz HTTP/1.0\\r\\n\\r\\n\" >&3 && grep -q \"200 OK\" <&3'"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
 
   neo4j:
+    <<: *defaults
     image: neo4j:5-community
     environment:
-      NEO4J_AUTH: ${NEO4J_AUTH:-neo4j/changeme}
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?NEO4J_PASSWORD must be set}
       NEO4J_PLUGINS: '[]'
     ports:
-      - "7474:7474"
-      - "7687:7687"
+      - "127.0.0.1:7474:7474"
+      - "127.0.0.1:7687:7687"
     volumes:
       - neo4j-data:/data
     healthcheck:
+      <<: *probe
       test: ["CMD-SHELL", "wget -qO- http://localhost:7474 || exit 1"]
-      interval: 10s
-      timeout: 5s
       retries: 12
 
   minio:
-    # Bitnami's final MinIO build (Docker Hub retired the official minio/minio images).
+    <<: *defaults
+    # Bitnami's final MinIO build (Docker Hub retired the official
+    # minio/minio images); this repository no longer changes.
     image: bitnamilegacy/minio:latest
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER must be set}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD must be set}
       MINIO_BROWSER: "on"
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "${STORE_BIND_HOST:-127.0.0.1}:9000:9000"
+      - "127.0.0.1:9001:9001"
     volumes:
       - minio-data:/bitnami/minio/data
     healthcheck:
+      <<: *probe-fast
       test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
 
-  # Creates the default bucket once MinIO is up.
+  # One-shot: creates the buckets, then exits (non-zero if any step fails).
   minio-setup:
     image: bitnamilegacy/minio-client:latest
+    logging: *logging
     depends_on:
-      - minio
-    entrypoint: >
-      /bin/sh -c "
-      sleep 5;
-      mc alias set local http://minio:9000 ${MINIO_ROOT_USER:-minioadmin} ${MINIO_ROOT_PASSWORD:-minioadmin};
-      mc mb --ignore-existing local/${MINIO_BUCKET:-agentic-runtime};
-      mc mb --ignore-existing local/${MINIO_REPORTS_BUCKET:-reports};
-      mc mb --ignore-existing local/${INGEST_MINIO_BUCKET:-ingest-inbox};
-      mc mb --ignore-existing local/${MINIO_DOCUMENTS_BUCKET:-documents};
-      "
-
-  # MLflow is NOT part of this (main/prod) compose: it lives in
-  # docker-compose.dev.yml (`docker compose -f docker-compose.dev.yml up
-  # -d mlflow`). Same project name and network, so the services below
-  # still reach it as http://mlflow:5000 when it is running; tracing is
-  # best-effort and a run does not fail when the server is down. Its
-  # backend DB (postgres `${POSTGRES_DB}`) and bucket (minio) are this
-  # stack's own, reached through the published ports 5432 / 9000.
-
-  # OpenSandbox lifecycle server (the Deep Agent's per-session sandboxes,
-  # docs/sandbox.md) — replaces the host-run `uvx opensandbox-server`.
-  # Sandboxes are sibling containers created through the host Docker
-  # socket. Config is the user's ~/.sandbox.toml, mounted read-only (api
-  # key, runtime, egress image...); services/opensandbox/entrypoint.py
-  # merges the few container-only overrides (docker.host_ip,
-  # proxy.resolve_internal=false, store.path) into a temp copy, so that
-  # file is never edited. Host port 8080 stays published, so a host-run
-  # worker / the .env SANDBOX_DOMAIN keep working too.
-  opensandbox-server:
-    build:
-      context: .
-      dockerfile: services/opensandbox/Dockerfile
-    # root: the Docker socket is root-equivalent and its gid varies by host.
-    user: root
+      minio: *healthy
     environment:
-      OPENSANDBOX_BASE_CONFIG: /etc/opensandbox/sandbox.toml
-      OPENSANDBOX_DOCKER_HOST_IP: host.docker.internal
-    ports:
-      - "8080:8080"
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-      - ${OPENSANDBOX_CONFIG_FILE:-${HOME}/.sandbox.toml}:/etc/opensandbox/sandbox.toml:ro
-      - opensandbox-data:/data
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 15s
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER must be set}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD must be set}
+      BUCKETS: ${MINIO_BUCKET:-agentic-runtime} ${MINIO_REPORTS_BUCKET:-reports} ${INGEST_MINIO_BUCKET:-ingest-inbox} ${MINIO_DOCUMENTS_BUCKET:-documents}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"
+        for bucket in $$BUCKETS; do mc mb --ignore-existing "local/$$bucket"; done
 
+  # ---- Platform ------------------------------------------------------------
   api:
+    <<: *defaults
     build: *app-build
     environment:
-      <<: *no-lark-app-secret
-      # Required: compose fails fast without it, so the
-      # platform never starts with API-key auth disabled.
-      API_KEY: ${API_KEY:?API_KEY must be set}
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-agentic_runtime}
+      <<: [*no-lark-app-secret, *store-env, *platform-env, *upstream-env]
       # Shared with the user service — must match its JWT_SECRET, or
-      # Bearer tokens fail verification. Required (no dev default).
+      # Bearer tokens fail verification.
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set}
-      # The user service lives in this compose network as `user-service`
-      # — localhost here would be the api container itself (502 "user
-      # service unreachable", seen live 2026-11-26). The .env value
-      # (localhost:8001) is only for the host-run platform.
-      USER_SERVICE_URL: http://user-service:8001
-      CELERY_BROKER_URL: redis://redis:6379/0
-      CELERY_RESULT_BACKEND: redis://redis:6379/1
-      RAG_SERVICE_URL: http://rag-mcp-server:8002
-      RAG_MCP_SERVER_URL: http://rag-mcp-server:8002/mcp
-      RAG_MCP_TRANSPORT: streamable_http
-      MINIO_ENDPOINT: minio:9000
-      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
-      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
-      MINIO_BUCKET: ${MINIO_BUCKET:-agentic-runtime}
-      MINIO_REPORTS_BUCKET: ${MINIO_REPORTS_BUCKET:-reports}
-      MINIO_PRESIGN_ENDPOINT: ${MINIO_PRESIGN_ENDPOINT:-localhost:9000}
-      MINIO_PRESIGN_SECURE: ${MINIO_PRESIGN_SECURE:-false}
-      MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS: ${MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS:-86400}
-      MLFLOW_TRACKING_URI: http://mlflow:5000
-      # Sandbox server = the opensandbox-server service. Overrides
-      # .env's host-run values (a LAN IP / localhost); the server sits in
-      # a different network from the sandboxes, so go through its proxy.
-      SANDBOX_DOMAIN: opensandbox-server:8080
-      SANDBOX_USE_SERVER_PROXY: "true"
-      # In-network MinIO for MLflow artifact uploads (boto3); overrides
-      # .env's host value (localhost:9000), which is wrong in a container.
-      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
-      NO_PROXY: 127.0.0.1,localhost,host.docker.internal
-      no_proxy: 127.0.0.1,localhost,host.docker.internal
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    volumes: *aws-config-volumes
+      # File tools of POST /chat (assistant-files below, own profile). Not
+      # running = the bot says files are unavailable and answers the rest.
+      FILES_MCP_SERVER_URL: http://assistant-files:8005/mcp
     env_file:
-      - path: .env
-        required: false  # optional: create from .env.example to inject secrets
+      - *dotenv
       - path: .env.api
         required: false
+    extra_hosts: *host-gateway
+    volumes: *aws-config-volumes
     ports:
-      - "8000:8000"
+      - "${API_BIND_HOST:-127.0.0.1}:8000:8000"
     depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      minio:
-        condition: service_healthy
+      <<: *needs-core
       rag-mcp-server:
         condition: service_started
+      mcp-tools:
+        condition: service_started
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      start_period: 30s
 
-  # NOTE: Lark ingress + OpenMausBot live in the standalone
-  # docker-compose.openmausbot.yml, not in this platform stack. Running
-  # both files together would create two Lark consumers on one app.
+  worker:
+    <<: *defaults
+    build: *app-build
+    command: celery -A app.worker.celery_app worker -Q celery --loglevel=info
+    # `stop`/`up` sends SIGTERM and Celery finishes the running mission
+    # first; Docker's default would kill it after 10s.
+    stop_grace_period: 60s
+    environment:
+      <<: [*lark-app-secret-file, *store-env, *platform-env, *upstream-env]
+      # Lark send/reply (runtime/integrations/lark_client.py) and the
+      # opt-in failure notifier (lark_notify.py) run inside the worker.
+      LARK_APP_ID: ${LARK_APP_ID:-}
+      # AWING Base MCP server: runs on the host, outside this compose
+      # file, and must listen on an address the docker bridge reaches
+      # (0.0.0.0 or the bridge IP), not 127.0.0.1. The tool map stays
+      # in .env (AWING_BASE_MCP_TOOL_CAPABILITIES).
+      AWING_BASE_MCP_SERVER_URL: ${AWING_BASE_MCP_SERVER_URL_IN_CONTAINER:-http://host.docker.internal:8008/mcp}
+    env_file:
+      - *dotenv
+      - path: .env.worker
+        required: false
+    extra_hosts: *host-gateway
+    volumes: *aws-config-volumes
+    secrets:
+      - lark_app_secret
+    depends_on:
+      <<: *needs-core
+      rag-mcp-server:
+        condition: service_started
+      mcp-tools:
+        condition: service_started
+
+  # Celery beat — fires run_due_schedules every 60s (beat_schedule in
+  # app/worker/celery_app.py). Beat only schedules, the worker executes.
+  # Its local state file is ephemeral (no volume): due checks live in
+  # PostgreSQL, and the dispatcher never double-dispatches.
+  beat:
+    <<: *defaults
+    build: *app-build
+    command: celery -A app.worker.celery_app beat --loglevel=info
+    environment:
+      <<: [*no-lark-app-secret, *store-env, *platform-env]
+    env_file:
+      - *dotenv
+      - path: .env.beat
+        required: false
+    extra_hosts: *host-gateway
+    depends_on: *needs-core
+
   user-service:
+    <<: *defaults
     build:
       context: .
       dockerfile: services/user_service/Dockerfile
     environment:
       <<: *no-lark-app-secret
-      USER_SERVICE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/user_service
+      USER_SERVICE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${PLATFORM_POSTGRES_PASSWORD:?PLATFORM_POSTGRES_PASSWORD must be set}@postgres:5432/user_service
       # Must match the api service's JWT_SECRET — the service signs
       # tokens with it, the API verifies them.
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set}
@@ -249,186 +352,35 @@ services:
       # platform's Celery broker (db 0) and result backend (db 1).
       REDIS_URL: redis://redis:6379/2
     env_file:
-      - path: .env
-        required: false  # optional: create from .env.example to inject secrets
+      - *dotenv
       - path: .env.user-service
         required: false
     ports:
-      - "8001:8001"
+      - "${API_BIND_HOST:-127.0.0.1}:8001:8001"
     depends_on:
-      postgres:
-        condition: service_healthy
+      postgres: *healthy
+      redis: *healthy
     healthcheck:
+      <<: *probe
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
 
-  worker:
-    build: *app-build
-    command: celery -A app.worker.celery_app worker -Q celery --loglevel=info
-    environment:
-      <<: *lark-app-secret-file
-      # Required: compose fails fast without it, so the
-      # platform never starts with API-key auth disabled.
-      API_KEY: ${API_KEY:?API_KEY must be set}
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-agentic_runtime}
-      CELERY_BROKER_URL: redis://redis:6379/0
-      CELERY_RESULT_BACKEND: redis://redis:6379/1
-      RAG_SERVICE_URL: http://rag-mcp-server:8002
-      RAG_MCP_SERVER_URL: http://rag-mcp-server:8002/mcp
-      RAG_MCP_TRANSPORT: streamable_http
-      MINIO_ENDPOINT: minio:9000
-      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
-      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
-      MINIO_BUCKET: ${MINIO_BUCKET:-agentic-runtime}
-      MINIO_REPORTS_BUCKET: ${MINIO_REPORTS_BUCKET:-reports}
-      MINIO_PRESIGN_ENDPOINT: ${MINIO_PRESIGN_ENDPOINT:-localhost:9000}
-      MINIO_PRESIGN_SECURE: ${MINIO_PRESIGN_SECURE:-false}
-      MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS: ${MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS:-86400}
-      MLFLOW_TRACKING_URI: http://mlflow:5000
-      # Sandbox server = the opensandbox-server service. Overrides
-      # .env's host-run values (a LAN IP / localhost); the server sits in
-      # a different network from the sandboxes, so go through its proxy.
-      SANDBOX_DOMAIN: opensandbox-server:8080
-      SANDBOX_USE_SERVER_PROXY: "true"
-      # In-network MinIO for MLflow artifact uploads (boto3); overrides
-      # .env's host value (localhost:9000), which is wrong in a container.
-      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
-      # See the api service: the mock MCP server lives on the host.
-      HOTEL_MCP_SERVER_URL: ${HOTEL_MCP_SERVER_URL_IN_CONTAINER:-http://host.docker.internal:${MOCK_HOTEL_MCP_PORT:-8082}/mcp}
-      NO_PROXY: 127.0.0.1,localhost,host.docker.internal
-      no_proxy: 127.0.0.1,localhost,host.docker.internal
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    volumes: *aws-config-volumes
-    secrets:
-      - lark_app_secret
-    env_file:
-      - path: .env
-        required: false  # optional: create from .env.example to inject secrets
-      - path: .env.worker
-        required: false
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      minio:
-        condition: service_healthy
-      rag-mcp-server:
-        condition: service_started
-
-  # Dedicated worker for agent_lark_me only — consumes queue `lark`
-  # (see docs/worker-per-agent.md). Same image/env as the shared worker,
-  # except: no HOTEL_MCP_SERVER_URL (only hotel needs MCP), plus the
-  # agent's own Lark credentials and LARK_MCP_SERVER_URL (P1: the
-  # agent's READ tools come from the mcp-tools service); it loads only
-  # its own mission's harness via load_mission_harness, so its log is
-  # not flooded by other missions' harness errors.
-  # NOTE: every service here also reads .env via env_file — the live
-  # LARK_MCP_TOOL_CAPABILITIES map comes from there (see .env.example);
-  # the explicit LARK_MCP_SERVER_URL below wins over any .env value
-  # for this worker. If the map is empty, the adapter denies the MCP
-  # tools and the agent has no read tools.
-  worker-lark:
-    build: *app-build
-    command: celery -A app.worker.celery_app worker -Q lark --loglevel=info
-    environment:
-      <<: *lark-app-secret-file
-      # Required: compose fails fast without it, so the
-      # platform never starts with API-key auth disabled.
-      API_KEY: ${API_KEY:?API_KEY must be set}
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-agentic_runtime}
-      CELERY_BROKER_URL: redis://redis:6379/0
-      CELERY_RESULT_BACKEND: redis://redis:6379/1
-      RAG_SERVICE_URL: http://rag-mcp-server:8002
-      RAG_MCP_SERVER_URL: http://rag-mcp-server:8002/mcp
-      RAG_MCP_TRANSPORT: streamable_http
-      MINIO_ENDPOINT: minio:9000
-      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
-      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
-      MINIO_BUCKET: ${MINIO_BUCKET:-agentic-runtime}
-      MINIO_REPORTS_BUCKET: ${MINIO_REPORTS_BUCKET:-reports}
-      MINIO_PRESIGN_ENDPOINT: ${MINIO_PRESIGN_ENDPOINT:-localhost:9000}
-      MINIO_PRESIGN_SECURE: ${MINIO_PRESIGN_SECURE:-false}
-      MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS: ${MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS:-86400}
-      MLFLOW_TRACKING_URI: http://mlflow:5000
-      # Sandbox server = the opensandbox-server service. Overrides
-      # .env's host-run values (a LAN IP / localhost); the server sits in
-      # a different network from the sandboxes, so go through its proxy.
-      SANDBOX_DOMAIN: opensandbox-server:8080
-      SANDBOX_USE_SERVER_PROXY: "true"
-      # In-network MinIO for MLflow artifact uploads (boto3); overrides
-      # .env's host value (localhost:9000), which is wrong in a container.
-      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
-      # Lark tools (runtime/integrations/lark_client.py) + failure
-      # notifier (runtime/integrations/lark_notify.py) run inside the
-      # worker, so it needs the agent's own Custom App credentials.
-      # Same app as the frame; LARK_APP_SECRET comes from the
-      # lark_app_secret Docker secret (x-lark-app-secret-file).
-      LARK_APP_ID: ${LARK_APP_ID:?}
-      # P1: the agent's READ tools come from the official MCP server
-      # (mcp-tools service in this compose file) — worker-lark points
-      # at it; the map lives in .env (LARK_MCP_TOOL_CAPABILITIES).
-      LARK_MCP_SERVER_URL: http://mcp-tools:3000/mcp
-      # AWING Base MCP server (agent_manager_crm, crm_read/crm_write):
-      # runs on the host, outside this compose file. The server must
-      # listen on an address the docker bridge reaches (0.0.0.0 or the
-      # bridge IP), not 127.0.0.1. The tool map stays in .env
-      # (AWING_BASE_MCP_TOOL_CAPABILITIES); this explicit URL wins over
-      # any .env value, like LARK_MCP_SERVER_URL above.
-      AWING_BASE_MCP_SERVER_URL: ${AWING_BASE_MCP_SERVER_URL_IN_CONTAINER:-http://host.docker.internal:8008/mcp}
-      # The membership sync tool (lark_sync_tasklist_members, option A)
-      # POSTs to the user service from inside the worker — same URL
-      # the api service uses; localhost here would be the worker
-      # container itself. The key comes from .env
-      # (USER_SERVICE_API_KEY) via env_file below, like the api.
-      USER_SERVICE_URL: http://user-service:8001
-      NO_PROXY: 127.0.0.1,localhost,host.docker.internal
-      no_proxy: 127.0.0.1,localhost,host.docker.internal
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    volumes: *aws-config-volumes
-    secrets:
-      - lark_app_secret
-    env_file:
-      - path: .env
-        required: false  # optional: create from .env.example to inject secrets
-      - path: .env.worker-lark
-        required: false
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      minio:
-        condition: service_healthy
-      rag-mcp-server:
-        condition: service_started
-      mcp-tools:
-        condition: service_started
-
-  # MCP tools server — the OFFICIAL Lark MCP
-  # server (@larksuiteoapi/lark-mcp@0.5.1, MIT, Beta). NOT custom code:
-  # the image only installs the pinned official package at build time
-  # (services/mcp_tools/Dockerfile); the command below is the official
-  # CLI. Since P1, worker-lark uses it: LARK_MCP_SERVER_URL points
-  # here, so the agent's 7 READ tools come from this server. Host
-  # port 3003 (api already publishes host 8000).
-  # NOTE: -t lists the 7 APIs the server serves in tenant-token
-  # mode — task.v2.task.list (global task list) is user-token-only
-  # upstream and is silently dropped in this mode, so lark_list_tasks
-  # has no MCP equivalent; the remind/task flows read per tasklist
-  # instead (lark_list_tasks deleted in P1).
+  # ---- Tool servers --------------------------------------------------------
+  # The OFFICIAL Lark MCP server (@larksuiteoapi/lark-mcp@0.5.1, MIT,
+  # Beta) — no custom code: the image only installs the pinned package.
+  # The agent's 7 READ tools come from here. docker-compose.dev.yml
+  # extends this service, so edit it only here.
+  # NOTE: -t lists the 7 APIs the server serves in tenant-token mode —
+  # task.v2.task.list (global task list) is user-token-only upstream and
+  # is silently dropped in this mode (read tasks per tasklist instead).
   mcp-tools:
+    <<: *defaults
+    restart: unless-stopped
     build:
       context: .
       dockerfile: services/mcp_tools/Dockerfile
     # The app secret never reaches compose: it arrives as the
-    # lark_app_secret Docker secret (see x-lark-app-secret-file), and
-    # the container shell maps it and env_file's LARK_APP_ID to
-    # APP_ID / APP_SECRET, which lark-mcp reads itself
+    # lark_app_secret Docker secret, and the container shell maps it and
+    # LARK_APP_ID to APP_ID / APP_SECRET, which lark-mcp reads itself
     # (dist/utils/constants.js OAPI_MCP_ENV_ARGS) — so the secret is in
     # neither `docker compose config`, `docker inspect` nor the process
     # argv. Fails fast when either is unset or empty.
@@ -443,242 +395,165 @@ services:
         -d https://open.larksuite.com -m streamable --host 0.0.0.0 -p 3000
         --token-mode tenant_access_token -c snake
         -t task.v2.tasklist.list,task.v2.tasklist.tasks,task.v2.task.get,im.v1.chat.get,im.v1.message.list,bitable.v1.appTable.list,bitable.v1.appTableRecord.search
+    # No `env_file: .env`: this is a third-party package, so it gets the
+    # app id and nothing else from .env (no LLM keys, no API_KEY).
     environment:
       <<: *lark-app-secret-file
-    secrets:
-      - lark_app_secret
+      LARK_APP_ID: ${LARK_APP_ID:-}
     env_file:
-      - path: .env
-        required: false  # optional: create from .env.example to inject secrets
       - path: .env.mcp-tools
         required: false
+    secrets:
+      - lark_app_secret
     ports:
-      - "3003:3000"
-    restart: unless-stopped
+      # Loopback: the server has no auth and answers with the tenant's
+      # Lark data. In-network clients use http://mcp-tools:3000/mcp.
+      - "127.0.0.1:${MCP_TOOLS_PORT:-3003}:3000"
     healthcheck:
+      <<: *probe
       # No HTTP health endpoint on the MCP port: a plain GET /mcp
       # answers 405 "Method not allowed" immediately (verified live
       # against 0.5.1) — that proves the server is up and bound, and
       # creates no session.
       test: ["CMD", "node", "-e", "fetch('http://localhost:3000/mcp').then(r=>process.exit(r.status===405?0:1)).catch(()=>process.exit(1))"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
       start_period: 20s
 
-  # Celery beat — fires run_due_schedules every 60s (see beat_schedule in
-  # app/worker/celery_app.py). Same image/env as the worker; beat only
-  # schedules, the worker executes. Beat's local state file is ephemeral
-  # (no volume): losing it is harmless because due checks live in
-  # PostgreSQL, and the dispatcher never double-dispatches.
-  beat:
-    build: *app-build
-    command: celery -A app.worker.celery_app beat --loglevel=info
-    environment:
-      <<: *no-lark-app-secret
-      # Required: compose fails fast without it, so the
-      # platform never starts with API-key auth disabled.
-      API_KEY: ${API_KEY:?API_KEY must be set}
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-agentic_runtime}
-      CELERY_BROKER_URL: redis://redis:6379/0
-      CELERY_RESULT_BACKEND: redis://redis:6379/1
-      MINIO_ENDPOINT: minio:9000
-      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
-      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
-      MINIO_BUCKET: ${MINIO_BUCKET:-agentic-runtime}
-      MINIO_REPORTS_BUCKET: ${MINIO_REPORTS_BUCKET:-reports}
-      MINIO_PRESIGN_ENDPOINT: ${MINIO_PRESIGN_ENDPOINT:-localhost:9000}
-      MINIO_PRESIGN_SECURE: ${MINIO_PRESIGN_SECURE:-false}
-      MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS: ${MINIO_ARTIFACTS_PRESIGN_TTL_SECONDS:-86400}
-      MLFLOW_TRACKING_URI: http://mlflow:5000
-      # Sandbox server = the opensandbox-server service. Overrides
-      # .env's host-run values (a LAN IP / localhost); the server sits in
-      # a different network from the sandboxes, so go through its proxy.
-      SANDBOX_DOMAIN: opensandbox-server:8080
-      SANDBOX_USE_SERVER_PROXY: "true"
-      # In-network MinIO for MLflow artifact uploads (boto3); overrides
-      # .env's host value (localhost:9000), which is wrong in a container.
-      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
-      NO_PROXY: 127.0.0.1,localhost,host.docker.internal
-      no_proxy: 127.0.0.1,localhost,host.docker.internal
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    env_file:
-      - path: .env
-        required: false  # optional: create from .env.example to inject secrets
-      - path: .env.beat
-        required: false
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      minio:
-        condition: service_healthy
-
-  rag-mcp-server:
+  # File tools of Lark_Assistant: the same image as file-link-mcp of
+  # docker-compose.openmausbot.yml, but acting as the DEFAULT Lark app (a bot
+  # can only post into its own chats) and with its own Drive folder. The code
+  # names its app LARK_CRM_APP_*; here they carry the default app. Start with
+  #   docker compose --profile assistant-files up -d assistant-files
+  assistant-files:
+    <<: *defaults
+    profiles: ["assistant-files"]
     build:
       context: .
-      dockerfile: services/rag_mcp_server/Dockerfile
-    ports:
-      - "8002:8002"
+      dockerfile: services/file_link_mcp/Dockerfile
     environment:
-      <<: *no-lark-app-secret
-      ENVIRONMENT: ${ENVIRONMENT:-production}
-      # Platform-only keys the rag service never uses: blank them so the
-      # shared .env (env_file) does not hand them to these containers.
-      ANTHROPIC_API_KEY: ""
-      TAVILY_API_KEY: ""
-      RAG_SERVICE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/rag_service
-      CELERY_BROKER_URL: redis://redis:6379/3
-      CELERY_RESULT_BACKEND: redis://redis:6379/4
-      QDRANT_URL: http://qdrant:6333
-      NEO4J_URI: bolt://neo4j:7687
-      NEO4J_USERNAME: neo4j
-      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-changeme}
-      GRAPH_DATABASE_BACKEND: neo4j
+      <<: *lark-app-secret-file
+      LARK_CRM_APP_ID: ${LARK_APP_ID:-}
+      LARK_CRM_APP_SECRET_FILE: /run/secrets/lark_app_secret
+      LARK_WEB_DOMAIN: ${LARK_WEB_DOMAIN:-}
+      FILE_LINK_DRIVE_ROOT: Lark_Assistant
+      FILE_LINK_INPUT_DIR: /input
+      # Required: empty = every call is refused (401). The api sends it.
+      FILE_LINK_MCP_TOKEN: ${FILE_LINK_MCP_TOKEN:-}
       MINIO_ENDPOINT: minio:9000
-      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
-      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
-      MINIO_DOCUMENTS_BUCKET: ${MINIO_DOCUMENTS_BUCKET:-documents}
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?MINIO_ROOT_USER must be set}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD must be set}
+      MINIO_BUCKET: ${MINIO_BUCKET:-agentic-runtime}
+      MINIO_PRESIGN_ENDPOINT: ${MINIO_PRESIGN_ENDPOINT:-localhost:9000}
+      MINIO_PRESIGN_SECURE: ${MINIO_PRESIGN_SECURE:-false}
+    secrets:
+      - lark_app_secret
+    volumes:
+      # Files people send the bot in a 1-1 chat, saved by lark-frame.
+      - openmausbot-input:/input
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8005/health')"]
+
+  # OpenSandbox lifecycle server (the Deep Agent's per-session sandboxes,
+  # docs/sandbox.md). Sandboxes are sibling containers created through the
+  # host Docker socket. Config is the user's ~/.sandbox.toml, mounted
+  # read-only; services/opensandbox/entrypoint.py merges the few
+  # container-only overrides into a temp copy, so that file is never
+  # edited. Port 8080 is published for a host-run worker (SANDBOX_DOMAIN).
+  opensandbox-server:
+    <<: *defaults
+    restart: unless-stopped
+    build:
+      context: .
+      dockerfile: services/opensandbox/Dockerfile
+    # root: the Docker socket is root-equivalent and its gid varies by host.
+    user: root
+    environment:
+      OPENSANDBOX_BASE_CONFIG: /etc/opensandbox/sandbox.toml
+      OPENSANDBOX_DOCKER_HOST_IP: host.docker.internal
+    ports:
+      - "${STORE_BIND_HOST:-127.0.0.1}:8080:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${OPENSANDBOX_CONFIG_FILE:-${HOME}/.sandbox.toml}:/etc/opensandbox/sandbox.toml:ro
+      - opensandbox-data:/data
+    extra_hosts: *host-gateway
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
+      start_period: 15s
+
+  # ---- RAG service ---------------------------------------------------------
+  rag-mcp-server:
+    <<: *defaults
+    build: *rag-build
+    environment:
+      <<: *rag-env
+      ENVIRONMENT: ${ENVIRONMENT:-production}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set}
       RAG_SERVICE_API_KEY: ${RAG_SERVICE_API_KEY:-${API_KEY:?API_KEY must be set}}
     env_file:
-      - path: .env
-        required: false
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      qdrant:
-        condition: service_healthy
-      neo4j:
-        condition: service_healthy
-      minio:
-        condition: service_healthy
+      - *dotenv
+    ports:
+      - "${API_BIND_HOST:-127.0.0.1}:8002:8002"
+    depends_on: *needs-rag-stores
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "curl", "-fsS", "http://localhost:8002/health"]
+      start_period: 30s
 
   rag-worker:
-    build:
-      context: .
-      dockerfile: services/rag_mcp_server/Dockerfile
+    <<: *defaults
+    build: *rag-build
     command: celery -A services.rag_mcp_server.worker.celery_app worker --loglevel=info
+    stop_grace_period: 60s
     environment:
-      <<: *no-lark-app-secret
-      # Platform-only keys the rag service never uses: blank them so the
-      # shared .env (env_file) does not hand them to these containers.
-      ANTHROPIC_API_KEY: ""
-      TAVILY_API_KEY: ""
-      RAG_SERVICE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/rag_service
-      CELERY_BROKER_URL: redis://redis:6379/3
-      CELERY_RESULT_BACKEND: redis://redis:6379/4
-      QDRANT_URL: http://qdrant:6333
-      NEO4J_URI: bolt://neo4j:7687
-      NEO4J_USERNAME: neo4j
-      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-changeme}
-      GRAPH_DATABASE_BACKEND: neo4j
-      MINIO_ENDPOINT: minio:9000
-      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
-      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
-      MINIO_DOCUMENTS_BUCKET: ${MINIO_DOCUMENTS_BUCKET:-documents}
+      <<: *rag-env
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set}
     env_file:
-      - path: .env
-        required: false
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      qdrant:
-        condition: service_healthy
-      neo4j:
-        condition: service_healthy
-      minio:
-        condition: service_healthy
+      - *dotenv
+    depends_on: *needs-rag-stores
 
   rag-beat:
-    build:
-      context: .
-      dockerfile: services/rag_mcp_server/Dockerfile
+    <<: *defaults
+    build: *rag-build
     command: celery -A services.rag_mcp_server.worker.celery_app beat --loglevel=info
-    environment:
-      <<: *no-lark-app-secret
-      # Platform-only keys the rag service never uses: blank them so the
-      # shared .env (env_file) does not hand them to these containers.
-      ANTHROPIC_API_KEY: ""
-      TAVILY_API_KEY: ""
-      RAG_SERVICE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/rag_service
-      CELERY_BROKER_URL: redis://redis:6379/3
-      CELERY_RESULT_BACKEND: redis://redis:6379/4
-      QDRANT_URL: http://qdrant:6333
-      NEO4J_URI: bolt://neo4j:7687
-      NEO4J_USERNAME: neo4j
-      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-changeme}
-      GRAPH_DATABASE_BACKEND: neo4j
-      MINIO_ENDPOINT: minio:9000
-      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
-      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
-      MINIO_DOCUMENTS_BUCKET: ${MINIO_DOCUMENTS_BUCKET:-documents}
+    environment: *rag-env
     env_file:
-      - path: .env
-        required: false
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      qdrant:
-        condition: service_healthy
-      neo4j:
-        condition: service_healthy
-      minio:
-        condition: service_healthy
+      - *dotenv
+    depends_on: *needs-rag-stores
 
-  # One-shot platform seed: missions + agents + schedules + Postgres
-  # demo rows (faults / maintenance / sensor readings / tools /
-  # policies / executions). No RAG data lives here anymore — Qdrant
-  # documents + ontology/Neo4j relations are seeded by `seed-rag`
-  # (profile `seed-rag`) through the rag service. Run with:
-  # docker compose --profile setup run --rm seed
+  # ---- One-shot seeds (profiles) -------------------------------------------
+  # Platform seed: missions + agents + schedules + Postgres demo rows. No
+  # RAG data (see seed-rag). Run with:
+  #   docker compose --profile setup run --rm seed
   seed:
     profiles: ["setup"]
     build: *app-build
     command: python -m seeds.seed_demo_data
+    logging: *logging
     environment:
-      <<: *no-lark-app-secret
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-agentic_runtime}
-      MINIO_ENDPOINT: minio:9000
-      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
-      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
-      MINIO_BUCKET: ${MINIO_BUCKET:-agentic-runtime}
-      MINIO_REPORTS_BUCKET: ${MINIO_REPORTS_BUCKET:-reports}
+      <<: [*no-lark-app-secret, *store-env]
     env_file:
-      - path: .env
-        required: false  # optional: create from .env.example to inject secrets
+      - *dotenv
       - path: .env.seed
         required: false
     depends_on:
-      postgres:
-        condition: service_healthy
-      minio:
-        condition: service_healthy
+      postgres: *healthy
+      minio: *healthy
 
-  # One-shot RAG seed: demo ontology (metadata + entities + relations)
-  # via the rag service REST API, + the 7 technical documents as an
-  # inbox JSON file for the rag-beat batch ingest. Platform rows are
-  # NOT seeded here — run the `seed` service first (profile `setup`).
-  # Run with:
-  # docker compose --profile seed-rag run --rm seed-rag
-  # See services/rag_mcp_server/README.md (seed profiles + verify).
+  # RAG seed: demo ontology via the rag service REST API, + the 7
+  # technical documents as an inbox JSON file for the rag-beat batch
+  # ingest. Run the `seed` service first, then:
+  #   docker compose --profile seed-rag run --rm seed-rag
+  # See services/rag_mcp_server/README.md ("Demo data").
   # NOTE: the inbox bind mount only drops documents.json into the repo
-  # checkout; a pure-compose rag-beat still reads its image-local
-  # inbox until the rag-beat side of the share is added (README §
-  # "Known gaps"). Host-run rag-beat reads the checkout dir directly.
+  # checkout; a pure-compose rag-worker still reads its image-local
+  # inbox (README, "Known limits"). A host-run rag-worker reads the checkout dir directly.
   seed-rag:
     profiles: ["seed-rag"]
     build: *app-build
     command: python -m seeds.seed_rag_demo
+    logging: *logging
     environment:
       <<: *no-lark-app-secret
       RAG_SERVICE_URL: http://rag-mcp-server:8002
@@ -687,22 +562,26 @@ services:
       QDRANT_COLLECTION: ${QDRANT_COLLECTION:-technical_documents}
       RAG_INGEST_INBOX_DIR: /app/services/rag_mcp_server/rag/ingest/inbox
     env_file:
-      - path: .env
-        required: false  # optional: create from .env.example to inject secrets
+      - *dotenv
     volumes:
       - ./services/rag_mcp_server/rag/ingest/inbox:/app/services/rag_mcp_server/rag/ingest/inbox
     depends_on:
-      rag-mcp-server:
-        condition: service_started
-      qdrant:
-        condition: service_healthy
+      # Healthy, not just started: the seed calls its REST API right away.
+      rag-mcp-server: *healthy
+      qdrant: *healthy
 
 volumes:
   postgres-data:
+  redis-data:
   qdrant-data:
   neo4j-data:
   minio-data:
   opensandbox-data:
+  # Owned by docker-compose.openmausbot.yml (external: `down -v` here must not
+  # delete it). Without that stack: docker volume create agentic_runtime_openmausbot-input
+  openmausbot-input:
+    external: true
+    name: ${OPENMAUSBOT_INPUT_VOLUME:-agentic_runtime_openmausbot-input}
 
 secrets:
   # Value of LARK_APP_SECRET from the project .env (compose's own

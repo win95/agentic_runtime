@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 import logging
 from dataclasses import dataclass
 
@@ -101,46 +100,6 @@ def _attempts(limits: ToolCallLimits) -> int:
     if not limits.read_only:
         return 1
     return 1 + limits.retry_count
-
-
-def _run_once_sync(call, *, timeout_seconds: float, tool_name: str):
-    """Run ``call()`` once in a worker thread with a wall-clock cap."""
-    executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="tool-call")
-    future = executor.submit(call)
-    try:
-        return future.result(timeout=timeout_seconds)
-    except concurrent.futures.TimeoutError as exc:
-        raise ToolCallTimeoutError(tool_name, timeout_seconds) from exc
-    finally:
-        executor.shutdown(wait=False, cancel_futures=True)
-
-
-def call_with_tool_limits_sync(call, *, entry=None, tool_name: str = ""):
-    """Call ``call()`` with timeout + transient-only retry (sync path)."""
-    limits = resolve_tool_call_limits(entry)
-    total = _attempts(limits)
-    last_exc: Exception | None = None
-    for attempt in range(1, total + 1):
-        try:
-            return _run_once_sync(
-                call,
-                timeout_seconds=limits.timeout_seconds,
-                tool_name=tool_name,
-            )
-        except Exception as exc:  # noqa: BLE001 — retry decision below
-            last_exc = exc
-            if attempt >= total or not is_transient_error(exc):
-                raise
-            logger.info(
-                "Tool '%s': transient failure (%s), retry %d/%d",
-                tool_name,
-                exc,
-                attempt,
-                limits.retry_count,
-            )
-    # Unreachable: the loop always returns or raises.
-    assert last_exc is not None  # noqa: S101 — loop invariant
-    raise last_exc
 
 
 async def call_with_tool_limits_async(call, *, entry=None, tool_name: str = ""):

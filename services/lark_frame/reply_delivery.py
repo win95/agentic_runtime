@@ -141,9 +141,9 @@ def typing_reaction(state, app, message_id: str):
                 pass
 
 
-def _choice_buttons(chat_id: str, labels: list[str], bot: str = "") -> list[tuple[str, dict]]:
+def _choice_buttons(chat_id: str, labels: list[str], bot: str = "", asker: str = "") -> list[tuple[str, dict]]:
     return [
-        (label, {"action": "crm_choice", "chat_id": chat_id, "choice": label, "bot": bot})
+        (label, {"action": "crm_choice", "chat_id": chat_id, "choice": label, "bot": bot, "asker": asker})
         for label in labels
     ]
 
@@ -155,17 +155,21 @@ def deliver_reply(
     chat_id: str,
     message_id: str,
     output: str,
-    prefix: str = "",
     bot: str = "",
+    in_thread: bool = True,
+    asker: str = "",
 ) -> bool:
-    """Service call: one bot answer -> Lark (cards or text). True if sent."""
+    """Service call: one bot answer -> Lark (cards or text). True if sent.
+
+    ``asker`` (open_id): the only person whose tap on a choice button counts.
+    """
     cfg = state.config
     d = lark_cards.parse_directives(output)
     buttons_on = bool(cfg.crm_buttons) and bool(d.buttons)
     access_on = bool(cfg.access_request) and d.access_request
     footer_buttons: list[tuple[str, dict]] = []
     if buttons_on:
-        footer_buttons += _choice_buttons(chat_id, d.buttons, bot)
+        footer_buttons += _choice_buttons(chat_id, d.buttons, bot, asker)
     if access_on:
         footer_buttons.append(
             (lark_cards.ACCESS_REQUEST_LABEL, {"action": "crm_access_request", "chat_id": chat_id})
@@ -176,8 +180,8 @@ def deliver_reply(
         text = lark_cards.text_fallback(lark_cards.Directives(text=text, buttons=d.buttons))
     if d.access_request and not access_on:
         text = f"{text}\n\n{lark_cards.ACCESS_REQUEST_FALLBACK}".strip()
-    if prefix:
-        text = f"{prefix}\n\n{text}".strip()
+    if not cfg.rich_replies:
+        text = lark_cards.charts_as_text(text)
     if not text and not footer_buttons:
         return False
 
@@ -191,7 +195,8 @@ def deliver_reply(
         reply_to = message_id
         for doc in cards:
             mid = platform_io.send_or_reply_card(
-                app.app_id, app.app_secret, chat_id=chat_id, card=doc, message_id=reply_to
+                app.app_id, app.app_secret, chat_id=chat_id, card=doc, message_id=reply_to,
+                in_thread=in_thread,
             )
             if mid:
                 sent_any = True
@@ -202,8 +207,9 @@ def deliver_reply(
             return True
         logger.warning("Card reply failed — falling back to text")
     ok = False
-    for part in lark_cards.split_text(text):
+    for part in lark_cards.split_text(lark_cards.charts_as_text(text)):
         ok = platform_io.send_or_reply_text(
-            app.app_id, app.app_secret, chat_id=chat_id, message_id=message_id, text=part
+            app.app_id, app.app_secret, chat_id=chat_id, message_id=message_id, text=part,
+            in_thread=in_thread,
         ) or ok
     return ok

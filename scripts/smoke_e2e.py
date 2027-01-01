@@ -52,6 +52,9 @@ def main() -> int:
         default=os.environ.get("API_BASE", "http://localhost:8000"),
         help="API base URL (default: $API_BASE or http://localhost:8000)",
     )
+    parser.add_argument("--mission", required=True, help="mission id to run")
+    parser.add_argument("--request", default="ping",
+                        help='execution input {"request": ...} (default: ping)')
     parser.add_argument(
         "--timeout",
         type=int,
@@ -67,14 +70,7 @@ def main() -> int:
               "LLM_MODEL, EMBEDDING_MODEL.")
         return 2
 
-    payload = {
-        "mission_id": "fault_analysis",
-        "input": {
-            "asset_id": "O21",
-            "start_date": "2026-10-01",
-            "end_date": "2026-10-31",
-        },
-    }
+    payload = {"mission_id": args.mission, "input": {"request": args.request}}
     headers = {}
     if os.environ.get("API_KEY"):
         headers["X-API-Key"] = os.environ["API_KEY"]
@@ -115,7 +111,7 @@ def main() -> int:
     output = result.get("output") or {}
     evidence = result.get("evidence") or []
     print(f"\nStatus: {status}")
-    print(f"Root causes: {output.get('root_causes') or []}")
+    print(f"Answer: {str(output.get('answer') or '')[:500]}")
     print(f"Evidence items: {len(evidence)}")
     print(f"Report location: {output.get('report_location') or output.get('report_storage')}")
     if status != "SUCCEEDED":

@@ -33,7 +33,7 @@ def test_user_service_migrations_upgrade_head(tmp_path, monkeypatch):
         version = conn.execute(
             "SELECT version_num FROM alembic_version_user_service"
         ).fetchall()
-        assert version == [("0005",)]
+        assert version == [("0008",)]
         tables = {
             row[0]
             for row in conn.execute(

@@ -5,8 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from runtime.grounding_config import GroundingConfig
-
 
 @dataclass
 class AgentDefinition:
@@ -30,16 +28,12 @@ class BaseAgent:
     """Thin wrapper + override points around the existing assembly chain."""
 
     agent_id: str = ""
-    # Grounding sources for this agent's guest replies (Phase 4). The
-    # default is empty — no quote/policy grounding — and only a
-    # subclass that declares its sources (HotelAgent) gets it.
-    grounding_config: GroundingConfig = GroundingConfig()
     # deepagents built-in tool names this agent never uses and that
     # are hidden from its model (and rejected at the call boundary).
     # Default empty = every built-in stays visible, so agents that
-    # rely on them (e.g. fault_analysis's sandbox ``execute``) are
-    # unchanged. Per agent CLASS, not per mission harness: it needs
-    # no reseed, and ``builtin_tools.deny`` (hotel) still hides all.
+    # rely on them (e.g. a sandbox ``execute``) are unchanged. Per
+    # agent CLASS, not per mission harness: it needs no reseed, and a
+    # harness ``builtin_tools.deny`` still hides all.
     hidden_builtin_tools: frozenset[str] = frozenset()
 
     def __init__(self, agent_id: str, mission: dict, agent_version: Any = None):
@@ -48,8 +42,8 @@ class BaseAgent:
         self.agent_version = agent_version
         # This run's execution input (set by the Mission Graph right
         # after resolve_agent, before the tool list is built). Agents
-        # whose scope policy needs the input — LarkAgent checks tool
-        # calls against input["chat_id"] — read it here. Empty until
+        # whose scope policy needs the input (e.g. checking tool calls
+        # against input["chat_id"]) read it here. Empty until
         # the graph sets it; a policy that needs input must treat an
         # empty input as "nothing is in scope" (fail-closed).
         self.execution_input: dict = {}
@@ -114,7 +108,7 @@ class BaseAgent:
             ("interrupt_on", definition.interrupt_on),
             ("checkpointer", definition.checkpointer),
             ("response_format", definition.response_format),
-            # Worker subagent (agent_lark_worker, B3): a CompiledSubAgent
+            # Worker subagent (B3): a CompiledSubAgent
             # rides in definition.subagents; forwarded only when a worker
             # is declared, so missions without one keep the old call shape.
             ("extra_subagents", definition.subagents),
@@ -123,17 +117,11 @@ class BaseAgent:
                 kwargs[key] = value
         return build_fn(**kwargs)
 
-    def capability_builder(self, capability: str):
-        """The subgraph builder for one capability name, or None."""
-        from runtime.agents.registry import resolve_capability
-
-        return resolve_capability(capability)
-
     # -- Override points (Phase 2 + 3) -----------------------------------
     # The default is "no policy": the agent does not scope tools and
     # its write pipelines are the generic engine as-is. Subclasses
-    # override the pieces that are theirs (hotel scope, room rates,
-    # guest-facing wording) — the core never names them.
+    # override the pieces that are theirs (data scope, pipeline
+    # wording) — the core never names them.
 
     def scope_tool(self, tool, session_id: str, mission_id: str = ""):
         """Wrap one tool with this agent's data-scope policy."""
@@ -142,8 +130,8 @@ class BaseAgent:
     def reconcile_outcome(self, outcome: dict) -> str | None:
         """Align the run's answer with what was actually delivered.
 
-        Agents whose replies go out through their own tools (LarkAgent)
-        override this so the stored answer — and so the session history
+        Agents whose replies go out through their own tools (e.g. a
+        chat-send tool) override this so the stored answer — and so the session history
         — is what the user received, not what the model claims. The
         default changes nothing and returns no note.
         """
@@ -161,13 +149,9 @@ class BaseAgent:
 
     def confirm_tool(self, session_id: str, pipeline_id: str):
         """The session-scoped confirm tool for one pipeline."""
-        from runtime.write_pipeline_runner import (
-            ensure_confirm_tool_registered,
-            make_confirm_tool,
-        )
+        from runtime.write_pipeline_runner import make_confirm_tool
 
         tool_name = self.confirm_tool_name(pipeline_id)
-        ensure_confirm_tool_registered(tool_name, self.confirm_tool_description)
         return make_confirm_tool(
             session_id, pipeline_id, tool_name, self.confirm_tool_description
         )
@@ -214,22 +198,7 @@ class BaseAgent:
             agent=self,
         )
 
-    # -- Override points (Phase 4 + 5) -----------------------------------
-    # Guest channel + prompt fallback. Both used to be hardcoded in
-    # the shared modules (flow compiler, harness registry); the agent
-    # now declares them and the modules only read the declaration.
-
-    def guest_reply_tool(self):
-        """The reply_to_guest tool for this agent's flows, or None."""
-        execution = self.mission.get("execution") or {}
-        guest_output = (execution.get("harness") or {}).get("guest_output") or {}
-        if not guest_output:
-            guest_output = execution.get("guest_output") or {}
-        if not guest_output.get("register_reply_tools"):
-            return None
-        from runtime.guest_output import guest_reply_tool as _guest_reply_tool
-
-        return _guest_reply_tool()
+    # -- Override point (Phase 5): prompt fallback ------------------------
 
     def fallback_system_prompt(self) -> str:
         """Prompt when no AgentVersion exists — the seed YAML text."""

@@ -14,8 +14,8 @@ import sys
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from app import models
 from app.services import execution_service, mission_service
+from infra import models
 from runtime.mission_graph import route_after_capability
 from runtime.security import wrap_data
 from runtime.tools.registry import registry
@@ -69,29 +69,6 @@ def test_delete_agent_without_versions_returns_204(client):
 
 
 # --- P0-6: GET /tools/db reports the real read_only -----------------------
-def test_tools_db_read_only_mirrors_registry(client, db_session):
-    from seeds import demo_data
-
-    demo_data.seed_tools_demo(db_session)
-    rows = {row["name"]: row for row in client.get("/tools/db").json()}
-    # 20 (PR #20/#21): the fault/maintenance/sensor tools and the
-    # read-side Lark tools (lark_get_group, lark_get_history — now served
-    # by the Lark MCP) left the built-in registry; lark_send_card,
-    # lark_calendar_freebusy, lark_sync_tasklist_members and
-    # minio_upload_file joined it.
-    assert len(rows) == 20
-    assert rows["lark_calendar_freebusy"]["read_only"] is True
-    assert rows["tavily_search"]["read_only"] is True
-    assert rows["tavily_extract"]["read_only"] is True
-    assert rows["delete_mission"]["read_only"] is False
-    assert rows["dispatch_execution"]["read_only"] is False
-    assert rows["cancel_execution"]["read_only"] is False
-    assert rows["save_mission"]["read_only"] is False
-    assert rows["lark_sync_tasklist_members"]["read_only"] is False
-    assert rows["minio_upload_file"]["read_only"] is False
-    assert rows["lark_send_message"]["read_only"] is False
-    assert rows["lark_create_group"]["read_only"] is False
-    assert rows["lark_update_group"]["read_only"] is False
 
 
 # ingest/ and ontology/ moved to services/rag_mcp_server (PR #21); their
@@ -120,23 +97,6 @@ def test_route_after_capability_ignores_error_and_empty_evidence():
 
 
 # --- P0-10: admin delete_mission refuses on schedules --------------------
-def test_delete_mission_tool_refuses_when_schedules_exist(db_session):
-    mission_service.create_mission(db_session, {"id": "m1", "name": "M1"})
-    db_session.add(
-        models.Schedule(
-            id="sched_1", mission_id="m1", cron="0 7 * * *",
-            input_data={}, enabled=False,
-        )
-    )
-    db_session.commit()
-    result = _invoke("delete_mission", {"mission_id": "m1"})
-    assert result == {
-        "deleted": False,
-        "refused": True,
-        "reason": "Mission has 1 schedule(s)",
-        "schedule_count": 1,
-        "mission_id": "m1",
-    }
 
 
 # --- P1-11: wrap_data escapes the closing tag -----------------------------

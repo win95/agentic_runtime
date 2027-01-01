@@ -1,169 +1,211 @@
 # rag_mcp_server
 
-Standalone RAG service: REST on **:8002** and MCP tools at `/mcp`.
+Standalone RAG service: REST on **:8002** and MCP tools at `/mcp`. It owns
+the `rag_service` Postgres database, the Qdrant collections and the Neo4j
+graph; the platform reaches it over HTTP and MCP only.
 
-## Responsibilities
+| Part | Doc |
+| --- | --- |
+| Managed documents (Postgres + MinIO, ACL) | `docs/documents.md` |
+| Batch ingest from the JSON inbox | `docs/ingest.md` |
+| Knowledge graph (Neo4j + state in Postgres) | `docs/ontology.md` |
+| Search: vector, hybrid, worker collection | this file |
 
-- Managed documents (Postgres `rag_service` + MinIO)
-- Hybrid / vector retrieval (Qdrant + Neo4j)
-- Batch inbox ingest and ontology projection drain (Celery `rag-worker` / `rag-beat`)
-- Worker collection search (`search_worker_documents` MCP tool)
+Three processes: `rag-mcp-server` (REST + MCP), `rag-worker` (Celery:
+ingest batch, projection drain) and `rag-beat` (the schedule).
 
-## Local run
+## Run
 
 ```bash
-# Postgres: create DB once (docker/postgres/02-create-rag-db.sql or createdb rag_service)
-export RAG_SERVICE_DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/rag_service
+export RAG_SERVICE_DATABASE_URL=postgresql+psycopg://postgres:<password>@localhost:5432/rag_service
+
+# Migrations (rag_service DB only). Compose does not run them.
+(cd services/rag_mcp_server && alembic upgrade head)
+
 uvicorn services.rag_mcp_server.main:app --port 8002
+celery -A services.rag_mcp_server.worker.celery_app worker --loglevel=info
+celery -A services.rag_mcp_server.worker.celery_app beat --loglevel=info
 ```
 
-## Migrations (rag_service DB only)
+In compose the three processes are the services `rag-mcp-server`,
+`rag-worker` and `rag-beat` of `docker-compose.yml`. A fresh Postgres volume
+creates the `rag_service` database by itself
+(`docker/postgres/02-create-rag-db.sql`); on an older volume create it by
+hand. Read "Known limits" before relying on the container.
 
-From repo root:
+Checks that need no store:
 
 ```bash
-cd services/rag_mcp_server && alembic upgrade head
+python -m pytest -q tests/ontology services/rag_mcp_server/tests tests/test_rag_mcp_client.py
 ```
 
-Platform DB: after cutover, run repo-root `alembic upgrade head` to apply
-`0018_drop_rag_tables` (removes document/ingest/ontology tables from
-`agentic_runtime`).
+## Configuration
 
-## Docker Compose
-
-`docker-compose.yml` defines `rag-mcp-server`, `rag-worker`, and `rag-beat`.
-Env template: `services/rag_mcp_server/.env.example`.
-
-## Platform integration
-
-Set on api/worker:
-
-- `RAG_SERVICE_URL` — REST (e.g. `scripts/manual/lark_worker_ingest.py`)
-- `RAG_MCP_SERVER_URL` + `RAG_MCP_TOOL_CAPABILITIES` — agent MCP tools
-
-See root `.env.example` for a full `RAG_MCP_TOOL_CAPABILITIES` JSON map.
-
-## Seed profiles (platform vs RAG)
-
-Since PR #21 the demo seed is split in two — the platform DB no longer
-has documents/ingest/ontology tables (migration
-`0018_drop_rag_tables`) and the platform seed must not write RAG data
-anywhere.
-
-| Profile | Command | What it seeds | Stores touched |
-| --- | --- | --- | --- |
-| `seed` (`setup`) | `docker compose --profile setup run --rm seed` (or `make seed`) | missions + agents + schedules + Postgres demo rows (faults / maintenance / sensor readings / tools / policies / executions) | platform Postgres only |
-| `seed-rag` (`seed-rag`) | `docker compose --profile seed-rag run --rm seed-rag` (or `python -m seeds.seed_rag_demo [--wait]`) | demo ontology via the rag REST API (metadata -> entities -> relationships -> projection drain) + the 7 technical documents as `documents.json` in the ingest inbox | rag service (`rag_service` DB + Neo4j via drain) and Qdrant `technical_documents` (via rag-beat) |
-
-Run `seed` FIRST, then `seed-rag`: the `DOCUMENTED_BY` relations
-point at the demo documents, and the fault rows they document live in
-the platform DB.
-
-### Order (fresh stack)
-
-```bash
-# 0. One-time RAG database setup (fresh volume only):
-docker compose up -d postgres
-docker compose exec postgres psql -U "${POSTGRES_USER:-postgres}" -c "CREATE DATABASE rag_service"
-# rag migrations (from repo root; needs RAG_SERVICE_DATABASE_URL):
-cd services/rag_mcp_server && alembic upgrade head && cd ../..
-# platform migrations (applies 0018_drop_rag_tables):
-alembic upgrade head
-
-# 1. Platform seed:
-docker compose --profile setup run --rm seed
-
-# 2. RAG seed (starts rag-mcp-server + qdrant via depends_on):
-docker compose --profile seed-rag run --rm seed-rag
-# Host run instead (rag service on :8002):
-#   RAG_SERVICE_URL=http://localhost:8002 RAG_SERVICE_API_KEY="$RAG_SERVICE_API_KEY" \
-#     python -m seeds.seed_rag_demo --wait
-
-# 3. Dry-runs (validate without touching any store):
-make seed-dry-run
-python -m seeds.seed_rag_demo --dry-run
-```
-
-### Env per profile
-
-`seed` reads the platform env: `DATABASE_URL` plus `.env.seed`
-(`WORKER_LLM_MODEL`, `ADMIN_LLM_MODEL` — model pins for the mission
-loader). It reads NO Qdrant/Neo4j variables anymore.
-
-`seed-rag` reads:
+Settings are in `config.py`, env template in `.env.example`. Variable names
+are the field names in upper case.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `RAG_SERVICE_URL` | `http://localhost:8002` (`http://rag-mcp-server:8002` in compose) | rag service base URL |
-| `RAG_SERVICE_API_KEY` | (empty — must be set) | `X-API-Key` for the rag service; same value as `rag-mcp-server` reads from `.env` |
-| `QDRANT_URL` | `http://localhost:6333` | only used by `--wait` |
-| `QDRANT_COLLECTION` | `technical_documents` | collection the documents land in |
-| `RAG_INGEST_INBOX_DIR` | `services/rag_mcp_server/rag/ingest/inbox` (under the repo root) | where `documents.json` is written |
+| `RAG_SERVICE_DATABASE_URL` | local `rag_service` | falls back to `DATABASE_URL` when not set |
+| `RAG_SERVICE_API_KEY` | empty | key for REST and `/mcp`; falls back to `API_KEY` only when the variable is absent, not when it is set to an empty string |
+| `ENVIRONMENT` | `dev` | with an empty key, `dev` turns auth off and anything else answers 401 |
+| `QDRANT_URL` | `http://localhost:6333` | |
+| `QDRANT_COLLECTION` | `technical_documents` | default collection |
+| `QDRANT_WORKER_COLLECTION` | `lark_worker_documents` | collection behind `search_worker_documents` |
+| `EMBEDDING_MODEL` | `text-embedding-3-small` | `EMBEDDING_MODEL_INDEX` / `EMBEDDING_MODEL_QUERY` override it per side; both must produce compatible vectors |
+| `EMBEDDING_API_BASE`, `EMBEDDING_API_KEY` | empty | default to the LLM provider's values |
 
-### How the documents get into Qdrant
+A collection is created with the vector size of the index model. Changing to
+a model with another size is refused until the collection is deleted and
+re-indexed. Tuning values for search start with `RETRIEVAL_` and are listed
+in the root `.env.example`.
 
-`seed-rag` does NOT upload documents to the rag service: `POST
-/documents` stores a managed document (MinIO + `rag_service`) and does
-not embed it, and `POST /internal/lark-worker-ingest` only feeds the
-**worker** collection (`lark_worker_documents`). The demo technical
-docs belong in `technical_documents`, whose designed path is the inbox
-batch: `seed-rag` writes `documents.json` (exact `DocumentRow` shape,
-stable ids from `seeds/demo_data.py`) and the rag-beat picks it up on
-its next cycle (every `ingest_interval_seconds`, default 1800s).
-`--wait` polls Qdrant until the 7 points appear instead of returning
-early. Re-running `seed-rag` rewrites the file only when it changed,
-and the beat's watermark skips an already-ingested file.
+`/mcp` accepts the key as `X-API-Key` or `Authorization: Bearer`. `/health`
+is open.
 
-### Verify after seeding
+## MCP tools
+
+| Tool | Does | Capability in the default map |
+| --- | --- | --- |
+| `rag_hybrid_search` | vector + graph search, at most 6 documents | `documents` |
+| `rag_vector_search` | vector search, `limit` 1–50 (default 10) | `documents` |
+| `search_worker_documents` | vector search on the worker collection, `limit` 1–10 (default 5) | `worker_rag` |
+| `rag_ingest_batch` | one inbox pass | not mapped |
+| `rag_project_drain` | one projection drain | not mapped |
+
+The platform only gives agents the tools mapped in
+`RAG_MCP_TOOL_CAPABILITIES` (root `.env.example`); an unmapped tool is
+denied. It also needs `RAG_MCP_SERVER_URL`, and `RAG_SERVICE_URL` for REST.
+
+A mission can also have documents put in its context before the agent
+starts, through the `retrieval_context` hook (`runtime/hooks/builtin.py`,
+client in `runtime/rag_mcp_client.py`). It reads `execution.retrieval`:
+`sources` (only `documents` exists), `hybrid`, `query_plan`, `collection`,
+`doc_limit` (vector mode, default 5) and `max_chars`. No mission in
+`seeds/missions/` declares it, and none has the `documents` capability.
+
+## How hybrid search works
+
+Code: `rag/runtime/`; the entry point is `retrieval_live.py`, the retriever
+is `retrieval_hybrid.py`.
+
+1. **Seeds.** `retrieval_graph.py` matches the question against the Asset,
+   Component, Building and Document keys in Neo4j (exact match scores 1.0, a
+   spelling with other separators or diacritics 0.8). The key list is
+   refreshed at most once a minute. If Neo4j cannot be read, the list is
+   empty: a wrong link is worse than no link.
+2. **Candidates.** Qdrant top 40, plus every document linked to a seed or to
+   a direct neighbour of a seed. Links come from `node_ids` in the Qdrant
+   payload. Expansion is one hop, at most 10 neighbours per relation type
+   and 50 nodes.
+3. **Cut.** Reciprocal rank fusion (k = 60) of the two rankings keeps 30.
+4. **Score.** One fixed formula, no reranker model:
+
+   ```
+   final       = 0.50·z(vector) + 0.40·z(graph_score) + 0.10·exact_code_match
+   graph_score = 0.45·PageRank + 0.30·z(path) + 0.25·seed_coverage
+   ```
+
+   The path term prefers short paths over strong relations (`DOCUMENTED_BY`
+   1.0, `HAS_COMPONENT` / `PART_OF` 0.9, `LOCATED_IN` 0.4, `RELATED_TO`
+   0.25) and is lowered when the path goes through a busy Building or
+   Document. The penalty sits inside the z-scored path term so that one hub
+   cannot dominate the result. Weights are in `retrieval_weights.py`.
+5. **Rules after scoring** (`retrieval_fusion.py`). A directly linked
+   document with a good vector score does not fall below rank 6. A document
+   reached only through `RELATED_TO`, or `LOCATED_IN` via a hub, does not
+   enter the top 3.
+6. **Fallback.** No seed, no neighbour, or Neo4j down: the graph score is
+   dropped and vector and exact match share the weight. The trace says
+   `graph_missing: true`, which does not by itself mean Neo4j is down. A
+   Qdrant error is returned as an error, never as an empty result.
+
+With `query_plan: true`, `retrieval_query_plan.py` first scores the intent
+and checks whether the vector result looks weak: top score below 0.35, gap to
+the second below 0.15, or no seed. Only then does it call the chat model, to
+split a multi-part question or write up to 3 paraphrases. A paraphrase that
+loses or adds an entity, fault code or number is dropped. Results of all
+variants are averaged and ranked by the same formula. Intent is only logged;
+nothing routes on it. The plan is also what adds graph facts to the result.
+
+The hook then builds the context with `runtime/retrieval_context.py`: 3,000
+tokens in total, 200 of them for at most 20 graph facts, whole chunks only.
+
+**Why it is built this way.** The graph is curated, so fixed Cypher and exact
+key matching are enough, and the model never writes Cypher. A formula can be
+read in the trace, and costs no model call per query. Expansion is behind a
+check because each variant costs a model call and another full search.
+
+Fault codes are not graph entities, so a question that names only a fault
+code is answered by the vector side and the exact match.
+
+## Measuring search quality
+
+`rag/runtime/retrieval_harness.py` has `run_retrieval_eval(retriever, cases)`
+and `format_results_table(result)`: recall, nDCG, precision and MRR, with
+optional MLflow logging. There is no golden set in the repo, so pass `cases`
+yourself; `validate_golden_set` shows the expected fields. The weights and
+thresholds above are therefore starting values that have not been tuned on
+real questions.
+
+## Worker collection from Lark
+
+`scripts/manual/lark_worker_ingest.py` calls
+`POST /internal/lark-worker-ingest`: it reads Lark Bases, Docs or a wiki
+space, stores each item as a service-owned managed document, cuts it into
+chunks of up to 8,000 characters and embeds them into the worker collection.
+Unchanged items are skipped; a new version replaces the old chunks.
 
 ```bash
-# Ontology (needs the API key):
-curl -H "X-API-Key: $RAG_SERVICE_API_KEY" localhost:8002/ontology/graph/stats
-#   -> 17 entity nodes (Asset 5, Building 2, Component 7, Document 3)
-#      and the 15 seeded relations (PART_OF 5, HAS_COMPONENT 7,
-#      DOCUMENTED_BY 3); derived/inverse edges from the reasoning
-#      pass may add more on top of those
-curl -H "X-API-Key: $RAG_SERVICE_API_KEY" "localhost:8002/ontology/entities?class=Asset"
-#   -> O21, O22, O23, O24, O20
-curl -H "X-API-Key: $RAG_SERVICE_API_KEY" "localhost:8002/ontology/search?q=O21"
-#   -> the O21 entity with its properties
-
-# Documents (after the beat has fired, or `seed-rag --wait`):
-curl localhost:6333/collections/technical_documents | python3 -c "import json,sys; print(json.load(sys.stdin)['result']['points_count'])"
-#   -> >= 7
+python scripts/manual/lark_worker_ingest.py --wiki-space <space_id>
+python scripts/manual/lark_worker_ingest.py --base <app_token> --table <table_id>
+python scripts/manual/lark_worker_ingest.py --ingest-only   # re-embed from the store
 ```
 
-### Known gaps (follow-ups, not fixed by the seed split)
+## Demo data
 
-- **O20 archived status is lost.** The rag REST API has no `status`
-  field on `POST /ontology/entities`, so O20 seeds as `active`
-  although the old platform seed marked it `archived`. Needs an
-  optional `status` on `OntologyEntityCreate` (rag service).
-- **No REST trigger for an inbox batch.** `seed-rag` writes the inbox
-  file and waits for rag-beat (up to 1800s). A `POST
-  /internal/ingest-batch` endpoint (thin wrapper over
-  `ingest_service.run_ingest_batch`, same auth as
-  `lark-worker-ingest`) would make the seed synchronous. The MCP tool
-  `rag_ingest_batch` runs an inbox pass but is an agent tool, not a
-  seed trigger.
-- **Pure-compose inbox delivery.** `seed-rag`'s bind mount drops
-  `documents.json` into the repo checkout, which a host-run rag-beat
-  reads directly. A pure-compose rag-beat reads its image-local inbox
-  dir instead — share a named volume `rag-inbox` at
-  `services/rag_mcp_server/rag/ingest/inbox` on both `rag-beat` and
-  `seed-rag` (one `volumes:` line each) to close that gap.
-- **`rag_service` DB is not created by compose.** The postgres service
-  only mounts `./docker/postgres` for init scripts;
-  `services/rag_mcp_server/docker/postgres/02-create-rag-db.sql` is
-  not mounted, so a fresh volume needs the one-time `CREATE DATABASE
-  rag_service` in step 0 above.
-- **`rag-mcp-server` has no compose healthcheck**, so `seed-rag`'s
-  `depends_on` is `service_started`; the seed script polls `GET
-  /health` itself (60s).
-- **Dead platform seed code.** `seeds/seed_ontology_demo.py` (plus
-  `seed_qdrant_demo` / `seed_graph_demo` in `seeds/demo_data.py`)
-  imports platform `ontology.*` /
-  `infra.qdrant_client` / `runtime.retrieval_linking` that PR #21
-  moved into the rag service — it cannot even be imported on a
-  post-PR-21 checkout. Delete it (and its tests) once `seed-rag` is
-  verified live.
+```bash
+python -m seeds.seed_rag_demo --dry-run   # validate, touch nothing
+docker compose --profile seed-rag run --rm seed-rag
+# or from the host:
+RAG_SERVICE_URL=http://localhost:8002 python -m seeds.seed_rag_demo --wait
+```
+
+It creates the demo graph over REST (17 entities, 15 relations), then writes
+7 documents to the ingest inbox as `documents.json`. The next batch embeds
+them, up to `INGEST_INTERVAL_SECONDS` later; `--wait` polls Qdrant until they
+appear. It reads `RAG_SERVICE_URL`, `RAG_SERVICE_API_KEY` (or `API_KEY`),
+`QDRANT_URL`, `QDRANT_COLLECTION` and `RAG_INGEST_INBOX_DIR`. The platform
+seed (`make seed`) is separate and writes no RAG data.
+
+```bash
+curl -H "X-API-Key: $RAG_SERVICE_API_KEY" localhost:8002/ontology/graph/stats
+curl -H "X-API-Key: $RAG_SERVICE_API_KEY" "localhost:8002/ontology/entities?class=Asset"
+curl localhost:6333/collections/technical_documents
+```
+
+Before the documents are ingested the graph has Asset 5, Building 2,
+Component 7 and Document 3; ingest adds the other 4 Document nodes.
+
+## Known limits
+
+- **The image cannot embed or reach MinIO.** The `Dockerfile` copies
+  `services/` and `runtime/`, but the embedding factory and the MinIO client
+  import `infra`, and `requirements.txt` has no `langchain-openai`. In the
+  container this breaks every search, document ingest, document
+  upload/download and the MinIO inbox. The ontology API and drain work. Run
+  the service from the repo's venv until the image is fixed.
+- **The pre-retrieval hook gets no documents.** The MCP client returns a list
+  of content blocks and `_parse_tool_result` in `runtime/rag_mcp_client.py`
+  only accepts a dict or a string, so a good answer is treated as an error
+  and the block says `unavailable`. Agents calling the tools directly do not
+  go through this function.
+- **Search does not check document ACLs.** Every caller sees every chunk.
+- **The compose inbox is not shared.** `seed-rag` writes to the repo
+  checkout, while `rag-worker` reads the copy inside its image.
+- Returned content is cut to 4,000 characters, half of a full worker chunk.
+- Multi-part detection, intent and the prompts are English and written for
+  elevator maintenance; Vietnamese questions mostly skip them.
+- The key list takes at most 200 keys per entity type.
+- `RETRIEVAL_DEFAULT_TIMEOUT_SECONDS` does not limit the expansion query, so
+  a slow Neo4j slows the search.

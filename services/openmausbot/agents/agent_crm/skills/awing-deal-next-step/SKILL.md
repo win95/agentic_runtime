@@ -9,7 +9,7 @@ Chỉ đọc. Thay đổi đi qua bản xem trước.
 
 ## Lấy dữ liệu
 1. `crm_lookup(kind="deal", query=…)` → chọn đúng deal (trùng tên thì hỏi bằng `[[NUT: …]]`).
-2. `base_record_read(table="deal_management", mode="get", record_id=…, field_names=[…các cột dưới đây…])`: Stage, Status, `Yêu cầu chuyển bước`, `Deal Value (VND)`, `Expected Close Date`, `Modified Date`, `Deal Age (ngày)`, `Số lần trễ Deadline`, `Rủi ro`, `Client Name`, `Brand Name`, `Contact`, `Proposals`, `Contract`, `PIC (Person)`, `Deal Information`.
+2. `base_record_read(table="deal_management", mode="get", record_id=…, requester=…, field_names=[…các cột dưới đây…])`: Stage, Status, `Yêu cầu chuyển bước`, `Deal Value (VND)`, `Expected Close Date`, `Modified Date`, `Deal Age (ngày)`, `Số lần trễ Deadline`, `Rủi ro`, `Client Name`, `Brand Name`, `Contact`, `Proposals`, `Contract`, `PIC (Person)`, `Deal Information`.
 3. `activity_list(requester, deal=<record_id>, from_date=<90 ngày trước>)` cho lịch sử và lịch sắp tới.
 
 ## Điều kiện đi tiếp (mặc định suy từ tên Stage — nói rõ đây là mặc định nếu người dùng hỏi)

@@ -187,8 +187,11 @@ class IdentityResolver:
             return json.loads(response.read().decode("utf-8") or "{}")
 
 
-def identity_block(identity: dict | None) -> str:
-    """Service call: one-line identity note for the instruction, or empty."""
+def identity_block(identity: dict | None, requester: str = "") -> str:
+    """Service call: one-line identity note for the instruction, or empty.
+
+    ``requester``: the signed code (requester_token.sign) the CRM bot passes
+    to its tools as proof of who is asking."""
     if not identity:
         return ""
     name = identity.get("display_name") or ""
@@ -205,7 +208,14 @@ def identity_block(identity: dict | None) -> str:
     perms = [p for p in identity.get("permissions") or [] if p]
     if perms:
         parts.append(f"quyền bot: {', '.join(perms)}")
-    return " ".join(parts) + "."
+    line = " ".join(parts) + "."
+    if requester:
+        line += (
+            f" Mã requester: {requester}\n"
+            "(Chép nguyên mã này vào tham số `requester` của tool CRM và `email` của tool file; "
+            "không đưa mã vào câu trả lời hay vào file.)"
+        )
+    return line
 
 
 class HistoryStore:
@@ -360,6 +370,206 @@ class PermissionDirectory:
                 self._at = now - PERMISSION_CACHE_SECONDS + IDENTITY_ERROR_CACHE_SECONDS
         with self._lock:
             return list(self._data.get(permission, []))
+
+
+STAFF_SYNC_SECONDS = 600.0
+CRM_AUTHZ_CACHE_SECONDS = 60.0
+CRM_AUTHZ_ERROR_RETRY_SECONDS = 10.0
+
+
+def _user_service_call(base_url: str, api_key: str, method: str, path: str, body=None, timeout: float = 5.0):
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    request = urllib.request.Request(
+        f"{base_url}{path}",
+        data=data,
+        method=method,
+        headers={"X-Service-Key": api_key, "content-type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+class StaffSync:
+    """Service call: copy the CRM Staff table and the Base permission roles
+    into user-service.
+
+    Reads ``crm_lookup(kind=staff)`` on the awing-base MCP and replaces the
+    snapshot with ``PUT /admin/crm/staff``; then ``crm_lookup(kind=roles)``
+    -> ``PUT /admin/crm/roles`` (the roles set on Lark Base, source of the
+    CRM row rules). user-service is the authorization center; this class
+    only feeds it. Runs at start, then every STAFF_SYNC_SECONDS (``start``),
+    and on demand (``sync_now``).
+    """
+
+    def __init__(self, mcp_url: str = "", user_service_url: str = "", api_key: str = "", client_factory=None, mcp_token: str = ""):
+        self.mcp_url = mcp_url or ""
+        self.mcp_token = mcp_token or ""
+        self.base_url = (user_service_url or "").rstrip("/")
+        self.api_key = api_key or ""
+        self._factory = client_factory
+        self._lock = threading.Lock()
+        self._started = False
+        self.last_result: dict | None = None
+        self.last_roles_result: dict | None = None
+
+    @property
+    def enabled(self) -> bool:
+        return bool((self.mcp_url or self._factory) and self.base_url and self.api_key)
+
+    def _client(self, timeout: float = 30.0):
+        if self._factory:
+            return self._factory()
+        from services.lark_frame.mcp_client import McpClient, bearer
+
+        return McpClient(self.mcp_url, timeout=timeout, headers=bearer(self.mcp_token))
+
+    def sync_roles(self) -> bool:
+        """Service call: read the Base permission roles now and push them. -> pushed?
+
+        Independent of the Staff copy: one failing keeps the other going.
+        """
+        if not self.enabled:
+            return False
+        try:
+            # ~13 roles: rules + members, read in parallel by awing-base (~15 s)
+            data = self._client(timeout=120.0).data("crm_lookup", {"kind": "roles"})
+            items = [i for i in data.get("items") or [] if i.get("role_id")]
+            errors = [str(e)[:300] for e in data.get("errors") or []]
+            if not items:
+                logger.warning("StaffSync: awing-base returned no Base roles; copy kept (%s)", errors[:1])
+                return False
+            result = _user_service_call(
+                self.base_url, self.api_key, "PUT", "/admin/crm/roles",
+                {"items": items, "errors": errors}, timeout=30.0,
+            )
+            self.last_roles_result = result
+            logger.info(
+                "StaffSync: %s Base roles (+%s -%s ~%s)",
+                result.get("count"), result.get("added"), result.get("removed"), result.get("updated"),
+            )
+            if errors:
+                logger.warning("StaffSync: %s role read error(s), kept those roles: %s", len(errors), errors[:2])
+            return True
+        except Exception as exc:  # noqa: BLE001 — keep the previous copy
+            logger.warning("StaffSync: roles failed (%s)", str(exc)[:160])
+            return False
+
+    def sync_now(self) -> bool:
+        """Service call: read Staff now and push it. -> pushed?"""
+        if not self.enabled:
+            return False
+        with self._lock:
+            try:
+                data = self._client().data("crm_lookup", {"kind": "staff"})
+                items = [
+                    {
+                        "record_id": i.get("record_id") or "",
+                        "email": i.get("email") or "",
+                        "open_id": i.get("open_id") or "",
+                        "name": i.get("name") or "",
+                        "lark_name": i.get("lark_name") or "",
+                        "dept": i.get("dept") or "",
+                        "phong": i.get("phong") or "",
+                        "is_leader": bool(i.get("is_leader")),
+                        "leader_open_ids": list(i.get("leader_open_ids") or []),
+                    }
+                    for i in data.get("items") or []
+                    if i.get("record_id")
+                ]
+                if not items:
+                    logger.warning("StaffSync: awing-base returned no Staff rows; snapshot kept")
+                    return False
+                result = _user_service_call(
+                    self.base_url, self.api_key, "PUT", "/admin/crm/staff", {"items": items}, timeout=15.0
+                )
+                self.last_result = result
+                logger.info(
+                    "StaffSync: %s rows (+%s -%s ~%s, skipped %s)",
+                    result.get("count"), result.get("added"), result.get("removed"),
+                    result.get("updated"), result.get("skipped", 0),
+                )
+                if result.get("duplicates"):
+                    logger.warning(
+                        "StaffSync: %s email/open_id on several Staff rows — fix the Base",
+                        len(result["duplicates"]),
+                    )
+                return True
+            except Exception as exc:  # noqa: BLE001 — keep the previous snapshot
+                logger.warning("StaffSync: failed (%s)", str(exc)[:160])
+                return False
+
+    def start(self, interval: float = STAFF_SYNC_SECONDS) -> None:
+        """Service call: sync now, then every ``interval`` seconds (daemon thread)."""
+        if self._started or not self.enabled:
+            return
+        self._started = True
+
+        def loop() -> None:
+            while True:
+                self.sync_now()
+                self.sync_roles()
+                time.sleep(interval)
+
+        threading.Thread(target=loop, daemon=True, name="crm-staff-sync").start()
+
+
+class CrmAuthz:
+    """Service call: ask user-service (authorization center) about a person.
+
+    ``subject`` -> ``{in_staff, name, dept, is_bu_leader, permissions…}`` and
+    ``scope`` -> whose CRM data they may read/write, each cached
+    CRM_AUTHZ_CACHE_SECONDS, or None when user-service is not set up or does
+    not answer (callers decide: the door gate lets people through, the scope
+    line is left out — awing-base still enforces the scope).
+    """
+
+    def __init__(self, base_url: str = "", api_key: str = "", timeout: float = 3.0):
+        self.base_url = (base_url or "").rstrip("/")
+        self.api_key = api_key or ""
+        self.timeout = timeout
+        self._cache: dict[tuple[str, str, str], tuple[float, dict | None]] = {}
+        self._lock = threading.Lock()
+
+    def subject(self, email: str = "", open_id: str = "", fresh: bool = False) -> dict | None:
+        return self._get("subject", email, open_id, fresh)
+
+    def scope(self, email: str = "", open_id: str = "", fresh: bool = False) -> dict | None:
+        """Whose CRM data this person may read/write (``summary`` = text for the bot)."""
+        return self._get("scope", email, open_id, fresh)
+
+    def scope_line(self, email: str = "", open_id: str = "") -> str:
+        """Service call: the "Phạm vi dữ liệu" line for Agent_CRM, or "" when unknown."""
+        out = self.scope(email, open_id)
+        return str((out or {}).get("summary") or "")
+
+    def _get(self, what: str, email: str, open_id: str, fresh: bool) -> dict | None:
+        if not self.base_url or not self.api_key:
+            return None
+        key = (what, (email or "").strip().lower(), (open_id or "").strip())
+        if not any(key[1:]):
+            return None
+        now = time.time()
+        with self._lock:
+            hit = self._cache.get(key)
+            if hit and not fresh and hit[0] > now:
+                return hit[1]
+        try:
+            query = urllib.parse.urlencode({"email": key[1], "open_id": key[2]})
+            out = _user_service_call(
+                self.base_url, self.api_key, "GET", f"/authz/crm/{what}?{query}", timeout=self.timeout
+            )
+            ttl = CRM_AUTHZ_CACHE_SECONDS
+        except Exception as exc:  # noqa: BLE001 — unknown, retry soon
+            logger.warning("CrmAuthz: user_service unreachable (%s)", str(exc)[:120])
+            out, ttl = None, CRM_AUTHZ_ERROR_RETRY_SECONDS
+        with self._lock:
+            self._cache[key] = (now + ttl, out)
+        return out
+
+    def in_staff(self, email: str = "", open_id: str = "", fresh: bool = False) -> bool | None:
+        """True/False, or None when user-service cannot answer."""
+        out = self.subject(email, open_id, fresh=fresh)
+        return None if out is None else bool(out.get("in_staff"))
 
 
 def merge_emails(*groups) -> tuple:

@@ -5,7 +5,6 @@ from __future__ import annotations
 from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.db import get_async_db
 from app.repositories.async_agent_repository import (
     AsyncAgentRepository,
     AsyncAgentVersionRepository,
@@ -22,10 +21,8 @@ from app.repositories.async_policy_repository import AsyncPolicyRepository
 from app.repositories.async_sandbox_repository import AsyncSessionSandboxRepository
 from app.repositories.async_schedule_repository import AsyncScheduleRepository
 from app.repositories.async_session_repository import AsyncSessionRepository
-from app.repositories.async_session_scope_repository import (
-    AsyncSessionGuestScopeRepository,
-)
 from app.repositories.async_tool_repository import AsyncToolRepository
+from infra.db import get_async_db
 
 
 def get_mission_repository(
@@ -80,12 +77,6 @@ def get_session_sandbox_repository(
     db: AsyncSession = Depends(get_async_db),
 ) -> AsyncSessionSandboxRepository:
     return AsyncSessionSandboxRepository(db)
-
-
-def get_session_guest_scope_repository(
-    db: AsyncSession = Depends(get_async_db),
-) -> AsyncSessionGuestScopeRepository:
-    return AsyncSessionGuestScopeRepository(db)
 
 
 def get_policy_repository(

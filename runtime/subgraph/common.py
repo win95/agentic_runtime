@@ -8,33 +8,14 @@ import logging
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import ToolMessage
 
-from runtime.guest_output import GUEST_REPLY_TOOL_NAME
 from runtime.skills.map_plan import SkillMap
 
 logger = logging.getLogger(__name__)
 
-# Default tool-call budget for one agent execution (5): the node
-# compiler's historical default. The step cap counts node executions,
-# not tool calls inside a node — an agent runs until the model stops
-# calling tools, so a model repeating one failing call (2026-11-13:
-# get_booking with a bad id, looped until the LangGraph recursion
-# limit) never reaches its NEXT:/FLOW: line and the step cap never sees
-# it. This budget is the per-execution backstop. 5 is generous for the
-# reception map: the heaviest node (booking-lookup) legitimately needs
-# at most find_guest + get_booking; every other node needs 1–2 calls.
-DEFAULT_TOOL_CALL_BUDGET = 5
 
 
 class ToolCallBudgetExceededError(Exception):
     """An agent spent its per-execution tool-call budget."""
-
-
-class GuestReplyCompleteError(Exception):
-    """The guest channel tool succeeded; the flow agent must stop."""
-
-    def __init__(self, message: str = ""):
-        self.guest_message = (message or "").strip()
-        super().__init__(self.guest_message or "guest reply delivered")
 
 
 def _call_key(name: str, args: dict) -> tuple[str, str]:
@@ -67,7 +48,7 @@ class ToolCallCap(AgentMiddleware):
 
     def __init__(
         self,
-        max_calls: int = DEFAULT_TOOL_CALL_BUDGET,
+        max_calls: int,
         tool_requires: dict[str, frozenset[str]] | None = None,
         prior_successful_tools: frozenset[str] | None = None,
     ):
@@ -81,7 +62,6 @@ class ToolCallCap(AgentMiddleware):
         self._failed: dict[tuple[str, str], str] = {}
         self._success_snippet: dict[tuple[str, str], str] = {}
         self._succeeded: set[str] = set(self._prior)
-        self.guest_reply_message: str | None = None
 
     def reset(self) -> None:
         self.calls = 0
@@ -91,75 +71,6 @@ class ToolCallCap(AgentMiddleware):
         # Prior-turn successes survive the reset: they are session
         # facts, not per-execution state.
         self._succeeded = set(self._prior)
-        self.guest_reply_message = None
-
-    def wrap_tool_call(self, request, handler):
-        tool_call = request.tool_call or {}
-        name = str(tool_call.get("name") or "")
-        args = dict(tool_call.get("args") or {})
-        tool_call_id = str(tool_call.get("id") or "")
-        if GUEST_REPLY_TOOL_NAME in self._succeeded:
-            raise GuestReplyCompleteError(self.guest_reply_message or "")
-        self.calls += 1
-        if self.calls > self.max_calls:
-            self.exceeded = True
-            raise ToolCallBudgetExceededError(
-                f"tool-call budget ({self.max_calls}) exceeded at '{name}'"
-            )
-        key = _call_key(name, args)
-        if key in self._failed:
-            return ToolMessage(
-                content=(
-                    f"You already called '{name}' with these exact arguments "
-                    f"and it failed ({self._failed[key]}). Do not repeat it — "
-                    f"call a different tool, use different arguments, or ask "
-                    f"the guest for the missing information first."
-                ),
-                tool_call_id=tool_call_id,
-                status="error",
-            )
-        if key in self._success_snippet:
-            return ToolMessage(
-                content=(
-                    f"You already called '{name}' with these exact arguments "
-                    f"successfully in this flow. Use that prior result and "
-                    f"conclude your guest reply — do not call it again.\n"
-                    f"Prior result: {self._success_snippet[key]}"
-                ),
-                tool_call_id=tool_call_id,
-                status="error",
-            )
-        missing = sorted(self._requires.get(name, frozenset()) - self._succeeded)
-        if missing:
-            return ToolMessage(
-                content=(
-                    f"'{name}' cannot run yet: it requires "
-                    f"{', '.join(repr(m) for m in missing)} to have succeeded "
-                    f"first. Call {missing[0]} first (with the right arguments), "
-                    f"then call '{name}'."
-                ),
-                tool_call_id=tool_call_id,
-                status="error",
-            )
-        result = handler(request)
-        error = _error_in_result(result)
-        if error is not None:
-            self._failed[key] = error
-        else:
-            self._succeeded.add(name)
-            snippet = ""
-            content = getattr(result, "content", result)
-            if isinstance(content, str):
-                snippet = content
-            elif isinstance(content, dict):
-                snippet = json.dumps(content, ensure_ascii=False, default=str)
-            self._success_snippet[key] = str(snippet)[:1500]
-            if name == GUEST_REPLY_TOOL_NAME:
-                msg = args.get("message")
-                if isinstance(msg, str) and msg.strip():
-                    self.guest_reply_message = msg.strip()
-                raise GuestReplyCompleteError(self.guest_reply_message or "")
-        return result
 
     async def awrap_tool_call(self, request, handler):
         """Async twin of :meth:`wrap_tool_call` (R6 — REQUIRED under"""
@@ -167,8 +78,6 @@ class ToolCallCap(AgentMiddleware):
         name = str(tool_call.get("name") or "")
         args = dict(tool_call.get("args") or {})
         tool_call_id = str(tool_call.get("id") or "")
-        if GUEST_REPLY_TOOL_NAME in self._succeeded:
-            raise GuestReplyCompleteError(self.guest_reply_message or "")
         self.calls += 1
         if self.calls > self.max_calls:
             self.exceeded = True
@@ -182,7 +91,7 @@ class ToolCallCap(AgentMiddleware):
                     f"You already called '{name}' with these exact arguments "
                     f"and it failed ({self._failed[key]}). Do not repeat it — "
                     f"call a different tool, use different arguments, or ask "
-                    f"the guest for the missing information first."
+                    f"the user for the missing information first."
                 ),
                 tool_call_id=tool_call_id,
                 status="error",
@@ -192,7 +101,7 @@ class ToolCallCap(AgentMiddleware):
                 content=(
                     f"You already called '{name}' with these exact arguments "
                     f"successfully in this flow. Use that prior result and "
-                    f"conclude your guest reply — do not call it again.\n"
+                    f"conclude your reply to the user — do not call it again.\n"
                     f"Prior result: {self._success_snippet[key]}"
                 ),
                 tool_call_id=tool_call_id,
@@ -223,11 +132,6 @@ class ToolCallCap(AgentMiddleware):
             elif isinstance(content, dict):
                 snippet = json.dumps(content, ensure_ascii=False, default=str)
             self._success_snippet[key] = str(snippet)[:1500]
-            if name == GUEST_REPLY_TOOL_NAME:
-                msg = args.get("message")
-                if isinstance(msg, str) and msg.strip():
-                    self.guest_reply_message = msg.strip()
-                raise GuestReplyCompleteError(self.guest_reply_message or "")
         return result
 
 

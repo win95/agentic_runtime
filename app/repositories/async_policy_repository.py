@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from sqlalchemy import select
 
-from app.models.catalog import Policy
 from app.repositories.async_base import AsyncBaseRepository
+from infra.models.catalog import Policy
 
 
 class AsyncPolicyRepository(AsyncBaseRepository):

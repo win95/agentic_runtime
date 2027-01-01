@@ -28,19 +28,17 @@ import sys
 
 from langchain_core.messages import AIMessage, HumanMessage
 
-from app.models.mission_runtime import (
-    TODO_STATUS_COMPLETED,
+from infra.models.mission_runtime import (
     TODO_STATUS_PENDING,
     TODO_STATUS_PENDING_APPROVAL,
 )
 from runtime.mission_runtime import (
-    MissionRuntime,
     merge_todos,
     normalize_agent_todos,
     render_todo_block,
 )
-from runtime.router import RouterDeps, build_router_graph, initial_state
-from runtime.router.write_plan import build_todo_skeleton, write_plan_node
+from runtime.router import build_router_graph, initial_state
+from runtime.router.write_plan import build_todo_skeleton
 
 MISSION_ID = "agent_lark_me_mission"
 SESSION_ID = "lark-abc123"
@@ -195,51 +193,6 @@ def test_build_todo_skeleton_is_deterministic():
 # --- write_plan node: persist runtime + skeleton ------------------------
 
 
-def test_write_plan_node_persists_runtime_and_todos(db_session):
-    from app.services import mission_runtime_service as service
-
-    state = {
-        "mission_resolved": True,
-        "mission_source": "mode",
-        "mission_id": MISSION_ID,
-        "session_id": SESSION_ID,
-        "mission": _mission_dict(),
-        "catalog": {"flows": [{"id": "task-query", "goal": "Trả lời hỏi về task"}]},
-        "flow_id": "task-query",
-        "intent": "xem task quá hạn",
-        "mode": "remind_tasks",
-    }
-    deps = RouterDeps(db=db_session, redis_client=FakeRedis())
-    out = write_plan_node(state, deps)
-    assert out["mission_runtime_id"]
-    assert 3 <= len(out["todos"]) <= 7
-    assert out["write_plan"]["skeleton"][0] == SETUP[0]
-    # DB: đúng mission/mode, todo skeleton đã ghi.
-    row, open_todos = service.get_runtime_with_open_todos(db_session, MISSION_ID, SESSION_ID)
-    assert row is not None and row.id == out["mission_runtime_id"]
-    assert row.thread_id == f"{SESSION_ID}:{MISSION_ID}"
-    assert row.setup_todos == SETUP
-    assert [t["content"] for t in open_todos] == [t["content"] for t in out["todos"]]
-    # Gọi lại: idempotent — không nhân đôi todo.
-    out2 = write_plan_node(state, deps)
-    assert out2["mission_runtime_id"] == out["mission_runtime_id"]
-    _, open2 = service.get_runtime_with_open_todos(db_session, MISSION_ID, SESSION_ID)
-    assert len(open2) == len(open_todos)
-
-
-def test_write_plan_node_without_db_is_noop():
-    state = {
-        "mission_resolved": True,
-        "mission_source": "mode",
-        "mission_id": MISSION_ID,
-        "session_id": SESSION_ID,
-        "mission": _mission_dict(),
-        "catalog": {},
-    }
-    assert write_plan_node(state, RouterDeps(db=None, redis_client=FakeRedis())) == {}
-    assert write_plan_node({**state, "mission_resolved": False}, RouterDeps(db=None)) == {}
-
-
 def test_write_plan_runs_in_router_graph(monkeypatch, db_session):
     """Đi qua graph thật: resolve_mission -> write_plan -> execute."""
     from langchain_core.messages import AIMessage as _AIMessage
@@ -309,27 +262,6 @@ def test_write_plan_runs_in_router_graph(monkeypatch, db_session):
 
 
 # --- service: runtime row + todo list -----------------------------------
-
-
-def test_service_ensure_and_open_todos(db_session):
-    from app.services import mission_runtime_service as service
-
-    runtime = _runtime(db_session)
-    service.ensure_todos(db_session, runtime, ["Bước A", "Bước B"])
-    assert [t["content"] for t in service.list_open_todos(db_session, runtime.id)] == [
-        "Bước A",
-        "Bước B",
-    ]
-    # completed không load lại thành việc đang làm; pending_approval
-    # và rejected cũng không nằm trong active list.
-    rows = service.list_todos(db_session, runtime.id)
-    rows[0].status = TODO_STATUS_COMPLETED
-    db_session.commit()
-    assert [t["content"] for t in service.list_open_todos(db_session, runtime.id)] == ["Bước B"]
-    # from_db_row hydrate đúng id/todos.
-    hydrated = MissionRuntime.from_db_row(runtime, service.list_open_todos(db_session, runtime.id))
-    assert hydrated.mission_id == MISSION_ID and hydrated.thread_id.endswith(MISSION_ID)
-    assert [t["content"] for t in hydrated.todos] == ["Bước B"]
 
 
 def test_add_todo_gate_non_setup_goes_pending_approval(db_session):
@@ -549,8 +481,8 @@ def test_action_card_is_shared_for_in_place_update():
 
 
 def test_approval_capped_when_list_full(db_session, monkeypatch):
-    from app.config import settings
     from app.services import mission_runtime_service as service
+    from infra.config import settings
 
     monkeypatch.setattr(settings, "mission_runtime_todo_max", 2)
     runtime = _runtime(db_session)
@@ -563,8 +495,8 @@ def test_approval_capped_when_list_full(db_session, monkeypatch):
 
 
 def test_send_approval_card_builds_action_buttons():
-    from app.models.mission_runtime import MissionRuntimeTodo
     from app.services import mission_runtime_service as service
+    from infra.models.mission_runtime import MissionRuntimeTodo
 
     seen: dict = {}
 
@@ -715,78 +647,6 @@ def _test_map():
     )
 
 
-def _run_flow_with_todos(flow_id, todos):
-    from langchain_core.messages import AIMessage as _AIMessage
-
-    from runtime.subgraph.flow import (
-        ROUTE_TOOL_NAME,
-        build_flow_subgraph,
-        run_flow_subgraph,
-    )
-
-    seen: dict = {}
-
-    def route_invoker(messages, tool_spec, config):  # noqa: ARG001
-        return _AIMessage(
-            content="",
-            tool_calls=[
-                {
-                    "id": "call-1",
-                    "name": ROUTE_TOOL_NAME,
-                    "args": {"flow_id": flow_id},
-                    "type": "tool_call",
-                }
-            ],
-        )
-
-    def flow_executor(flow, state, messages):
-        seen["flow_id"] = flow.id
-        seen["instruction"] = messages[-1].content
-        return messages + [_AIMessage(content=f"ran {flow.id}")]
-
-    compiled = build_flow_subgraph(
-        _test_map(),
-        tools=[],
-        system_prompt="base",
-        flow_executor=flow_executor,
-        route_invoker=route_invoker,
-        todos=todos,
-        # Flow `file` liệt kê `task` nên phase-2 fail-fast đòi worker:
-        # stub pre-compiled để đi qua gate tới flow_executor seam.
-        extra_subagents=[object()],
-    )
-    out = run_flow_subgraph(
-        compiled,
-        {"mission_id": "test", "objective": "test"},
-        {"message": "x"},
-        skill_maps=[_test_map()],
-        todos=todos,
-    )
-    return out, seen
-
-
-def test_flow_todo_block_only_for_task_flow():
-    todos = [
-        {"content": "Đọc yêu cầu trong chat", "status": "pending"},
-        {"content": "Tạo file báo cáo", "status": "in_progress"},
-    ]
-    _, seen = _run_flow_with_todos("file", todos)
-    assert seen["flow_id"] == "file"
-    assert "Todo đang làm" in seen["instruction"]
-    assert "Đọc yêu cầu trong chat" in seen["instruction"]
-    assert "Tạo file báo cáo" in seen["instruction"]
-    assert "Khi gọi task cho worker" in seen["instruction"]
-    _, seen2 = _run_flow_with_todos("answer", todos)
-    assert seen2["flow_id"] == "answer"
-    assert "Todo đang làm" not in seen2["instruction"]
-
-
-def test_flow_outcome_carries_todos_through():
-    todos = [{"content": "Đọc yêu cầu trong chat", "status": "pending"}]
-    out, _ = _run_flow_with_todos("file", todos)
-    assert out["todos"] == todos
-
-
 # --- lark_card action buttons + lark_send_card ----------------------------
 
 
@@ -844,34 +704,6 @@ def test_build_card_action_buttons():
     assert err5
 
 
-def test_lark_send_card_action_buttons(monkeypatch):
-    import runtime.tools.lark_tools as lark_tools
-    from runtime.integrations import lark_client
-
-    seen: dict = {}
-
-    def fake_send(**kw):
-        seen.update(kw)
-        return {"message_id": "om_card", "chat_id": "oc_dm", "root_id": "om_card"}
-
-    monkeypatch.setattr(lark_client, "send_message", fake_send)
-    out = lark_tools.lark_send_card.invoke(
-        {
-            "title": "Duyệt?",
-            "body": "Thêm việc?",
-            "receive_id": "oc_dm",
-            "receive_id_type": "chat_id",
-            "action_buttons": [
-                {"text": "Đồng ý", "value": {"action": "todo_approve", "approval_id": 3}}
-            ],
-        }
-    )
-    assert out["message_id"] == "om_card"
-    assert seen["msg_type"] == "interactive"
-    card = json.loads(seen["text"])
-    assert card["elements"][1]["actions"][0]["value"]["approval_id"] == 3
-
-
 # --- F6 gate + todo action ở đường card action ----------------------------
 
 
@@ -901,66 +733,6 @@ def _card_payload(action_value, chat_id="oc_dm"):
         "context": {"open_message_id": "om_card", "open_chat_id": chat_id},
         "operator": {"operator_id": {"open_id": "ou_1", "union_id": "on_1"}},
     }
-
-
-def test_handle_card_action_todo_approve_enqueues_decision(monkeypatch):
-    import services.lark_frame.platform as platform_io
-    from services.lark_frame.webhook import handle_card_action
-
-    enqueued: dict = {}
-
-    def fake_enqueue(base_url, api_key, *, mission_id, input_data, session_id, user_id):
-        enqueued.update(
-            mission_id=mission_id,
-            input_data=input_data,
-            session_id=session_id,
-            user_id=user_id,
-        )
-        return {"id": "exec-1"}
-
-    monkeypatch.setattr(platform_io, "enqueue", fake_enqueue)
-    monkeypatch.setattr(platform_io, "sync_user", lambda *a, **k: {"user_id": "u_1"})
-    monkeypatch.setattr(platform_io, "send_or_reply_text", lambda *a, **k: True)
-    state = _frame_state(monkeypatch)
-    handle_card_action(
-        state,
-        _card_payload({"action": "todo_approve", "chat_id": "oc_dm", "approval_id": 7}),
-    )
-    assert enqueued["mission_id"] == MISSION_ID
-    data = enqueued["input_data"]
-    # F6: slim runtime record đi kèm; card_action để layer-2 nhận diện.
-    assert data["mission_runtime"]["mission_id"] == MISSION_ID
-    assert data["mission_runtime"]["source"] == "card"
-    assert data["card_action"] == "todo_approve"
-    assert data["todo_approval"] == {
-        "approval_ids": [7],
-        "decision": "approve",
-        "chat_id": "oc_dm",
-    }
-    assert enqueued["session_id"].startswith("lark-")
-
-
-def test_handle_card_action_resolve_unchanged(monkeypatch):
-    import services.lark_frame.platform as platform_io
-    from services.lark_frame.webhook import handle_card_action
-
-    enqueued: dict = {}
-    monkeypatch.setattr(
-        platform_io,
-        "enqueue",
-        lambda base_url, api_key, **kw: enqueued.update(kw) or {"id": "exec-1"},
-    )
-    monkeypatch.setattr(platform_io, "sync_user", lambda *a, **k: {"user_id": "u_1"})
-    monkeypatch.setattr(platform_io, "send_or_reply_text", lambda *a, **k: True)
-    state = _frame_state(monkeypatch)
-    handle_card_action(
-        state,
-        _card_payload({"action": "resolve", "chat_id": "oc_dm", "incident_ref": "INC-1"}),
-    )
-    data = enqueued["input_data"]
-    assert data["incident_ref"] == "INC-1"
-    assert "todo_approval" not in data
-    assert "INC-1" in data["message"]
 
 
 # --- deep_agent_node: approval branch + load/persist ----------------------
@@ -1083,43 +855,6 @@ def _version(db_path):
         return conn.execute("SELECT version_num FROM alembic_version_agentic_runtime").fetchall()
     finally:
         conn.close()
-
-
-def test_alembic_single_head_is_0019(tmp_path):
-    # Pha 4: head giờ là 0020 (tên test giữ lại để chỉ rõ chuỗi 0019
-    # vẫn là mắt xích — xem test_alembic_0020_* trong phase4).
-    result = _alembic(tmp_path, "heads")
-    assert result.returncode == 0, result.stderr
-    heads = [ln.split()[0] for ln in result.stdout.splitlines() if "(head)" in ln]
-    assert heads == ["0020_mission_runtime_phase4"]
-
-
-def test_alembic_0019_upgrade_then_downgrade_sqlite(tmp_path):
-    db_path = tmp_path / "migrate-test.db"
-    result = _alembic(tmp_path, "upgrade", "0017_audit_resolved_upstream")
-    assert result.returncode == 0, result.stderr
-    # 0018 là Postgres-only (CASCADE) nên stamp thay vì chạy trên SQLite.
-    result = _alembic(tmp_path, "stamp", "0018_drop_rag_tables")
-    assert result.returncode == 0, result.stderr
-    # Pha 4: upgrade head chạy 0019 + 0020 (0020 thêm generation /
-    # work_state / executions.mission_runtime_id).
-    result = _alembic(tmp_path, "upgrade", "head")
-    assert result.returncode == 0, result.stderr
-    assert _version(db_path) == [("0020_mission_runtime_phase4",)]
-    assert {"mission_runtimes", "mission_runtime_todos"} <= _tables(db_path)
-    conn = sqlite3.connect(db_path)
-    try:
-        runtime_cols = [r[1] for r in conn.execute("PRAGMA table_info(mission_runtimes)")]
-        todo_cols = [r[1] for r in conn.execute("PRAGMA table_info(mission_runtime_todos)")]
-    finally:
-        conn.close()
-    assert "is_active" in runtime_cols and "rounds_completed" in runtime_cols
-    assert "content_hash" in todo_cols and "card_message_id" in todo_cols
-    result = _alembic(tmp_path, "downgrade", "0018_drop_rag_tables")
-    assert result.returncode == 0, result.stderr
-    assert _version(db_path) == [("0018_drop_rag_tables",)]
-    assert "mission_runtimes" not in _tables(db_path)
-    assert "mission_runtime_todos" not in _tables(db_path)
 
 
 def test_alembic_0019_offline_sql_creates_tables(tmp_path):

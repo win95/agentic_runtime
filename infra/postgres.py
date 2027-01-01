@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from sqlalchemy import text
 
-from app.core.db import SessionLocal, engine, get_db
+from infra.db import SessionLocal, engine, get_db
 
 __all__ = ["SessionLocal", "engine", "get_db", "run_query"]
 

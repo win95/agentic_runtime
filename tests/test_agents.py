@@ -7,7 +7,6 @@ through the registry instead of the old hardcoded dicts.
 
 import asyncio
 import runtime.deep_agent as deep_agent_module
-import runtime.mission_graph as mission_graph_module
 from runtime.agents.base import AgentDefinition, BaseAgent
 from runtime.agents.registry import (
     canonical_capability_name,
@@ -105,16 +104,6 @@ def test_capability_registry_aliases():
     assert resolve_capability("nope") is None
     resolve_capability("test_cap")()
     assert calls == ["built"]
-
-
-def test_fault_capability_registered_with_aliases():
-    # Importing mission_graph pulls in fault_analysis, whose decorator
-    # registers the subgraph — the old CAPABILITY_BUILDERS dict is gone.
-    assert not hasattr(mission_graph_module, "CAPABILITY_BUILDERS")
-    assert canonical_capability_name("fault_analysis") == "fault_analysis"
-    assert canonical_capability_name("sensor_data") == "fault_analysis"
-    assert canonical_capability_name("asset_relations") == "fault_analysis"
-    assert resolve_capability("fault_history") is not None
 
 
 class _FakeSubgraph:

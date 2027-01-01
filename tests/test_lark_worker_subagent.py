@@ -21,13 +21,11 @@ lives at the end of this file (added with the Step 5b code).
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import runtime.tools  # noqa: F401  — registers tavily + minio + lark tools
 from runtime import deep_agent as deep_agent_module
 from runtime.deep_agent import WORKER_RESPONSE_FORMAT
-from runtime.mission_graph import run_mission
 from runtime.tools.registry import registry
 
 WORKER_AGENT_ID = "agent_lark_worker"
@@ -134,23 +132,6 @@ def _install_fake_agent(monkeypatch, calls):
     monkeypatch.setattr(deep_agent_module, "run_deep_agent", fake_run)
 
 
-def _install_fake_version(monkeypatch, worker_version):
-    import runtime.mission_graph as mission_graph
-
-    def fake_resolve(agent_id):
-        if agent_id == WORKER_AGENT_ID:
-            return worker_version, False, False
-        return None, False, False
-
-    async def fake_resolve_async(agent_id):
-        # Phase D (local-only): the node resolves versions via the
-        # async twin now.
-        return fake_resolve(agent_id)
-
-    monkeypatch.setattr(mission_graph, "_resolve_agent_version", fake_resolve)
-    monkeypatch.setattr(mission_graph, "_resolve_agent_version_async", fake_resolve_async)
-
-
 def _install_fake_resolver(monkeypatch, calls, backend_or_error):
     import app.services.sandbox_service as sandbox_service
 
@@ -189,49 +170,6 @@ def _parent_call(calls):
     raise AssertionError("no parent build_deep_agent call captured")
 
 
-def test_worker_backend_resolved_same_session(monkeypatch):
-    calls: list = []
-    resolver_calls: list = []
-    _install_fake_agent(monkeypatch, calls)
-    _install_fake_version(monkeypatch, _fake_worker_version())
-    backend = _WorkerBackend()
-    _install_fake_resolver(monkeypatch, resolver_calls, backend)
-    final = run_mission(dict(WORKER_MISSION), INPUT, "exec_w1", session_id="sess-1")
-    assert final["status"] == "SUCCEEDED", f"errors: {final.get('errors')}"
-    # One resolve, for the worker only (the parent is sandbox:false).
-    assert resolver_calls == [("sess-1", WORKER_AGENT_ID)]
-    assert any("Worker 'lark-worker' ready" in n for n in final.get("notes") or [])
-
-
-def test_worker_compiled_subagent_keeps_own_backend(monkeypatch):
-    calls: list = []
-    _install_fake_agent(monkeypatch, calls)
-    _install_fake_version(monkeypatch, _fake_worker_version())
-    backend = _WorkerBackend()
-    _install_fake_resolver(monkeypatch, [], backend)
-    final = run_mission(dict(WORKER_MISSION), INPUT, "exec_w2", session_id="sess-1")
-    assert final["status"] == "SUCCEEDED", f"errors: {final.get('errors')}"
-    worker_kwargs, worker_agent = _worker_call(calls)
-    parent_kwargs, _parent_agent = _parent_call(calls)
-    # The worker keeps its own backend; the parent has none.
-    assert worker_kwargs["backend"] is backend
-    assert parent_kwargs["backend"] is None
-    # The worker is compiled with the structured response format and
-    # no skills (its behaviour is fully in its version prompt).
-    assert worker_kwargs["response_format"] == WORKER_RESPONSE_FORMAT
-    assert worker_kwargs["skills"] is None
-    # The parent receives the worker as an extra subagent, carrying
-    # the compiled runnable the worker call returned.
-    extras = parent_kwargs.get("extra_subagents") or []
-    assert len(extras) == 1
-    assert extras[0]["name"] == "lark-worker"
-    assert extras[0]["runnable"] is worker_agent
-    # The worker's middleware is subagent-mode (shared counters with
-    # the parent), not a fresh parent middleware.
-    (worker_mw,) = worker_kwargs["middleware"]
-    assert getattr(worker_mw, "subagent_mode", False) is True
-
-
 async def test_worker_only_tavily_and_minio(monkeypatch):
     # search_worker_documents is served only by the rag MCP server
     # since PR #21 (no built-in copy): register it the way a run does —
@@ -242,11 +180,10 @@ async def test_worker_only_tavily_and_minio(monkeypatch):
 
     from langchain_core.tools import StructuredTool
 
-    from app.config import settings
+    from infra.config import settings
     from runtime.tools import mcp_adapter
 
     monkeypatch.setattr(settings, "lark_mcp_server_url", "")
-    monkeypatch.setattr(settings, "hotel_mcp_server_url", "")
     monkeypatch.setattr(settings, "rag_mcp_server_url", "http://127.0.0.1:9/rag")
     monkeypatch.setattr(
         settings,
@@ -372,76 +309,6 @@ def test_minio_upload_file_bound_and_unbound(monkeypatch):
     assert "error" in bound.invoke({"path": "  "})
 
 
-def test_worker_export_merges_files_into_result(monkeypatch):
-    calls: list = []
-    _install_fake_agent(monkeypatch, calls)
-    _install_fake_version(monkeypatch, _fake_worker_version())
-    backend = _WorkerBackend(
-        items=[
-            {
-                "path": "/output/report.html",
-                "size": 8,
-                "modified_at": datetime(2030, 1, 1, tzinfo=timezone.utc),
-            }
-        ]
-    )
-    _install_fake_resolver(monkeypatch, [], backend)
-    final = run_mission(dict(WORKER_MISSION), INPUT, "exec_w4", session_id="sess-1")
-    assert final["status"] == "SUCCEEDED", f"errors: {final.get('errors')}"
-    files = (final.get("result") or {}).get("files") or []
-    assert [f.get("name") for f in files] == ["report.html"]
-    assert files[0]["path"] == "/output/report.html"
-
-
-def test_sandbox_down_worker_falls_back_in_memory(monkeypatch):
-    calls: list = []
-    _install_fake_agent(monkeypatch, calls)
-    _install_fake_version(monkeypatch, _fake_worker_version())
-    _install_fake_resolver(
-        monkeypatch, [], RuntimeError("sandbox server down")
-    )
-    final = run_mission(dict(WORKER_MISSION), INPUT, "exec_w5", session_id="sess-1")
-    assert final["status"] == "SUCCEEDED", f"errors: {final.get('errors')}"
-    worker_kwargs, _agent = _worker_call(calls)
-    assert worker_kwargs["backend"] is None
-    assert any("in-memory file backend" in n for n in final.get("notes") or [])
-
-
-def test_no_worker_version_runs_without_worker(monkeypatch):
-    calls: list = []
-    _install_fake_agent(monkeypatch, calls)
-    _install_fake_version(monkeypatch, None)
-    resolver_calls: list = []
-    _install_fake_resolver(monkeypatch, resolver_calls, _WorkerBackend())
-    final = run_mission(dict(WORKER_MISSION), INPUT, "exec_w6", session_id="sess-1")
-    assert final["status"] == "SUCCEEDED", f"errors: {final.get('errors')}"
-    # No worker build happened (no response_format call) and the
-    # backend was never resolved.
-    assert all(kw.get("response_format") is None for kw, _ in calls)
-    assert resolver_calls == []
-    assert any("no active AgentVersion" in n for n in final.get("notes") or [])
-
-
-def test_no_subagents_declaration_runs_unchanged(monkeypatch):
-    calls: list = []
-    resolver_calls: list = []
-    _install_fake_agent(monkeypatch, calls)
-    _install_fake_version(monkeypatch, _fake_worker_version())
-    _install_fake_resolver(monkeypatch, resolver_calls, _WorkerBackend())
-    mission = dict(WORKER_MISSION)
-    mission["execution"] = {
-        "mode": "autonomous",
-        "agent_id": "fault_investigator",
-        "sandbox": False,
-        "harness": {"flow_subgraph": {"enabled": False}},
-    }
-    final = run_mission(mission, INPUT, "exec_w7", session_id="sess-1")
-    assert final["status"] == "SUCCEEDED", f"errors: {final.get('errors')}"
-    assert resolver_calls == []
-    assert all(kw.get("response_format") is None for kw, _ in calls)
-    assert not any("Worker" in n for n in final.get("notes") or [])
-
-
 # --- Step 5b (RAG): the lark_me mission's retrieval block + hook. ---
 
 LARK_ME_RETRIEVAL = {
@@ -479,22 +346,6 @@ def _rag_mission(objective="Trả lời tin nhắn Lark."):
         "capabilities": ["lark_messaging"],
         "agent_id": "agent_lark_me",
     }
-
-
-def test_lark_me_yaml_declares_worker_retrieval():
-    import pathlib
-
-    import yaml
-
-    mission = yaml.safe_load(
-        pathlib.Path("seeds/missions/agent_lark_me_mission.yaml").read_text()
-    )
-    retrieval = (mission.get("execution") or {}).get("retrieval") or {}
-    assert retrieval == LARK_ME_RETRIEVAL
-    # The collection must match the worker config (QDRANT_WORKER_COLLECTION).
-    from app.config import settings
-
-    assert retrieval["collection"] == settings.qdrant_worker_collection
 
 
 def test_retrieval_hook_queries_worker_collection_by_message(monkeypatch):
@@ -561,28 +412,3 @@ def test_retrieval_hook_silent_when_no_docs_or_no_query(monkeypatch):
     assert builtin.retrieval_context(ctx_no_query) is None
 
 
-def test_worker_mission_warns_when_rag_mcp_not_loaded(monkeypatch, caplog):
-    """Node-level wiring for the RAG gate (option b): WORKER_MISSION
-    declares a worker subagent, so the run needs the rag server — but
-    no MCP server is configured in the test env, so the node must log
-    one loud warning (and still succeed on the built-in tool)."""
-    import logging
-
-    calls: list = []
-    _install_fake_agent(monkeypatch, calls)
-    _install_fake_version(monkeypatch, _fake_worker_version())
-    _install_fake_resolver(monkeypatch, [], _WorkerBackend())
-    with caplog.at_level(logging.WARNING, logger="runtime.mission_graph"):
-        final = run_mission(dict(WORKER_MISSION), INPUT, "exec_w8", session_id="sess-1")
-    assert final["status"] == "SUCCEEDED", f"errors: {final.get('errors')}"
-    warnings = [
-        r.getMessage()
-        for r in caplog.records
-        if r.name == "runtime.mission_graph" and r.levelno == logging.WARNING
-    ]
-    assert any(
-        "RAG MCP tools not loaded" in msg
-        and "RAG_MCP_SERVER_URL" in msg
-        and "worker_rag" in msg
-        for msg in warnings
-    ), warnings

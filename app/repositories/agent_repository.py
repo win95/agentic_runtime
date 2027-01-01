@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from app.models.mission import Agent, AgentVersion
 from app.repositories.base import BaseRepository
+from infra.models.mission import Agent, AgentVersion
 
 
 class AgentRepository(BaseRepository):

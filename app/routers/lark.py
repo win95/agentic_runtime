@@ -1,4 +1,4 @@
-"""Lark user sync — POST /lark/users/sync (agent_lark_me, D-LARK-11)."""
+"""Lark user sync — POST /lark/users/sync (D-LARK-11)."""
 
 from __future__ import annotations
 

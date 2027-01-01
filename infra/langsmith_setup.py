@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 
-from app.config import settings
+from infra.config import settings
 
 logger = logging.getLogger(__name__)
 

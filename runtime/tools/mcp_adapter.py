@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 
 from langchain_core.tools import StructuredTool
 
-from app.config import settings
+from infra.config import settings
 from runtime.tools.registry import registry
 
 logger = logging.getLogger(__name__)
@@ -228,7 +228,7 @@ def _decode_mcp_result(raw):
 # one page per call (the agent must page with page_token itself), and
 # task/message shapes stay raw apart from the keys added here.
 
-# Mirrors runtime/integrations/lark_client.py TASK_EMPTY_VISIBILITY_NOTE
+# Visibility hint for an empty tasklist/task read (tenant-token scope)
 # (kept as a local copy so the generic adapter does not import the Lark
 # client): shown when a task list response has zero items — the Task API
 # uses the app's tenant identity and only returns tasklists shared with
@@ -393,22 +393,11 @@ def _shape_result(name: str, result) -> object:
 # Servers this adapter knows, and the settings fields each one reads.
 # The field names are explicit (no dynamic prefix building) so a typo
 # fails loudly at import time instead of silently reading nothing.
-# NOTE (PR #20 leftover): the "hotel" server is DEAD in production —
-# the hotel agent was removed — but the entry stays for test/compat
-# (tests/test_mcp_adapter_metadata.py + tests/conftest.py mock a hotel
-# MCP server). A server with an empty URL is skipped at load time, so
-# this entry is inert unless hotel_mcp_server_url is set — do not point
-# it at a live server; remove it only together with those tests.
 _MCP_SERVERS: dict[str, tuple[str, str, str]] = {
     "lark": (
         "lark_mcp_server_url",
         "lark_mcp_transport",
         "lark_mcp_tool_capabilities",
-    ),
-    "hotel": (
-        "hotel_mcp_server_url",
-        "hotel_mcp_transport",
-        "hotel_mcp_tool_capabilities",
     ),
     "rag": (
         "rag_mcp_server_url",
@@ -420,14 +409,20 @@ _MCP_SERVERS: dict[str, tuple[str, str, str]] = {
         "awing_base_mcp_transport",
         "awing_base_mcp_tool_capabilities",
     ),
+    "files": (
+        "files_mcp_server_url",
+        "files_mcp_transport",
+        "files_mcp_tool_capabilities",
+    ),
 }
 
 
 # Auth header per server: (header name, settings field holding the
 # value). A server not listed here, or with an empty value, connects
-# without auth headers (lark / hotel: unchanged).
+# without auth headers (lark: unchanged).
 _MCP_SERVER_AUTH: dict[str, tuple[str, str]] = {
     "rag": ("X-API-Key", "rag_service_api_key"),
+    "files": ("X-API-Key", "file_link_mcp_token"),
 }
 
 
@@ -476,49 +471,10 @@ def _capability_map(server: str) -> dict[str, _ToolMapping]:
     return mapping
 
 
-# Names the live MCP servers are known to serve, as registered in
-# our registry (the "as" rename when present, else the served name).
-# Used ONLY as a seed-time fallback in
-# seeds/load_missions.py::_validate_tool_budget_max_calls: when a
-# server's capability map is unconfigured in .env, its tools are
-# still legitimate max_calls keys — a missing env entry must not
-# turn a real MCP cap into a seed failure. Keep in sync with
-# LARK_MCP_TOOL_CAPABILITIES / RAG_MCP_TOOL_CAPABILITIES /
-# AWING_BASE_MCP_TOOL_CAPABILITIES in .env.example. The dead "hotel"
-# (PR #20 removed the hotel agent; its map is test/compat only).
-KNOWN_MCP_TOOL_NAMES = frozenset(
-    {
-        # Lark server (LARK_MCP_TOOL_CAPABILITIES, "as" names).
-        "lark_list_tasklists",
-        "lark_list_tasklist_tasks",
-        "lark_get_task",
-        "lark_get_group",
-        "lark_get_history",
-        "lark_list_base_tables",
-        "lark_search_base_records",
-        # RAG server (RAG_MCP_TOOL_CAPABILITIES).
-        "search_worker_documents",
-        "rag_hybrid_search",
-        "rag_vector_search",
-        # AWING Base server (AWING_BASE_MCP_TOOL_CAPABILITIES).
-        "base_skill",
-        "base_manager_skill",
-        "base_inventory",
-        "base_cbc_guide",
-        "base_schema",
-        "base_explore",
-        "base_record_read",
-        "base_record_relations",
-        "base_analytics",
-        "base_record_mutate",
-        "base_record_delete",
-    }
-)
-
-
 def known_mcp_tool_names() -> set[str]:
-    """Every MCP tool name a mission may legitimately cap."""
-    names = set(KNOWN_MCP_TOOL_NAMES)
+    """Every MCP tool name a mission may legitimately cap: the "as" (or
+    served) names in each server's <NAME>_MCP_TOOL_CAPABILITIES map."""
+    names: set[str] = set()
     for server in _MCP_SERVERS:
         for served_name, mapping in _capability_map(server).items():
             names.add(mapping.rename or served_name)
@@ -662,32 +618,3 @@ async def load_mcp_tools_async(capabilities: list[str] | None = None) -> list:
     return registered
 
 
-def load_mcp_tools(capabilities: list[str] | None = None) -> list:
-    """Load MCP tools and register the mapped ones in the registry."""
-    registered = []
-    for server in _MCP_SERVERS:
-        url, _, _ = _server_config(server)
-        if not url:
-            continue
-        mapping = _capability_map(server)
-        if capabilities is not None and not (
-            {m.capability for m in mapping.values()} & set(capabilities)
-        ):
-            continue
-        try:
-            tools = asyncio.run(aload_mcp_tools(server))
-        except Exception as exc:  # noqa: BLE001 — MCP is best-effort
-            logger.warning("Could not load MCP tools from %s: %s", url, exc)
-            continue
-        server_registered, registered_names, denied_names = _register_server_tools(
-            server, tools, mapping
-        )
-        registered.extend(server_registered)
-        _log_mcp_inventory(server, url, tools, registered_names, denied_names)
-    if registered:
-        # The registry gained tools after startup: the skill loader's
-        # cached tool set is stale — drop it so the next load_skills()
-        # re-reads the registry and skill maps keep their MCP tools
-        # (otherwise the reception plan trace stays empty).
-        _reset_skill_tool_cache()
-    return registered

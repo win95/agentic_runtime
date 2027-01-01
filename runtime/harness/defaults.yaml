@@ -1,8 +1,6 @@
 # Shared mission harness defaults — override per mission in seeds/missions/*.yaml.
 security:
   user_runnable: false
-guest_channel:
-  exposes_public_chat: false
 builtin_tools:
   deny: false
   deny_message_template: null
@@ -43,9 +41,6 @@ router:
       {skill_list}
       Bạn thử mô tả việc cần làm nhé.
   mode_pattern: 'mode\s*==\s*([A-Za-z0-9_]+)'
-guest_output:
-  register_reply_tools: false
-  capability: null
 notifications:
   notify_admin_actions: false
 context_budget:

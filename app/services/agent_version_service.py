@@ -11,12 +11,12 @@ from pathlib import Path
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from app.models.mission import Agent, AgentVersion
 from app.repositories.async_agent_repository import (
     AsyncAgentRepository,
     AsyncAgentVersionRepository,
 )
 from app.services._sync_compat import run_sync_service
+from infra.models.mission import Agent, AgentVersion
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +31,7 @@ class AgentVersionNotFoundError(ValueError):
 
 def _ensure_tools_registered() -> None:
     # Importing the tool modules registers them. Idempotent.
-    import runtime.tools.admin_tools  # noqa: F401
+    import runtime.tools  # noqa: F401
 
 
 def _tool_input_schema(entry) -> dict:

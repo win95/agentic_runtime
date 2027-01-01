@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from sqlalchemy import select
 
-from app.models.catalog import Tool
 from app.repositories.async_base import AsyncBaseRepository
+from infra.models.catalog import Tool
 
 
 class AsyncToolRepository(AsyncBaseRepository):

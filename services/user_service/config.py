@@ -18,14 +18,14 @@ class Settings(BaseSettings):
         "postgresql+psycopg://postgres:postgres@localhost:5432/user_service"
     )
 
-    # Shared with the platform API (app/config.py: jwt_secret). Empty =
+    # Shared with the platform API (infra/config.py: jwt_secret). Empty =
     # JWT auth is not configured; login refuses to issue tokens.
     jwt_secret: str = ""
     jwt_algorithm: str = "HS256"
     jwt_expire_hours: int = 24
 
     # Service-to-service key shared with the platform API
-    # (app/config.py: user_service_api_key). The platform calls the
+    # (infra/config.py: user_service_api_key). The platform calls the
     # admin identity endpoints with it (X-Service-Key). Empty = every
     # service-key call fails closed. Must match in both services' env,
     # like JWT_SECRET.

@@ -3,3 +3,4 @@ uvicorn==0.54.0
 mcp==1.30.0
 minio==7.2.20
 openpyxl==3.1.5
+pypdf==7.3.1

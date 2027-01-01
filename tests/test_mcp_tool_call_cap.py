@@ -22,9 +22,8 @@ from __future__ import annotations
 import pathlib
 
 import pytest
-import yaml
 from langchain.agents.middleware import ToolCallRequest
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage
 from langchain_core.tools import tool as langchain_tool
 
 from runtime.harness.loader import parse_mission_harness
@@ -119,74 +118,6 @@ def _middleware(*, tools, max_calls, max_result_tokens=6000):
     return mw, shared
 
 
-def _run(mw, call_id: str, name: str = MCP_TOOL):
-    ran: list[str] = []
-
-    def handler(request):
-        ran.append(str((request.tool_call or {}).get("id")))
-        return ToolMessage(
-            content="[]",
-            tool_call_id=str((request.tool_call or {}).get("id")),
-        )
-
-    result = mw.wrap_tool_call(_req(name, call_id), handler)
-    return result, ran
-
-
-def test_mcp_tool_call_cap_blocks_second_call(mcp_tool):
-    """cap=1 for an MCP tool NOT in tool_budget.tools: 1st runs, 2nd blocked."""
-    mw, shared = _middleware(
-        tools={"lark_send_message"},  # MCP name deliberately absent
-        max_calls={MCP_TOOL: 1},
-    )
-    first, ran_first = _run(mw, "c1")
-    assert isinstance(first, ToolMessage)
-    assert first.status != "error"
-    assert ran_first == ["c1"]
-    blocked, ran_second = _run(mw, "c2")
-    assert isinstance(blocked, ToolMessage)
-    assert blocked.status == "error"
-    assert "call cap 1 reached" in str(blocked.content)
-    assert ran_second == []
-    assert shared.tool_budget_calls[MCP_TOOL] == 1
-
-
-def test_mcp_tool_without_cap_entry_is_not_capped(mcp_tool):
-    """No max_calls entry: the old behaviour — every call runs."""
-    mw, _shared = _middleware(tools={"lark_send_message"}, max_calls={})
-    _, ran_first = _run(mw, "c1")
-    _, ran_second = _run(mw, "c2")
-    assert ran_first == ["c1"]
-    assert ran_second == ["c2"]
-
-
-def test_mcp_tool_cap_enforced_with_empty_tools_list(mcp_tool):
-    """tools: [] plus an MCP max_calls entry still enforces the cap.
-
-    Regression for tool_budget_enabled: it used to require a non-empty
-    tools list, so a mission capping only MCP reads would silently
-    never enforce. A max_calls entry alone now enables the budget.
-    """
-    mw, _shared = _middleware(tools=set(), max_calls={MCP_TOOL: 1})
-    _, ran_first = _run(mw, "c1")
-    blocked, ran_second = _run(mw, "c2")
-    assert ran_first == ["c1"]
-    assert isinstance(blocked, ToolMessage)
-    assert blocked.status == "error"
-    assert "call cap 1 reached" in str(blocked.content)
-    assert ran_second == []
-
-
-def test_mcp_tool_cap_zero_blocks_first_call(mcp_tool):
-    """cap=0 means the tool may never run (same as for builtin tools)."""
-    mw, _shared = _middleware(tools=set(), max_calls={MCP_TOOL: 0})
-    blocked, ran = _run(mw, "c1")
-    assert isinstance(blocked, ToolMessage)
-    assert blocked.status == "error"
-    assert "call cap 0 reached" in str(blocked.content)
-    assert ran == []
-
-
 def test_harness_accepts_mcp_tool_names_in_max_calls():
     """Seed-time parsing keeps MCP names in max_calls (no builtin check).
 
@@ -218,68 +149,3 @@ def test_harness_accepts_mcp_tool_names_in_max_calls():
         )
 
 
-def test_mcp_tool_cap_ten_boundary(mcp_tool):
-    """cap=10: calls 1-10 run, the 11th is blocked with the cap message."""
-    mw, shared = _middleware(
-        tools={"lark_send_message"},
-        max_calls={MCP_TOOL: 10},
-    )
-    for i in range(1, 11):
-        result, ran = _run(mw, f"c{i}")
-        assert isinstance(result, ToolMessage)
-        assert result.status != "error"
-        assert ran == [f"c{i}"]
-    assert shared.tool_budget_calls[MCP_TOOL] == 10
-    blocked, ran = _run(mw, "c11")
-    assert isinstance(blocked, ToolMessage)
-    assert blocked.status == "error"
-    assert "call cap 10 reached" in str(blocked.content)
-    assert ran == []
-    assert shared.tool_budget_calls[MCP_TOOL] == 10
-
-
-def test_mcp_tool_caps_are_per_tool(mcp_tools_pair):
-    """Exhausting tool A's cap=10 does not block tool B (also cap=10)."""
-    mw, shared = _middleware(
-        tools={"lark_send_message"},
-        max_calls={MCP_TOOL: 10, MCP_TOOL_B: 10},
-    )
-    for i in range(1, 11):
-        result, ran = _run(mw, f"a{i}", name=MCP_TOOL)
-        assert result.status != "error"
-        assert ran == [f"a{i}"]
-    blocked, ran = _run(mw, "a11", name=MCP_TOOL)
-    assert blocked.status == "error"
-    assert "call cap 10 reached" in str(blocked.content)
-    assert ran == []
-    # Tool B is untouched by A's exhaustion: its first call still runs.
-    result_b, ran_b = _run(mw, "b1", name=MCP_TOOL_B)
-    assert isinstance(result_b, ToolMessage)
-    assert result_b.status != "error"
-    assert ran_b == ["b1"]
-    assert shared.tool_budget_calls[MCP_TOOL] == 10
-    assert shared.tool_budget_calls[MCP_TOOL_B] == 1
-
-
-def test_lark_me_mission_caps_all_mcp_tools_at_ten():
-    """The shipped mission YAML caps every MCP tool name at 10.
-
-    Grounds the YAML edit (not a hand-written dict): the file must
-    parse through parse_mission_harness, carry all 10 MCP names at
-    exactly 10, and keep the 7 builtin caps untouched.
-    """
-    data = yaml.safe_load(MISSION_YAML.read_text(encoding="utf-8"))
-    harness = parse_mission_harness(data["harness"])
-    max_calls = harness.tool_budget.max_calls
-    assert max_calls == {
-        # Builtin caps, unchanged.
-        "lark_send_message": 5,
-        "lark_send_card": 2,
-        "lark_reply_message": 3,
-        "lark_create_group": 2,
-        "lark_add_members": 3,
-        "lark_update_group": 2,
-        "lark_sync_tasklist_members": 50,
-        # MCP caps, all 10 (tran 2026-12-08: "đặt 10 hết").
-        **{name: 10 for name in ALL_MCP_TOOLS},
-    }

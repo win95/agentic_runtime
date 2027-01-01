@@ -194,6 +194,9 @@ services:
       LARK_WEB_DOMAIN: ${LARK_WEB_DOMAIN:-}
       FILE_LINK_DRIVE_ROOT: ${FILE_LINK_DRIVE_ROOT:-Agent_CRM}
       FILE_LINK_INPUT_DIR: /input
+      # Dept + open_id người hỏi (bảng Staff) để gửi / đọc báo cáo nhóm.
+      USER_SERVICE_URL: http://user-service:8001
+      USER_SERVICE_API_KEY: ${USER_SERVICE_API_KEY:-}
     secrets:
       - lark_crm_app_secret
     env_file:
@@ -241,6 +244,9 @@ services:
 
   # Ingress duy nhất cho app Lark. Không enqueue vào platform /executions.
   lark-frame:
+    # awing-base chạy trên máy chủ: đọc bảng Staff (LARK_USER_GATE=staff).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     build:
       context: .
       dockerfile: services/lark_frame/Dockerfile
@@ -273,13 +279,28 @@ services:
       OPENMAUSBOT_API_BASE: http://openmausbot:8799
       OPENMAUSBOT_API_TOKEN: /run/openmausbot/api-token
       OPENMAUSBOT_REPLY_TIMEOUT: ${OPENMAUSBOT_REPLY_TIMEOUT:-180}
+      OPENMAUSBOT_DELIVER_TIMEOUT: ${OPENMAUSBOT_DELIVER_TIMEOUT:-30}
+      OPENMAUSBOT_DELIVER_ATTEMPTS: ${OPENMAUSBOT_DELIVER_ATTEMPTS:-3}
+      LARK_USER_MAX_INFLIGHT: ${LARK_USER_MAX_INFLIGHT:-1}
+      LARK_USER_MAX_QUEUED: ${LARK_USER_MAX_QUEUED:-3}
+      LARK_USER_QUEUE_TIMEOUT: ${LARK_USER_QUEUE_TIMEOUT:-300}
+      LARK_RATE_LIMIT_PER_MINUTE: ${LARK_RATE_LIMIT_PER_MINUTE:-10}
+      LARK_BOT_MAX_INFLIGHT: ${LARK_BOT_MAX_INFLIGHT:-5}
+      LARK_BOT_MAX_QUEUED: ${LARK_BOT_MAX_QUEUED:-20}
+      LARK_BOT_QUEUE_TIMEOUT: ${LARK_BOT_QUEUE_TIMEOUT:-300}
+      LARK_HANDLER_THREADS: ${LARK_HANDLER_THREADS:-32}
       # Danh tính enrich-only fail-open; gate tắt mặc định.
       USER_SERVICE_URL: http://user-service:8001
       USER_SERVICE_API_KEY: ${USER_SERVICE_API_KEY:-}
+      # staff = chỉ người có trong bảng Staff CRM; 1 = chỉ tài khoản user-service.
       LARK_USER_GATE: ${LARK_USER_GATE:-}
       LARK_PROVISION_EMAIL_DOMAINS: ${LARK_PROVISION_EMAIL_DOMAINS:-awing.vn}
       LARK_HISTORY_MAX_CHARS: ${LARK_HISTORY_MAX_CHARS:-7000}
       LARK_HISTORY_TTL_SECONDS: ${LARK_HISTORY_TTL_SECONDS:-86400}
+      # Lưu mọi lượt hỏi-đáp vào Postgres (DB bot_data trên user-postgres,
+      # tự tạo lần đầu) làm dữ liệu huấn luyện sau này. Đặt rỗng = tắt.
+      LARK_CONVERSATION_LOG_URL: ${LARK_CONVERSATION_LOG_URL-postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@user-postgres:5432/bot_data}
+      LARK_CONVERSATION_LOG_RETENTION_DAYS: ${LARK_CONVERSATION_LOG_RETENTION_DAYS:-180}
       # Mỗi bot Lark nối 1:1 một bot MausBot: bot Lark mặc định -> Lark_Assistant,
       # bot Lark CRM (LARK_CRM_APP_ID) -> Agent_CRM. Không còn routing /crm.
       LARK_OPENMAUSBOT_ROUTES: '${LARK_OPENMAUSBOT_ROUTES:-{"default":"Lark_Assistant","routes":[]}}'
@@ -289,10 +310,15 @@ services:
       LARK_FRIENDLY_ERRORS: ${LARK_FRIENDLY_ERRORS:-}
       LARK_OPS_ALERT_EMAILS: ${LARK_OPS_ALERT_EMAILS:-}
       LARK_HANDOFF: ${LARK_HANDOFF:-}
+      # Thử nghiệm: 2 bot @ gọi nhau trong nhóm (bot_dialog.py).
+      LARK_BOT_DIALOG: ${LARK_BOT_DIALOG:-}
+      LARK_BOT_DIALOG_MAX_TURNS: ${LARK_BOT_DIALOG_MAX_TURNS:-6}
+      LARK_BOT_DIALOG_PEERS: ${LARK_BOT_DIALOG_PEERS:-}
       LARK_CRM_BUTTONS: ${LARK_CRM_BUTTONS:-}
       LARK_ACCESS_REQUEST: ${LARK_ACCESS_REQUEST:-}
       LARK_CRM_ADMIN_EMAILS: ${LARK_CRM_ADMIN_EMAILS:-}
-      AWING_BASE_MCP_URL: ${AWING_BASE_MCP_URL:-}
+      LARK_CRM_SCOPE: ${LARK_CRM_SCOPE:-}
+      AWING_BASE_MCP_URL: ${AWING_BASE_MCP_URL:-http://host.docker.internal:8008/mcp}
       # File/ảnh người dùng gửi 1-1 cho Agent_CRM -> /input (bot đọc ở /home/node/input).
       LARK_FILE_INTAKE: ${LARK_FILE_INTAKE:-}
     secrets:
@@ -336,6 +362,8 @@ services:
   # CRM_NOTIFY_ADMIN_EMAILS (services/crm_notifier/__main__.py).
   crm-notifier:
     profiles: ["crm-notifier"]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     build:
       context: .
       dockerfile: services/lark_frame/Dockerfile
@@ -346,7 +374,7 @@ services:
       LARK_CRM_BOT_NAME: ${LARK_CRM_BOT_NAME:-Agent_CRM}
       LARK_MISSION_ID: ${LARK_MISSION_ID:-}
       REDIS_URL: redis://lark-redis:6379/2
-      AWING_BASE_MCP_URL: ${AWING_BASE_MCP_URL:-}
+      AWING_BASE_MCP_URL: ${AWING_BASE_MCP_URL:-http://host.docker.internal:8008/mcp}
       # Người nhận / admin lấy từ quyền crm_notify / crm_admin của user-service
       # khi CRM_NOTIFY_RECIPIENTS / CRM_NOTIFY_ADMIN_EMAILS để trống.
       USER_SERVICE_URL: http://user-service:8001

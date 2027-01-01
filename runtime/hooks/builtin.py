@@ -7,6 +7,8 @@ import json
 import logging
 import re
 
+from runtime import ports
+from runtime.builtin_tools import BUILTIN_TOOL_NAMES
 from runtime.context_budget import retrieval_max_chars
 from runtime.hooks.events import HookContext, HookDecision, HookEvent
 from runtime.hooks.registry import HookHandler
@@ -26,8 +28,8 @@ DEFAULT_STOP_MAX_CONTINUES = 3
 # budget (RETRIEVAL_TOKENS = 4,096 tokens x ~4 chars).
 DEFAULT_RETRIEVAL_SOURCES = ["documents"]
 DEFAULT_RETRIEVAL_MAX_CHARS = retrieval_max_chars()
-# One shared default with infra/qdrant_client.search_documents and
-# the fault_analysis knowledge node (runtime/retrieval_weights.py).
+# One shared default with infra/qdrant_client.search_documents
+# (runtime/retrieval_weights.py).
 DEFAULT_RETRIEVAL_DOC_LIMIT = DEFAULT_DOC_LIMIT
 # Per-section line caps: the block is a briefing, not a dump. Faults
 # and relations are one line each; sensor rows are summarized per
@@ -79,56 +81,13 @@ def block_dangerous_tool_call(context: HookContext) -> HookDecision | None:
 
 
 def enforce_write_preconditions(context: HookContext) -> HookDecision | None:
-    """Deny write calls that fail schema/precondition checks (generic)."""
+    """Deny write calls whose args fail the tool's schema (generic)."""
     from runtime.tool_preconditions import check_write_preconditions
 
-    # The booking-ownership check runs through the agent's policy when
-    # the run has one (the hook context carries agent_id + mission);
-    # without an agent the legacy shim in tool_preconditions applies.
-    agent = None
-    if context.agent_id:
-        from runtime.agents.registry import resolve_agent
-
-        agent = resolve_agent(context.agent_id, context.mission or {})
-    msg = check_write_preconditions(
-        context.tool_name,
-        context.tool_input or {},
-        session_id=context.session_id,
-        execution_id=context.execution_id,
-        agent=agent,
-    )
+    msg = check_write_preconditions(context.tool_name, context.tool_input or {})
     if msg:
         return HookDecision(action="deny", message=msg)
     return None
-
-
-async def enforce_write_preconditions_async(
-    context: HookContext,
-) -> HookDecision | None:
-    """Async twin of :func:`enforce_write_preconditions` — same deny"""
-    from runtime.tool_preconditions import acheck_write_preconditions
-
-    agent = None
-    if context.agent_id:
-        from runtime.agents.registry import resolve_agent
-
-        agent = resolve_agent(context.agent_id, context.mission or {})
-    msg = await acheck_write_preconditions(
-        context.tool_name,
-        context.tool_input or {},
-        session_id=context.session_id,
-        execution_id=context.execution_id,
-        agent=agent,
-    )
-    if msg:
-        return HookDecision(action="deny", message=msg)
-    return None
-
-
-# Async twin registration for HookRegistry.adispatch (see registry.py).
-enforce_write_preconditions._async = (  # noqa: SLF001 — twin link
-    enforce_write_preconditions_async
-)
 
 
 @functools.lru_cache(maxsize=1)
@@ -151,7 +110,7 @@ def _planning_tool_names() -> frozenset[str]:
 
 def enforce_layer(context: HookContext) -> HookDecision | None:
     """PreToolUse: the L2 call-time layer gate."""
-    if context.tool_name in _BUILTIN_FILE_TOOLS:
+    if context.tool_name in BUILTIN_TOOL_NAMES:
         return None
     if context.tool_name in _planning_tool_names():
         return None
@@ -276,8 +235,8 @@ def request_permission(context: HookContext) -> HookDecision | None:
     if not target:
         return None
     try:
-        from app.core.db import SessionLocal
-        from app.services import permission_service
+        from infra.db import SessionLocal
+        permission_service = ports.permissions()
 
         db = SessionLocal()
         try:
@@ -336,8 +295,8 @@ async def request_permission_async(context: HookContext) -> HookDecision | None:
     if not target:
         return None
     try:
-        from app.core.db import AsyncSessionLocal
-        from app.services import permission_service
+        from infra.db import AsyncSessionLocal
+        permission_service = ports.permissions()
 
         db = AsyncSessionLocal()
         try:
@@ -381,37 +340,20 @@ async def request_permission_async(context: HookContext) -> HookDecision | None:
 request_permission._async = request_permission_async  # noqa: SLF001 — twin link
 
 
-# deepagents built-in file/subagent tools. The Deep Agent sees them even
-# when the mission's allowed_tools list does not include them (Part 1):
-# create_deep_agent only adds tools, never removes the built-ins.
-_BUILTIN_FILE_TOOLS = frozenset({
-    "ls", "read_file", "write_file", "edit_file", "delete",
-    "glob", "grep", "task", "execute",
-})
-
+# deepagents built-in file/subagent tools (BUILTIN_TOOL_NAMES): the Deep
+# Agent sees them even when allowed_tools omits them (Part 1).
 def deny_builtin_tools(context: HookContext) -> HookDecision | None:
     """PreToolUse: deny deepagents built-in file/subagent tools (Part 1)."""
-    from runtime.harness.registry import (
-        builtin_deny_message,
-        mission_denies_builtin_tools,
-    )
+    from runtime.harness.registry import effective_harness
 
-    execution_config = (context.mission or {}).get("execution") or {}
-    if not mission_denies_builtin_tools(
-        context.mission_id, execution_config, harness=context.harness
-    ):
-        return None
-    if context.tool_name not in _BUILTIN_FILE_TOOLS:
-        return None
-    message = builtin_deny_message(
+    builtin = effective_harness(
         context.mission_id,
-        context.tool_name,
-        execution_config,
+        (context.mission or {}).get("execution") or {},
         harness=context.harness,
-    )
-    if not message:
+    ).builtin_tools
+    if not builtin.deny or context.tool_name not in BUILTIN_TOOL_NAMES:
         return None
-    return HookDecision.deny(message)
+    return HookDecision.deny(builtin.deny_message(context.tool_name))
 
 
 # Report files must be generated by a script, never pasted whole
@@ -434,12 +376,13 @@ _LARGE_WRITE_DENY = (
 
 def limit_large_report_write(context: HookContext) -> HookDecision | None:
     """PreToolUse: deny oversized pasted report files."""
-    from runtime.harness.registry import harness_requires_output_files
+    from runtime.harness.registry import effective_harness
 
-    execution_config = (context.mission or {}).get("execution") or {}
-    if not harness_requires_output_files(
-        context.mission_id, execution_config, harness=context.harness
-    ):
+    if not effective_harness(
+        context.mission_id,
+        (context.mission or {}).get("execution") or {},
+        harness=context.harness,
+    ).output_files.required:
         return None
     if context.tool_name != "write_file":
         return None
@@ -500,7 +443,9 @@ def stop_completion(context: HookContext) -> HookDecision | None:
         return HookDecision.continue_turn(_OUTPUT_FILES_NUDGE)
 
     tool_calls_made = int(context.data.get("tool_calls_made", 0))
-    if tool_calls_made > 0:
+    # A call the human reviewer rejected never ran, but asking for tools
+    # again would only make the agent request the same one.
+    if tool_calls_made > 0 or context.data.get("tool_call_rejected"):
         return None
     return HookDecision.continue_turn(
         "Hook 'stop_completion': you have not called any tool yet, so "

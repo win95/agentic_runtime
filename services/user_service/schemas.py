@@ -100,4 +100,63 @@ class TasklistMembershipSyncRead(BaseModel):
     member_count: int
 
 
+class CrmStaffItem(BaseModel):
+    """One Staff row as crm_lookup(kind=staff) returns it."""
+
+    # No per-field length limits: one odd Base row must not fail the whole
+    # snapshot (422). crm_staff._clean clamps to the column sizes and skips
+    # rows whose record_id cannot be stored.
+    record_id: str
+    email: str = ""
+    open_id: str = ""
+    name: str = ""
+    lark_name: str = ""
+    dept: str = ""
+    phong: str = ""
+    is_leader: bool = False
+    leader_open_ids: list[str] = Field(default_factory=list)
+
+
+class CrmStaffSync(BaseModel):
+    """Replace the whole Staff snapshot (at most 5,000 rows)."""
+
+    items: list[CrmStaffItem] = Field(default_factory=list, max_length=5000)
+
+
+class CrmRoleMemberItem(BaseModel):
+    type: str = ""
+    id: str = ""
+    name: str = ""
+
+
+class CrmRoleItem(BaseModel):
+    """One Base role as crm_lookup(kind=roles) returns it."""
+
+    role_id: str
+    name: str = ""
+    role_type: str = ""
+    config: dict = Field(default_factory=dict)
+    members: list[CrmRoleMemberItem] = Field(default_factory=list, max_length=5000)
+
+
+class CrmRolesSync(BaseModel):
+    """Replace all Base roles. ``errors``: roles that could not be read this
+    time; with any error, roles missing from ``items`` are kept, not removed."""
+
+    items: list[CrmRoleItem] = Field(default_factory=list, max_length=200)
+    errors: list[str] = Field(default_factory=list)
+
+
+class CrmPersonRef(BaseModel):
+    email: str = Field(default="", max_length=255)
+    open_id: str = Field(default="", max_length=255)
+
+
+class CrmAuthzCheck(BaseModel):
+    action: str = Field(max_length=32)
+    requester: CrmPersonRef
+    owner: CrmPersonRef | None = None
+    dept: str | None = Field(default=None, max_length=64)
+
+
 UserProfileRead.model_rebuild()

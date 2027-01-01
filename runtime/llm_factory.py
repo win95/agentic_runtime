@@ -6,7 +6,7 @@ import logging
 
 from langchain_openai import ChatOpenAI
 
-from app.config import Settings, settings
+from infra.config import Settings, settings
 from runtime.context_budget import OUTPUT_RESERVE_TOKENS
 
 logger = logging.getLogger(__name__)

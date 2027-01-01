@@ -11,8 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 import runtime.tools  # noqa: F401 — registers built-in tools
-from runtime.agents.admin import AdminAgent
-from runtime.deep_agent import DEFAULT_SYSTEM_PROMPT, run_deep_agent
+from runtime.deep_agent import run_deep_agent
 from runtime.mission_graph import validate_results
 from runtime.report import build_markdown_report
 from runtime.security import (
@@ -22,8 +21,6 @@ from runtime.security import (
     validate_execution_input_data,
     wrap_data,
 )
-from runtime.tools.registry import registry
-from seeds import load_missions
 
 MISSION = {
     "input_schema": {
@@ -79,22 +76,6 @@ def test_layer2_prompt_wraps_input_in_data_tags():
     assert "Ignore previous instructions" in inside
 
 
-def test_layer2_system_prompts_state_hierarchy():
-    for prompt in (DEFAULT_SYSTEM_PROMPT, AdminAgent.FALLBACK_SYSTEM_PROMPT):
-        assert "Instruction hierarchy" in prompt
-        assert "<data>" in prompt
-
-
-def test_layer2_seed_prompts_match_constants():
-    import pathlib
-
-    base = pathlib.Path(__file__).resolve().parents[1] / "seeds" / "agents"
-    investigator = load_missions.load_agent_file(base / "fault_investigator.yaml")
-    assert investigator["system_prompt"] == DEFAULT_SYSTEM_PROMPT
-    admin = load_missions.load_agent_file(base / "admin_bot.yaml")
-    assert admin["system_prompt"] == AdminAgent.FALLBACK_SYSTEM_PROMPT
-
-
 def test_layer2_wrap_data_labels_source():
     assert wrap_data("fault_history", "text", "fh-1") == (
         '<data source="fault_history" id="fh-1">\ntext\n</data>'
@@ -123,105 +104,11 @@ def test_layer3_clean_text_fields_caps():
     assert row["count"] == 3
 
 
-def test_layer3_fault_tools_carry_provenance(monkeypatch):
-    from infra import repositories
-    from runtime.tools import fault_tools
-
-    monkeypatch.setattr(
-        repositories, "search_fault_history",
-        lambda *a, **k: ([{"id": "f1", "title": "door sensor fault"}], False),
-    )
-    out = fault_tools.search_fault_history.invoke(
-        {"asset_id": "O21", "start_date": "2026-10-01", "end_date": "2026-10-31"}
-    )
-    assert out["provenance"] == "postgres:fault_history"
-    assert out["faults"][0]["title"] == "door sensor fault"
     # Truncation itself lives in the real repository function (tested
     # via clean_text_fields above); a mocked repository bypasses it.
 
 
 # --- Layer 4: least privilege ---
-def test_layer4_fault_tools_are_read_only():
-    for name in ("search_fault_history", "get_maintenance_records",
-                 "search_technical_documents", "query_asset_relationships",
-                 "get_sensor_data", "calculate_failure_rate"):
-        assert registry.get(name).read_only is True
-
-
-def test_layer4_mcp_default_deny_and_mapping(monkeypatch):
-    from langchain_core.tools import tool as _tool
-
-    from runtime.tools import mcp_adapter
-
-    @_tool
-    def mcp_probe(asset_id: str) -> dict:
-        """Probe tool from an MCP server."""
-        return {"asset_id": asset_id}
-
-    async def _fake_load(server):
-        return [mcp_probe] if server == "hotel" else []
-
-    monkeypatch.setattr(mcp_adapter, "aload_mcp_tools", _fake_load)
-    monkeypatch.setattr(mcp_adapter.settings, "hotel_mcp_server_url", "http://mcp.test")
-    monkeypatch.setattr(mcp_adapter.settings, "hotel_mcp_tool_capabilities", "")
-    try:
-        assert mcp_adapter.load_mcp_tools() == []
-        assert registry.get("mcp_probe") is None
-        monkeypatch.setattr(
-            mcp_adapter.settings, "hotel_mcp_tool_capabilities", '{"mcp_probe": "fault_history"}'
-        )
-        assert [t.name for t in mcp_adapter.load_mcp_tools()] == ["mcp_probe"]
-        assert registry.get("mcp_probe").read_only is False
-        fault_ctx = {"capabilities": ["fault_history"]}
-        assert "mcp_probe" in {t.name for t in registry.get_langchain_tools(fault_ctx)}
-        admin_ctx = {"capabilities": ["system_admin"]}
-        assert "mcp_probe" not in {t.name for t in registry.get_langchain_tools(admin_ctx)}
-    finally:
-        registry._tools.pop("mcp_probe", None)
-
-
-def test_layer4_asset_scoping_refuses_other_asset():
-    ctx = {"capabilities": ["fault_history"], "input": {"asset_id": "O21"}}
-    tools = {t.name: t for t in registry.get_langchain_tools(ctx)}
-    scoped = tools["search_fault_history"]
-    out = scoped.invoke(
-        {"asset_id": "X99", "start_date": "2026-10-01", "end_date": "2026-10-31"}
-    )
-    assert "error" in out and "outside this execution's scope" in out["error"]
-    # The registered tool itself is never mutated by scoping.
-    assert registry.get("search_fault_history").tool is not scoped
-
-
-def test_layer4_asset_scoping_allows_same_asset(monkeypatch):
-    from infra import repositories
-
-    monkeypatch.setattr(
-        repositories, "search_fault_history", lambda *a, **k: ([], False)
-    )
-    ctx = {"capabilities": ["fault_history"], "input": {"asset_id": "O21"}}
-    tools = {t.name: t for t in registry.get_langchain_tools(ctx)}
-    out = tools["search_fault_history"].invoke(
-        {"asset_id": "O21", "start_date": "2026-10-01", "end_date": "2026-10-31"}
-    )
-    assert out["asset_id"] == "O21" and "error" not in out
-
-
-def test_layer4_asset_scoping_opt_out(monkeypatch):
-    from infra import repositories
-
-    monkeypatch.setattr(
-        repositories, "search_fault_history", lambda *a, **k: ([], False)
-    )
-    ctx = {
-        "capabilities": ["fault_history"],
-        "input": {"asset_id": "O21"},
-        "execution_config": {"allow_cross_asset": True},
-    }
-    tools = {t.name: t for t in registry.get_langchain_tools(ctx)}
-    out = tools["search_fault_history"].invoke(
-        {"asset_id": "X99", "start_date": "2026-10-01", "end_date": "2026-10-31"}
-    )
-    assert out["asset_id"] == "X99" and "error" not in out
 
 
 # --- Layer 5: output validation ---

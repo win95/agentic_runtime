@@ -68,22 +68,17 @@ class Neo4jGraphStore:
         params: dict[str, Any] | None = None,
         *,
         timeout: float | None = None,
+        read_only: bool = False,
     ) -> list[dict[str, Any]]:
-        """Run one Cypher query, optionally with a transaction timeout."""
-        params = params or {}
-        with self._driver.session(database=self._database) as session:
-            if timeout is None:
-                result = session.run(cypher, params)
-            else:
-                try:
-                    result = session.run(cypher, params, timeout=timeout)
-                except TypeError:
-                    logger.warning(
-                        "Neo4j driver does not accept run(timeout=...); "
-                        "retrying without a timeout"
-                    )
-                    result = session.run(cypher, params)
-            return [dict(record) for record in result]
+        """Run one Cypher query, optionally with a transaction timeout.
+
+        ``read_only``: the server refuses every write of the transaction."""
+        from neo4j import READ_ACCESS, WRITE_ACCESS, Query
+
+        query = cypher if timeout is None else Query(cypher, timeout=timeout)
+        mode = READ_ACCESS if read_only else WRITE_ACCESS
+        with self._driver.session(database=self._database, default_access_mode=mode) as session:
+            return [dict(record) for record in session.run(query, params or {})]
 
     def merge_node(self, label: str, node_id: str, properties: dict[str, Any]) -> None:
         label = _assert_identifier(label, "label")

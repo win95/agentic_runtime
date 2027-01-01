@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 
-from app.config import settings
+from infra.config import settings
 
 TOTAL_BUDGET_TOKENS = settings.retrieval_total_budget_tokens
 GRAPH_RESERVE_TOKENS = settings.retrieval_graph_reserve_tokens

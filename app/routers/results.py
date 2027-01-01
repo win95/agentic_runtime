@@ -14,7 +14,6 @@ from app.core.security import (
 )
 from app.dependencies import get_execution_service
 from app.schemas.execution import ExecutionResultRead
-from runtime.guest_result import is_guest_api_execution, project_guest_result
 
 router = APIRouter(
     prefix="/executions",
@@ -39,13 +38,6 @@ async def get_result(
     )
     output = dict(result.output or {})
     evidence = list(result.evidence or [])
-    if is_guest_api_execution(execution.input):
-        output, evidence = project_guest_result(
-            output,
-            evidence,
-            session_id=execution.session_id,
-            execution_input=execution.input,
-        )
     return ExecutionResultRead(
         execution_id=result.execution_id,
         output=output,

@@ -101,15 +101,7 @@ class DriftReport:
 
 
 def _mission_capabilities(data: dict) -> set[str]:
-    caps = {str(c) for c in (data.get("capabilities") or []) if str(c).strip()}
-    harness = data.get("harness")
-    if isinstance(harness, dict):
-        guest_output = harness.get("guest_output")
-        if isinstance(guest_output, dict) and guest_output.get("register_reply_tools") is True:
-            cap = guest_output.get("capability")
-            if isinstance(cap, str) and cap.strip():
-                caps.add(cap.strip())
-    return caps
+    return {str(c) for c in (data.get("capabilities") or []) if str(c).strip()}
 
 
 def load_seed_missions(missions_dir: pathlib.Path | None = None) -> list[dict]:
@@ -212,7 +204,7 @@ def collect_drift(
 def check_config_drift(missions_dir: pathlib.Path | None = None,
                        skills_dir: pathlib.Path | None = None) -> DriftReport:
     """Build a :class:`DriftReport` from the shipped seeds/skills and the"""
-    from app.config import settings
+    from infra.config import settings
     from runtime.skills.loader import load_skills
 
     tools, fields = available_tools()
@@ -236,7 +228,7 @@ def check_config_drift(missions_dir: pathlib.Path | None = None,
 
 def run_startup_config_check(component: str) -> DriftReport | None:
     """Entry point for process startup (API lifespan, Celery worker_init)."""
-    from app.config import settings
+    from infra.config import settings
 
     if not settings.config_drift_check:
         return None

@@ -23,8 +23,7 @@ from runtime.context_budget import (
     trim_text_to_token_budget,
 )
 from runtime.deep_agent import MAX_INPUT_JSON_BYTES, build_deep_agent, outcome_from_messages
-from runtime.guest_output import GUEST_REPLY_TOOL_NAME, aextract_flow_guest_reply
-from runtime.guest_result import apply_guest_result_to_state
+from runtime.harness.schema import FlowSubgraphHarness
 from runtime.llm_factory import build_chat_model
 from runtime.observability_resilience import (
     ainvoke_with_observability_fallback,
@@ -35,7 +34,6 @@ from runtime.session_history import trim_history_block_to_token_budget
 from runtime.session_write_pending import aget_pending
 from runtime.skills.map_plan import SkillMap
 from runtime.subgraph.common import (
-    GuestReplyCompleteError,
     ToolCallBudgetExceededError,
     ToolCallCap,
     last_text,
@@ -53,28 +51,12 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Rollout scope (pilot): hotel only. The mechanism is generic; the next
-# mission adopts it once its map is verified against the compiler.
-
-# Node executions per run (route calls + flow executions). A
-# multi-request turn is route -> flow -> route -> flow, so 12 still
-# leaves headroom over the old node compiler's cap.
-MAX_FLOW_STEPS = 12
-
-# Tool calls per flow execution. A flow covers several map nodes, so
-# the flat 5 of the node compiler is too small: the v4b run showed
-# policy-lookup alone spending 5 calls on search/read retries, and a
-# booking flow legitimately needs check + quote + (on the confirm
-# turn) create. 10 covers the observed paths with headroom; the
-# budget still bounds a looping agent.
-MAX_TOOL_CALLS_PER_FLOW = 10
-
-# Route attempts per route node: 1 initial attempt + reprompts.
-# 2 = one reprompt, then END + the clarification reply (the old
-# behaviour). Configured per mission as
-# ``harness.flow_subgraph.max_route_attempts``; the schema default
-# mirrors this constant.
-MAX_ROUTE_ATTEMPTS = 2
+# Flow caps default to the harness schema (one source of truth); each
+# mission may override them in ``harness.flow_subgraph``.
+_FLOW_DEFAULTS = FlowSubgraphHarness()
+MAX_FLOW_STEPS = _FLOW_DEFAULTS.max_steps
+MAX_TOOL_CALLS_PER_FLOW = _FLOW_DEFAULTS.max_tool_calls_per_flow
+MAX_ROUTE_ATTEMPTS = _FLOW_DEFAULTS.max_route_attempts
 
 ROUTE_TOOL_NAME = "select_flow"
 ROUTE_REPROMPT = (
@@ -84,8 +66,7 @@ ROUTE_REPROMPT = (
 )
 ROUTER_CLARIFICATION_REPLY = (
     "I am not sure I understood your request yet. Could you tell me "
-    "whether you need help with a booking, payment, a lookup, or "
-    "something else?"
+    "a little more about what you need?"
 )
 
 # Phase 2 (§C4): fail-fast reply when a flow that needs the worker
@@ -95,7 +76,7 @@ ROUTER_CLARIFICATION_REPLY = (
 # ``{reason}`` is the worker build note (or "no worker subagent is
 # configured for this run"). The clear answer lives in the execution
 # result; on a FAILED execution the Lark failure notice also reaches
-# the chat (see docs/mission-runtime.md, phase 2).
+# the chat (see docs/mission-runtime.md, "Worker subagent").
 WORKER_ABSENT_REPLY = (
     "Tôi chưa tạo được file bạn cần: worker xử lý file (lark-worker) "
     "hiện không khả dụng ({reason}). Bạn thử lại sau nhé."
@@ -265,7 +246,7 @@ def derive_flows(
             covered.add(node.id)
     # A branch target that is neither inside its flow nor another
     # flow's entry is a jump this compiler cannot express — warn, do
-    # not silently drop it (for hotel every branch target is in-flow
+    # not silently drop it (usually every branch target is in-flow
     # or an entry).
     entry_ids = {f.id for f in flows}
     for flow in flows:
@@ -300,7 +281,7 @@ def route_tool_spec(flow_ids: list[str]) -> dict:
         "type": "function",
         "function": {
             "name": ROUTE_TOOL_NAME,
-            "description": ("Pick exactly one flow to run next for this guest turn."),
+            "description": ("Pick exactly one flow to run next for this user turn."),
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -309,7 +290,7 @@ def route_tool_spec(flow_ids: list[str]) -> dict:
                         "enum": enum,
                         "description": (
                             "One flow id from the catalog, END when "
-                            "nothing remains, or WAIT when more guest "
+                            "nothing remains, or WAIT when more user "
                             "information is needed before routing."
                         ),
                     }
@@ -521,7 +502,7 @@ def build_route_instruction(
         :MAX_INPUT_JSON_BYTES
     ]
     prefix_lead = [
-        "Route the guest's request to ONE flow. Read the conversation: "
+        "Route the user's request to ONE flow. Read the conversation: "
         "what flows already did this turn is in their replies — route "
         "only what is still unhandled.",
         f"Execution input:\n{wrap_data('execution_input', input_json)}",
@@ -560,7 +541,7 @@ def build_route_instruction(
     for flow in flows:
         if flow.id not in catalog_when and flow.resume_gated:
             catalog_when[flow.id] = (
-                "the guest confirmed a booking in a previous turn "
+                "the user confirmed the action in a previous turn "
                 "(only when the session has prior turns)"
             )
 
@@ -615,18 +596,6 @@ def build_route_instruction(
             trimmed_history = "(session history omitted to preserve the flow catalog)"
         text = _assemble(catalog, trimmed_history)
     return text
-
-
-def route_instruction_token_count(
-    state: dict,
-    flows: list[Flow],
-    when_by_entry: dict[str, str],
-    *,
-    max_tokens: int = ROUTE_INSTRUCTION_TOKENS,
-) -> int:
-    return estimate_tokens(
-        build_route_instruction(state, flows, when_by_entry, max_tokens=max_tokens)
-    )
 
 
 def classify_route_choice(
@@ -718,9 +687,10 @@ def use_flow_subgraph(
     harness: MissionHarness | None = None,
 ) -> bool:
     """True when harness enables the flow subgraph and has a mapped skill."""
-    from runtime.harness.registry import use_flow_subgraph_harness
+    from runtime.harness.registry import effective_harness
 
-    return use_flow_subgraph_harness(mission_id, mapped_skills, execution_config, harness=harness)
+    harness = effective_harness(mission_id, execution_config, harness=harness)
+    return harness.flow_subgraph.enabled and bool(mapped_skills)
 
 
 def _tool_result_is_success(content) -> bool:
@@ -765,27 +735,6 @@ def _tool_names_called(messages: list) -> set[str]:
     return names
 
 
-def _flow_answer(added: list) -> str:
-    """The flow agent's reply text — the guest's answer."""
-    for message in reversed(added or []):
-        if not isinstance(message, AIMessage):
-            continue
-        content = getattr(message, "content", "") or ""
-        if isinstance(content, list):
-            texts = [c.get("text", "") for c in content if isinstance(c, dict)]
-            content = " ".join(t for t in texts if t)
-        if not isinstance(content, str) or not content.strip():
-            continue
-        if content.strip().startswith("Flow '") and "stopped:" in content:
-            continue
-        stripped = "\n".join(
-            line for line in content.splitlines() if not FLOW_RE.match(line)
-        ).strip()
-        if stripped:
-            return stripped
-    return ""
-
-
 def _trace_flow(flow: Flow, messages: list, answer: str) -> dict:
     """Checklist audit for one flow execution."""
     called = _tool_names_called(messages)
@@ -803,7 +752,7 @@ def _trace_flow(flow: Flow, messages: list, answer: str) -> dict:
 
 
 class FlowState(TypedDict, total=False):
-    """Graph state. ``answer`` is the guest-facing reply channel —"""
+    """Graph state. ``answer`` is the user-facing reply channel —"""
 
     messages: list
     current: str | None
@@ -854,7 +803,7 @@ def build_flow_subgraph(
     extra_subagents: list | None = None,
     # Phase 2 (§C3): lazy worker provider — an object with
     # ``await resolve() -> (worker, backend, export_started_at, note)``
-    # (see runtime/mission_graph._LazyWorkerSubagent). The subgraph
+    # (see runtime/agent_node/worker.LazyWorkerSubagent). The subgraph
     # resolves it only when a routed flow lists `task`; other flows
     # never trigger a build. When set, ``extra_subagents`` is ignored
     # (legacy direct callers without a provider keep passing it).
@@ -897,17 +846,11 @@ def build_flow_subgraph(
             write_pipe = pipeline_for_write_node(pipelines, flow.id)
             if write_pipe and write_pipe.write_tool in node_tools:
                 node_tools = [t for t in node_tools if t != write_pipe.write_tool]
-            # The reply tool comes from the agent, not the compiler:
-            # only a mission whose harness sets
-            # guest_output.register_reply_tools gets it (hotel). Other
-            # agents answer in free text — see the prompt + the answer
-            # extraction in _run_flow below.
-            reply_tool = pipeline_agent.guest_reply_tool()
             # deepagents built-ins named on a node (e.g. `task`) come
             # from middleware, not the tool list — they are unhidden
             # for this flow below instead of looked up here.
             flow_builtins = frozenset(node_tools) & BUILTIN_TOOL_NAMES
-            flow_tools = ([reply_tool] if reply_tool is not None else []) + tools_for_node(
+            flow_tools = tools_for_node(
                 tools, [t for t in node_tools if t not in flow_builtins]
             )
             for pipe in pipelines:
@@ -915,18 +858,8 @@ def build_flow_subgraph(
                     if session_id:
                         flow_tools.append(pipeline_agent.confirm_tool(session_id, pipe.id))
             names = list(flow.tools or [])
-            if reply_tool is not None:
-                names.append(GUEST_REPLY_TOOL_NAME)
             tool_names = ", ".join(names) if names else "none (text only)"
-            reply_instruction = (
-                "When ready, call reply_to_guest with the message for "
-                "the guest in the guest's language (do not rely on "
-                "free text alone). If you need information from the "
-                "guest, ask via reply_to_guest and stop — that ends "
-                "this flow's turn."
-                if reply_tool is not None
-                else "When ready, answer in free text — that ends this flow's turn."
-            )
+            reply_instruction = "When ready, answer in free text — that ends this flow's turn."
             steps = "\n".join(
                 f"{i + 1}. {node.id}: {node.goal}"
                 + (
@@ -939,9 +872,9 @@ def build_flow_subgraph(
             extra = ""
             if flow.resume_gated:
                 extra = (
-                    "\n\nThis flow runs only because the guest already "
-                    "confirmed in a previous turn — create the booking now "
-                    "and report it."
+                    "\n\nThis flow runs only because the user already "
+                    "confirmed in a previous turn — carry out the confirmed "
+                    "action now and report it."
                 )
             # Phase 2 (§C3/§C4): which subagents ride in this flow
             # agent, and what the agent is told about the worker.
@@ -1016,7 +949,7 @@ def build_flow_subgraph(
                     *flow_builtin_exclusion(middleware or [], flow_builtins),
                 ],
                 backend=backend,
-                # Worker subagent (agent_lark_worker, B3, lazy phase 2):
+                # Worker subagent (B3, lazy phase 2):
                 # the resolved worker for this flow (or the legacy
                 # pre-compiled list) — None for flows that do not list
                 # `task`, so no worker is built or attached for them.
@@ -1238,7 +1171,7 @@ def build_flow_subgraph(
             # declarations — the model copies them into its own reply
             # ("FLOW: check" as the whole answer). It gets only the
             # mission prompt, what earlier flows already told the
-            # guest this turn (their answer texts, never their raw
+            # user this turn (their answer texts, never their raw
             # messages), and its own flow instruction. The full
             # history stays in state["messages"] for the router and
             # the trace — only the agent's INPUT is isolated.
@@ -1251,15 +1184,11 @@ def build_flow_subgraph(
                     HumanMessage(
                         content=(
                             "Earlier flows this turn already told the "
-                            "guest:\n" + "\n---\n".join(prior_answers)
+                            "user:\n" + "\n---\n".join(prior_answers)
                         )
                     )
                 )
             isolated.append(instruction)
-            context_blobs = [
-                isolated[0].content if isolated else "",
-                instruction.content,
-            ]
             config = _config()
             errors = list(state.get("errors") or [])
             session_id = state.get("session_id") or ""
@@ -1352,7 +1281,7 @@ def build_flow_subgraph(
                         ],
                         "flow_answers": prior_answers + [answer],
                         # The turn ends here: the answer above is what
-                        # the guest gets (validate_results then FAILs
+                        # the user gets (validate_results then FAILs
                         # the execution on the errors, so the Lark
                         # failure notice also reaches the chat).
                         "turn_complete": True,
@@ -1375,7 +1304,6 @@ def build_flow_subgraph(
                 payload: dict = {"messages": isolated}
                 if files:
                     payload["files"] = files
-                cap = cap_cache[flow.id]
                 try:
                     if config:
                         result = await ainvoke_with_observability_fallback(
@@ -1385,65 +1313,26 @@ def build_flow_subgraph(
                         result = await ainvoke_with_observability_fallback(agent.ainvoke, payload)
                     new_messages = result.get("messages") or []
                     agent_result = result
-                except GuestReplyCompleteError:
-                    new_messages = isolated
                 except ToolCallBudgetExceededError as exc:
-                    if cap.guest_reply_message:
-                        new_messages = isolated
-                        logger.info(
-                            "Flow %s: ignoring tool budget tail after guest reply",
-                            flow.id,
-                        )
-                    else:
-                        errors.append(
-                            f"Tool-call budget ({max_tool_calls_per_flow} calls) "
-                            f"exceeded at flow '{flow.id}': {exc}"
-                        )
-                        new_messages = isolated + [
-                            AIMessage(
-                                content=(
-                                    f"Flow '{flow.id}' stopped: the tool-call "
-                                    f"budget for this flow is exhausted."
-                                )
+                    errors.append(
+                        f"Tool-call budget ({max_tool_calls_per_flow} calls) "
+                        f"exceeded at flow '{flow.id}': {exc}"
+                    )
+                    new_messages = isolated + [
+                        AIMessage(
+                            content=(
+                                f"Flow '{flow.id}' stopped: the tool-call "
+                                f"budget for this flow is exhausted."
                             )
-                        ]
+                        )
+                    ]
             added = new_messages[len(isolated) :] if len(new_messages) >= len(isolated) else []
             reply_messages = (
                 new_messages[len(isolated) :] if len(new_messages) > len(isolated) else added
             )
-            cap = cap_cache.get(flow.id)
-            if cap is not None and cap.guest_reply_message:
-                reply_messages = added + [
-                    AIMessage(
-                        content="",
-                        tool_calls=[
-                            {
-                                "id": "guest-reply-cap",
-                                "name": "reply_to_guest",
-                                "args": {"message": cap.guest_reply_message},
-                            }
-                        ],
-                    )
-                ]
-
-            if pipeline_agent.guest_reply_tool() is not None:
-                answer, _guard_notes = await aextract_flow_guest_reply(
-                    reply_messages,
-                    context_blobs=context_blobs,
-                    session_id=state.get("session_id") or "",
-                    input_data=state.get("input_data") or {},
-                    tools_by_name=tools_by_name,
-                    reprompt_invoke=None,
-                    agent=pipeline_agent,
-                )
-            else:
-                # No guest channel: the agent answers in free text —
-                # the last AI message is the answer (tool outputs are
-                # data, not replies).
-                answer = last_text([m for m in reply_messages if isinstance(m, AIMessage)])
-                _guard_notes = []
-            for note in _guard_notes:
-                logger.info("Flow %s guest-output guard: %s", flow.id, note)
+            # The agent answers in free text: the last AI message is the
+            # answer (tool outputs are data, not replies).
+            answer = last_text([m for m in reply_messages if isinstance(m, AIMessage)])
             if session_id:
                 flow_tool_set = set(flow.tools or [])
                 for pipe in pipelines:
@@ -1593,17 +1482,17 @@ async def run_flow_subgraph_async(
         outcome["summary"] = answer
         outcome["evidence"] = [
             {
-                "source": "guest",
-                "kind": "guest_reply",
+                "source": "flow",
+                "kind": "user_reply",
                 "summary": answer,
                 "stub": False,
             }
         ]
     else:
-        # No flow produced a guest-facing reply: never fall back to
+        # No flow produced a user-facing reply: never fall back to
         # the raw message list — a flow agent's reply can be a bare
         # control line ("FLOW: check"), and that line must not become
-        # the guest's answer (v5 review, point 2). An empty summary
+        # the user's answer (v5 review, point 2). An empty summary
         # plus the recorded errors says honestly that nothing was
         # answered.
         outcome["summary"] = ""
@@ -1624,54 +1513,12 @@ async def run_flow_subgraph_async(
         if not visited:
             graph_errors.append("Turn ended without executing any flow")
         elif not graph_errors:
-            graph_errors.append("Turn completed flows but produced no guest-facing reply")
+            graph_errors.append("Turn completed flows but produced no user-facing reply")
     if graph_errors:
         merged = graph_errors + list(outcome.get("errors") or [])
         deduped: list[str] = []
         append_unique_errors(deduped, merged)
         outcome["errors"] = deduped
-    guest_input = input_data or {}
-    if guest_input.get("channel") == "guest_api":
-        result_payload = {**outcome, "answer": answer}
-        new_result, new_evidence = apply_guest_result_to_state(
-            result_payload,
-            outcome.get("evidence") or [],
-            execution_input=guest_input,
-            session_id=session_id,
-        )
-        outcome.update(new_result)
-        outcome["evidence"] = new_evidence
     return outcome
 
 
-def run_flow_subgraph(
-    compiled,
-    mission: dict,
-    input_data: dict,
-    session_history: dict | None = None,
-    history_block: str = "",
-    callbacks=None,
-    skill_maps: list[SkillMap] | None = None,
-    trace_metadata: dict | None = None,
-    trace_tags: list[str] | None = None,
-    session_id: str | None = None,
-    execution_id: str | None = None,
-    todos: list | None = None,
-) -> dict:
-    """Sync wrapper over :func:`run_flow_subgraph_async` (same"""
-    return asyncio.run(
-        run_flow_subgraph_async(
-            compiled,
-            mission,
-            input_data,
-            session_history=session_history,
-            history_block=history_block,
-            callbacks=callbacks,
-            skill_maps=skill_maps,
-            trace_metadata=trace_metadata,
-            trace_tags=trace_tags,
-            session_id=session_id,
-            execution_id=execution_id,
-            todos=todos,
-        )
-    )
