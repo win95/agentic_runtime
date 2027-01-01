@@ -8,18 +8,14 @@ run under the conftest env neutralization + socket guard.
 
 from __future__ import annotations
 
-import logging
-
 import pandas as pd
 import pytest
 
-from app.config import settings
+from infra.config import settings
 from scripts import eval_mission as em
 from scripts.eval_harness import (
-    build_active_round_input,
     default_eval_set_path,
     load_eval_set,
-    register_fixture_mcp_tools,
 )
 
 FAKE_KEY = "test-key-not-real"
@@ -202,83 +198,6 @@ def _unknown_tool_warnings(caplog) -> list[str]:
     return [r.getMessage() for r in caplog.records if "names unknown tool" in r.getMessage()]
 
 
-def test_fixture_mcp_tools_register_before_skill_maps_validate(eval_set, caplog):
-    from runtime.skills import load_skills
-    from runtime.skills.loader import reset_known_tools_cache
-
-    reset_known_tools_cache()
-    with caplog.at_level(logging.WARNING):
-        load_skills()
-    before = [m for m in _unknown_tool_warnings(caplog) if "'lark_" in m]
-    assert any("lark_list_base_tables" in m for m in before)  # the noise being fixed
-
-    caplog.clear()
-    registered = register_fixture_mcp_tools(eval_set)
-    assert {"lark_list_base_tables", "lark_search_base_records", "lark_list_tasklists"} <= set(
-        registered
-    )
-    with caplog.at_level(logging.WARNING):
-        load_skills()
-    assert [m for m in _unknown_tool_warnings(caplog) if "'lark_" in m] == []
-
-
-def test_a_genuinely_unknown_tool_still_warns_after_registration(eval_set, caplog, tmp_path):
-    from runtime.skills import load_skills
-
-    register_fixture_mcp_tools(eval_set)
-    skill_dir = tmp_path / "typo-skill"
-    skill_dir.mkdir()
-    (skill_dir / "SKILL.md").write_text(
-        "---\nname: typo-skill\ndescription: x\nmap:\n  nodes:\n"
-        "    - id: n\n      goal: g\n      tools: [lark_list_tasklistz]\n"
-        "      terminal: true\n---\n\n# x\n",
-        encoding="utf-8",
-    )
-    with caplog.at_level(logging.WARNING):
-        load_skills(skills_dir=tmp_path)
-    assert any("lark_list_tasklistz" in m for m in _unknown_tool_warnings(caplog))
-
-
-def test_load_mission_registers_fixture_tools_before_seeding(eval_set, monkeypatch):
-    import seeds.load_missions as seeds
-    from runtime.tools.registry import registry
-
-    seen: dict = {}
-
-    def fake_seed():
-        seen["registered"] = registry.get("lark_search_base_records") is not None
-        return []
-
-    monkeypatch.setattr(seeds, "main", fake_seed)
-    with pytest.raises(SystemExit):  # nothing was seeded, so the mission is not found
-        em.load_mission("mission_that_was_not_seeded", eval_set)
-    assert seen == {"registered": True}
-
-
 # --- 4. eval set cases ---------------------------------------------------------
 
 
-def test_eval_set_covers_calendar_base_active_round_and_cold_start(eval_set):
-    names = {c["name"] for c in eval_set["cases"]}
-    assert {
-        "calendar_query_today",
-        "base_query_tables_and_records",
-        "active_round_targets_todo",
-        "cold_start_single_mission_first_turn",
-    } <= names
-    for fixture in ("lark_list_base_tables", "lark_search_base_records"):
-        assert fixture in eval_set["tool_fixtures"]
-
-
-def test_active_round_input_targets_the_first_open_todo(eval_set, db_session):
-    mission = {
-        "mission_id": "agent_lark_me_mission",
-        "execution": {"setup_todos": ["generic A"]},
-    }
-    case = next(c for c in eval_set["cases"] if c["name"] == "active_round_targets_todo")
-    round_input, info = build_active_round_input(mission, case, "pytest-session-round")
-    assert round_input["mode"] == "active_round"
-    assert round_input["chat_id"] == "oc_eval_p2p_0001"
-    assert round_input["target_todo_id"] == info["target_todo_id"]
-    assert info["open_todos"][0] == case["active_round"]["todos"][0]
-    assert info["open_todos"][0] in round_input["message"]

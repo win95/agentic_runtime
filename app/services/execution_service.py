@@ -12,14 +12,14 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from app.models.execution import Execution, ExecutionResult
-from app.models.mission import Mission
 from app.repositories.async_execution_repository import (
     AsyncExecutionRepository,
     AsyncExecutionResultRepository,
 )
 from app.services import mission_service
 from app.services._sync_compat import run_sync_service
+from infra.models.execution import Execution, ExecutionResult
+from infra.models.mission import Mission
 from runtime.security import (
     is_valid_session_id,
     sanitize_input_value,
@@ -41,18 +41,14 @@ def validate_execution_input(mission: Mission, input_data: dict) -> list[str]:
     return validate_execution_input_data(mission_dict, input_data)
 
 
-# Queue routing per mission (tách worker theo agent): chỉ agent_lark_me
-# có queue riêng; mission không có trong map chạy trên queue mặc định.
-# Một chỗ duy nhất — worker-lark consume queue "lark", worker chung
-# consume queue "celery" (xem docs/worker-per-agent.md).
+# Queue routing (one worker per agent, see docs/worker-per-agent.md):
+# the shared worker consumes "celery". To give an agent its own worker,
+# add a compose service consuming a new queue and map the agent to it in
+# AGENT_QUEUE_MAP; MISSION_QUEUE_MAP is an explicit per-mission override,
+# checked first. Unmapped -> default. Both maps are empty today.
 DEFAULT_QUEUE = "celery"
-# A worker is split per AGENT: worker-lark is the only worker with the
-# Lark app credentials and LARK_MCP_SERVER_URL (Base / Task read tools),
-# so every mission run by agent_lark_me (chat mission, mission-runtime
-# missions, ...) must land on its queue. MISSION_QUEUE_MAP stays as an
-# explicit per-mission override (checked first, backward compatible).
-AGENT_QUEUE_MAP: dict[str, str] = {"agent_lark_me": "lark"}
-MISSION_QUEUE_MAP: dict[str, str] = {"agent_lark_me_mission": "lark"}
+AGENT_QUEUE_MAP: dict[str, str] = {}
+MISSION_QUEUE_MAP: dict[str, str] = {}
 
 
 def queue_for_mission(mission_id: str | None, agent_id: str | None = None) -> str:
@@ -334,7 +330,7 @@ def try_claim_execution(db: Session, execution_id: str) -> Execution | None:
 
 def execution_stale_threshold_seconds() -> int:
     """RUNNING reclaim must be below Celery visibility_timeout (P4/B2)."""
-    from app.config import settings
+    from infra.config import settings
 
     vis = settings.resolved_celery_visibility_timeout
     stale = settings.execution_stale_running_seconds

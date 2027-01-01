@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from app.models.mission import Mission
 from app.repositories.base import BaseRepository
+from infra.models.mission import Mission
 
 
 class MissionRepository(BaseRepository):

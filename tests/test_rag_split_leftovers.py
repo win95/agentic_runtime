@@ -29,7 +29,7 @@ def test_app_has_no_documents_or_ontology_routes():
 
 
 def test_models_package_does_not_import_rag_split_modules():
-    import app.models as models
+    import infra.models as models
 
     for name in ("Document", "DocumentACL", "IngestRun", "IngestQuarantine"):
         assert not hasattr(models, name), name

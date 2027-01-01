@@ -99,8 +99,7 @@ MAX_LIVE_ADJACENCY_NODES = settings.retrieval_max_live_adjacency_nodes
 # would let one hub dominate the fusion; inside the z-scored path
 # term the penalty saturates at z = -2. Prototyped placements:
 # subtractive-on-final and inside-path both fix M08 at lambda 1.0,
-# inside-path is strictly safer live (see docs/hybrid-retrieval-
-# phase2.md). W_PPR = 0 is the PPR ablation flag (no renormalising
+# inside-path is strictly safer live. W_PPR = 0 is the PPR ablation flag (no renormalising
 # of the surviving sub-weights — the path:coverage ratio stays
 # 0.30:0.25, so the ablation measures PPR alone).
 # Hub penalty (G8): HUB_LAMBDA * log(1 + degree(transit node)),

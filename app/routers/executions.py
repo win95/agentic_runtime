@@ -9,7 +9,6 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.db import get_async_db
 from app.core.exceptions import (
     execution_problems_http,
     raise_mapped,
@@ -29,6 +28,7 @@ from app.services.execution_stream import (
     execution_event_stream,
     execution_to_read,
 )
+from infra.db import get_async_db
 from runtime.events import HEARTBEAT_INTERVAL_SECONDS, MAX_STREAM_SECONDS
 
 router = APIRouter(
@@ -50,12 +50,12 @@ async def create_execution(
     db: AsyncSession = Depends(get_async_db),
     user: dict | None = Depends(get_current_user),
 ):
-    # A plain JWT user may only run the guest mission; anything else is
-    # 404 (never 403) so the API does not confirm the mission exists.
+    # A plain JWT user may only run a user_runnable mission; anything else
+    # is 404 (never 403) so the API does not confirm the mission exists.
     require_mission_for_role(user, payload.mission_id)
     # Owner: a JWT user's own sub always wins (a JWT user cannot assert
     # someone else's id); a service-key call may assert an owner via
-    # payload.user_id (agent_lark_me sync, D-LARK-11) — None means the
+    # payload.user_id (Lark user sync, D-LARK-11) — None means the
     # run stays a service-principal run, as before.
     asserted_user_id = payload.user_id if user is None else None
     try:

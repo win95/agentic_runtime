@@ -9,11 +9,11 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from app.models.execution import PermissionRequest
 from app.repositories.async_permission_repository import (
     AsyncPermissionRequestRepository,
 )
 from app.services._sync_compat import run_sync_service
+from infra.models.execution import PermissionRequest
 
 logger = logging.getLogger(__name__)
 
@@ -94,7 +94,7 @@ def find_pending(
 def _notify_created(row: PermissionRequest) -> None:
     """Best-effort Slack ping for a new pending request. Never raises."""
     try:
-        from app.config import settings
+        from infra.config import settings
         from runtime.notifications import slack as slack_notify
 
         slack_notify.notify_permission_request(

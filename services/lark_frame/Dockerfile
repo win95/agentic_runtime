@@ -26,6 +26,8 @@ COPY runtime/mission_runtime.py ./runtime/mission_runtime.py
 COPY runtime/router/mission_binding.py ./runtime/router/mission_binding.py
 COPY services/__init__.py ./services/__init__.py
 COPY services/lark_frame ./services/lark_frame
+# crm-notifier runs from this image too (command override in compose).
+COPY services/crm_notifier ./services/crm_notifier
 
 EXPOSE 8003
 

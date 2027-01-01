@@ -232,26 +232,6 @@ def _undetermined(
     }
 
 
-def resolve_mission_node(state: dict, deps) -> dict:
-    """Resolve the mission for an ``execute`` decision (sync twin)."""
-    if state.get("decision") != "execute":
-        return {}
-    ruled = resolve_mission_by_rules(state, deps)
-    if ruled is not None:
-        if ruled.get("other_mission_id"):
-            # Phase 4 (F5c): the session's binding points at another
-            # mission — clarify and name it; never execute under the
-            # loaded mission on a stale binding.
-            return _undetermined(
-                state,
-                _single_mission_catalog(state),
-                ["binding points at another mission"],
-                other_mission_id=str(ruled["other_mission_id"]),
-            )
-        return _finish_resolution(state, deps, ruled["mission_id"], ruled["source"])
-    return _undetermined(state, _single_mission_catalog(state), ["no rule matched"])
-
-
 async def resolve_mission_node_async(state: dict, deps) -> dict:
     """Async twin of :func:`resolve_mission_node` (the graph's path)."""
     if state.get("decision") != "execute":

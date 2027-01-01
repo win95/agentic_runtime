@@ -5,7 +5,7 @@ ranked against the corpus (all positives + negatives in the file) and
 we report recall@k and nDCG@k. With --baseline-model the same metrics
 are computed for the baseline model and printed side by side — the
 fine-tuned model only proceeds when it beats the baseline (see
-docs/fine-tuning-lifecycle.md).
+training/README.md).
 
 Model loading is lazy: --help works without torch. With no
 sentence-transformers installed, exits with a clear message.

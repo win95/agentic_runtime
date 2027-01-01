@@ -19,4 +19,6 @@ COPY services ./services
 
 EXPOSE 8001
 
-CMD ["uvicorn", "services.user_service.main:app", "--host", "0.0.0.0", "--port", "8001"]
+# Migrations first (idempotent): a new image must never serve on an old
+# schema (e.g. user_permissions / crm_staff missing -> 500 on every lookup).
+CMD ["sh", "-c", "python -m alembic -c services/user_service/alembic.ini upgrade head && exec uvicorn services.user_service.main:app --host 0.0.0.0 --port 8001"]

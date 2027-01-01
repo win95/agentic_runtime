@@ -6,8 +6,8 @@ from datetime import datetime
 
 from sqlalchemy import func, select
 
-from app.models.schedule import Schedule
 from app.repositories.async_base import AsyncBaseRepository
+from infra.models.schedule import Schedule
 
 
 class AsyncScheduleRepository(AsyncBaseRepository):

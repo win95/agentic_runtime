@@ -16,6 +16,12 @@ logger = logging.getLogger(__name__)
 INTERRUPTED = "INTERRUPTED"
 
 ALLOWED_DECISIONS = ("approve", "reject")
+# What the agent reads in place of a rejected call's result.
+REJECT_MESSAGE = (
+    "Rejected by human reviewer. The tool did not run. Do not call it again "
+    "for this request: answer with what you already have and say what is "
+    "missing because of the rejection."
+)
 # YAML InterruptOnConfig keys (``when`` is a callable — not from YAML).
 _CONFIG_KEYS = ("allowed_decisions", "description")
 
@@ -94,6 +100,23 @@ def extract_interrupt_requests(interrupt_value: Any) -> list[dict[str, Any]]:
     return requests
 
 
+def rejected_since_last_prompt(messages: list[Any]) -> bool:
+    """Whether a human rejected a tool call after the last human message."""
+    from langchain_core.messages import HumanMessage, ToolMessage
+
+    for message in reversed(messages):
+        if isinstance(message, HumanMessage):
+            return False
+        # langchain prefixes the message with "User rejected the tool call ...".
+        if (
+            isinstance(message, ToolMessage)
+            and message.status == "error"
+            and str(message.content).endswith(REJECT_MESSAGE)
+        ):
+            return True
+    return False
+
+
 def interrupt_payload(requests: list[dict[str, Any]]) -> dict[str, Any]:
     """The payload stored in state["interrupt"] and the result."""
     return {
@@ -119,7 +142,7 @@ def build_resume_command(decision: str, request_count: int):
         decisions = [ApproveDecision(type="approve") for _ in range(request_count)]
     else:
         decisions = [
-            RejectDecision(type="reject", message="Rejected by human reviewer")
+            RejectDecision(type="reject", message=REJECT_MESSAGE)
             for _ in range(request_count)
         ]
     return Command(resume=HITLResponse(decisions=decisions))
@@ -138,27 +161,6 @@ def _memory_checkpointer_singleton() -> Any:
     return _memory_checkpointer
 
 
-@contextlib.contextmanager
-def interrupt_checkpointer():
-    """Yield the checkpointer an interrupt_on run needs, or None."""
-    from runtime.mission_graph import get_checkpointer
-
-    with get_checkpointer() as checkpointer:
-        if checkpointer is not None:
-            yield checkpointer
-            return
-    from app.config import settings
-
-    if settings.environment in ("dev", "test") or "PYTEST_CURRENT_TEST" in os.environ:
-        logger.warning(
-            "interrupt_on: no Postgres checkpointer; using process-local "
-            "memory checkpointer (resume only works in this process)"
-        )
-        yield _memory_checkpointer_singleton()
-        return
-    yield None
-
-
 @contextlib.asynccontextmanager
 async def interrupt_checkpointer_async():
     """Async twin of :func:`interrupt_checkpointer` (deep-agent checkpointer)."""
@@ -168,7 +170,7 @@ async def interrupt_checkpointer_async():
         if checkpointer is not None:
             yield checkpointer
             return
-    from app.config import settings
+    from infra.config import settings
 
     if settings.environment in ("dev", "test") or "PYTEST_CURRENT_TEST" in os.environ:
         logger.warning(

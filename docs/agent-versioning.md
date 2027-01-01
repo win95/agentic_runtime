@@ -1,114 +1,80 @@
-# Agent versioning — Phương án C
+# Agent versioning
 
-Một agent chạy bằng 4 thứ: system prompt, model/temperature, danh
-sách tool được phép, và bản thân các tool (tên, mô tả, schema, quyền).
-Chỉ version prompt (MLflow Prompt Registry) thì không pin được hành
-vi — đổi một dòng mô tả tool cũng đổi cách agent chọn tool, mà thay
-đổi đó nằm trong git, không gắn với prompt version nào.
+Hành vi của một agent do bốn thứ quyết định: system prompt, model, danh sách tool
+được phép, và bản thân các tool (tên, mô tả, schema, quyền). Chỉ ghim prompt thì
+chưa đủ: đổi một dòng mô tả tool cũng đổi cách agent chọn tool.
 
-Phương án C version **toàn bộ agent config như một đơn vị**: mỗi
-`AgentVersion` là một snapshot bất biến gồm prompt text chính xác,
-MLflow prompt version (nếu có), provider/model/temperature, allowed
-tools, giới hạn đọc session-history (`session_history`, NULL = dùng
-cap toàn cục), và tool manifest (tên, mô tả, capability, permission, input
-schema, implementation, timeout, retry, read_only) kèm SHA-256.
-`git_sha` ghi lại code lúc snapshot (NULL khi chụp ngoài git checkout).
+Vì vậy version là **toàn bộ cấu hình agent, như một đơn vị**. Mỗi `AgentVersion`
+là một snapshot không đổi gồm:
 
-## Deploy / rollback
+- prompt (nguyên văn) và số version trên MLflow Prompt Registry, nếu có;
+- provider, model, temperature;
+- `allowed_tools`, giới hạn đọc lịch sử `session_history` (NULL = dùng mức chung);
+- tool manifest: tên, mô tả, capability, permission, input schema, implementation,
+  timeout, retry, `read_only`, kèm SHA-256;
+- `git_sha` lúc chụp (NULL khi chụp ngoài git checkout, ví dụ trong container).
+
+## Deploy và quay lui
 
 ```bash
-# Sửa YAML agent rồi deploy thành version mới (và active luôn):
-python scripts/register_agent_version.py --agent-id admin_bot
+# Sửa seeds/agents/<agent_id>.yaml rồi tạo version mới, active luôn:
+python scripts/register_agent_version.py --agent-id <agent_id>
 python scripts/register_agent_version.py --all
 
-# Tạo version nhưng chưa active:
-python scripts/register_agent_version.py --agent-id fault_investigator --no-activate
-
-# Deploy kèm đăng ký prompt lên MLflow trước:
-python scripts/register_agent_version.py --agent-id admin_bot --register-prompt
+# Tạo nhưng chưa active / kèm đăng ký prompt lên MLflow:
+python scripts/register_agent_version.py --agent-id <agent_id> --no-activate
+python scripts/register_agent_version.py --agent-id <agent_id> --register-prompt
 ```
 
-`make seed` / `python -m seeds.load_missions` cũng tạo version: lần
-đầu là v1, seed lại không đổi thì không tạo thêm, sửa YAML rồi seed
-lại thì thành v2 và active luôn. Tạo version từ snapshot giống hệt
-version đang active là no-op (không tạo dòng mới).
+`make seed`, `make seed-agent` và `python -m seeds.load_missions` cũng tạo version.
+Seed lại mà cấu hình không đổi thì không có version mới; đổi thì thành version mới
+và active luôn.
 
-Rollback / kích hoạt qua API (cần `X-API-Key`):
+Quay lui qua API (cần `X-API-Key`):
 
-```bash
-GET  /agents/{agent_id}/versions            # danh sách, mới nhất trước
-GET  /agents/{agent_id}/versions/{version}  # một version
+```text
+GET  /agents/{agent_id}/versions            danh sách, mới nhất trước
+GET  /agents/{agent_id}/versions/{version}
 POST /agents/{agent_id}/versions/{version}/activate
 ```
 
-## Runtime dùng version như thế nào
+Model được ghim lúc seed. Hai agent đang có ghi thẳng `model: claude-haiku-5-5`
+trong YAML; template của `make new-agent` ghi `${LLM_MODEL}`, loader thay bằng giá
+trị trong env lúc seed. Đổi env rồi mà chưa seed lại thì version vẫn giữ model cũ.
 
-`run_mission` resolve active version của `mission.agent_id` một lần
-trước khi rẽ nhánh (best-effort — DB lỗi hay chưa có version thì
-chạy như cũ: model từ env, prompt từ hằng số trong code — bản sao của
-text trong YAML seed, không lookup MLflow — không có
-cổng allowed_tools); `deep_agent_node` dùng lại version đó theo số
-version, chỉ resolve lại khi node được gọi trực tiếp mà state chưa
-có version. Sau đó node làm như sau, theo thứ tự:
+## Runtime dùng version thế nào
 
-1. Lấy version đã resolve ở trên (hoặc tự resolve khi chưa có).
-2. Prompt chạy = `version.prompt_text` (text đã pin, không lookup
-   MLflow lúc chạy — version vẫn tái lập được khi MLflow down).
-3. Model chạy = `version.model` + `version.temperature` (build qua
-   `build_chat_model` với config override; base URL/key vẫn từ env).
-   `version.model` lấy từ đâu: YAML agent ghi `model: ${LLM_MODEL}`,
-   lúc seed loader expand từ file env tương ứng (không đặt thì lấy
-   `settings.llm_model`, mặc định `gpt-4o-mini`) rồi pin vào snapshot.
-   Hai agent có biến model riêng với cùng cơ chế fallback về
-   `LLM_MODEL` khi unset: `agent_lark_worker` (`${WORKER_LLM_MODEL}`)
-   và `admin_bot` (`${ADMIN_LLM_MODEL}`) — hai biến này nằm trong
-   `.env.seed`, không phải `.env` chung — đổi model riêng chỉ tạo
-   version mới cho agent đó, không động tới `agent_lark_me`.
-   Đổi model = đổi biến tương ứng trong file env của nó (`.env` chung
-   cho `LLM_MODEL`, `.env.seed` cho `WORKER_LLM_MODEL` /
-   `ADMIN_LLM_MODEL`) rồi seed lại → version
-   mới; version cũ vẫn giữ model cũ nên rollback được.
-4. `version.allowed_tools` đưa vào context nên `registry.check()`
-   thực thi nó — trước đây allowed_tools trong YAML chỉ là metadata,
-   giờ nó là cổng chặn thật (tool ngoài danh sách không tới được agent,
-   kể cả tool MCP).
-5. Drift: hash manifest live so với `manifest_sha256` đã pin. Khác
-   nhau thì log warning và ghi `agent_version_drift=true` — run vẫn
-   chạy tiếp bằng tool live (tool là code, không chạy được code cũ),
-   nhưng drift được ghi nhận để biết lần chạy đó không còn đúng
-   version đã pin.
+- **Prompt** chạy là text đã ghim trong version. Runtime không bao giờ đọc prompt từ
+  MLflow.
+- **Model** là `provider`, `model`, `temperature` của version; base URL và key vẫn
+  lấy từ env.
+- **`allowed_tools`** chặn thật trong `runtime/tools/registry.py::check`, nhưng chỉ
+  với tool **built-in có ghi**. Tool đọc không cần khai. Tool MCP do capability map
+  và `capabilities` của mission quyết định (`services/mcp_tools/README.md`).
+- **Drift:** hash manifest hiện tại khác hash đã ghim thì ghi cảnh báo và
+  `agent_version_drift=true`. Lần chạy vẫn tiếp tục bằng tool hiện tại.
 
-Mỗi execution ghi lại `agent_version` (version đã chạy) và
-`agent_version_drift` trên dòng `executions` — xem lại được lần chạy
-nào dùng config nào. Version được resolve một lần trong `run_mission`
-trước khi rẽ nhánh theo mode, nên cả run hybrid chỉ chạy capability
-(đủ evidence nên không escalate) cũng ghi version đã active.
-`agent_version` là NULL khi không có version nào active, hoặc mission
-không khai báo agent. NULL nghĩa là "không có version / không có
-agent", không phải "không chạy Deep Agent". Agent vẫn tra lại được qua
-`execution.agent_id` (lưu lúc tạo execution từ `mission.agent_id`).
-`agent_version_drift` khi đó là false (không có version để so drift).
+Khi agent không có version active:
 
-## Quan hệ với MLflow Prompt Registry
+| Đường chạy | Kết quả |
+|---|---|
+| `POST /chat` | Trả 409 |
+| Mission `mode: research` | Execution FAILED, lỗi "no active agent version" |
+| Mission khác | Vẫn chạy: model từ env, prompt mặc định `DEFAULT_SYSTEM_PROMPT` (`runtime/deep_agent.py`), không có cổng `allowed_tools`, có ghi chú trong execution |
 
-`scripts/register_prompts.py` vẫn là nơi đăng ký text prompt lên
-MLflow (để review/rollback prompt riêng lẻ). AgentVersion ghi lại
-`prompt_registry_version` của prompt đó (best-effort, chỉ khi chạy
-CLI với `--register-prompt`). **Runtime không bao giờ lookup MLflow
-để lấy prompt** — kể cả khi không có version nào active, prompt chạy
-là hằng số trong code (`runtime/deep_agent.py`, bản sao của text trong
-YAML seed); khi có version active thì prompt chạy là text đã pin trong
-version đó. Sửa prompt trên MLflow mà không re-seed / tạo version mới
-thì run vẫn dùng text cũ. Muốn đổi riêng prompt mà
-không đụng model/tool: sửa text, chạy `register_agent_version.py`
-(hoặc seed lại) để thành version mới.
+Mỗi execution ghi `agent_version` và `agent_version_drift`. `agent_version` NULL
+nghĩa là không có version active hoặc mission không khai agent. `POST /chat` không
+tạo execution nên không lưu hai giá trị này.
+
+## MLflow Prompt Registry
+
+`python scripts/register_prompts.py --prompt <agent_id>` đưa `system_prompt` trong
+YAML lên MLflow để xem và so sánh. Sửa prompt trên MLflow không đổi gì ở runtime:
+phải sửa YAML rồi tạo version mới.
 
 ## Giới hạn
 
-- Manifest chỉ gồm tool built-in (fault + admin). Tool MCP phụ thuộc
-  môi trường (cần MCP server đã cấu hình) nên không nằm trong manifest;
-  chúng vẫn bị chặn bởi `allowed_tools` của version.
-- Drift không chặn run — nó chỉ ghi nhận. Muốn chặn hẳn thì cần quyết
-  định sản phẩm (fail-closed) riêng.
-- Version không lưu skill selection — skills vẫn chọn động theo mission
-  (xem README §14).
+- Manifest chỉ gồm tool built-in. Tool MCP phụ thuộc server đang cấu hình nên không
+  được ghim, và đổi chúng không tính là drift.
+- Drift chỉ được ghi nhận, không chặn lần chạy.
+- Version không lưu danh sách skill; skill lấy theo mission.

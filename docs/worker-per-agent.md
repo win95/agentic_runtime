@@ -1,125 +1,59 @@
 # Worker riêng theo agent
 
-Trước đây mọi execution chạy chung một worker pool, một queue `celery`,
-một registry tool global, một harness index toàn mission. Lỗi của agent
-này hiện trong log của agent khác: ví dụ `agent_lark_me` không dùng MCP
-nhưng mỗi run vẫn gọi `load_mcp_tools()` tới mock server `:8082` và log
-warning khi server đó chết; một mission lỗi harness thì flood log của
-mọi mission khác mỗi lần index refresh (30s).
+Mặc định mọi execution vào queue `celery` và chạy trên service `worker`. Khi một
+agent cần chạy tách (việc quá dài, cần cấu hình riêng, không muốn lẫn log), cho nó
+một queue và một worker riêng. Hiện chưa agent nào tách.
 
-Hướng đi: mỗi agent tách riêng queue + worker process/container + env
-+ log của nó; các agent **chỉ dùng chung harness** (schema + loader),
-còn kết nối thì khác nhau — đúng thực tế hệ thống vốn phát triển rời rạc
-theo từng agent. Tách dần từng agent một, không tách hết cùng lúc.
+## Định tuyến
 
-## Map queue hiện tại
+`app/services/execution_service.py` quyết định queue ở một chỗ, hàm
+`queue_for_mission`:
 
-| Mission | Queue | Worker |
-|---|---|---|
-| `agent_lark_me_mission` | `lark` | `worker-lark` |
-| Mọi mission khác (mặc định) | `celery` | `worker` |
+1. `MISSION_QUEUE_MAP`: theo mission.
+2. `AGENT_QUEUE_MAP`: theo agent.
+3. Không có trong cả hai: queue `celery`.
 
-Routing ở một chỗ duy nhất: `MISSION_QUEUE_MAP` trong
-`app/services/execution_service.py`, hàm `queue_for_mission(mission_id)`.
-Mission không có trong map → queue `celery`. Cả `POST /executions` và
-resume lẫn schedule (beat → `create_execution` → `dispatch_execution`)
-đều đi qua đó.
+API, lịch chạy và lượt chạy tiếp sau khi duyệt đều đi qua hàm này.
 
-`worker-lark` (`docker-compose.yml`): cùng build `.` và env như worker
-chung, **trừ** `HOTEL_MCP_SERVER_URL`, **cộng** `LARK_APP_ID` /
-`LARK_APP_SECRET` (worker chạy Lark tools + failure notifier nên bắt
-buộc phải có; `LARK_APP_ID` fail-fast `${...:?}`, còn secret là Docker
-secret `lark_app_secret` đọc qua `LARK_APP_SECRET_FILE` — compose không
-interpolate giá trị, xem `runtime/env_secrets.py`) và `LARK_MCP_SERVER_URL` (P1:
-trỏ tới service `mcp-tools` — tool READ của agent đi qua MCP; vận
-hành service đó xem `services/mcp_tools/README.md`). Harness thì không lọc bằng env
-nữa: worker chỉ load harness của mission nó phục vụ, qua
-`load_mission_harness(mission_id)` (per-mission lazy load trong
-`runtime/harness/registry.py`), nên lỗi harness của mission khác không
-còn flood log của nó.
+`POST /chat` chạy trong tiến trình `api`, không qua queue.
 
-Lưu ý về `env_file`: mỗi service app load hai file —
-`env_file: [.env, .env.<service>]` (file riêng thắng khi trùng) —
-nên worker-lark đọc `.env` chung + `.env.worker-lark` (comment-only,
-không có biến riêng). Map `LARK_MCP_TOOL_CAPABILITIES` (live default
-trong `.env.example`) nằm ở file chung `.env` và phải có trong `.env`
-thật, nếu không adapter từ chối hết tool MCP và agent
-mất tool đọc. URL thì worker-lark set tường minh trong compose nên
-thắng giá trị `.env`. Còn `HOTEL_MCP_*` thì vô hại với worker-lark, vì gate chặn
-(mission lark không match capability hotel). Đừng cố chặn ở tầng env_file.
+## Tách một agent
 
-Kiểm tra lệch cấu hình lúc khởi động: API (lifespan) và mỗi Celery
-worker (`worker_init`) so map `*_MCP_TOOL_CAPABILITIES` với tool mà skill
-map / mission seed dùng (`runtime/tools/mcp_config_check.py`) và log MỘT
-warning: tool thiếu (node nào bị drop), capability không còn tool nào
-(vd thiếu 2 entry `bitable_*` → `lark_base` của `agent_lark_me_mission`).
-Chỉ đọc config, không gọi MCP. Mặc định chỉ cảnh báo;
-`CONFIG_DRIFT_STRICT=true` thì fail startup. Sửa `.env` (hay
-`.env.<service>` của service đó) xong phải
-`up -d --force-recreate` (env_file đọc lúc tạo container).
+1. Thêm mission vào `MISSION_QUEUE_MAP`, hoặc agent vào `AGENT_QUEUE_MAP`.
+2. Trong `docker-compose.yml`, chép service `worker`, đổi tên, đổi `-Q celery`
+   thành `-Q <queue>` và đặt biến môi trường riêng.
+3. Build lại image rồi khởi động lại `api`, `worker` (nơi gửi các lịch chạy) và worker mới.
+4. Kiểm tra:
+   - dừng worker mới rồi gửi một execution của mission đó: nó phải đứng ở `QUEUED`
+     (`GET /executions/{id}`);
+   - bật lại worker: execution chạy tiếp;
+   - mission khác vẫn chạy trên `worker` chung.
 
-Vẫn dùng chung: harness (schema + loader code), Postgres / Redis /
-MinIO, API, beat. **Qdrant / Neo4j thì KHÔNG còn dùng chung trực
-tiếp** (PR #21 hard-cut platform RAG): `worker-lark` không bao giờ
-chạm Qdrant/Neo4j — RAG đi qua `rag-mcp-server` (`:8002/mcp`,
-`RAG_MCP_SERVER_URL` trong compose): hook pre-retrieval
-(`runtime/hooks/builtin.py` → `runtime/rag_mcp_client.py`,
-`arag_hybrid_search` / `arag_vector_search`) và tool
-`search_worker_documents` của worker (capability `worker_rag`, xem
-`runtime/mission_graph.py`) đều là tool MCP do rag service phục vụ.
-Chỉ `rag-mcp-server` (và `rag-worker` / `rag-beat`) mới nói chuyện
-trực tiếp với Qdrant `:6333` / Neo4j `:7687`; tên collection
-`lark_worker_documents` do rag service sở hữu
-(`services/rag_mcp_server/config.py`: `qdrant_worker_collection`).
-Worker-lark vẫn cần đủ env store chung (Postgres/Redis/MinIO) vì code
-graph chung chạm tới chúng; chỉ tách kết nối MCP + key Lark + RAG
-qua rag service.
+Worker chỉ đọc harness của mission nó đang chạy, nên không cần lọc gì thêm.
 
-## Thêm agent tiếp theo thì làm gì
+## Cấu hình của worker
 
-1. Thêm mission vào `MISSION_QUEUE_MAP` (kèm test map → queue đúng).
-2. Thêm service compose mới (copy `worker-lark`, đổi tên service, `-Q <queue>`,
-   env riêng của agent đó). Worker mới tự load harness của mission nó
-   qua `load_mission_harness`, không cần cấu hình lọc gì thêm.
-3. Deploy + kiểm tra log riêng của worker mới trước khi coi là xong.
+- Mỗi service đọc `.env` rồi `.env.<service>`; file riêng thắng khi trùng. Giá trị
+  đặt thẳng trong `docker-compose.yml` thắng cả hai.
+- Các map `*_MCP_TOOL_CAPABILITIES` nằm trong `.env` chung. Thiếu map thì tool MCP
+  bị từ chối.
+- Tool nào agent được dùng do `capabilities` của mission quyết định, không phải do
+  biến môi trường của worker.
+- Secret của app Lark đến từ Docker secret `lark_app_secret`
+  (`runtime/env_secrets.py`).
+- Sửa `.env` xong phải tạo lại container: `docker compose up -d --force-recreate worker`.
 
-## Lark app scopes (`worker-lark`)
+Khi khởi động, API và worker so các map đó với tool mà mission và skill cần, rồi
+ghi một cảnh báo nếu lệch (`runtime/tools/mcp_config_check.py`). Đặt
+`CONFIG_DRIFT_STRICT=true` để dừng luôn khi lệch.
 
-Ngoài IM/group scopes, mission `agent_lark_me_mission` dùng:
+## Phần vẫn dùng chung
 
-| Capability | Tool | Lark scope (ít nhất một) |
-|---|---|---|
-| `lark_tasks` | `lark_list_*` / `lark_get_task` | `task:tasklist:read`, `task:task:read` |
-| `lark_calendar` | `lark_calendar_freebusy` | `calendar:calendar.free_busy:read` hoặc `calendar:calendar:readonly` |
+Postgres, Redis, MinIO, API và beat. Worker không nối thẳng tới Qdrant hay Neo4j:
+mọi truy vấn tài liệu đi qua `rag-mcp-server`.
 
-Free/busy chỉ trả khung bận/rảnh — không có tiêu đề sự kiện.
+## Rủi ro
 
-## Lệnh ops
-
-```bash
-# Bật worker-lark (lần đầu: build lại image vì command/env đổi)
-docker compose up -d --build worker-lark
-# Worker chung restart với -Q celery tường minh
-docker compose up -d worker
-
-# Xem log riêng từng worker
-docker compose logs -f worker-lark
-docker compose logs -f worker
-
-# Dừng / chạy lại worker-lark
-docker compose stop worker-lark
-docker compose start worker-lark
-```
-
-Kiểm tra routing đúng: dừng `worker-lark` rồi DM bot "ping" — execution
-nằm ở `QUEUED` (xem `GET /executions?status=QUEUED`), không trả lời;
-`start worker-lark` → run kẹt chạy tiếp. Hotel run vẫn phải xuất hiện
-trong log worker chung, không phải worker-lark.
-
-## Rủi ro đã biết
-
-`reap_stale_executions` (chạy mỗi 300s) chỉ reap execution RUNNING quá
-hạn, **không** reap QUEUED. Routing sai → execution nằm QUEUED cho tới
-khi có người nhìn log. Sau mỗi lần deploy routing, kiểm tra thủ công
-`GET /executions?status=QUEUED` + log worker mới. Watchdog / cảnh báo
-queue-depth là việc follow-up, chưa làm trong lần tách này.
+Không có cảnh báo cho execution kẹt ở `QUEUED`. Định tuyến tới queue không có worker
+thì execution nằm đó mãi: tác vụ dọn dẹp chỉ xử lý execution `RUNNING` quá hạn. Sau
+mỗi lần đổi định tuyến, kiểm tra bằng tay như bước 4.

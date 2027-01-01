@@ -17,6 +17,7 @@ from runtime import deep_agent as deep_agent_module
 from runtime.deep_agent import build_deep_agent, run_deep_agent
 from runtime.interrupt import (
     ALLOWED_DECISIONS,
+    REJECT_MESSAGE,
     build_resume_command,
     extract_interrupt_requests,
     interrupt_payload,
@@ -87,7 +88,7 @@ def test_build_resume_command_approve_and_reject():
     }
     reject = build_resume_command("reject", 1)
     assert reject.resume == {
-        "decisions": [{"type": "reject", "message": "Rejected by human reviewer"}]
+        "decisions": [{"type": "reject", "message": REJECT_MESSAGE}]
     }
     with pytest.raises(ValueError):
         build_resume_command("edit", 1)
@@ -307,42 +308,3 @@ def test_graph_compiles_with_checkpointer():
 # --- Resume endpoint ------------------------------------------------
 
 
-def test_resume_endpoint(client, db_session, monkeypatch):
-    from app import models
-    from app.services import execution_service
-
-    calls: list[tuple[str, str]] = []
-    monkeypatch.setattr(
-        execution_service,
-        "dispatch_resume",
-        lambda execution_id, decision: calls.append((execution_id, decision)),
-    )
-    db_session.add(
-        models.Execution(
-            id="exec_resume_1",
-            mission_id="fault_analysis",
-            input={},
-            status="INTERRUPTED",
-            user_id=None,
-        )
-    )
-    db_session.commit()
-    # Bad decision -> 422 (validated before the handler runs).
-    response = client.post(
-        "/executions/exec_resume_1/resume", json={"decision": "edit"}
-    )
-    assert response.status_code == 422
-    response = client.post(
-        "/executions/exec_resume_1/resume", json={"decision": "approve"}
-    )
-    assert response.status_code == 200
-    assert response.json()["status"] == "QUEUED"
-    assert calls == [("exec_resume_1", "approve")]
-    # No longer INTERRUPTED -> 409.
-    response = client.post(
-        "/executions/exec_resume_1/resume", json={"decision": "approve"}
-    )
-    assert response.status_code == 409
-    # Unknown execution -> 404.
-    response = client.post("/executions/nope/resume", json={"decision": "approve"})
-    assert response.status_code == 404

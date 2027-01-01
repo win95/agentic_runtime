@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from app.core.db import get_async_db
 from app.dependencies.repositories import (
     get_agent_repository,
     get_agent_version_repository,
@@ -12,7 +11,6 @@ from app.dependencies.repositories import (
     get_permission_request_repository,
     get_policy_repository,
     get_schedule_repository,
-    get_session_guest_scope_repository,
     get_session_repository,
     get_session_sandbox_repository,
     get_tool_repository,
@@ -27,9 +25,9 @@ from app.dependencies.services import (
     get_router_service,
     get_sandbox_service,
     get_schedule_service,
-    get_session_scope_service,
     get_session_service,
 )
+from infra.db import get_async_db
 
 __all__ = [
     "get_agent_repository",
@@ -50,10 +48,8 @@ __all__ = [
     "get_sandbox_service",
     "get_schedule_repository",
     "get_schedule_service",
-    "get_session_guest_scope_repository",
     "get_session_repository",
     "get_session_sandbox_repository",
-    "get_session_scope_service",
     "get_session_service",
     "get_tool_repository",
 ]

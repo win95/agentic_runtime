@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from fastapi.testclient import TestClient
-
-from app.config import settings
-from app.core.db import SessionLocal, init_db
-from app.main import app
 from ontology.canonical.provenance import WriteProvenance
 from ontology.canonical.repository import CanonicalOntologyRepository
 from ontology.canonical.write_service import OntologyWriteService
+
+from app.main import app
+from infra.config import settings
+from infra.db import SessionLocal, init_db
 
 client = TestClient(app)
 

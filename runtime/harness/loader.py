@@ -26,7 +26,6 @@ _DEFAULTS_PATH = pathlib.Path(__file__).resolve().parent / "defaults.yaml"
 _SEEDS_MISSIONS = (
     pathlib.Path(__file__).resolve().parents[2] / "seeds" / "missions"
 )
-_SEEDS_AGENTS = pathlib.Path(__file__).resolve().parents[2] / "seeds" / "agents"
 
 # Once-per-process dedupe for lenient-read warnings: an unknown field (or
 # version) is warned about the first time it is seen, not on every
@@ -202,7 +201,7 @@ def harness_dict_from_model(model: MissionHarness) -> dict[str, Any]:
     return model.model_dump(mode="json")
 
 
-def _read_mission_seed_file(path: pathlib.Path) -> tuple[str, dict[str, Any]]:
+def read_mission_seed_file(path: pathlib.Path) -> tuple[str, dict[str, Any]]:
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     if not isinstance(data, dict):
         raise ValueError(f"Mission file must be a mapping: {path}")
@@ -210,51 +209,31 @@ def _read_mission_seed_file(path: pathlib.Path) -> tuple[str, dict[str, Any]]:
     return mission_id, data
 
 
-def iter_seed_mission_harnesses(
-) -> list[tuple[str, MissionHarness, pathlib.Path]]:
-    """``(mission_id, harness, path)`` from each seeds/missions YAML (one read)."""
-    out: list[tuple[str, MissionHarness, pathlib.Path]] = []
-    for path in iter_mission_seed_paths():
-        try:
-            mission_id, data = _read_mission_seed_file(path)
-            harness = parse_mission_harness(
-                data.get("harness"), source=str(path)
-            )
-            out.append((mission_id, harness, path))
-        except ValueError as exc:
-            # Swallow + skip (unchanged): one bad seed file must not
-            # kill the index — but it must not disappear silently
-            # either, or the mission quietly loses its harness.
-            logger.warning(
-                "Skipping invalid seed mission harness %s: %s", path, exc
-            )
-            continue
-    return out
-
-
 def load_mission_harness_from_file(path: pathlib.Path) -> MissionHarness:
-    mission_id, data = _read_mission_seed_file(path)
+    """Strict parse of one seed file's harness (seed / config-check path)."""
+    _mission_id, data = read_mission_seed_file(path)
     return parse_mission_harness(data.get("harness"), source=str(path))
 
 
-def load_seed_harness_for_mission(
-    mission_id: str,
-) -> tuple[Any, MissionHarness] | None:
-    """``(cache_key, harness)`` from ONE seed file, or None when the file"""
+def read_seed_harness_raw(mission_id: str) -> tuple[Any, Any] | None:
+    """``(mtime_ns, raw harness)`` of ``seeds/missions/<mission_id>.yaml``.
+
+    None when the file is missing or unreadable. mtime is read BEFORE the
+    content, so a concurrent edit can only make the key look stale.
+    """
     path = _SEEDS_MISSIONS / f"{mission_id}.yaml"
-    if not path.is_file():
+    try:
+        mtime = path.stat().st_mtime_ns
+        _mid, data = read_mission_seed_file(path)
+    except FileNotFoundError:
         return None
-    harness = load_mission_harness_from_file(path)
-    return ((path.stat().st_mtime_ns, harness.version), harness)
+    except Exception as exc:  # noqa: BLE001 — an unreadable seed is "no seed"
+        logger.warning("Unreadable seed mission file %s: %s", path, exc)
+        return None
+    return mtime, data.get("harness")
 
 
 def iter_mission_seed_paths() -> list[pathlib.Path]:
     if not _SEEDS_MISSIONS.is_dir():
         return []
     return sorted(_SEEDS_MISSIONS.glob("*.yaml"))
-
-
-def iter_agent_seed_paths() -> list[pathlib.Path]:
-    if not _SEEDS_AGENTS.is_dir():
-        return []
-    return sorted(_SEEDS_AGENTS.glob("*.yaml"))

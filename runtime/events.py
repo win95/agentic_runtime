@@ -52,7 +52,7 @@ def _redis_client() -> Any | None:
         return None if _client is _NO_REDIS else _client
     _client_tried = True
     try:
-        from app.config import settings
+        from infra.config import settings
 
         url = settings.celery_broker_url
         if not url.startswith(("redis://", "rediss://")):

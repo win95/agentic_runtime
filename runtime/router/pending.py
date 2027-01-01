@@ -24,7 +24,7 @@ def broker_redis():
     """Broker Redis client (same server as Celery)."""
     import redis
 
-    from app.config import settings
+    from infra.config import settings
 
     return redis.Redis.from_url(settings.celery_broker_url, decode_responses=True)
 
@@ -76,10 +76,6 @@ def set_exec_marker(message_id: str, client=None) -> bool:
             exec_marker_key(message_id), "1", nx=True, ex=EXEC_MARKER_TTL_SECONDS
         )
     )
-
-
-def has_exec_marker(message_id: str, client=None) -> bool:
-    return bool(_client(client).exists(exec_marker_key(message_id)))
 
 
 def del_exec_marker(message_id: str, client=None) -> None:

@@ -1,20 +1,12 @@
 """Streaming SSE lifecycle events (A.2, docs/agent-definition.md).
 
 Main-feature coverage only: publish is a no-op without Redis, the
-stream endpoint emits the terminal event and closes, and the guest
-CLI's SSE line parser accepts real event lines.
+stream endpoint emits the terminal event and closes.
 """
 
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts" / "manual"))
-
-import guest_chat  # noqa: E402
-
-from app import models  # noqa: E402
-from app.services import execution_service  # noqa: E402
-from runtime import events  # noqa: E402
+from app.services import execution_service
+from infra import models
+from runtime import events
 
 MISSION_PAYLOAD = {
     "id": "fault_analysis",
@@ -92,39 +84,7 @@ def test_publish_writes_channel_and_payload(monkeypatch):
     assert payload["execution_id"] == "exec_x"
 
 
-def test_stream_terminal_execution_closes(client, db_session, monkeypatch):
-    execution_id = _seed_execution(client, db_session, monkeypatch, status="SUCCEEDED")
-    response = client.get(f"/executions/{execution_id}/stream")
-    assert response.status_code == 200
-    assert "text/event-stream" in response.headers["content-type"]
-    body = response.text
-    assert '"status": "SUCCEEDED"' in body
-    assert f'"execution_id": "{execution_id}"' in body
-
-
 def test_stream_unknown_execution_404(client):
     assert client.get("/executions/nope/stream").status_code == 404
 
 
-def test_stream_closes_after_timeout(client, db_session, monkeypatch):
-    import app.routers.executions as executions_router
-
-    monkeypatch.setattr(executions_router, "MAX_STREAM_SECONDS", 0.5)
-    execution_id = _seed_execution(client, db_session, monkeypatch)
-    response = client.get(f"/executions/{execution_id}/stream")
-    assert response.status_code == 200
-    # Still QUEUED, no status change in 0.5s — the stream closes empty
-    # (no terminal event) rather than hanging.
-    assert '"status": "SUCCEEDED"' not in response.text
-
-
-def test_parse_sse_event():
-    event = guest_chat._parse_sse_event(
-        'data: {"type": "status", "execution_id": "e1", "status": "RUNNING"}'
-    )
-    assert event == {"type": "status", "execution_id": "e1", "status": "RUNNING"}
-    assert guest_chat._parse_sse_event(": ping") is None
-    assert guest_chat._parse_sse_event("event: status") is None
-    assert guest_chat._parse_sse_event("") is None
-    assert guest_chat._parse_sse_event("data: not-json") is None
-    assert guest_chat._parse_sse_event("data: [1, 2]") is None

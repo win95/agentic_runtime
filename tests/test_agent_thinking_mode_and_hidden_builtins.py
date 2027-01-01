@@ -16,13 +16,8 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool as langchain_tool
 from pydantic import Field
 
-from app.config import Settings
+from infra.config import Settings
 from runtime import deep_agent as deep_agent_module
-from runtime.agents.base import BaseAgent
-from runtime.agents.lark import LarkAgent
-from runtime.agents.registry import resolve_agent
-from runtime.context_budget import AUTO_THINKING_MAX_TOKENS, OUTPUT_RESERVE_TOKENS
-from runtime.harness.schema import MissionHarness
 from runtime.llm_factory import (
     build_chat_model,
     thinking_for_role,
@@ -121,23 +116,6 @@ def test_always_keeps_thinking_inside_the_tool_loop():
     assert _thinking(model, _in_tool_loop()) is True
 
 
-def test_auto_keeps_thinking_inside_the_tool_loop_and_caps_output():
-    model = build_chat_model(_cfg(), role="agent")
-    assert model.thinking_policy == "auto"
-    assert _thinking(model, _first_call()) is True
-    assert _thinking(model, _in_tool_loop()) is True
-    payload = model._get_request_payload(_in_tool_loop())
-    cap = payload.get("max_completion_tokens") or payload.get("max_tokens")
-    assert cap == AUTO_THINKING_MAX_TOKENS
-    # always still uses the full reserve; an explicit max_tokens wins.
-    always = build_chat_model(_cfg(agent_llm_thinking_mode="always"), role="agent")
-    ap = always._get_request_payload(_first_call())
-    assert (ap.get("max_completion_tokens") or ap.get("max_tokens")) == OUTPUT_RESERVE_TOKENS
-    capped = build_chat_model(_cfg(), role="agent", max_tokens=256)
-    cp = capped._get_request_payload(_first_call())
-    assert (cp.get("max_completion_tokens") or cp.get("max_tokens")) == 256
-
-
 def test_off_is_sent_explicitly_on_every_agent_call():
     model = build_chat_model(_cfg(agent_llm_thinking_mode="off"), role="agent")
     assert _thinking(model, _first_call()) is False
@@ -202,84 +180,7 @@ def test_turn_two_reaches_the_wire_with_thinking_off():
     ]
 
 
-
-def test_default_auto_reaches_the_wire_on_later_turns():
-    import httpx
-    import openai
-
-    bodies: list[dict] = []
-
-    def _handler(request: httpx.Request) -> httpx.Response:
-        bodies.append(json.loads(request.content))
-        return httpx.Response(
-            200,
-            json={
-                "id": "x",
-                "object": "chat.completion",
-                "created": 0,
-                "model": "m",
-                "choices": [
-                    {
-                        "index": 0,
-                        "message": {"role": "assistant", "content": "ok"},
-                        "finish_reason": "stop",
-                    }
-                ],
-                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
-            },
-        )
-
-    model = build_chat_model(_cfg(), role="agent")
-    model.root_client = None
-    client = openai.OpenAI(
-        base_url="https://example.invalid/v1",
-        api_key="t",
-        http_client=httpx.Client(transport=httpx.MockTransport(_handler)),
-    )
-    model.client = client.chat.completions
-    model.invoke(_first_call())
-    model.invoke(_in_tool_loop())
-    assert [b["chat_template_kwargs"] for b in bodies] == [
-        {"enable_thinking": True},
-        {"enable_thinking": True},
-    ]
-    for b in bodies:
-        assert (b.get("max_completion_tokens") or b.get("max_tokens")) == AUTO_THINKING_MAX_TOKENS
-
-
 # -- hidden built-ins -------------------------------------------------
-
-
-def test_lark_hides_exactly_the_eight_builtins_and_others_hide_none():
-    assert LarkAgent.hidden_builtin_tools == BUILTINS
-    assert BaseAgent.hidden_builtin_tools == frozenset()
-    assert resolve_agent("some_other_agent", {}, None).hidden_builtin_tools == frozenset()
-    lark = resolve_agent("agent_lark_me", {}, None)
-    assert isinstance(lark, LarkAgent)
-
-
-def test_exclusion_follows_the_agent_unless_the_mission_denies_all():
-    harness = MissionHarness()
-    lark = resolve_agent("agent_lark_me", {}, None)
-    mw = deep_agent_module.builtin_tools_exclusion(
-        "agent_lark_me_mission", harness=harness, agent=lark
-    )
-    assert mw is not None and set(mw._excluded) == BUILTINS
-    # An agent that hides nothing (and no mission deny) gets no middleware.
-    other = resolve_agent("some_other_agent", {}, None)
-    assert (
-        deep_agent_module.builtin_tools_exclusion("m", harness=harness, agent=other)
-        is None
-    )
-    assert deep_agent_module.builtin_tools_exclusion("m", harness=harness) is None
-    # A mission-level deny still hides all 9, whatever the agent says.
-    denying = MissionHarness(
-        builtin_tools={"deny": True, "deny_message_template": "{tool_name} is not available"}
-    )
-    all_mw = deep_agent_module.builtin_tools_exclusion(
-        "m", harness=denying, agent=other
-    )
-    assert set(all_mw._excluded) == deep_agent_module.BUILTIN_TOOL_NAMES
 
 
 class _ToolRecordingModel(GenericFakeChatModel):
@@ -307,18 +208,3 @@ def _bound_tool_names(monkeypatch, middleware):
     return model.seen_tools[0]
 
 
-def test_lark_model_sees_only_its_tools_while_other_agents_keep_builtins(monkeypatch):
-    harness = MissionHarness()
-    lark = resolve_agent("agent_lark_me", {}, None)
-    lark_mw = deep_agent_module.builtin_tools_exclusion(
-        "agent_lark_me_mission", harness=harness, agent=lark
-    )
-    assert _bound_tool_names(monkeypatch, [lark_mw]) == ["_dummy_lark_tool"]
-
-    other_mw = deep_agent_module.builtin_tools_exclusion(
-        "m", harness=harness, agent=resolve_agent("other", {}, None)
-    )
-    assert other_mw is None
-    other_tools = _bound_tool_names(monkeypatch, None)
-    assert "_dummy_lark_tool" in other_tools
-    assert BUILTINS <= set(other_tools)

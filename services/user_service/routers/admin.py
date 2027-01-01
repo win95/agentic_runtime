@@ -169,7 +169,11 @@ def get_user_by_identity(
     if user is None:
         raise HTTPException(status_code=500, detail="Identity has no user")
     _require_active(user)
-    return user
+    from services.user_service.permissions import user_permissions
+
+    out = schemas.UserRead.model_validate(user, from_attributes=True)
+    out.permissions = user_permissions(db, user.id)
+    return out
 
 
 @router.post(

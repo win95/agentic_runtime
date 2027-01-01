@@ -233,7 +233,7 @@ def main() -> int:
     print(f"records={stats['records']} sft={n_sft} tool_use={n_tool} skipped={stats['skipped']}")
     if not tool_use:
         print("NOTE: no ToolUse examples — records carry no explicit tool_calls yet.")
-        print("Tool-call supervision needs MLflow trace data (see docs/fine-tuning-lifecycle.md).")
+        print("Tool-call supervision needs MLflow trace data (see training/README.md).")
     return 0
 
 

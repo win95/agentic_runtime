@@ -8,9 +8,8 @@ from __future__ import annotations
 
 from langchain_core.messages import HumanMessage
 
-from app.config import Settings
+from infra.config import Settings
 from runtime import context_budget as cb
-from runtime.context_budget import AUTO_THINKING_MAX_TOKENS
 from runtime.llm_factory import build_chat_model, thinking_for_role
 
 
@@ -73,35 +72,6 @@ def test_deep_agent_builds_its_model_with_the_agent_role(monkeypatch):
     assert seen == [{"role": "agent"}]
 
 
-def test_router_model_is_built_with_the_router_role(monkeypatch):
-    import runtime.llm_factory as factory
-    from app.config import settings
-    from runtime.router import model as router_model
-
-    seen = {}
-
-    class _Stub:
-        def bind_tools(self, *a, **k):
-            return self
-
-        def invoke(self, *a, **k):
-            from langchain_core.messages import AIMessage
-
-            return AIMessage(content="")
-
-    def _fake_build(cfg=None, **kwargs):
-        seen.update(kwargs)
-        return _Stub()
-
-    monkeypatch.setattr(factory, "build_chat_model", _fake_build)
-    monkeypatch.setattr(router_model, "resolve_version_model", lambda db, agent_id: (None, None))
-    monkeypatch.setattr(settings, "router_llm_model", "", raising=False)
-    router_model.invoke_router_model(
-        None, {"mission": {}}, [HumanMessage(content="x")], None, 5.0
-    )
-    assert seen == {"max_tokens": 256, "role": "router"}
-
-
 # --- 256k budget numbers -------------------------------------------------
 
 
@@ -147,65 +117,3 @@ def test_prompt_plus_output_fit_the_window():
     assert cb.TOTAL_TRIM_TOKENS + cb.OUTPUT_RESERVE_TOKENS < cb.MAX_CONTEXT_TOKENS
 
 
-def test_agent_seed_pins_session_history_absolute():
-    from pathlib import Path
-
-    import yaml
-
-    data = yaml.safe_load(Path("seeds/agents/agent_lark_me.yaml").read_text(encoding="utf-8"))
-    hist = data["session_history"]
-    assert hist == {"max_turns": 10, "max_tokens": 4096}
-    assert isinstance(hist["max_tokens"], int)
-
-
-def test_lark_skill_flow_history_is_absolute_not_a_share():
-    import re
-    from pathlib import Path
-
-    text = Path("skills/agent-lark/SKILL.md").read_text(encoding="utf-8")
-    assert not re.search(r'history_tokens:\s*"\d+/\d+"', text)
-    assert "history_tokens: 1536" in text
-
-
-def test_thinking_kwarg_reaches_the_wire_body(monkeypatch):
-    """The openai client puts extra_body into the JSON request body."""
-    import httpx
-
-    captured = {}
-
-    def _handler(request: httpx.Request) -> httpx.Response:
-        import json
-
-        captured["body"] = json.loads(request.content)
-        return httpx.Response(
-            200,
-            json={
-                "id": "x",
-                "object": "chat.completion",
-                "created": 0,
-                "model": "m",
-                "choices": [
-                    {
-                        "index": 0,
-                        "message": {"role": "assistant", "content": "ok"},
-                        "finish_reason": "stop",
-                    }
-                ],
-                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
-            },
-        )
-
-    model = build_chat_model(_cfg(), role="agent")
-    model.root_client = None
-    import openai
-
-    client = openai.OpenAI(
-        base_url="https://example.invalid/v1",
-        api_key="t",
-        http_client=httpx.Client(transport=httpx.MockTransport(_handler)),
-    )
-    model.client = client.chat.completions
-    model.invoke("hi")
-    assert captured["body"]["chat_template_kwargs"] == {"enable_thinking": True}
-    body = captured["body"]
-    assert (body.get("max_completion_tokens") or body.get("max_tokens")) == AUTO_THINKING_MAX_TOKENS

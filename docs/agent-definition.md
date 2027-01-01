@@ -1,14 +1,15 @@
-# Agent Definition — the MDA shape on top of missions
+# Agent definition — response format, context, threads, streaming
 
-This doc covers the four Group A features of the MDA standardization
-(see `~/workspace/your_files/ke-hoach-agent-ke-thua/ke-hoach-agent-ke-thua.md`
-§9): `interrupt_on` (docs/interrupt.md), `response_format` /
-`context_schema`, the Threads/Runs API, and SSE streaming. All four
-are **declarations on the mission YAML / API surface** — the agent
-classes themselves stay YAML-driven; nothing here moves a decision
-from a skill map into code.
+Four features on top of missions: structured output (`response_format`), the typed
+agent context, the Threads/Runs API and SSE streaming. All are declared in the
+mission YAML or on the API. Human approval (`interrupt_on`) is in
+[interrupt.md](interrupt.md).
 
-## response_format — structured output (A.3)
+They apply to missions that run on the worker; `POST /chat` uses none of them. The
+research mission asks the model for structured output directly
+(`runtime/research.py`), not through `response_format`.
+
+## response_format — structured output
 
 `execution.response_format` on a mission resolves to a JSON Schema
 handed to `create_deep_agent` as its `response_format`. The model
@@ -20,9 +21,8 @@ prose-derived mappings for the mission's required output keys.
 
 Values (see `runtime/agent_context.py::resolve_response_format`):
 
-- omitted / `false` — off (the default). The 3B model is unreliable
-  at whole-JSON output; hotel guest-text
-  don't want it.
+- omitted / `false` — off (the default). Small models are unreliable at
+  whole-JSON output, so free-text missions keep it off.
 - `true` — use the mission's own `output_schema` (must have
   non-empty `properties`, else the mission fails fast at build time).
 - a JSON Schema dict — used as-is (must be an object schema).
@@ -31,13 +31,11 @@ Rules:
 
 - `flow_subgraph.enabled` + `response_format` fails fast — the flow
   compiler has its own result assembly and does not merge structured
-  output yet (v2).
+  output.
 - The format is resolved next to `interrupt_on` in `deep_agent_node`
-  and passed to `build_deep_agent` only when configured (test
-  doubles for `build_deep_agent` have fixed signatures — new build
-  kwargs are only added to `_agent_kw` when configured).
+  and passed to `build_deep_agent` only when configured.
 
-## context_schema — typed agent context (A.3)
+## context_schema — typed agent context
 
 `runtime/agent_context.py::AgentContext` is the TypedDict for what a
 run carries about itself: `mission_id`, `execution_id`, `tenant`,
@@ -49,13 +47,11 @@ and the node fails fast at build time when it is malformed.
 `context_schema` is deliberately **not** passed into
 `create_deep_agent`: `invoke` carries no context object today, so
 the graph has nothing to type-check. `AgentContext` is enforced at
-the node boundary instead. Passing a schema the graph never sees
-would be a dead parameter — when a context object exists at invoke
-time, wire it then.
+the node boundary instead.
 
-## Threads / Runs API (A.4)
+## Threads / Runs API
 
-The MDA Agent Server shape over the existing session/execution
+A thread/run view over the existing session/execution
 model. A **thread is a session** (`thread_id` is the `session_id`)
 and a **run is an execution** (`run_id` is the `execution_id`).
 These routes are thin aliases in `app/routers/threads.py` — no new
@@ -68,9 +64,9 @@ tables, no new agent code; `GET /threads/{id}` and
 | `POST /threads` (201) | Mint a thread id (`sess_…`). No row until the first run — like sessions, threads are created implicitly, so GET on a fresh id is 404. |
 | `GET /threads/{thread_id}` | Thread summary: agent/mission, execution count, first/last created, runs oldest first. |
 | `GET /threads/{thread_id}/runs` | The thread's runs (oldest first). |
-| `POST /threads/{thread_id}/runs` (202) | Run a mission in the thread — the MDA-shaped `POST /executions` (same mission-role rule, same input validation, same dispatch). |
+| `POST /threads/{thread_id}/runs` (202) | Run a mission in the thread — same as `POST /executions` (same mission-role rule, same input validation, same dispatch). |
 | `GET /runs/{run_id}` | One run. |
-| `GET /runs/{run_id}/result` | The run's result — same read as `GET /executions/{id}/result` (guest projection included). |
+| `GET /runs/{run_id}/result` | The run's result — same read as `GET /executions/{id}/result`. |
 
 Ownership mirrors the aliased routes exactly: a JWT user only
 touches their own threads/runs (another user's is 404); service-key
@@ -78,9 +74,9 @@ calls stay unrestricted. Creating a run needs no ownership check —
 like `POST /executions`, the run is owned by whoever creates it.
 
 Schemas: `ThreadRead`, `RunRead`, `ThreadRunCreate` in
-`app/schemas.py`.
+`app/schemas/thread.py`.
 
-## Streaming — SSE lifecycle events (A.2)
+## Streaming — SSE lifecycle events
 
 `GET /executions/{execution_id}/stream` streams the run's lifecycle
 as Server-Sent Events (`text/event-stream`, `event: status` +
@@ -94,8 +90,7 @@ listening client learns at once that a human decision waits
 
 The event payload carries **no output** — the client fetches the
 full result from `GET /executions/{id}/result` when the stream ends.
-Token-by-token model output is deliberately out of scope for v1
-(it needs callback-handler plumbing through the deep agent).
+Model output is not streamed token by token.
 
 Reliability rules:
 
@@ -114,9 +109,3 @@ Reliability rules:
   (or polls) from there.
 - Same ownership rule as GET: another user's run is 404.
 
-Guest chat CLI: `scripts/manual/guest_chat.py --stream` waits on the
-SSE stream instead of polling, prints status transitions as they
-arrive, then fetches the result once. A stream failure (or a result
-row not written yet when the stream ends) falls back to the old
-polling loop. An `INTERRUPTED` terminal prints the pending gated
-calls instead of an answer.

@@ -1,8 +1,7 @@
-# Training — vòng đời fine-tune
+# Training — fine-tune
 
-Scaffold cho vòng đời fine-tune 3 track (xem quy trình đầy đủ trong
-[`docs/fine-tuning-lifecycle.md`](../docs/fine-tuning-lifecycle.md)).
-Hiện tại **chưa có dữ liệu thật** — mọi thứ ở đây chạy được bằng dữ
+Khung fine-tune cho 3 track: embedding, LLM chính (SFT) và tool-use. Agent đang chạy
+không dùng model nào từ đây. **Chưa có dữ liệu thật**: mọi thứ ở đây chạy được bằng dữ
 liệu tổng hợp (ghi rõ `source: "synthetic"`) và sẵn sàng nhận dữ liệu
 thật khi có.
 
@@ -46,7 +45,7 @@ make train-embedding
 make train-llm
 
 # 4. Eval retrieval (CẦN sentence-transformers + model)
-make eval-retrieval
+make eval-retrieval MODEL=<model>
 ```
 
 ## Cái gì chạy được ở đây, cái gì chưa
@@ -63,9 +62,8 @@ make eval-retrieval
 
 ## Placeholder — phải thay trước khi train thật
 
-- `training/configs/embedding.yaml` → `base_model` (xem
-  `docs/fine-tuning-lifecycle.md`, quyết định 1).
-- `training/configs/llm_sft.yaml` → `base_model` (quyết định 2).
+- `training/configs/embedding.yaml` → `base_model`.
+- `training/configs/llm_sft.yaml` → `base_model`.
 - Dữ liệu tổng hợp trong `training/data/` — thay bằng dataset thật
   (cùng schema, `source: "trace"` hoặc `"manual"`).
 - Mock predictor trong `eval_tool_use.py` — thay bằng dự đoán thật.

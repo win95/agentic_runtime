@@ -1,4 +1,4 @@
-.PHONY: install install-requirements run-api run-worker run-beat migrate migrate-users run-user-service run-admin-ui seed-admin test lint docker-up docker-down seed seed-dry-run new-agent seed-agent ingest ingest-dry-run demo eval eval-adversarial eval-real eval-record eval-genai eval-genai-real langgraph-dev gen-synthetic-data eval-tool-use eval-retrieval train-embedding train-llm mlflow-report agent-check eval-retrieval-live
+.PHONY: install install-requirements run-api run-worker run-beat migrate migrate-users run-user-service run-admin-ui seed-admin test lint docker-up docker-down seed seed-dry-run new-agent seed-agent ingest ingest-dry-run demo eval eval-adversarial eval-real eval-record eval-genai eval-genai-real langgraph-dev gen-synthetic-data eval-tool-use eval-retrieval train-embedding train-llm mlflow-report agent-check
 
 # Prefer the project venv when it exists (this checkout), else system python.
 # Absolute when the venv exists: migrate-users cds into
@@ -102,8 +102,10 @@ ingest-dry-run:
 	$(PYTHON) -m services.rag_mcp_server.rag.ingest.run --dry-run
 
 # End-to-end smoke test against a running API (needs the 4 LiteLLM vars).
+# Usage: make demo MISSION=<mission_id> [REQUEST="..."]
 demo:
-	$(PYTHON) scripts/smoke_e2e.py
+	@test -n "$(MISSION)" || (echo "Usage: make demo MISSION=<mission_id> [REQUEST=...]" && exit 1)
+	$(PYTHON) scripts/smoke_e2e.py --mission "$(MISSION)" $(if $(REQUEST),--request "$(REQUEST)")
 
 # Mission eval (scripts/eval_mission.py) on the eval set
 # scripts/eval_sets/<MISSION>.json — Lark tools are fixtures, never the
@@ -139,19 +141,19 @@ eval-genai-real:
 
 # On-demand live-agent check (real LLM, MLflow experiment `agent-check`).
 # Runs ONLY when invoked — no cron, hook, CI or other target calls it.
-#   make agent-check [MISSIONS=system_admin] [TRACKING_URI=sqlite:////tmp/mlruns-agent-check/mlflow.db]
-# See docs/agent-check-pipeline.md.
+#   make agent-check [MISSIONS=<mission_id>] [TRACKING_URI=sqlite:////tmp/mlruns-agent-check/mlflow.db]
+# See scripts/manual/README.md.
 # Host-run check: the MCP server is reached through its published port
 # (docker-compose mcp-tools: 3003:3000), not the in-network address that
-# worker-lark uses. An explicit LARK_MCP_SERVER_URL in .env still wins.
+# the compose worker uses. An explicit LARK_MCP_SERVER_URL in .env still wins.
 AGENT_CHECK_LARK_MCP_URL ?= http://localhost:3003/mcp
 agent-check:
 	$(PYTHON) scripts/manual/agent_check.py --mcp-url lark=$(AGENT_CHECK_LARK_MCP_URL) $(if $(MISSIONS),--missions $(MISSIONS)) $(if $(TRACKING_URI),--tracking-uri $(TRACKING_URI))
 
 # Rebuild the MLflow trace report for one agent's sessions (read-only;
-# needs the MLflow server only). Default agent_lark_me / session prefix
-# lark-; AGENT=<id> SESSION_PREFIX=<prefix> for another agent. Outputs
-# under reports/ (git-ignored).
+# needs the MLflow server only). AGENT=<id> picks one agent (unset =
+# all agents); SESSION_PREFIX=<prefix> overrides the default prefix lark-.
+# Outputs under reports/ (git-ignored).
 mlflow-report:
 	$(PYTHON) scripts/manual/mlflow_report.py $(if $(AGENT),--agent $(AGENT)) $(if $(SESSION_PREFIX),--session-prefix $(SESSION_PREFIX))
 
@@ -159,7 +161,7 @@ mlflow-report:
 langgraph-dev:
 	langgraph dev --allow-blocking
 
-# --- Fine-tuning lifecycle (docs/fine-tuning-lifecycle.md) ---
+# --- Fine-tuning (training/README.md) ---
 # Synthetic data only — no real data yet. Train targets need torch/GPU
 # (pip install -r training/requirements-training.txt on the training
 # machine) and a real base model in training/configs/*.yaml; without
@@ -178,18 +180,6 @@ eval-tool-use: training/data/synthetic_tool_use.jsonl
 eval-retrieval: training/data/synthetic_embedding.jsonl
 	@test -n "$(MODEL)" || (echo "Usage: make eval-retrieval MODEL=<model> [BASELINE=<model>]" && exit 2)
 	$(PYTHON) -m training.embedding.eval_retrieval --data training/data/synthetic_embedding.jsonl --model $(MODEL) $(if $(BASELINE),--baseline-model $(BASELINE)) --no-mlflow
-
-# Phase 5 live retrieval eval: the golden set against the REAL stores
-# (real Qdrant + real Neo4j + real LiteLLM query embeddings). Fails
-# fast with exit code 2 when the embedding config or Qdrant is
-# missing; Neo4j down degrades to a vector-only live run (guardrail
-# 3). The PASS/FAIL verdict uses the Phase 1 exit criterion but is
-# INFORMATIONAL live — exit code is 0 once the eval completes, even
-# on a FAIL. No grid search (live grid re-runs are the user's call).
-# Pass TRACKING_URI=<mlflow uri> to log to MLflow, GOLDEN_SET=<file>
-# for another golden set.
-eval-retrieval-live:
-	$(PYTHON) -m scripts.eval_retrieval_live $(if $(TRACKING_URI),--tracking-uri $(TRACKING_URI)) $(if $(GOLDEN_SET),--golden-set $(GOLDEN_SET))
 
 train-embedding:
 	$(PYTHON) -m training.embedding.train --config training/configs/embedding.yaml

@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 import time
 
-from app.core.db import SessionLocal
 from app.schemas.execution import ExecutionRead
 from app.services import execution_service
+from infra.db import SessionLocal
 from runtime.events import (
     HEARTBEAT_INTERVAL_SECONDS,
     MAX_STREAM_SECONDS,
@@ -15,7 +15,6 @@ from runtime.events import (
     build_event,
     subscribe_execution_events,
 )
-from runtime.execution_error_public import sanitize_from_execution
 
 
 def execution_to_read(execution) -> ExecutionRead:
@@ -29,7 +28,7 @@ def execution_to_read(execution) -> ExecutionRead:
         session_id=execution.session_id,
         user_id=execution.user_id,
         status=execution.status,
-        error=sanitize_from_execution(execution),
+        error=execution.error,
         created_at=execution.created_at,
         started_at=execution.started_at,
         finished_at=execution.finished_at,

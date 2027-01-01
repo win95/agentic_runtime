@@ -8,13 +8,13 @@ from anyio.to_thread import run_sync
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.db import get_async_db
 from app.core.exceptions import require_found
 from app.core.pagination import pagination_limit
 from app.core.security import require_api_key
 from app.dependencies import get_execution_service, get_permission_service
 from app.schemas.permission import PermissionDecision, PermissionRequestRead
 from app.services import execution_service
+from infra.db import get_async_db
 
 router = APIRouter(
     prefix="/permissions", tags=["permissions"], dependencies=[Depends(require_api_key)]

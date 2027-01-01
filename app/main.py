@@ -8,14 +8,12 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app import __version__
-from app.config import settings
-from app.core.db import init_db
 from app.routers import (
     agent_versions,
     agents,
+    chat,
     executions,
     fast_router,
-    guest,
     lark,
     mission_runtimes,
     missions,
@@ -28,7 +26,10 @@ from app.routers import (
     threads,
     tools,
 )
+from app.runtime_ports import install_runtime_ports
 from app.schemas.misc import HealthResponse
+from infra.config import settings
+from infra.db import init_db
 from infra.langsmith_setup import setup_langsmith
 from infra.mlflow_setup import setup_mlflow_tracing
 
@@ -65,6 +66,7 @@ async def lifespan(app: FastAPI):
 
 
 def create_app() -> FastAPI:
+    install_runtime_ports()
     app = FastAPI(title="Agentic Runtime", version=__version__, lifespan=lifespan)
 
     @app.get("/health", response_model=HealthResponse, tags=["health"])
@@ -94,9 +96,9 @@ def create_app() -> FastAPI:
     app.include_router(results.router)
     app.include_router(schedules.router)
     app.include_router(permissions.router)
-    app.include_router(guest.router)
     app.include_router(lark.router)
     app.include_router(fast_router.router)
+    app.include_router(chat.router)
     return app
 
 

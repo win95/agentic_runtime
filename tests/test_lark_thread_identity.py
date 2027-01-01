@@ -224,33 +224,6 @@ def test_merged_input_thread_from_state_and_flush_record():
     assert flushed["root_id"] == "om_r2" and "thread_id" not in flushed
 
 
-def test_router_prompt_renders_previous_assistant_reply():
-    from runtime.router.catalog import build_router_catalog
-    from runtime.router.prompt import build_router_instruction
-    from tests.test_router_prompt import _mission_dict
-
-    catalog = build_router_catalog(_mission_dict(), {"message": "x", "chat_id": "c"})
-    messages = build_router_instruction(
-        mission_id="agent_lark_me_mission",
-        mission_objective="bot",
-        catalog=catalog,
-        message_text="Base id: DCE0abc",
-        chat_id="oc_1",
-        chat_type="p2p",
-        pending_turns=[
-            {"kind": "fast", "text": "đọc dữ liệu base", "at": "t1",
-             "reply": "Bạn cần tôi đọc dữ liệu từ Base nào?"},
-            {"kind": "held", "text": "còn nữa", "at": "t2"},
-        ],
-    )
-    text = messages[1].content
-    assert "đọc dữ liệu base" in text
-    assert "you replied" in text
-    assert "Bạn cần tôi đọc dữ liệu từ Base nào?" in text
-    # Only fast turns carry a reply.
-    assert text.count("you replied:") == 1
-
-
 # --- flow history ------------------------------------------------------------
 
 def _lark_skill_map():
@@ -259,17 +232,6 @@ def _lark_skill_map():
     text = (ROOT / "skills/agent-lark/SKILL.md").read_text(encoding="utf-8")
     front = yaml.safe_load(text.split("---")[1])
     return parse_skill_map(front, "agent-lark")
-
-
-def test_every_agent_lark_flow_node_gets_history():
-    skill_map = _lark_skill_map()
-    assert skill_map is not None
-    assert skill_map.route_history_tokens and skill_map.route_history_tokens > 0
-    for node in skill_map.nodes:
-        if node.id == "route":
-            continue
-        assert isinstance(node.history_tokens, int), node.id
-        assert 0 < node.history_tokens <= 4096, node.id
 
 
 # --- identity enrichment -----------------------------------------------------

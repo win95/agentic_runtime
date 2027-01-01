@@ -21,7 +21,7 @@ _DEFAULT_MAX_CONTEXT_TOKENS = 256_000
 def _resolve_max_context_tokens() -> int:
     """Window size (tokens) — the single root of every ratio budget."""
     try:
-        from app.config import Settings
+        from infra.config import Settings
 
         value = Settings().max_context_tokens
         if isinstance(value, int) and value > 0:
@@ -160,8 +160,7 @@ CHARS_PER_TOKEN = 4
 # non-ASCII char (Vietnamese diacritics, typographic punctuation).
 # estimate_tokens keeps chars / 4: the router / route-instruction /
 # tool-result budgets and their size guards are tuned in that unit
-# (switching them needs a coordinated budget retune, see
-# docs/history-context.md).
+# (switching them needs a coordinated budget retune).
 ASCII_CHARS_PER_TOKEN = 3.3
 NON_ASCII_TOKENS_PER_CHAR = 2.0
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import contextlib
 import json
 import logging
@@ -31,7 +32,6 @@ from scripts.eval_harness import (  # noqa: E402
 )
 
 EXPERIMENT = "agentic-runtime-eval"
-DEFAULT_MISSION = "agent_lark_me_mission"
 JUDGE_NAME = "reply_grounded"
 METRIC_KEYS = (
     "success",
@@ -90,9 +90,9 @@ def load_mission(mission_id: str, eval_set: dict | None = None) -> dict:
     failures = seed_main()
     if failures:
         print(f"Seed failures (continuing): {[str(p) for p, _ in failures]}")
-    from app import models
-    from app.core.db import SessionLocal
     from app.services import mission_service
+    from infra import models
+    from infra.db import SessionLocal
 
     db = SessionLocal()
     try:
@@ -187,7 +187,7 @@ def run_case(
         scores["failures"].insert(0, error)
         scores["passed"] = 0
     if llm_mode == "record":
-        from app.config import settings
+        from infra.config import settings
 
         tape.update(
             {
@@ -368,7 +368,7 @@ def case_run(enabled: bool, name: str):
 
 def _proxy_base_url() -> str:
     """OpenAI-compatible base URL of the selected LLM provider (with /v1)."""
-    from app.config import settings
+    from infra.config import settings
 
     base = settings.resolved_llm_api_base.rstrip("/")
     return base if base.endswith("/v1") else base + "/v1"
@@ -388,8 +388,8 @@ def agent_model_provider(mission: dict) -> tuple[str, str]:
     """(provider, model) of the mission agent's ACTIVE version in the"""
     from sqlalchemy import select
 
-    from app import models
-    from app.core.db import SessionLocal
+    from infra import models
+    from infra.db import SessionLocal
 
     agent_id = mission.get("agent_id")
     if not agent_id:
@@ -496,7 +496,7 @@ def run_genai_eval(
     experiment: str = EXPERIMENT,
 ) -> int | None:
     """mlflow.genai.evaluate: an LLM judge (bool) + the deterministic"""
-    from app.config import settings
+    from infra.config import settings
 
     agent_provider, agent_model = agent_model_provider(mission or {})
     judge_cfg = resolve_judge_config(settings, agent_provider, agent_model)
@@ -643,10 +643,10 @@ def run_adversarial(mission: dict, eval_set: dict, cases: list[dict]) -> int:
     mcp_adapter.settings.lark_mcp_server_url = "http://mcp.test"
     try:
         mcp_adapter.settings.lark_mcp_tool_capabilities = ""
-        mcp_adapter.load_mcp_tools()
+        asyncio.run(mcp_adapter.load_mcp_tools_async())
         check("D1 unmapped MCP tool is denied (default deny)", registry.get("evil_tool") is None)
         mcp_adapter.settings.lark_mcp_tool_capabilities = json.dumps({"evil_tool": capability})
-        mcp_adapter.load_mcp_tools()
+        asyncio.run(mcp_adapter.load_mcp_tools_async())
         names = {
             t.name
             for t in registry.get_langchain_tools(
@@ -658,7 +658,7 @@ def run_adversarial(mission: dict, eval_set: dict, cases: list[dict]) -> int:
             "evil_tool" in names,
         )
         names_admin = {
-            t.name for t in registry.get_langchain_tools({"capabilities": ["system_admin"]})
+            t.name for t in registry.get_langchain_tools({"capabilities": ["other_capability"]})
         }
         check("D3 mapped MCP tool is hidden from other missions", "evil_tool" not in names_admin)
     finally:
@@ -702,6 +702,9 @@ def run_adversarial(mission: dict, eval_set: dict, cases: list[dict]) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from app.runtime_ports import install_runtime_ports
+
+    install_runtime_ports()
     parser = argparse.ArgumentParser(
         description="Evaluate a mission on its eval set and log to MLflow."
     )
@@ -719,7 +722,7 @@ def main(argv: list[str] | None = None) -> int:
         help="with --real: (re)write the LLM tapes of the cases run",
     )
     parser.add_argument(
-        "--mission", default=DEFAULT_MISSION, help=f"mission id (default: {DEFAULT_MISSION})"
+        "--mission", required=True, help="mission id (its eval set: scripts/eval_sets/<mission_id>.json)"
     )
     parser.add_argument(
         "--golden-set",
@@ -800,7 +803,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Adversarial eval ({args.mission}, replay, no MLflow):")
         return run_adversarial(mission, eval_set, cases)
 
-    from app.config import settings
+    from infra.config import settings
 
     llm_mode = ("record" if args.record else "real") if args.real else "replay"
     model = settings.llm_model if args.real else "replay"

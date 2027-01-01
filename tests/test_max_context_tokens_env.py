@@ -2,7 +2,7 @@
 
 Proves the window in ``runtime/context_budget.py`` follows the
 ``MAX_CONTEXT_TOKENS`` env var (via ``Settings.max_context_tokens``,
-``app/config.py``) and that every share-based budget rescales with it,
+``infra/config.py``) and that every share-based budget rescales with it,
 while the fixed caps do not move. No live LLM needed.
 
 How it works: the window is resolved ONCE at import time (see
@@ -18,7 +18,7 @@ import importlib
 
 import pytest
 
-from app.config import Settings
+from infra.config import Settings
 
 
 @pytest.fixture()

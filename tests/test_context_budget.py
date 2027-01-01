@@ -1,5 +1,7 @@
 """Context window budget (Phương án A) tests — no live LLM needed."""
 
+import asyncio
+
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 from runtime.context_budget import (
@@ -130,7 +132,7 @@ def test_trim_text_to_token_budget_drops_oldest_lines_first():
 
 
 def test_build_chat_model_sets_output_reserve():
-    from app.config import Settings
+    from infra.config import Settings
     from runtime.llm_factory import build_chat_model
 
     cfg = Settings(
@@ -170,7 +172,7 @@ def test_before_model_trims_long_history_through_real_graph():
         model=model, tools=[], system_prompt="test", middleware=[middleware]
     )
     history = _history(45)
-    result = agent.invoke({"messages": history})
+    result = asyncio.run(agent.ainvoke({"messages": history}))
     assert middleware.trimmed_messages > 0
     assert middleware.trimmed_tokens > 0
     contents = [getattr(m, "content", "") or "" for m in result["messages"]]

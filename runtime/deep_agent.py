@@ -62,9 +62,9 @@ def allowed_builtin_tool_names(
     harness: MissionHarness | None = None,
 ) -> set[str]:
     """Built-in deepagents tool names that may appear in ``actions_taken``."""
-    from runtime.harness.registry import mission_denies_builtin_tools
+    from runtime.harness.registry import effective_harness
 
-    if mission_denies_builtin_tools(mission_id, execution_config, harness=harness):
+    if effective_harness(mission_id, execution_config, harness=harness).builtin_tools.deny:
         return set()
     names = set(BUILTIN_TOOL_NAMES)
     if not sandbox_enabled:
@@ -80,9 +80,9 @@ def builtin_tools_exclusion(
     agent=None,
 ):
     """_ToolExclusionMiddleware hiding deepagents built-ins, or None"""
-    from runtime.harness.registry import mission_denies_builtin_tools
+    from runtime.harness.registry import effective_harness
 
-    if mission_denies_builtin_tools(mission_id, execution_config, harness=harness):
+    if effective_harness(mission_id, execution_config, harness=harness).builtin_tools.deny:
         excluded = BUILTIN_TOOL_NAMES
     else:
         excluded = frozenset(getattr(agent, "hidden_builtin_tools", None) or ())
@@ -93,10 +93,10 @@ def builtin_tools_exclusion(
     middleware = _ToolExclusionMiddleware(excluded=excluded)
     # Only the agent-class default may be relaxed per flow (a node that
     # lists a hidden built-in, e.g. `task`, gets it back in that flow);
-    # a harness deny (hotel) is a policy and never relaxed.
-    middleware.agent_class_default = not mission_denies_builtin_tools(
+    # a harness deny is a policy and never relaxed.
+    middleware.agent_class_default = not effective_harness(
         mission_id, execution_config, harness=harness
-    )
+    ).builtin_tools.deny
     return middleware
 
 
@@ -112,9 +112,12 @@ def _subagents_inherit_main_middleware(
 
     from runtime.hooks.middleware import HookMiddleware
 
-    parent_hook = next(
-        (m for m in middleware if isinstance(m, HookMiddleware) and not m.subagent_mode),
-        None,
+    # Top-level hook first, else a subagent-mode one (the worker): without
+    # it deepagents adds its default GP subagent with NO hook enforcement.
+    parent_hook = min(
+        (m for m in middleware if isinstance(m, HookMiddleware)),
+        key=lambda m: m.subagent_mode,
+        default=None,
     )
     if parent_hook is None:
         return None
@@ -131,7 +134,7 @@ def _subagents_inherit_main_middleware(
     return [spec]
 
 
-# Worker subagent (agent_lark_worker, B3 — CompiledSubAgent with its own
+# Worker subagent (B3 — CompiledSubAgent with its own
 # sandbox backend). The worker is compiled separately and passed to the
 # calling agent as a CompiledSubAgent (deepagents keeps a compiled
 # runnable's own backend — a plain subagent dict would share the

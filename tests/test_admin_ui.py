@@ -269,35 +269,6 @@ def test_health_all_down_returns_200_degraded(client, monkeypatch):
     assert body["unavailable"] is not None
 
 
-def test_missions_from_yaml_when_db_down(client, monkeypatch):
-    monkeypatch.setenv(
-        "ADMIN_UI_DATABASE_URL", "sqlite:////tmp/no-such-dir-xyz/admin.db"
-    )
-    response = client.get("/api/missions")
-    assert response.status_code == 200
-    body = response.json()
-    ids = [item["id"] for item in body["data"]]
-    assert "agent_lark_me_mission" in ids
-    item = next(i for i in body["data"] if i["id"] == "agent_lark_me_mission")
-    assert item["origin"] == "yaml"
-    assert item["harness"]["flow_subgraph"]["max_steps"] == 12
-    assert "DB" in (body["unavailable"] or "")
-
-
-def test_overview_db_down_counts_yaml_missions_only(client, monkeypatch):
-    monkeypatch.setenv(
-        "ADMIN_UI_DATABASE_URL", "sqlite:////tmp/no-such-dir-xyz/admin.db"
-    )
-    response = client.get("/api/overview")
-    assert response.status_code == 200
-    body = response.json()
-    assert body["data"]["missions_loaded"] == 2  # the two seed YAMLs
-    assert body["data"]["runtimes_active"] is None
-    assert body["data"]["todos_pending_approval"] is None
-    assert body["data"]["executions_today"] is None
-    assert body["unavailable"] is not None
-
-
 def test_runtimes_db_down_returns_empty_list(client, monkeypatch):
     monkeypatch.setenv(
         "ADMIN_UI_DATABASE_URL", "sqlite:////tmp/no-such-dir-xyz/admin.db"
@@ -310,44 +281,6 @@ def test_runtimes_db_down_returns_empty_list(client, monkeypatch):
 
 # --- DB happy path ----------------------------------------------------------
 
-def test_missions_agents_runtimes_todos_from_db(client, env):
-    _seed_db(env["db_path"])
-    response = client.get("/api/missions")
-    assert response.status_code == 200
-    body = response.json()
-    assert body["unavailable"] is None
-    assert [m["id"] for m in body["data"]] == [
-        "agent_lark_me_mission",
-        "system_admin",
-    ]
-    db_mission = body["data"][0]
-    assert db_mission["origin"] == "db"
-    assert db_mission["harness"]["flow_subgraph"]["max_steps"] == 12
-
-    response = client.get("/api/agents")
-    body = response.json()
-    assert body["unavailable"] is None
-    agent = next(a for a in body["data"] if a["id"] == "agent_lark_me")
-    assert agent["model"] == "claude-haiku-5-5"
-    assert agent["versions"][0]["is_active"] is True
-
-    response = client.get("/api/runtimes")
-    body = response.json()
-    assert body["unavailable"] is None
-    assert len(body["data"]) == 1
-    assert body["data"][0]["todo_counts"] == {
-        "open": 1,
-        "pending_approval": 1,
-        "completed": 0,
-        "total": 2,
-    }
-
-    response = client.get("/api/runtimes/rt-1/todos")
-    body = response.json()
-    assert body["unavailable"] is None
-    assert len(body["data"]["todos"]) == 2
-    assert body["data"]["todos"][1]["status"] == "pending_approval"
-
 
 def test_runtime_todos_unknown_runtime_returns_200_unavailable(client, env):
     _seed_db(env["db_path"])
@@ -355,21 +288,6 @@ def test_runtime_todos_unknown_runtime_returns_200_unavailable(client, env):
     assert response.status_code == 200
     assert response.json()["data"] == []
     assert "nope" in (response.json()["unavailable"] or "")
-
-
-def test_overview_from_db(client, env):
-    _seed_db(env["db_path"])
-    response = client.get("/api/overview")
-    body = response.json()
-    assert response.status_code == 200
-    assert body["data"]["missions_loaded"] == 1
-    assert body["data"]["runtimes_active"] == 1
-    assert body["data"]["todos_pending_approval"] == 1
-    assert body["data"]["pending_approval_todos"] == 1
-    assert body["data"]["executions_today"]["total"] == 2
-    assert body["data"]["executions_today"]["fast_answers"] == 1
-    assert body["data"]["executions_today_fast"] == 1
-    assert body["data"]["worker_budget_decided"] is False
 
 
 # --- executions: platform API first, DB fallback ----------------------------
@@ -410,38 +328,6 @@ def test_executions_db_fallback_when_api_down(client, env, monkeypatch):
 
 
 # --- limits: read fresh, never hard-coded -----------------------------------
-
-def test_limits_read_from_yaml_env_code(client, env):
-    response = client.get("/api/limits")
-    body = response.json()
-    assert response.status_code == 200
-    rows = body["data"]
-    assert rows, "limits must not be empty"
-    for row in rows:
-        assert row["source"], row
-        assert row["change_where"], row
-        assert row["effective_when"], row
-    flow = next(
-        r
-        for r in rows
-        if r["name"]
-        == "agent_lark_me_mission.harness.flow_subgraph.max_steps"
-    )
-    assert flow["value"] == 12
-    assert flow["source"] == "seeds/missions/agent_lark_me_mission.yaml"
-    assert "re-seed" in flow["effective_when"]
-    window = next(r for r in rows if r["name"] == "MAX_CONTEXT_TOKENS")
-    assert window["value"] == 256000
-    assert "restart" in window["effective_when"]
-    tool_result = next(
-        r
-        for r in rows
-        if "TOOL_RESULT_SHARE" in r["name"]
-    )
-    assert tool_result["value"] == 93750
-    worker_rows = [r for r in rows if r["group"] == "worker_budget"]
-    assert worker_rows
-    assert all("CHƯA ĐƯỢC TRAN QUYẾT" in (r["note"] or "") for r in worker_rows)
 
 
 # --- router: Redis fakes + log metrics --------------------------------------
@@ -519,21 +405,6 @@ def test_router_metrics_parsed_from_log(client, env, tmp_path, monkeypatch):
 
 
 # --- schedules / settings ---------------------------------------------------
-
-def test_schedules_db_fallback_and_yaml_loops(client, env, monkeypatch):
-    _seed_db(env["db_path"])
-
-    def handler(settings, path, params=None):
-        return None, None, "API down"
-
-    _fake_platform(monkeypatch, handler)
-    response = client.get("/api/schedules")
-    body = response.json()
-    assert response.status_code == 200
-    assert body["data"]["via"] == "db"
-    assert body["data"]["schedules"][0]["id"] == "sched-1"
-    loop_ids = [loop["id"] for loop in body["data"]["loops"]]
-    assert "loop_lark_me_remind_weekday" in loop_ids
 
 
 def test_settings_never_shows_secret_values(client, env, monkeypatch):

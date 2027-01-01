@@ -17,7 +17,7 @@ class ExecutionCreate(BaseModel):
     session_id: str | None = Field(
         default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$"
     )
-    # Admin-asserted owner (agent_lark_me, D-LARK-11): the Lark frame
+    # Admin-asserted owner (Lark user sync, D-LARK-11): the Lark frame
     # syncs the sender to a platform user and binds the run to them.
     # Accepted ONLY for service-key calls (user is None) — a JWT user
     # cannot assert someone else's id; their own sub always wins.
