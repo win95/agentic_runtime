@@ -1,25 +1,4 @@
-"""Register (deploy) an agent version (Option C).
-
-Snapshots an agent's full config — system prompt, model, temperature,
-allowed tools, and the tool manifest — as a new immutable
-AgentVersion, and activates it (unless --no-activate). A later change
-to the agent YAML (or to a tool's description) produces a new version;
-rollback is activating an older one:
-
-    python scripts/register_agent_version.py --agent-id admin_bot
-    python scripts/register_agent_version.py --all
-    python scripts/register_agent_version.py --agent-id fault_investigator --no-activate
-
-Options:
-  --prompt-text-file PATH  use this file's text as the prompt instead
-                           of the YAML's system_prompt.
-  --register-prompt        also register the prompt in the MLflow Prompt
-                           Registry first (via scripts/register_prompts.py)
-                           and record its version on the snapshot.
-
-The agent row is re-upserted from its YAML first, so editing the YAML
-and running this script is the whole deploy flow.
-"""
+"""Register (deploy) an agent version (Option C)."""
 
 from __future__ import annotations
 
@@ -30,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.core.db import SessionLocal, init_db  # noqa: E402
+from infra.db import SessionLocal, init_db  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
@@ -40,7 +19,7 @@ BASE = Path(__file__).resolve().parents[1] / "seeds" / "agents"
 
 def _upsert_agent_from_yaml(db, agent_id: str):
     """Re-read the agent YAML into the agents table. Returns the row."""
-    from app import models
+    from infra import models
     from seeds.load_missions import load_agent_file
 
     path = BASE / f"{agent_id}.yaml"

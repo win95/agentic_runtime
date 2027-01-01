@@ -1,13 +1,8 @@
-"""Settings for the user service — everything comes from the environment.
-
-The service is self-contained: it reads only its own env vars and never
-imports the platform app. The JWT secret is the ONE value shared with
-the platform API (``JWT_SECRET``): the service signs tokens with it, the
-API verifies them. Keep the two values identical wherever both run.
-"""
+"""Settings for the user service — everything comes from the environment."""
 
 from __future__ import annotations
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -23,11 +18,21 @@ class Settings(BaseSettings):
         "postgresql+psycopg://postgres:postgres@localhost:5432/user_service"
     )
 
-    # Shared with the platform API (app/config.py: jwt_secret). Empty =
+    # Shared with the platform API (infra/config.py: jwt_secret). Empty =
     # JWT auth is not configured; login refuses to issue tokens.
     jwt_secret: str = ""
     jwt_algorithm: str = "HS256"
     jwt_expire_hours: int = 24
+
+    # Service-to-service key shared with the platform API
+    # (infra/config.py: user_service_api_key). The platform calls the
+    # admin identity endpoints with it (X-Service-Key). Empty = every
+    # service-key call fails closed. Must match in both services' env,
+    # like JWT_SECRET.
+    service_api_key: str = Field(
+        default="",
+        validation_alias=AliasChoices("USER_SERVICE_API_KEY", "SERVICE_API_KEY"),
+    )
 
     # Redis for rate limiting (login/register) — db 2, separate from
     # the platform's Celery broker (db 0) and result backend (db 1).

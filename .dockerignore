@@ -1,0 +1,33 @@
+# Every image builds from the repo root (docker-compose*.yml). Images copy
+# whole folders (services/, runtime/), so secrets are kept out here.
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.*.example
+**/secrets
+**/*.pem
+**/*.key
+
+.git
+.venv
+.idea
+.vscode
+.cursor
+.archify
+.langgraph_api
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.ruff_cache
+**/node_modules
+*.egg-info
+
+# Local data and what no image copies
+*.db
+*.pdf
+*.csv
+/docs
+/mlruns
+/reports
+/tests
+/training

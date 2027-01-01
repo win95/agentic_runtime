@@ -1,11 +1,8 @@
-"""Auth dependencies for the user service's own routes.
-
-Bearer JWT -> User row (must exist and be active). Admin routes add a
-role check on top. A disabled user fails auth the same way an unknown
-token does — no information leaks about which one it was.
-"""
+"""Auth dependencies for the user service's own routes."""
 
 from __future__ import annotations
+
+import secrets
 
 import jwt
 from fastapi import Depends, Header, HTTPException
@@ -41,3 +38,16 @@ def require_admin(user: User = Depends(get_current_user)) -> User:
     if user.role != "admin":
         raise HTTPException(status_code=403, detail="Admin role required")
     return user
+
+
+def require_service_key(
+    x_service_key: str | None = Header(default=None),
+) -> None:
+    """Service-to-service auth for the platform (agent_lark_me sync)."""
+    expected = settings.service_api_key
+    if not expected:
+        raise HTTPException(
+            status_code=401, detail="USER_SERVICE_API_KEY is not configured"
+        )
+    if not x_service_key or not secrets.compare_digest(x_service_key, expected):
+        raise HTTPException(status_code=401, detail="Invalid or missing service key")

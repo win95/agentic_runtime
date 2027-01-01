@@ -1,28 +1,4 @@
-"""Execution tracing context: LangSmith metadata/tags + MLflow run tags.
-
-Session traceability (docs/sessions.md): every execution carries its
-``session_id`` into the observability layer, so one session's turns can
-be followed across LangSmith and MLflow.
-
-- LangSmith: the values built here go into the LangChain ``RunnableConfig``
-  (``metadata`` + ``tags``) of both ``graph.invoke`` (``run_mission``) and
-  the Deep Agent invoke (``run_deep_agent``). LangChain propagates config
-  metadata/tags to child runs, so the whole trace tree of an execution
-  carries them. Filter in the LangSmith UI by metadata ``session_id`` or
-  by the tag ``session:<id>``.
-- MLflow: ``mlflow.langchain.autolog`` traces carry no session tag of
-  their own, but a trace created inside an active run is linked to it
-  (``trace_metadata["mlflow.sourceRun"] == run_id`` — verified against
-  MLflow 3.18.0 with a sqlite tracking store). ``mlflow_execution_run``
-  therefore opens one nested run per execution, tagged with
-  ``session_id`` / ``execution_id`` / ``mission_id`` / ``agent_id``.
-  In the MLflow UI, search runs by ``tags.session_id``; the run's traces
-  follow via the sourceRun link.
-
-Tracing is observability only and must never break a run: the MLflow
-wrapper is best-effort (tracing off, mlflow missing, or the tracking
-server unreachable all degrade to a plain invoke with a warning).
-"""
+"""Execution tracing context: LangSmith metadata/tags + MLflow run tags."""
 
 from __future__ import annotations
 
@@ -41,11 +17,7 @@ def build_run_metadata(
     agent_id: str | None = None,
     session_id: str | None = None,
 ) -> dict[str, str]:
-    """LangSmith run metadata for one execution.
-
-    Only string values (LangSmith metadata must be JSON-serializable);
-    absent values are omitted rather than sent as empty strings.
-    """
+    """LangSmith run metadata for one execution."""
     metadata: dict[str, str] = {"execution_id": execution_id}
     if mission_id:
         metadata["mission_id"] = mission_id
@@ -73,19 +45,89 @@ def build_run_tags(
 
 
 @contextlib.contextmanager
+def mlflow_router_trace(
+    session_id: str, mission_id: str
+) -> Iterator[object | None]:
+    """One MLflow trace per router turn (all three decisions)."""
+    if not is_mlflow_tracing_enabled():
+        yield None
+        return
+    try:
+        import mlflow
+    except Exception as exc:  # noqa: BLE001 — tracing must never break the app
+        logger.warning("MLflow unavailable (%s); router turn untraced.", exc)
+        yield None
+        return
+    span_cm = None
+    try:
+        span_cm = mlflow.start_span(
+            name="router.route",
+            attributes={
+                "component": "router",
+                "mission_id": mission_id,
+                "session_id": session_id,
+            },
+        )
+        span = span_cm.__enter__()
+        try:
+            mlflow.update_current_trace(
+                session_id=session_id, tags={"mission_id": mission_id}
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not tag router trace (%s).", exc)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not start router trace (%s).", exc)
+        yield None
+        return
+    try:
+        yield span
+    finally:
+        # End the span by hand (same reason as mlflow_execution_run).
+        try:
+            span_cm.__exit__(None, None, None)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not end router trace (%s).", exc)
+
+
+def set_router_trace_result(
+    span: object | None,
+    *,
+    decision: str,
+    flow_id: str | None = None,
+    execution_id: str | None = None,
+    ms: float | None = None,
+) -> None:
+    """Record the router decision on a live router trace."""
+    if span is None:
+        return
+    try:
+        span.set_attribute("decision", decision)
+        if flow_id:
+            span.set_attribute("flow_id", flow_id)
+        if execution_id:
+            span.set_attribute("execution_id", execution_id)
+        if ms is not None:
+            span.set_attribute("duration_ms", round(float(ms), 1))
+        tags = {"decision": decision}
+        if flow_id:
+            tags["flow_id"] = flow_id
+        if execution_id:
+            tags["execution_id"] = execution_id
+        import mlflow
+
+        mlflow.update_current_trace(tags=tags)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not record router trace result (%s).", exc)
+
+
+@contextlib.contextmanager
 def mlflow_execution_run(
     execution_id: str,
     mission_id: str,
     agent_id: str | None = None,
     session_id: str | None = None,
 ) -> Iterator[object | None]:
-    """Open one nested MLflow run per execution, tagged for traceability.
-
-    Yields the active run, or ``None`` when MLflow tracing is off or the
-    run could not be started. Never raises: a tracing failure degrades
-    to an untagged execution (autolog traces still land in the
-    experiment, just without the session link).
-    """
+    """Open one nested MLflow run per execution, tagged for traceability."""
     if not is_mlflow_tracing_enabled():
         yield None
         return

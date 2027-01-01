@@ -1,20 +1,4 @@
-"""Smoke test end-to-end (stdlib + httpx only).
-
-Checks the 4 required LiteLLM env vars, POSTs a fault_analysis execution
-for asset O21 (Oct 2026) to the API, polls until a terminal status, then
-prints status, root causes, evidence count and report location.
-
-The env vars are read from a ``.env`` file at the repo root when present
-(stdlib parser below — no python-dotenv dependency), so `make demo`
-works without exporting them by hand. Vars already in the environment
-always win over the file.
-
-Usage:
-    python scripts/smoke_e2e.py [--api-base http://localhost:8000]
-    make demo
-
-Exits non-zero on missing env, API error, failed execution or timeout.
-"""
+"""Smoke test end-to-end (stdlib + httpx only)."""
 
 from __future__ import annotations
 
@@ -32,14 +16,7 @@ POLL_INTERVAL_SECONDS = 5
 
 
 def load_dotenv(path: Path | None = None) -> Path | None:
-    """Load KEY=VALUE lines from a .env file into os.environ (stdlib only).
-
-    Searches upward from this script (``scripts/.env`` first, then the
-    repo root). Existing environment variables are never overwritten;
-    blank lines, comments and lines without ``=`` are skipped; a leading
-    ``export `` and matching surrounding quotes are stripped. Returns
-    the file loaded, or None when no .env was found.
-    """
+    """Load KEY=VALUE lines from a .env file into os.environ (stdlib only)."""
     start = Path(path) if path is not None else Path(__file__).resolve().parent
     candidates = [start, *start.parents]
     for directory in candidates:
@@ -75,6 +52,9 @@ def main() -> int:
         default=os.environ.get("API_BASE", "http://localhost:8000"),
         help="API base URL (default: $API_BASE or http://localhost:8000)",
     )
+    parser.add_argument("--mission", required=True, help="mission id to run")
+    parser.add_argument("--request", default="ping",
+                        help='execution input {"request": ...} (default: ping)')
     parser.add_argument(
         "--timeout",
         type=int,
@@ -90,14 +70,7 @@ def main() -> int:
               "LLM_MODEL, EMBEDDING_MODEL.")
         return 2
 
-    payload = {
-        "mission_id": "fault_analysis",
-        "input": {
-            "asset_id": "O21",
-            "start_date": "2026-10-01",
-            "end_date": "2026-10-31",
-        },
-    }
+    payload = {"mission_id": args.mission, "input": {"request": args.request}}
     headers = {}
     if os.environ.get("API_KEY"):
         headers["X-API-Key"] = os.environ["API_KEY"]
@@ -138,7 +111,7 @@ def main() -> int:
     output = result.get("output") or {}
     evidence = result.get("evidence") or []
     print(f"\nStatus: {status}")
-    print(f"Root causes: {output.get('root_causes') or []}")
+    print(f"Answer: {str(output.get('answer') or '')[:500]}")
     print(f"Evidence items: {len(evidence)}")
     print(f"Report location: {output.get('report_location') or output.get('report_storage')}")
     if status != "SUCCEEDED":

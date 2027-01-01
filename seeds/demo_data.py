@@ -1,27 +1,4 @@
-"""Demo seed data — real rows in real stores, not hardcoded stub returns.
-
-Assets: O21, O22, O23 and O24, October 2026. O21 is the original
-passenger elevator in building B1 (8 fault_history rows, 6
-maintenance_records rows, 62 sensor readings, 6 technical documents,
-5 relations) — it is UNTOUCHED: the classic eval cases and several
-tests depend on its exact rows. O22 is a second elevator in the new
-building B2 (2 faults, 1 maintenance row, 6 sensor readings, one
-temperature spike coherent with its F-206 fault). O23 is a healthy
-elevator in B2 (no faults, no maintenance — it exercises the
-skill-map "no faults → maintenance → skip sensors" branch). O24 is
-a maintenance-only elevator in B2 (no faults, 2 maintenance rows).
-O20 is a retired (archived) elevator in B1, present only in the
-ontology seed — it has no faults, maintenance or sensor rows.
-
-- PostgreSQL: 10 fault_history rows + 9 maintenance_records rows +
-  76 sensor readings in total.
-- Qdrant: 7 technical documents, embedded with the configured model.
-- Ontology (PG + Neo4j): 15 asset relations via canonical write +
-  projection, plus Document nodes linked by DOCUMENTED_BY.
-
-All seed functions are idempotent: re-running them changes nothing
-(deterministic ids / MERGE / point-id skip).
-"""
+"""Demo seed data — real rows in real stores, not hardcoded stub returns."""
 
 from __future__ import annotations
 
@@ -129,7 +106,6 @@ FAULTS = [
         "technician": "Tran Thi B",
         "action": "Inspected all safety switches; replaced faulty pit switch.",
     },
-    # --- Asset O22 (passenger elevator, building B2) ----------------------
     {
         "id": "fh-o22-001",
         "asset_id": "O22",
@@ -207,7 +183,6 @@ MAINTENANCE = [
         "technician": "Tran Thi B",
         "notes": "Follow-up to safety trip F-103.",
     },
-    # --- Asset O22 (building B2) ------------------------------------------
     {
         "id": "mr-o22-001",
         "asset_id": "O22",
@@ -216,7 +191,6 @@ MAINTENANCE = [
         "technician": "Le Van C",
         "notes": "Follow-up to overheating F-206.",
     },
-    # --- Asset O24 (maintenance-only, building B2) ------------------------
     {
         "id": "mr-o24-001",
         "asset_id": "O24",
@@ -377,14 +351,7 @@ RELATIONS = [
 
 
 def _sensor_readings() -> list[dict]:
-    """Daily O21 readings for October 2026, deterministic (no randomness).
-
-    Two metrics, one reading each at noon: motor temperature (C) and
-    vibration (mm/s). The spikes are coherent with the fault rows: the
-    motor runs hot 5–8 Oct (92C on 7 Oct = F-204) and cools after the
-    8 Oct service; vibration exceeds the 4.5 mm/s limit 18–20 Oct (6.8
-    on 19 Oct = F-205) and settles after the 21 Oct rebalancing.
-    """
+    """Daily O21 readings for October 2026, deterministic (no randomness)."""
     temp_spike = {5: 78.5, 6: 85.0, 7: 92.0, 8: 80.0, 9: 74.0}
     vib_spike = {18: 5.4, 19: 6.8, 20: 5.0, 21: 3.6}
     rows = []
@@ -450,7 +417,7 @@ SENSOR_READINGS = _sensor_readings()
 
 def seed_postgres_demo(db) -> dict:
     """Upsert demo fault + maintenance + sensor rows (idempotent by fixed ids)."""
-    from app.models import FaultHistory, MaintenanceRecord, SensorReading
+    from infra.models import FaultHistory, MaintenanceRecord, SensorReading
 
     for row in FAULTS:
         db.merge(FaultHistory(**row))
@@ -470,48 +437,11 @@ def seed_postgres_demo(db) -> dict:
     }
 
 
-def seed_qdrant_demo(embeddings=None) -> dict:
-    """Embed + upsert the 7 technical documents (with payload node links).
-
-    The collection is created only if missing, with the dimension measured
-    from a probe embedding of the configured model. Documents already
-    present are skipped.
-    """
-    from infra.qdrant_client import ensure_collection, probe_dimension, upsert_documents
-
-    dim = probe_dimension(embeddings=embeddings)
-    created = ensure_collection(dim)
-    result = upsert_documents(DOCUMENTS, embeddings=embeddings)
-    logger.info(
-        "Qdrant seed: collection %s, dim=%d, upserted=%d, skipped=%d",
-        created,
-        dim,
-        result["upserted"],
-        result["skipped"],
-    )
-    return {"collection": created, "dim": dim, **result}
-
-
-def seed_falkor_demo() -> dict:
-    """Seed ontology relations (legacy entrypoint name)."""
-    from seeds.seed_ontology_demo import seed_ontology_demo
-
-    return seed_ontology_demo()
-
-
 def seed_tools_demo(db) -> dict:
-    """Mirror the code registry into the `tools` table (idempotent).
-
-    The registry stays the permission source of truth — the DB rows only
-    make GET /tools/db return the same 17 tools the runtime sees. The
-    input schema is the langchain args JSON schema when obtainable,
-    otherwise {} (the registry's ``args`` dict holds pydantic field
-    objects, which are not JSON-serializable).
-    """
+    """Mirror the code registry into the `tools` table (idempotent)."""
     # Lazy import: importing the tool modules registers them.
-    import runtime.tools.admin_tools  # noqa: F401
-    import runtime.tools.fault_tools  # noqa: F401
-    from app.models import Tool
+    import runtime.tools  # noqa: F401
+    from infra.models import Tool
     from runtime.tools.registry import registry
 
     count = 0
@@ -536,7 +466,7 @@ def seed_tools_demo(db) -> dict:
             retry_count=entry.retry_count,
             # The registry is the source of truth for read_only; the DB
             # row must mirror it, otherwise GET /tools/db reports every
-            # tool (including the admin write tools) as read-only.
+            # tool as read-only.
             read_only=entry.read_only,
             is_active=True,
         ))
@@ -547,16 +477,9 @@ def seed_tools_demo(db) -> dict:
 
 
 def seed_policies_demo(db) -> dict:
-    """Seed one default tenant policy (idempotent).
-
-    Tenant "default" may use every registered capability and tool, up to
-    100 executions/day. Real per-tenant policies replace this row; the
-    policy table is metadata until the auth/tenant work (roadmap Step 2)
-    enforces it.
-    """
-    import runtime.tools.admin_tools  # noqa: F401
-    import runtime.tools.fault_tools  # noqa: F401
-    from app.models import Policy
+    """Seed one default tenant policy (idempotent)."""
+    import runtime.tools  # noqa: F401
+    from infra.models import Policy
     from runtime.tools.registry import registry
 
     capabilities = sorted({e.capability for e in registry.list()})
@@ -577,15 +500,7 @@ def seed_policies_demo(db) -> dict:
 
 
 def validate() -> dict:
-    """Check the seed data's own invariants (no store access).
-
-    Used by `seeds/seed_demo_data.py --dry-run` and the seed tests:
-    ids unique per list, per-asset row counts, all fault/maintenance
-    dates inside October 2026, resolved_at after occurred_at, every
-    document has a non-empty title + content, every relation starts at
-    a known asset. Raises ValueError on the first violation (plain
-    checks, never ``assert`` — validation must survive ``python -O``).
-    """
+    """Check the seed data's own invariants (no store access)."""
     # Per-asset counts — the O21 October 2026 dataset is fixed (8/6/62);
     # O23 must stay empty of faults + maintenance and O24 empty of faults:
     # those absences are what exercise the skill-map branches.
@@ -666,115 +581,3 @@ def validate() -> dict:
         "relations": len(RELATIONS),
         "sensor_readings": len(SENSOR_READINGS),
     }
-
-
-def seed_executions_demo(db) -> dict:
-    """Seed 3 finished executions (idempotent by fixed ids).
-
-    One SUCCEEDED fault_analysis (O21), one FAILED fault_analysis
-    (O22, store outage), one SUCCEEDED system_admin. Each has a
-    matching ExecutionResult row — the Execution table has no result
-    column, so the output/evidence live there, as in real runs.
-
-    These rows do NOT trigger Slack notifications: the notifier only
-    runs inside real ``run_execution`` (app/worker/tasks.py), never on
-    seeded rows.
-    """
-    from app.models import Execution, ExecutionResult
-
-    executions = [
-        Execution(
-            id="exec-seed-fa-001",
-            mission_id="fault_analysis",
-            mission_version=1,
-            agent_id="fault_investigator",
-            agent_version=None,
-            input={
-                "asset_id": "O21",
-                "start_date": "2026-10-01",
-                "end_date": "2026-10-31",
-            },
-            status="SUCCEEDED",
-            created_at=datetime(2026, 10, 28, 9, 0),
-            started_at=datetime(2026, 10, 28, 9, 0, 5),
-            finished_at=datetime(2026, 10, 28, 9, 2, 40),
-        ),
-        Execution(
-            id="exec-seed-fa-002",
-            mission_id="fault_analysis",
-            mission_version=1,
-            agent_id="fault_investigator",
-            agent_version=None,
-            input={
-                "asset_id": "O22",
-                "start_date": "2026-10-01",
-                "end_date": "2026-10-31",
-            },
-            status="FAILED",
-            error="Neo4j unavailable during projection drain; graph evidence missing.",
-            created_at=datetime(2026, 10, 29, 10, 0),
-            started_at=datetime(2026, 10, 29, 10, 0, 4),
-            finished_at=datetime(2026, 10, 29, 10, 1, 12),
-        ),
-        Execution(
-            id="exec-seed-sa-001",
-            mission_id="system_admin",
-            mission_version=1,
-            agent_id="admin_bot",
-            agent_version=None,
-            input={"request": "Kiểm tra sức khỏe hệ thống và báo cáo các mission đang chạy."},
-            status="SUCCEEDED",
-            created_at=datetime(2026, 10, 28, 7, 0),
-            started_at=datetime(2026, 10, 28, 7, 0, 2),
-            finished_at=datetime(2026, 10, 28, 7, 0, 55),
-        ),
-    ]
-    results = [
-        ExecutionResult(
-            id="res-seed-fa-001",
-            execution_id="exec-seed-fa-001",
-            output={
-                "root_causes": [
-                    "Traction motor overheating (F-204): clogged cooling fan, 92C on 2026-10-07.",
-                    "Motor vibration (F-205): sheave imbalance, 6.8 mm/s on 2026-10-19.",
-                ],
-                "recommendations": [
-                    "Clean cooling fan and vents monthly during peak season.",
-                    "Rebalance traction sheave after any vibration above 4.5 mm/s.",
-                ],
-                "answer": "Root causes for O21 (October 2026): motor overheating and vibration.",
-            },
-            evidence=[
-                {"kind": "fault", "asset_id": "O21", "code": "F-204"},
-                {"kind": "fault", "asset_id": "O21", "code": "F-205"},
-                {"kind": "sensor", "asset_id": "O21", "metric": "motor_temperature_c"},
-            ],
-        ),
-        ExecutionResult(
-            id="res-seed-fa-002",
-            execution_id="exec-seed-fa-002",
-            output={
-                "errors": ["Neo4j unavailable during projection drain; graph evidence missing."],
-            },
-            evidence=[],
-        ),
-        ExecutionResult(
-            id="res-seed-sa-001",
-            execution_id="exec-seed-sa-001",
-            output={
-                "answer": "System healthy: 2 missions, 1 schedule, no failures in the last 24h.",
-                "actions_taken": ["get_executions", "get_missions", "system_health"],
-            },
-            evidence=[
-                {"kind": "system", "detail": "system_health"},
-            ],
-        ),
-    ]
-    for row in executions:
-        db.merge(row)
-    for row in results:
-        db.merge(row)
-    db.commit()
-    logger.info("Seeded %d historical executions", len(executions))
-    return {"executions": len(executions)}
-

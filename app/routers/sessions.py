@@ -1,22 +1,16 @@
-"""Session reader — one conversation of one agent (Option B).
-
-``GET /sessions/{session_id}`` returns the session summary plus its
-executions, oldest first (conversation order). A session with no
-executions is a 404; a malformed id is a 422. Sessions are created
-implicitly by ``POST /executions`` (docs/sessions.md) — there is no
-separate create endpoint.
-"""
+"""Session reader — one conversation of one agent (Option B)."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
+from types import SimpleNamespace
 
-from app import schemas
-from app.core.db import get_db
+from fastapi import APIRouter, Depends, HTTPException
+
+from app.core.exceptions import require_found
 from app.core.security import get_current_user, require_api_key_or_user
-from app.routers.executions import _to_read
-from app.services import session_service
+from app.dependencies import get_session_service
+from app.schemas.session import SessionRead
+from app.services.execution_stream import execution_to_read
 from runtime.security import is_valid_session_id
 
 router = APIRouter(
@@ -26,10 +20,10 @@ router = APIRouter(
 )
 
 
-@router.get("/{session_id}", response_model=schemas.SessionRead)
-def get_session(
+@router.get("/{session_id}", response_model=SessionRead)
+async def get_session(
     session_id: str,
-    db: Session = Depends(get_db),
+    svc: SimpleNamespace = Depends(get_session_service),
     user: dict | None = Depends(get_current_user),
 ):
     if not is_valid_session_id(session_id):
@@ -41,20 +35,20 @@ def get_session(
     # their own sessions — another user's session is 404, exactly as
     # if it did not exist. Service-key calls stay unrestricted.
     if user is not None:
-        problem = session_service.check_session_ownership(
-            db, session_id, user.get("sub")
+        problem = await svc.check_session_ownership(
+            session_id, user.get("sub")
         )
         if problem is not None:
             raise HTTPException(status_code=404, detail="Session not found")
-    summary = session_service.get_session_summary(db, session_id)
-    if summary is None:
-        raise HTTPException(status_code=404, detail="Session not found")
-    return schemas.SessionRead(
+    summary = require_found(
+        await svc.get_session_summary(session_id), "Session not found"
+    )
+    return SessionRead(
         session_id=summary["session_id"],
         agent_id=summary["agent_id"],
         mission_id=summary["mission_id"],
         execution_count=summary["execution_count"],
         first_created_at=summary["first_created_at"],
         last_created_at=summary["last_created_at"],
-        executions=[_to_read(e) for e in summary["executions"]],
+        executions=[execution_to_read(e) for e in summary["executions"]],
     )

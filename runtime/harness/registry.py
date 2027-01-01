@@ -1,17 +1,31 @@
-"""Harness lookups — Postgres ``execution_config.harness`` with seed fallback."""
+"""Harness lookups — Postgres ``execution_config.harness`` with seed fallback.
+
+One read path per mission (``load_mission_harness``): db mode reads the
+mission row (one SELECT), seed mode its seed file; the parse is cached
+per mission and reused while the source key (row ``updated_at`` / file
+mtime) is unchanged and younger than the TTL. Every runtime read is
+lenient (unknown fields dropped with a warning); strict parsing happens
+at seed time only. Async callers run the same code in a thread.
+"""
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
 import logging
 import re
 import threading
 import time
-from dataclasses import dataclass, field
+from contextlib import contextmanager
 from typing import Any
 
 from runtime.harness.loader import (
-    iter_seed_mission_harnesses,
-    parse_mission_harness,
+    iter_mission_seed_paths,
+    parse_mission_harness_lenient,
+    read_mission_seed_file,
+    read_seed_harness_raw,
+    reset_lenient_warnings_for_tests,
 )
 from runtime.harness.schema import MissionHarness
 
@@ -19,303 +33,246 @@ logger = logging.getLogger(__name__)
 
 _AGENT_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,127}$")
 
+# A mission whose own policy cannot be read fails CLOSED on the
+# deepagents built-ins (fs / execute / task) instead of gaining them.
+_CLOSED_DENY_TEMPLATE = (
+    "Tool '{tool_name}' is unavailable: this mission's harness could not be loaded."
+)
+
 _LOCK = threading.Lock()
-_REFRESH_LOCK = threading.Lock()
-_INDEX: HarnessIndex | None = None
-_LAST_GOOD_INDEX: HarnessIndex | None = None
-_INDEX_LOADED_AT: float = 0.0
-_DB_BACKOFF_UNTIL: float = 0.0
-_DB_BACKOFF_SECONDS: float = 5.0
-_INDEX_DEGRADED: bool = False
+# mission_id -> (loaded_at, source key, parsed harness). Shared models:
+# callers must not mutate them.
+_MISSION_CACHE: dict[str, tuple[float, Any, MissionHarness]] = {}
+# Content-addressed memo for execution_config.harness snapshots.
+_SNAPSHOT_CACHE: dict[str, MissionHarness] = {}
+_SNAPSHOT_CACHE_MAX = 128
+# RBAC index (admin path only): (loaded_at, user-runnable mission ids).
+_INDEX: tuple[float, frozenset[str]] | None = None
+_INDEX_DEGRADED = False
 
 
-class GuestChatMisconfiguredError(RuntimeError):
-    """Guest chat routing unavailable (mis-seeded or duplicate mission)."""
-
-
-@dataclass
-class HarnessIndex:
-    by_mission: dict[str, MissionHarness] = field(default_factory=dict)
-    guest_chat_mission: str | None = None
-    guest_chat_duplicate: bool = False
-    guest_output_capabilities: list[str] = field(default_factory=list)
+def fallback_harness(mission_id: str | None, reason: str) -> MissionHarness:
+    """The one runtime fallback; closed on built-ins for a known mission."""
+    logger.warning(
+        "Harness fallback for mission %s: %s — using the default harness",
+        mission_id or "?",
+        reason,
+    )
+    if not mission_id:
+        return MissionHarness()
+    return MissionHarness.model_validate(
+        {"builtin_tools": {"deny": True, "deny_message_template": _CLOSED_DENY_TEMPLATE}}
+    )
 
 
 def reset_harness_cache_for_tests() -> None:
-    global _INDEX, _LAST_GOOD_INDEX, _INDEX_LOADED_AT, _DB_BACKOFF_UNTIL
-    global _DB_BACKOFF_SECONDS, _INDEX_DEGRADED
+    global _INDEX, _INDEX_DEGRADED
     with _LOCK:
+        _MISSION_CACHE.clear()
+        _SNAPSHOT_CACHE.clear()
         _INDEX = None
-        _LAST_GOOD_INDEX = None
-        _INDEX_LOADED_AT = 0.0
-        _DB_BACKOFF_UNTIL = 0.0
-        _DB_BACKOFF_SECONDS = 5.0
         _INDEX_DEGRADED = False
+    reset_lenient_warnings_for_tests()
+
+
+# Kept for existing callers; one reset covers every cache now.
+reset_mission_harness_cache_for_tests = reset_harness_cache_for_tests
 
 
 def harness_index_degraded() -> bool:
-    with _LOCK:
-        return _INDEX_DEGRADED
+    return _INDEX_DEGRADED
 
 
 def _settings():
-    from app.config import settings
+    from infra.config import settings
 
     return settings
-
-
-def _harness_source() -> str:
-    return _settings().harness_source
 
 
 def _ttl_seconds() -> float:
     return float(_settings().harness_index_ttl_seconds)
 
 
-def _seed_by_mission_id() -> dict[str, MissionHarness]:
-    return {mid: h for mid, h, _p in iter_seed_mission_harnesses()}
+@contextmanager
+def _db():
+    """Sync session bounded by the harness statement timeout (Postgres)."""
+    from sqlalchemy import text
 
+    from infra.db import SessionLocal, engine
 
-def _derive_guest_routing(index: HarnessIndex) -> None:
-    chat_missions: list[str] = []
-    caps: list[str] = []
-    seen_caps: set[str] = set()
-    for mission_id, harness in index.by_mission.items():
-        if harness.guest_channel.exposes_public_chat:
-            chat_missions.append(mission_id)
-        if harness.guest_output.register_reply_tools:
-            cap = (harness.guest_output.capability or "").strip()
-            if cap and cap not in seen_caps:
-                seen_caps.add(cap)
-                caps.append(cap)
-    index.guest_output_capabilities = caps
-    if len(chat_missions) > 1:
-        index.guest_chat_duplicate = True
-        index.guest_chat_mission = None
-        logger.warning(
-            "Multiple guest chat missions in harness index: %s", chat_missions
-        )
-    elif len(chat_missions) == 1:
-        index.guest_chat_mission = chat_missions[0]
-        index.guest_chat_duplicate = False
-    else:
-        index.guest_chat_mission = None
-        index.guest_chat_duplicate = False
-
-
-def _load_index_from_seeds_only() -> HarnessIndex:
-    index = HarnessIndex()
-    for mission_id, harness, _path in iter_seed_mission_harnesses():
-        index.by_mission[mission_id] = harness
-    _derive_guest_routing(index)
-    return index
-
-
-def _load_index_from_db() -> HarnessIndex:
-    """Load harness for missions present in DB only (per-row seed fallback)."""
-    from sqlalchemy import select
-
-    from app import models
-    from app.core.db import SessionLocal, engine
-
-    timeout = _settings().harness_index_db_timeout_seconds
-    seed_fallback = _seed_by_mission_id()
-    index = HarnessIndex()
     db = SessionLocal()
     try:
         if engine.dialect.name == "postgresql":
-            from sqlalchemy import text
-
-            db.execute(
-                text(f"SET LOCAL statement_timeout = '{int(timeout * 1000)}'")
-            )
-        stmt = select(models.Mission.id, models.Mission.execution_config)
-        rows = db.execute(stmt).all()
-        for mission_id, execution_config in rows:
-            ec = execution_config or {}
-            raw = ec.get("harness")
-            if isinstance(raw, dict):
-                try:
-                    index.by_mission[str(mission_id)] = parse_mission_harness(
-                        raw, source=f"db:{mission_id}"
-                    )
-                except ValueError as exc:
-                    logger.error(
-                        "Invalid harness in DB for mission %s: %s", mission_id, exc
-                    )
-                    index.by_mission[str(mission_id)] = MissionHarness()
-            elif str(mission_id) in seed_fallback:
-                index.by_mission[str(mission_id)] = seed_fallback[str(mission_id)]
-            else:
-                index.by_mission[str(mission_id)] = MissionHarness()
+            ms = int(_settings().harness_index_db_timeout_seconds * 1000)
+            db.execute(text(f"SET LOCAL statement_timeout = '{ms}'"))
+        yield db
     finally:
         db.close()
-    _derive_guest_routing(index)
-    return index
 
 
-def _build_fresh_index() -> HarnessIndex:
-    if _harness_source() == "seed":
-        return _load_index_from_seeds_only()
-    return _load_index_from_db()
-
-
-def _refresh_index() -> HarnessIndex:
-    """Query outside the hot lock; stale-while-error on failure."""
-    global _INDEX, _LAST_GOOD_INDEX, _INDEX_LOADED_AT, _DB_BACKOFF_UNTIL
-    global _DB_BACKOFF_SECONDS, _INDEX_DEGRADED
-
-    now = time.monotonic()
-    if now < _DB_BACKOFF_UNTIL:
-        with _LOCK:
-            if _LAST_GOOD_INDEX is not None:
-                return _LAST_GOOD_INDEX
-            if _INDEX is not None:
-                return _INDEX
-        return _load_index_from_seeds_only()
-
-    if not _REFRESH_LOCK.acquire(blocking=False):
-        with _LOCK:
-            if _LAST_GOOD_INDEX is not None:
-                return _LAST_GOOD_INDEX
-            if _INDEX is not None:
-                return _INDEX
-        return _load_index_from_seeds_only()
-
-    try:
+def _parse(mission_id: str, raw: Any, origin: str) -> MissionHarness:
+    """Lenient parse; a bad/missing DB harness falls back to the seed file."""
+    if isinstance(raw, dict):
         try:
-            fresh = _build_fresh_index()
-        except Exception as exc:  # noqa: BLE001
-            logger.error("Harness index refresh failed: %s", exc, exc_info=True)
-            with _LOCK:
-                _INDEX_DEGRADED = True
-                ttl = _ttl_seconds()
-                _DB_BACKOFF_SECONDS = min(_DB_BACKOFF_SECONDS * 2, ttl)
-                _DB_BACKOFF_UNTIL = now + _DB_BACKOFF_SECONDS
-                if _LAST_GOOD_INDEX is not None:
-                    return _LAST_GOOD_INDEX
-                if _INDEX is not None:
-                    return _INDEX
-            return _load_index_from_seeds_only()
-
-        with _LOCK:
-            _INDEX = fresh
-            _LAST_GOOD_INDEX = fresh
-            _INDEX_LOADED_AT = now
-            _INDEX_DEGRADED = False
-            _DB_BACKOFF_SECONDS = 5.0
-            _DB_BACKOFF_UNTIL = 0.0
-        return fresh
-    finally:
-        _REFRESH_LOCK.release()
+            return parse_mission_harness_lenient(raw, source=f"{origin}:{mission_id}")
+        except ValueError as exc:
+            reason = f"invalid {origin} harness: {exc}"
+    else:
+        reason = f"no harness in {origin}"
+    if origin == "db":
+        seed = read_seed_harness_raw(mission_id)
+        if seed is not None:
+            return _parse(mission_id, seed[1], "seed")
+    return fallback_harness(mission_id, reason)
 
 
-def _get_index(*, force: bool = False) -> HarnessIndex:
-    now = time.monotonic()
+def _read_source(mission_id: str) -> tuple[Any, Any, str]:
+    """``(cache key, raw harness dict, origin)`` — one SELECT or one file read."""
+    if _settings().harness_source != "seed":
+        from sqlalchemy import select
+
+        from infra import models
+
+        with _db() as db:
+            row = db.execute(
+                select(models.Mission.execution_config, models.Mission.updated_at)
+                .where(models.Mission.id == mission_id)
+            ).first()
+        if row is not None:
+            execution_config, updated_at = row
+            return (str(updated_at),), (execution_config or {}).get("harness"), "db"
+    seed = read_seed_harness_raw(mission_id)
+    if seed is None:
+        return "missing", None, "seed"
+    return seed[0], seed[1], "seed"
+
+
+def load_mission_harness(mission_id: str) -> MissionHarness:
+    if not mission_id:
+        return fallback_harness(None, "no mission id")
     with _LOCK:
-        cached = _INDEX
-        loaded_at = _INDEX_LOADED_AT
-        if (
-            not force
-            and cached is not None
-            and (now - loaded_at) < _ttl_seconds()
-        ):
-            return cached
-    return _refresh_index()
+        entry = _MISSION_CACHE.get(mission_id)
+    try:
+        key, raw, origin = _read_source(mission_id)
+    except Exception as exc:  # noqa: BLE001 — a source outage must not kill a run
+        if entry is not None:
+            logger.warning("Harness source failed for %s (%s): serving cached", mission_id, exc)
+            return entry[2]
+        seed = read_seed_harness_raw(mission_id)
+        if seed is not None:
+            return _parse(mission_id, seed[1], "seed")
+        return fallback_harness(mission_id, f"harness source unavailable: {exc}")
+    if entry is not None and entry[1] == key and time.monotonic() - entry[0] < _ttl_seconds():
+        return entry[2]
+    harness = _parse(mission_id, raw, origin)
+    with _LOCK:
+        _MISSION_CACHE[mission_id] = (time.monotonic(), key, harness)
+    return harness
+
+
+async def load_mission_harness_async(mission_id: str) -> MissionHarness:
+    return await asyncio.to_thread(load_mission_harness, mission_id)
+
+
+def _parse_snapshot(mission_id: str, raw: dict[str, Any]) -> MissionHarness:
+    key = hashlib.sha256(
+        json.dumps({"m": mission_id, "h": raw}, sort_keys=True, default=str).encode()
+    ).hexdigest()
+    cached = _SNAPSHOT_CACHE.get(key)
+    if cached is not None:
+        return cached
+    parsed = parse_mission_harness_lenient(raw, source=f"mission {mission_id}")
+    if len(_SNAPSHOT_CACHE) >= _SNAPSHOT_CACHE_MAX:
+        _SNAPSHOT_CACHE.clear()
+    _SNAPSHOT_CACHE[key] = parsed
+    return parsed
 
 
 def effective_harness(
     mission_id: str | None,
     execution_config: dict[str, Any] | None = None,
+    *,
+    harness: MissionHarness | None = None,
 ) -> MissionHarness:
+    """The run's harness: *harness* if already resolved, else the execution's
+    ``execution_config.harness`` snapshot, else the mission load."""
+    if harness is not None:
+        return harness
     if not mission_id:
-        return MissionHarness()
-    if execution_config and isinstance(execution_config.get("harness"), dict):
+        return fallback_harness(None, "no mission id")
+    raw = (execution_config or {}).get("harness")
+    if isinstance(raw, dict):
         try:
-            return parse_mission_harness(
-                execution_config["harness"], source=f"mission {mission_id}"
-            )
+            return _parse_snapshot(mission_id, raw)
         except ValueError as exc:
             logger.warning(
-                "Invalid execution_config.harness for %s: %s", mission_id, exc
+                "Invalid execution_config.harness for mission %s (%s) — "
+                "falling back to mission load",
+                mission_id,
+                exc,
             )
-    index = _get_index()
-    return index.by_mission.get(mission_id, MissionHarness())
+    return load_mission_harness(mission_id)
 
 
-def guest_chat_mission_id() -> str:
-    index = _get_index()
-    if index.guest_chat_duplicate:
-        raise GuestChatMisconfiguredError("duplicate guest chat missions")
-    if not index.guest_chat_mission:
-        raise GuestChatMisconfiguredError("no guest chat mission configured")
-    return index.guest_chat_mission
+async def effective_harness_async(
+    mission_id: str | None,
+    execution_config: dict[str, Any] | None = None,
+) -> MissionHarness:
+    return await asyncio.to_thread(effective_harness, mission_id, execution_config)
 
 
-def user_runnable_mission_ids() -> frozenset[str]:
-    index = _get_index()
+def _runnable_ids_from_source() -> frozenset[str]:
+    if _settings().harness_source == "seed":
+        rows = []
+        for path in iter_mission_seed_paths():
+            try:
+                mid, data = read_mission_seed_file(path)
+            except Exception as exc:  # noqa: BLE001 — one bad file skips itself
+                logger.warning("Skipping invalid seed mission file %s: %s", path, exc)
+                continue
+            rows.append((mid, data.get("harness"), "seed"))
+    else:
+        from sqlalchemy import select
+
+        from infra import models
+
+        with _db() as db:
+            rows = [
+                (str(mid), (ec or {}).get("harness"), "db")
+                for mid, ec in db.execute(
+                    select(models.Mission.id, models.Mission.execution_config)
+                ).all()
+            ]
     return frozenset(
-        mid for mid, h in index.by_mission.items() if h.security.user_runnable
+        mid for mid, raw, origin in rows if _parse(mid, raw, origin).security.user_runnable
     )
 
 
-def harness_requires_output_files(
-    mission_id: str | None,
-    execution_config: dict[str, Any] | None = None,
-) -> bool:
-    """True when harness opts into stop-time nudge for missing /output reports."""
-    return effective_harness(mission_id, execution_config).output_files.required
+def user_runnable_mission_ids() -> frozenset[str]:
+    """Missions the JWT ``user`` role may run (cached for the TTL).
 
-
-def mission_denies_builtin_tools(
-    mission_id: str | None,
-    execution_config: dict[str, Any] | None = None,
-) -> bool:
-    return effective_harness(mission_id, execution_config).builtin_tools.deny
-
-
-def builtin_deny_message(
-    mission_id: str | None,
-    tool_name: str,
-    execution_config: dict[str, Any] | None = None,
-) -> str | None:
-    from runtime.harness.validation import format_deny_message
-
-    harness = effective_harness(mission_id, execution_config)
-    if not harness.builtin_tools.deny:
-        return None
-    template = harness.builtin_tools.deny_message_template or ""
+    On a refresh failure the last good grants stay, or NONE when there
+    are none yet — grants never come back from seed files (fail closed).
+    The failed attempt is cached too, so retries wait for the TTL.
+    """
+    global _INDEX, _INDEX_DEGRADED
+    now = time.monotonic()
+    cached = _INDEX
+    if cached is not None and now - cached[0] < _ttl_seconds():
+        return cached[1]
     try:
-        return format_deny_message(template, tool_name)
-    except ValueError as exc:
-        logger.warning(
-            "builtin_deny_message failed for %s: %s", mission_id, exc
-        )
-        return None
-
-
-def use_flow_subgraph_harness(
-    mission_id: str | None,
-    mapped_skills,
-    execution_config: dict[str, Any] | None = None,
-) -> bool:
-    harness = effective_harness(mission_id, execution_config)
-    return harness.flow_subgraph.enabled and bool(mapped_skills)
-
-
-def guest_output_capabilities() -> list[str]:
-    return list(_get_index().guest_output_capabilities)
+        ids, degraded = _runnable_ids_from_source(), False
+    except Exception as exc:  # noqa: BLE001
+        logger.error("Harness index refresh failed: %s", exc, exc_info=True)
+        ids, degraded = (cached[1] if cached is not None else frozenset()), True
+    with _LOCK:
+        _INDEX = (now, ids)
+        _INDEX_DEGRADED = degraded
+    return ids
 
 
 def resolve_no_version_system_prompt(agent_id: str | None) -> str:
-    """Prompt when no AgentVersion exists: the agent's own fallback.
-
-    The agent class declares it (``BaseAgent.fallback_system_prompt``
-    reads the agent's seed YAML; ``AdminAgent`` returns its own text
-    without a file). The old harness ``system_prompt_fallback``
-    Literal (default/admin/seed) and the ``ADMIN_SYSTEM_PROMPT``
-    constant are gone — no string dispatch, no shared constant.
-    """
+    """Gọi từ: runtime/agent_node/node.py::deep_agent_node"""
     from runtime.deep_agent import DEFAULT_SYSTEM_PROMPT
 
     if not agent_id or not _AGENT_ID_RE.match(agent_id):

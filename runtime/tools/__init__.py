@@ -1,14 +1,13 @@
-"""Tools (Layer 5) — small callable actions for agents and graph nodes.
-
-Importing this package registers the built-in tools in the Tool Registry.
-"""
+"""Tools (Layer 5) — small callable actions for agents and graph nodes."""
 
 from runtime.tools import (  # noqa: F401
-    admin_tools,
-    fault_tools,
-    guest_channel_tools,
+    minio_tools,
     tavily_tools,
 )
 from runtime.tools.registry import registry
 
-__all__ = ["registry", "fault_tools", "admin_tools", "tavily_tools"]
+__all__ = [
+    "registry",
+    "tavily_tools",
+    "minio_tools",
+]

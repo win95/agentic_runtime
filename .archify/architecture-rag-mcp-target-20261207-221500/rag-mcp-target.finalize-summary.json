@@ -1,0 +1,272 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "architecture",
+  "quality": "showcase",
+  "specification": {
+    "path": "/home/ductn/Desktop/agentic_runtime/.archify/architecture-rag-mcp-target-20261207-221500/candidate.json",
+    "sha256": "6f46cbbcd1ebbd19c9a98ab1e63445cfbe0aca5c397a24408d659240609e374a",
+    "bytes": 4382
+  },
+  "artifact": {
+    "path": "/home/ductn/Desktop/agentic_runtime/.archify/architecture-rag-mcp-target-20261207-221500/rag-mcp-target.html",
+    "sha256": "9c51313b9d3a6758fdd652c46b235c3bf6b568a78f76175c3d513579d0eb97d2",
+    "bytes": 967625
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [
+    {
+      "code": "i18n/locale-fallback",
+      "severity": "warning",
+      "message": "meta.locale \"vi\" has no bundled catalog and no usable meta.translations; the Viewer chrome and <html lang> fall back to English.",
+      "subject": {
+        "diagramType": "architecture",
+        "path": "/meta/locale"
+      },
+      "evidence": {
+        "locale": "vi",
+        "bundledLocales": [
+          "en",
+          "zh-CN",
+          "zh-TW",
+          "es",
+          "ko",
+          "ar",
+          "ru",
+          "th"
+        ]
+      },
+      "supportedFixes": [
+        "Supply meta.translations for this locale.",
+        "Use a bundled locale: en, zh-CN, zh-TW, es, ko, ar, ru, th."
+      ]
+    }
+  ],
+  "diagnosticSummary": {
+    "total": 1,
+    "shown": 1,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/home/ductn/Desktop/agentic_runtime/.archify/architecture-rag-mcp-target-20261207-221500/rag-mcp-target.finalize.json",
+    "summaryReceipt": "/home/ductn/Desktop/agentic_runtime/.archify/architecture-rag-mcp-target-20261207-221500/rag-mcp-target.finalize-summary.json",
+    "browserCheckReceipt": "/home/ductn/Desktop/agentic_runtime/.archify/architecture-rag-mcp-target-20261207-221500/rag-mcp-target.browser-check.json"
+  },
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.5",
+    "availableVersion": "3.3.5",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-07T15:15:15.432Z",
+    "source": "network",
+    "noticeRequired": false,
+    "noticeText": null
+  },
+  "visualReview": "not-requested",
+  "durationMs": 17049,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  },
+  "visualReviewRecommendation": {
+    "action": "inspect-route-readability",
+    "signals": {
+      "resolvedCrossovers": 6,
+      "routesOverSuggestedBends": 2
+    },
+    "reason": "Automated gates passed, but crossings or detours still need perceptual review before claiming visual quality.",
+    "affectedRoutes": {
+      "crossings": [
+        {
+          "left": {
+            "id": "c5",
+            "from": "mcp-adapter",
+            "to": "rag-mcp",
+            "label": "streamable HTTP",
+            "collectionIndex": 4,
+            "artifactIndex": 5
+          },
+          "right": {
+            "id": "c17",
+            "from": "worker-lark",
+            "to": "minio-reports",
+            "label": "reports",
+            "collectionIndex": 16,
+            "artifactIndex": 17
+          },
+          "point": [
+            1185.8000000000002,
+            162
+          ]
+        },
+        {
+          "left": {
+            "id": "c6",
+            "from": "mcp-adapter",
+            "to": "mcp-lark",
+            "label": "Lark reads",
+            "collectionIndex": 5,
+            "artifactIndex": 6
+          },
+          "right": {
+            "id": "c10",
+            "from": "rag-api",
+            "to": "rag-domain",
+            "label": "REST",
+            "collectionIndex": 9,
+            "artifactIndex": 10
+          },
+          "point": [
+            618,
+            532
+          ]
+        },
+        {
+          "left": {
+            "id": "c6",
+            "from": "mcp-adapter",
+            "to": "mcp-lark",
+            "label": "Lark reads",
+            "collectionIndex": 5,
+            "artifactIndex": 6
+          },
+          "right": {
+            "id": "c16",
+            "from": "api",
+            "to": "postgres-platform",
+            "label": "executions",
+            "collectionIndex": 15,
+            "artifactIndex": 16
+          },
+          "point": [
+            444.6,
+            532
+          ]
+        },
+        {
+          "left": {
+            "id": "c6",
+            "from": "mcp-adapter",
+            "to": "mcp-lark",
+            "label": "Lark reads",
+            "collectionIndex": 5,
+            "artifactIndex": 6
+          },
+          "right": {
+            "id": "c17",
+            "from": "worker-lark",
+            "to": "minio-reports",
+            "label": "reports",
+            "collectionIndex": 16,
+            "artifactIndex": 17
+          },
+          "point": [
+            1130.8000000000002,
+            162
+          ]
+        },
+        {
+          "left": {
+            "id": "c10",
+            "from": "rag-api",
+            "to": "rag-domain",
+            "label": "REST",
+            "collectionIndex": 9,
+            "artifactIndex": 10
+          },
+          "right": {
+            "id": "c16",
+            "from": "api",
+            "to": "postgres-platform",
+            "label": "executions",
+            "collectionIndex": 15,
+            "artifactIndex": 16
+          },
+          "point": [
+            618,
+            568
+          ]
+        },
+        {
+          "left": {
+            "id": "c12",
+            "from": "rag-domain",
+            "to": "postgres-rag",
+            "label": "metadata",
+            "collectionIndex": 11,
+            "artifactIndex": 12
+          },
+          "right": {
+            "id": "c13",
+            "from": "rag-domain",
+            "to": "qdrant",
+            "label": "vectors",
+            "collectionIndex": 12,
+            "artifactIndex": 13
+          },
+          "point": [
+            443.70000000000005,
+            818
+          ],
+          "sharedNode": "rag-domain"
+        }
+      ],
+      "detours": [
+        {
+          "relationship": {
+            "id": "c4",
+            "from": "mission-graph",
+            "to": "mcp-adapter",
+            "label": "MCP tools",
+            "collectionIndex": 3,
+            "artifactIndex": 4
+          },
+          "bends": 4,
+          "stretch": 1.113,
+          "directCorridorBlockers": [
+            {
+              "id": "hooks",
+              "label": "retrieval_context",
+              "box": [
+                780.7,
+                78,
+                176,
+                60
+              ]
+            }
+          ]
+        },
+        {
+          "relationship": {
+            "id": "c12",
+            "from": "rag-domain",
+            "to": "postgres-rag",
+            "label": "metadata",
+            "collectionIndex": 11,
+            "artifactIndex": 12
+          },
+          "bends": 3,
+          "stretch": 1
+        }
+      ],
+      "truncated": false
+    },
+    "hints": [
+      "mcp-adapter → rag-mcp crosses worker-lark → minio-reports: move the node of whichever is a branch, return, or second entrance to the other side of the main path, so that relationship runs through an empty corridor.",
+      "mcp-adapter → mcp-lark crosses rag-api → rag-domain: move the node of whichever is a branch, return, or second entrance to the other side of the main path, so that relationship runs through an empty corridor.",
+      "mcp-adapter → mcp-lark crosses api → postgres-platform: move the node of whichever is a branch, return, or second entrance to the other side of the main path, so that relationship runs through an empty corridor.",
+      "mcp-adapter → mcp-lark crosses worker-lark → minio-reports: move the node of whichever is a branch, return, or second entrance to the other side of the main path, so that relationship runs through an empty corridor.",
+      "rag-api → rag-domain crosses api → postgres-platform: move the node of whichever is a branch, return, or second entrance to the other side of the main path, so that relationship runs through an empty corridor.",
+      "rag-domain → postgres-rag and rag-domain → qdrant cross next to rag-domain: move node postgres-rag or qdrant so the two reach rag-domain from different sides (for example one level with it, one directly above or below it).",
+      "rag-domain → postgres-rag needs 3 bends: move node rag-domain or postgres-rag so they share a row or column with matching centers, or sit diagonally with a clear corner."
+    ],
+    "repair": "Trace these relationships at the desktop viewport. For Architecture, use references/architecture-layout-repair.md: reflow a blocked main path or tangled connected scene, and repair an isolated defect locally only when the surrounding composition is accepted. Preserve all semantic content and user-fixed geometry. Rerun finalize once after the edit."
+  }
+}

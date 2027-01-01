@@ -48,7 +48,7 @@ def main(argv: list[str] | None = None) -> int:
     if not model_name or "PLACEHOLDER" in model_name.upper():
         print("ERROR: no base model configured.")
         print("Set base_model in training/configs/embedding.yaml to the real")
-        print("embedding model (see docs/fine-tuning-lifecycle.md, open decision 1).")
+        print("embedding model (see training/README.md).")
         return 2
 
     try:

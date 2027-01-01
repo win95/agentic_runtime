@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Any
+
+from runtime.observability_resilience import filter_observability_errors
 
 DIAGNOSTIC_TYPE = "execution_diagnostic"
 
@@ -52,7 +53,7 @@ def parse_diagnostic_line(line: str) -> ExecutionDiagnostic | None:
 
 
 def classify_agent_failure(exc: BaseException) -> ExecutionDiagnostic:
-    """Map an exception raised during agent/deep-agent setup or invoke."""
+    """Gọi từ: runtime/agent_node/node.py::deep_agent_node"""
     try:
         from openai import APIConnectionError, APITimeoutError, RateLimitError
     except ImportError:  # pragma: no cover
@@ -77,7 +78,15 @@ def diagnostic_explains_empty_evidence(errors: list[str] | None) -> bool:
     return False
 
 
-def append_diagnostic(errors: list[str], diagnostic: ExecutionDiagnostic) -> None:
-    line = diagnostic.to_json()
-    if line not in errors:
-        errors.append(line)
+def execution_diagnostic_errors(errors: list[str] | None) -> list[str]:
+    """Graph / router failures that belong in validation errors.
+
+    Per-tool failure lines are left out (they ride in
+    ``result.tool_failures``), and so are observability transport errors.
+    """
+    if not errors:
+        return []
+    out = [
+        line for line in errors if not (line.startswith("Tool '") and " reported failure" in line)
+    ]
+    return filter_observability_errors(out)

@@ -1,17 +1,4 @@
-"""Agent definition pieces from MDA (``define_deep_agent`` params).
-
-* ``AgentContext`` — the ``context_schema``: the shape of the runtime
-  context every run carries (built in ``deep_agent_node``). Declared
-  once, validated at run start, and passed to ``create_deep_agent``
-  so the compiled agent declares it. A malformed context fails fast
-  with a clear error instead of reaching the agent half-built.
-* ``resolve_response_format`` — the ``response_format``: opt-in
-  structured final output. ``True`` reuses the mission's
-  ``output_schema``; a dict is an explicit JSON schema. Default off:
-  the 3B model is unreliable at emitting a whole JSON object in one
-  call, and the file-output (analytis) and guest-text (hotel) agents
-  do not want a structured final message at all.
-"""
+"""Agent definition pieces from MDA (``define_deep_agent`` params)."""
 
 from __future__ import annotations
 
@@ -19,11 +6,7 @@ from typing import Any, TypedDict
 
 
 class AgentContext(TypedDict, total=False):
-    """Runtime context of one run (the ``context_schema``).
-
-    ``mission_id`` / ``user_id`` may be None (schedule / service-key
-    runs); everything else is always present.
-    """
+    """Runtime context of one run (the ``context_schema``)."""
 
     mission_id: str | None
     execution_id: str
@@ -64,13 +47,7 @@ def validate_agent_context(context: Any) -> list[str]:
 
 
 def resolve_response_format(raw: Any, output_schema: Any) -> dict | None:
-    """Normalize ``execution.response_format`` into a ``create_deep_agent`` value.
-
-    None/False -> None (off). True -> the mission's output_schema
-    (must be an object schema with properties). A dict -> used as-is
-    (must look like a schema). Anything else, or a schema without
-    properties, raises ValueError so a bad declaration fails fast.
-    """
+    """Normalize ``execution.response_format`` into a ``create_deep_agent`` value."""
     if raw is None or raw is False:
         return None
     if raw is True:

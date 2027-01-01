@@ -1,5 +1,6 @@
 """Validation errors — dedupe and no spurious empty-evidence when diagnostics exist."""
 
+import asyncio
 from runtime.execution_diagnostics import ExecutionDiagnostic
 from runtime.mission_graph import validate_results
 
@@ -12,6 +13,6 @@ def test_no_evidence_suppressed_when_llm_unavailable_diagnostic():
         "result": {},
         "mission": {"output_schema": {"properties": {}}},
     }
-    out = validate_results(state)
+    out = asyncio.run(validate_results(state))
     assert "No evidence collected" not in out["errors"]
     assert out["errors"].count(diag) == 1

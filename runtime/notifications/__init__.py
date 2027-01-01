@@ -1,9 +1,4 @@
-"""Slack notifications for executions (Incoming Webhook, stdlib only).
-
-See ``runtime/notifications/slack.py`` and ``docs/slack-notifications.md``.
-Scope: only failures + admin actions (mission ``system_admin`` with a
-non-empty ``actions_taken``), never every execution.
-"""
+"""Slack notifications for executions (Incoming Webhook, stdlib only)."""
 
 from __future__ import annotations
 

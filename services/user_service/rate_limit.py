@@ -1,16 +1,4 @@
-"""Redis-backed sliding-window rate limit (self-contained copy).
-
-Same shape as the platform's ``app/core/rate_limit.py`` — duplicated,
-not imported, because this service never imports the platform app.
-One sorted set per key, scored by hit time; a hit older than the
-window is dropped before counting.
-
-On Redis errors the check fails OPEN and logs a warning: the limit is
-a guard, not auth, and a Redis outage must not lock every user out of
-login. Two concurrent requests at the boundary can both pass — the
-check-then-add is not atomic — an overshoot of at most the
-concurrency level, which is acceptable for a guard.
-"""
+"""Redis-backed sliding-window rate limit (self-contained copy)."""
 
 from __future__ import annotations
 

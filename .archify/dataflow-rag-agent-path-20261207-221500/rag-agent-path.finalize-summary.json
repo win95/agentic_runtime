@@ -1,0 +1,129 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "dataflow",
+  "quality": "showcase",
+  "specification": {
+    "path": "/home/ductn/Desktop/agentic_runtime/.archify/dataflow-rag-agent-path-20261207-221500/candidate.json",
+    "sha256": "c1c79d60a12c1bfe4179d81b97540849d596a9675087ff4854f304d7dffdf52b",
+    "bytes": 2566
+  },
+  "artifact": {
+    "path": "/home/ductn/Desktop/agentic_runtime/.archify/dataflow-rag-agent-path-20261207-221500/rag-agent-path.html",
+    "sha256": "c46be4b74c03e4eecbe6e5c07647b38d51b6e9038e13070c1a7bafa5f9a19b84",
+    "bytes": 936683
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [
+    {
+      "code": "i18n/locale-fallback",
+      "severity": "warning",
+      "message": "meta.locale \"vi\" has no bundled catalog and no usable meta.translations; the Viewer chrome and <html lang> fall back to English.",
+      "subject": {
+        "diagramType": "dataflow",
+        "path": "/meta/locale"
+      },
+      "evidence": {
+        "locale": "vi",
+        "bundledLocales": [
+          "en",
+          "zh-CN",
+          "zh-TW",
+          "es",
+          "ko",
+          "ar",
+          "ru",
+          "th"
+        ]
+      },
+      "supportedFixes": [
+        "Supply meta.translations for this locale.",
+        "Use a bundled locale: en, zh-CN, zh-TW, es, ko, ar, ru, th."
+      ]
+    }
+  ],
+  "diagnosticSummary": {
+    "total": 1,
+    "shown": 1,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/home/ductn/Desktop/agentic_runtime/.archify/dataflow-rag-agent-path-20261207-221500/rag-agent-path.finalize.json",
+    "summaryReceipt": "/home/ductn/Desktop/agentic_runtime/.archify/dataflow-rag-agent-path-20261207-221500/rag-agent-path.finalize-summary.json",
+    "browserCheckReceipt": "/home/ductn/Desktop/agentic_runtime/.archify/dataflow-rag-agent-path-20261207-221500/rag-agent-path.browser-check.json"
+  },
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.5",
+    "availableVersion": "3.3.5",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-07T15:15:15.432Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  },
+  "visualReview": "not-requested",
+  "durationMs": 4205,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  },
+  "visualReviewRecommendation": {
+    "action": "inspect-route-readability",
+    "signals": {
+      "routesOverSuggestedBends": 3,
+      "routesOverSuggestedStretch": 1
+    },
+    "reason": "Automated gates passed, but crossings or detours still need perceptual review before claiming visual quality.",
+    "affectedRoutes": {
+      "crossings": [],
+      "detours": [
+        {
+          "relationship": {
+            "id": "f4",
+            "from": "adapter",
+            "to": "rag-mcp",
+            "label": "MCP call",
+            "collectionIndex": 3,
+            "artifactIndex": 4
+          },
+          "bends": 4,
+          "stretch": 1.331
+        },
+        {
+          "relationship": {
+            "id": "f10",
+            "from": "sub",
+            "to": "adapter",
+            "label": "search_worker_documents",
+            "collectionIndex": 9,
+            "artifactIndex": 10
+          },
+          "bends": 4,
+          "stretch": 1.283
+        },
+        {
+          "relationship": {
+            "id": "f11",
+            "from": "adapter",
+            "to": "rag-mcp",
+            "label": "worker collection",
+            "collectionIndex": 10,
+            "artifactIndex": 11
+          },
+          "bends": 4,
+          "stretch": 1.35
+        }
+      ],
+      "truncated": false
+    },
+    "repair": "Advisory only: this mode places or routes these relationships itself. Report them; do not remove relationships or meaning to reduce crossings."
+  }
+}

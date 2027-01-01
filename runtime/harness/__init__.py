@@ -2,10 +2,9 @@
 
 from runtime.harness.registry import (
     effective_harness,
-    guest_chat_mission_id,
-    guest_output_capabilities,
-    mission_denies_builtin_tools,
-    use_flow_subgraph_harness,
+    effective_harness_async,
+    load_mission_harness,
+    load_mission_harness_async,
     user_runnable_mission_ids,
 )
 from runtime.harness.schema import MissionHarness
@@ -13,9 +12,8 @@ from runtime.harness.schema import MissionHarness
 __all__ = [
     "MissionHarness",
     "effective_harness",
-    "guest_chat_mission_id",
-    "guest_output_capabilities",
-    "mission_denies_builtin_tools",
+    "effective_harness_async",
+    "load_mission_harness",
+    "load_mission_harness_async",
     "user_runnable_mission_ids",
-    "use_flow_subgraph_harness",
 ]

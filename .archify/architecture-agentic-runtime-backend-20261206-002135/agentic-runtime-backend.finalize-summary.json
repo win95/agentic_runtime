@@ -1,0 +1,325 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "architecture",
+  "quality": "showcase",
+  "specification": {
+    "path": "/home/hatch/workspace/agentic-runtime/.archify/architecture-agentic-runtime-backend-20261206-002135/candidate.json",
+    "sha256": "76112b660bffcb5819914e9e3be5f6d2bb2675699f6f549b273107da29d78ec5",
+    "bytes": 10018
+  },
+  "artifact": {
+    "path": "/home/hatch/workspace/agentic-runtime/.archify/architecture-agentic-runtime-backend-20261206-002135/agentic-runtime-backend.html",
+    "sha256": "7d555ca3174ea052b11dc68f7d4a04bd4934ab67b6893dc4cb0fd0da6945d118",
+    "bytes": 1003662
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/home/hatch/workspace/agentic-runtime/.archify/architecture-agentic-runtime-backend-20261206-002135/agentic-runtime-backend.finalize.json",
+    "summaryReceipt": "/home/hatch/workspace/agentic-runtime/.archify/architecture-agentic-runtime-backend-20261206-002135/agentic-runtime-backend.finalize-summary.json",
+    "browserCheckReceipt": "/home/hatch/workspace/agentic-runtime/.archify/architecture-agentic-runtime-backend-20261206-002135/agentic-runtime-backend.browser-check.json"
+  },
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.4",
+    "availableVersion": "3.3.4",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-05T17:22:16.523Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  },
+  "visualReview": "not-requested",
+  "durationMs": 111982,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  },
+  "visualReviewRecommendation": {
+    "action": "inspect-route-readability",
+    "signals": {
+      "resolvedCrossovers": 27,
+      "routesOverSuggestedBends": 6
+    },
+    "reason": "Automated gates passed, but crossings or detours still need perceptual review before claiming visual quality.",
+    "affectedRoutes": {
+      "crossings": [
+        {
+          "left": {
+            "id": "user-to-platform",
+            "from": "lark-user",
+            "to": "lark-platform",
+            "label": "chat message",
+            "collectionIndex": 0,
+            "artifactIndex": 1
+          },
+          "right": {
+            "id": "worker-to-db",
+            "from": "worker",
+            "to": "db-dual",
+            "label": "sync SessionLocal · claim + persist",
+            "collectionIndex": 20,
+            "artifactIndex": 21
+          },
+          "point": [
+            325.99999999999994,
+            400
+          ]
+        },
+        {
+          "left": {
+            "id": "user-to-platform",
+            "from": "lark-user",
+            "to": "lark-platform",
+            "label": "chat message",
+            "collectionIndex": 0,
+            "artifactIndex": 1
+          },
+          "right": {
+            "id": "worker-to-redis",
+            "from": "worker",
+            "to": "redis",
+            "label": "Celery queues · publish events",
+            "collectionIndex": 21,
+            "artifactIndex": 22
+          },
+          "point": [
+            311.9999999999999,
+            400
+          ]
+        },
+        {
+          "left": {
+            "id": "platform-to-frame",
+            "from": "lark-platform",
+            "to": "lark-frame",
+            "label": "webhook event · SHA256 signed",
+            "collectionIndex": 1,
+            "artifactIndex": 2
+          },
+          "right": {
+            "id": "usersvc-to-postgres",
+            "from": "user-service",
+            "to": "postgres",
+            "label": "own database (user_service)",
+            "collectionIndex": 34,
+            "artifactIndex": 35
+          },
+          "point": [
+            467.99999999999994,
+            539
+          ]
+        },
+        {
+          "left": {
+            "id": "frame-to-platform",
+            "from": "lark-frame",
+            "to": "lark-platform",
+            "label": "send_or_reply_text · reply",
+            "collectionIndex": 2,
+            "artifactIndex": 3
+          },
+          "right": {
+            "id": "usersvc-to-postgres",
+            "from": "user-service",
+            "to": "postgres",
+            "label": "own database (user_service)",
+            "collectionIndex": 34,
+            "artifactIndex": 35
+          },
+          "point": [
+            599.3,
+            558
+          ]
+        },
+        {
+          "left": {
+            "id": "frame-to-fastroouter",
+            "from": "lark-frame",
+            "to": "fast-router",
+            "label": "POST /router/route",
+            "collectionIndex": 4,
+            "artifactIndex": 5
+          },
+          "right": {
+            "id": "routers-to-di",
+            "from": "routers",
+            "to": "di",
+            "label": "Depends(get_*_service)",
+            "collectionIndex": 8,
+            "artifactIndex": 9
+          },
+          "point": [
+            673.8000000000001,
+            984
+          ]
+        },
+        {
+          "left": {
+            "id": "frame-to-fastroouter",
+            "from": "lark-frame",
+            "to": "fast-router",
+            "label": "POST /router/route",
+            "collectionIndex": 4,
+            "artifactIndex": 5
+          },
+          "right": {
+            "id": "routers-to-services",
+            "from": "routers",
+            "to": "services",
+            "label": "calls async service fns",
+            "collectionIndex": 12,
+            "artifactIndex": 13
+          },
+          "point": [
+            708.55,
+            1174
+          ]
+        },
+        {
+          "left": {
+            "id": "frame-to-fastroouter",
+            "from": "lark-frame",
+            "to": "fast-router",
+            "label": "POST /router/route",
+            "collectionIndex": 4,
+            "artifactIndex": 5
+          },
+          "right": {
+            "id": "db-to-postgres",
+            "from": "db-dual",
+            "to": "postgres",
+            "label": "asyncpg (async) · psycopg (sync)",
+            "collectionIndex": 16,
+            "artifactIndex": 17
+          },
+          "point": [
+            673.8000000000001,
+            882
+          ]
+        },
+        {
+          "left": {
+            "id": "frame-to-fastroouter",
+            "from": "lark-frame",
+            "to": "fast-router",
+            "label": "POST /router/route",
+            "collectionIndex": 4,
+            "artifactIndex": 5
+          },
+          "right": {
+            "id": "worker-to-db",
+            "from": "worker",
+            "to": "db-dual",
+            "label": "sync SessionLocal · claim + persist",
+            "collectionIndex": 20,
+            "artifactIndex": 21
+          },
+          "point": [
+            481.99999999999994,
+            747
+          ]
+        }
+      ],
+      "detours": [
+        {
+          "relationship": {
+            "id": "frame-to-fastroouter",
+            "from": "lark-frame",
+            "to": "fast-router",
+            "label": "POST /router/route",
+            "collectionIndex": 4,
+            "artifactIndex": 5
+          },
+          "bends": 5,
+          "stretch": 1
+        },
+        {
+          "relationship": {
+            "id": "worker-to-shim",
+            "from": "worker",
+            "to": "sync-shim",
+            "label": "calls sync service fns",
+            "collectionIndex": 17,
+            "artifactIndex": 18
+          },
+          "bends": 3,
+          "stretch": 1.047
+        },
+        {
+          "relationship": {
+            "id": "worker-to-db",
+            "from": "worker",
+            "to": "db-dual",
+            "label": "sync SessionLocal · claim + persist",
+            "collectionIndex": 20,
+            "artifactIndex": 21
+          },
+          "bends": 3,
+          "stretch": 1.074
+        },
+        {
+          "relationship": {
+            "id": "worker-to-redis",
+            "from": "worker",
+            "to": "redis",
+            "label": "Celery queues · publish events",
+            "collectionIndex": 21,
+            "artifactIndex": 22
+          },
+          "bends": 4,
+          "stretch": 1.169
+        },
+        {
+          "relationship": {
+            "id": "worker-to-minio",
+            "from": "worker",
+            "to": "minio",
+            "label": "upload_report",
+            "collectionIndex": 22,
+            "artifactIndex": 23
+          },
+          "bends": 5,
+          "stretch": 1.105
+        },
+        {
+          "relationship": {
+            "id": "usersvc-to-postgres",
+            "from": "user-service",
+            "to": "postgres",
+            "label": "own database (user_service)",
+            "collectionIndex": 34,
+            "artifactIndex": 35
+          },
+          "bends": 4,
+          "stretch": 1.093
+        }
+      ],
+      "truncated": true
+    },
+    "hints": [
+      "lark-user → lark-platform crosses worker → db-dual: move the node of whichever is a branch, return, or second entrance to the other side of the main path, so that relationship runs through an empty corridor.",
+      "lark-user → lark-platform crosses worker → redis: move the node of whichever is a branch, return, or second entrance to the other side of the main path, so that relationship runs through an empty corridor.",
+      "lark-platform → lark-frame crosses user-service → postgres: move the node of whichever is a branch, return, or second entrance to the other side of the main path, so that relationship runs through an empty corridor.",
+      "lark-frame → lark-platform crosses user-service → postgres: move the node of whichever is a branch, return, or second entrance to the other side of the main path, so that relationship runs through an empty corridor.",
+      "lark-frame → fast-router crosses routers → di: move the node of whichever is a branch, return, or second entrance to the other side of the main path, so that relationship runs through an empty corridor.",
+      "lark-frame → fast-router crosses routers → services: move the node of whichever is a branch, return, or second entrance to the other side of the main path, so that relationship runs through an empty corridor.",
+      "lark-frame → fast-router crosses db-dual → postgres: move the node of whichever is a branch, return, or second entrance to the other side of the main path, so that relationship runs through an empty corridor.",
+      "lark-frame → fast-router crosses worker → db-dual: move the node of whichever is a branch, return, or second entrance to the other side of the main path, so that relationship runs through an empty corridor."
+    ],
+    "repair": "Trace these relationships at the desktop viewport. For Architecture, use references/architecture-layout-repair.md: reflow a blocked main path or tangled connected scene, and repair an isolated defect locally only when the surrounding composition is accepted. Preserve all semantic content and user-fixed geometry. Rerun finalize once after the edit."
+  }
+}

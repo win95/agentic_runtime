@@ -5,8 +5,8 @@ resolution, capability registration, and the capability node routing
 through the registry instead of the old hardcoded dicts.
 """
 
+import asyncio
 import runtime.deep_agent as deep_agent_module
-import runtime.mission_graph as mission_graph_module
 from runtime.agents.base import AgentDefinition, BaseAgent
 from runtime.agents.registry import (
     canonical_capability_name,
@@ -106,16 +106,6 @@ def test_capability_registry_aliases():
     assert calls == ["built"]
 
 
-def test_fault_capability_registered_with_aliases():
-    # Importing mission_graph pulls in fault_analysis, whose decorator
-    # registers the subgraph — the old CAPABILITY_BUILDERS dict is gone.
-    assert not hasattr(mission_graph_module, "CAPABILITY_BUILDERS")
-    assert canonical_capability_name("fault_analysis") == "fault_analysis"
-    assert canonical_capability_name("sensor_data") == "fault_analysis"
-    assert canonical_capability_name("asset_relations") == "fault_analysis"
-    assert resolve_capability("fault_history") is not None
-
-
 class _FakeSubgraph:
     runs: list = []
 
@@ -128,6 +118,11 @@ class _FakeSubgraph:
             "result": {"answer": "fake"},
         }
 
+    async def ainvoke(self, state):
+        # Phase B (local test update): capability_node awaits
+        # subgraph.ainvoke; the fake mirrors the sync result.
+        return self.invoke(state)
+
 
 def test_capability_node_uses_registry(monkeypatch):
     monkeypatch.setattr(_FakeSubgraph, "runs", [])
@@ -136,7 +131,7 @@ def test_capability_node_uses_registry(monkeypatch):
         "mission": {"capabilities": ["test_node_cap", "test_node_alias"]},
         "evidence": [],
     }
-    updates = capability_node(state)
+    updates = asyncio.run(capability_node(state))
     # Both names route to the same subgraph — it runs once (dedup).
     assert len(_FakeSubgraph.runs) == 1
     assert updates["result"] == {"answer": "fake"}
@@ -146,7 +141,7 @@ def test_capability_node_uses_registry(monkeypatch):
 
 def test_capability_node_unknown_capability_is_an_error():
     state = {"mission": {"capabilities": ["nope"]}, "evidence": []}
-    updates = capability_node(state)
+    updates = asyncio.run(capability_node(state))
     assert updates["errors"] == ["Capability not implemented: nope"]
 
 

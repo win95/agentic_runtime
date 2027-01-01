@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import pytest
-
-from app.core.db import SessionLocal, init_db
 from ontology.canonical.entity_read import get_entity
 from ontology.canonical.provenance import WriteProvenance
 from ontology.canonical.repository import CanonicalOntologyRepository
 from ontology.canonical.write_service import OntologyWriteService
 from ontology.models import OntologyProjectionState, OntologyVersion
+
+from infra.db import SessionLocal, init_db
 
 
 @pytest.fixture()
